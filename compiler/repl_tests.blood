@@ -1,0 +1,59 @@
+/// Tests for the parts of a REPL that need no files. `test/repl` and `test/repl.clj` run whole sessions.
+namespace bloonk
+
+priv fn shown(forms: Vec<Form>) -> str { std.text.join([form_text(f) for f in forms], " ") }
+
+test "definitions that stand together are one part" {
+    let parts = line_parts(read("(defn a [] (b)) (defn b [] 1) (a) (def x 1) x (def f (fn [y] y)) (require '[std.text :as t]) (f 1)")?)
+    assert [shown(p) for p in parts] == ["(defn a [] (b)) (defn b [] 1)", "(a)", "(def x 1)", "x", "(def f (fn [y] y)) (require (quote [std.text :as t]))", "(f 1)"]
+}
+
+test "the last definition of a name counts" {
+    assert shown(latest(read("(defn a [] 1) (bloonk-value b) (defn c [] 2) (defn b [] 3) (defn a [] 4) (+ 1 2)")?)) == "(defn c [] 2) (defn b [] 3) (defn a [] 4) (+ 1 2)"
+}
+
+test "what a def runs, and what stays of it" {
+    let forms = read("(def x 1) (def y :- User (f)) (def g (fn [a] a)) (def) (def z :- User)")?
+    assert shown([without_def(f) for f in forms]) == "(bloonk-value x) (bloonk-value y :- User) (defn g [a] a) (def) (bloonk-value z)"
+    assert form_text(def_step(forms[0], "a.b")?) == "(bloonk.session/put \"x\" 1 \"#'a.b/x\")"
+    assert form_text(def_step(forms[1], "a.b")?).contains("(let [bloonk-part0 :- User (f)] bloonk-part0)")
+    // These two never run.
+    assert (try def_step(forms[3], "a")) is .Err(_)
+    assert (try def_step(forms[4], "a")) is .Err(_)
+}
+
+test "each require is in the ns form once" {
+    let forms = read("(ns a (:require [std.text :as t])) (require '[std.text :as t] '[std.num :as n]) (require 'std.path) (require '[std.num :as n])")?
+    assert form_text(with_requires(forms[0], forms)?) == "(ns a (:require [std.text :as t]) (:require [std.num :as n]) (:require [std.path]))"
+    assert (try require_clause(read("(require [std.num :as n])")?[0])) is .Err(_)
+}
+
+test "main runs in place of its call" {
+    let forms = read("(defn main [& args] {:needs [N]} (println args)) (main 1 2) (main) (f)")?
+    assert form_text(inline_main(forms[1], forms)) == "(let [args [1 2]] (println args))"
+    assert form_text(inline_main(forms[2], forms)) == "(let [args nil] (println args))"
+    assert form_text(inline_main(forms[3], forms)) == "(f)"
+}
+
+test "the text of a form keeps its lines" {
+    let text = "(a) (b\n é \"x\") ; note\n(c)\n"
+    let forms = read(text)?
+    assert cut(text, forms[1].at, .Some(forms[2].at)) == "(b\n é \"x\") ; note\n\n"
+    assert cut(text, forms[0].at, .Some(forms[1].at)) == "(a) \n"
+}
+
+test "a library needs an entry in package.blood" {
+    let names = "\"bloonk_start\", \"bloonk_step\""
+    assert with_ffi("Package { name: \"a\" }") == "Package {\n    ffi: Ffi { symbols: [${names}] }, name: \"a\" }"
+    assert with_ffi("Package { ffi: Ffi { symbols: [\"f\"] } }") == "Package { ffi: Ffi { symbols: [${names}, \"f\"] } }"
+    assert with_ffi("Package { ffi: Ffi {} }") == "Package { ffi: Ffi { symbols: [${names}],} }"
+}
+
+test "a message names the text that has the mistake" {
+    let below: Vec<Below> = [Below { shown: "a.bloonk", above: 2 }, Below { shown: "an earlier line", above: 5 }]
+    assert text_place("repl", below, 2) == ("repl", 2)
+    assert text_place("repl", below, 3) == ("a.bloonk", 1)
+    assert text_place("repl", below, 7) == ("an earlier line", 2)
+    assert is_unfinished((try read("(a [1")).err() ?? problem(Pos { line: 1, col: 1 }, ""))
+    assert !is_unfinished((try read("(a))")).err() ?? problem(Pos { line: 1, col: 1 }, ""))
+}

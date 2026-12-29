@@ -1,0 +1,56 @@
+// Made by Bloonk: what a REPL keeps between two lines. Do not change it.
+namespace bloonk.session
+
+pub struct State { pub values: Map<str, bloonk.data.Kept> }
+
+/// Makes the state, with the values that an earlier host of this REPL saved.
+@export("bloonk_start")
+pub fn bloonk_start() -> u64 {
+    let values: Map<str, bloonk.data.Kept> = Map.new()
+    provide { std.sys.Host } {
+        let text = (try std.sys.Fs.read_text(SAVED)).ok() ?? "{}"
+        if (try bloonk.data.read_edn(text)).ok() is .Some(.Map(saved)) {
+            for name in std.Map.keys(saved) {
+                if name is .Text(n) && saved.lookup(name) is .Some(v) && (try bloonk.data.keep(v)).ok() is .Some(k) { values.insert(n.clone(), k.clone()) }
+            }
+        }
+    }
+    std.hot.box_new_shared(State { values: move values })
+}
+
+/// The value of `(def name ..)`. Another task can hold the state for a moment, so this tries again.
+pub fn value(name: str) -> bloonk.data.Val {
+    loop {
+        let found = std.hot.try_with_box<State, bloonk.data.Val>(RAW) { s =>
+            match s.values.lookup(name) { .Some(k) => bloonk.data.kept(k), .None => .Nil }
+        }
+        if found is .Some(v) { break v.clone() }
+    }
+}
+
+pub fn put(name: str, v: bloonk.data.Val, shown: str)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { bloonk.data.Bad, std.sys.IoError }
+{
+    let new = try { bloonk.data.keep(v)? } catch {
+        bloonk.data.Bad { .. } => fail bloonk.data.bad("the REPL cannot keep a function inside a value: write `(defn ${name} [..] ..)`"),
+    }
+    let all: Vec<bloonk.data.Val> = []
+    std.hot.with_box_mut<State, ()>(RAW) { mut s => {
+        s.values.insert(name.clone(), new.clone())
+        for k in std.Map.keys(s.values) {
+            all.push(.Text(k.clone()))
+            if s.values.lookup(k) is .Some(x) { all.push(bloonk.data.kept(x)) }
+        }
+        ()
+    } }
+    std.sys.Fs.write_atomic(SAVED, bloonk.data.edn(bloonk.data.table(all)))?
+    std.sys.Stdio.write_out("${shown}\n")?
+}
+
+/// `Bad` is here because each line must be ready for it: a layer can fail when it starts.
+pub fn show(v: bloonk.data.Val) needs { std.sys.Stdio } fails { bloonk.data.Bad, std.sys.IoError } { std.sys.Stdio.write_out("${bloonk.data.edn(v)}\n")? }
+
+pub fn show_failure(message: str, data: bloonk.data.Val) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(if data is .Nil { "failed: ${message}" } else { "failed: ${message} ${bloonk.data.edn(data)}" })
+}

@@ -123,7 +123,7 @@ test "a loop binding cannot silently use an outer name" {
 test "Blood's messages move to the source file" {
     let source = "(ns t.a)\n(defn f [n :- i64] :- i64\n  (g \"é\" nope))"
     let emitted = compiled(source)?
-    let origin = Origin { shown: "x/a.bloonk", source: source.clone(), made: "/p q/x/a.blood", marks: emitted.marks.clone() }
+    let origin = Origin { shown: "x/a.bloonk", source: source.clone(), made: "/p q/x/a.blood", marks: emitted.marks.clone(), below: [] }
     let line_of_call: u32 = 5
     assert emitted.text.lines()[4] == "    g(\"é\", nope)"
     let output = "bad (x/a.blood) at p q/x/a.blood:5:12\n --> x/a.blood:5:12\n  |\n5 |     g(..)\n6 |     more\n    ...\nin a.blood:${line_of_call}, not za.blood:5:12 or y/a.blood:5"
@@ -132,7 +132,7 @@ test "Blood's messages move to the source file" {
 }
 
 test "the command keeps a Blood file that it did not make" {
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Signals.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.push_arg("check")
         std.sys.Env.Test.push_arg("/a.bloonk")
         assert main() == 1

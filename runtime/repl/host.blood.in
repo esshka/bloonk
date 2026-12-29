@@ -1,0 +1,76 @@
+// Made by Bloonk: the program that runs the lines of a REPL. Do not change it.
+namespace host.main
+
+extern service Load {
+    fn start(path: std.ffi.CStr) -> u64 = "host_start";
+    fn step(path: std.ffi.CStr) -> i32 = "host_step";
+    fn line(prompt: std.ffi.CStr, mut out: [u8]) -> i64 = "host_line";
+}
+
+/// `host BLOONK WORK NAME`: the `bloonk` command, the folder of the session, and the namespace for the prompt.
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let work = args[1].clone()
+    provide { Load, std.mem.Arena } {
+        let raw = Load.start(std.ffi.CStr.from_str("${work}/start${std.os.DLL_SUFFIX}")?)
+        if raw == 0 { return 3 }
+        std.sys.Fs.write_atomic("${work}/bloonk_raw.blood", "namespace bloonk.session\npub const RAW: u64 = ${raw}\n")?
+        let count: u64 = 0
+        let input = ""
+        loop {
+            let is_first = input.is_empty()
+            let .Some(line) = next_line(if is_first { "${args[2]}=> " } else { "${std.text.repeat(" ", args[2].len())}.. " })? else {
+                // At the end, an open bracket is a mistake.
+                if !is_first { let _ = run(args[0], work, input, "last", mut count)? }
+                return 0
+            }
+            if is_first && line.trim() == ":quit" { return 0 }
+            if is_first && line.trim() == ":reload" {
+                let _ = run(args[0], work, "", "reload", mut count)?
+                continue
+            }
+            input.push("${line}\n")
+            if input.trim().is_empty() || !run(args[0], work, input, "line", mut count)? { input = "" }
+        }
+    }
+    0
+}
+
+priv fn next_line(prompt: str) -> Option<str> needs { Load } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let bytes: Vec<u8> = Vec.filled(1048576, 0)
+        let n = Load.line(std.ffi.CStr.from_str(prompt)?, mut bytes)
+        if n < 0 { return if n == -1 { .None } else { .Some("\"a line can have 1 MB at most\"") } }
+        bytes.truncate(std.i64.to_u64(n))
+        .Some(std.bytes.Bytes.from_vec(bytes).to_str() ?? "\"this line is not UTF-8 text\"")
+    }
+}
+
+/// Runs the parts of `input` one after another. True when it needs more text.
+priv fn run(bloonk: str, work: str, input: str, verb: str, mut count: u64) -> bool
+    needs { std.sys.Host, Load }
+    fails { std.sys.IoError, std.Malformed }
+{
+    std.sys.Fs.write_atomic("${work}/input", input)?
+    loop (part: u64 = 0) {
+        count += 1
+        let library = "${work}/line${std.sys.Process.pid()}-${count}${std.os.DLL_SUFFIX}"
+        let c = std.sys.command(bloonk)
+        c.args = ["repl", "--${verb}", work.clone(), "${part}", library.clone()]
+        c.stdout = .Inherit
+        c.stderr = .Inherit
+        match std.sys.Process.run_status(c)?.status {
+            .Code(0) => (),
+            .Code(10) => {
+                let is_ok = provide { std.mem.Arena } { Load.step(std.ffi.CStr.from_str(library)?) == 0 }
+                let _ = try std.sys.Fs.remove(library)
+                if !is_ok { return false }
+                std.sys.Fs.rename("${work}/next", "${work}/session")?
+            },
+            .Code(11) => return true,
+            _ => return false,
+        }
+        continue(part + 1)
+    }
+    false
+}

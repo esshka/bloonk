@@ -51,8 +51,8 @@ priv struct Adapter {
     done: Vec<Item>
     /// The type parameters of the function that `adapt` works on.
     open_types: Vec<str>
-    /// The services of this file with a `:default`.
-    with_default: Vec<str>
+    /// The services of this file with a `:default`, and that layer.
+    with_default: Map<str, str>
     /// Names of values that the function around has only as copies.
     held: Vec<str>
     in_layer: bool
@@ -75,7 +75,7 @@ pub fn outline(m: Module) -> Module {
 pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
     let own: Vec<Signature> = []
     let types: Vec<TypeDef> = []
-    let with_default: Vec<str> = []
+    let with_default: Map<str, str> = Map.new()
     for item in m.items {
         match item {
             .Fn(d) => own.push(Signature {
@@ -86,7 +86,7 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
             .Type(t) => types.push(t.clone()),
             .Service(v) => {
                 own.append_move(op_signatures(m.name, v))
-                if !v.usual.is_empty() { with_default.push(v.name.clone()) }
+                if !v.usual.is_empty() { with_default.insert(v.name.clone(), v.usual.clone()) }
             },
             .Layer(l) => own.push(layer_signature(m.name, l)),
             .Test { .. } | .Model(_) | .Property(_) | .Split(_) => (),
@@ -198,12 +198,17 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
                 failures = join_names(failures, [BAD])
             }
             let stated = without_all(failures, [BAD])
-            if d.name == "main" {
-                body = with_threads(mut a, body)
+            if d.name == "main" || d.name == LINE_OUT {
+                if d.name == "main" { body = with_threads(mut a, body) }
                 needs = without_all(needs, [TASKS])
-                check_main(mut a, d.at)
+                check_main(mut a, d.at, if d.name == "main" { "`main`" } else { "this code" })
                 needs = join_names(needs, a.needs)
                 failures = join_names(failures, a.fails)
+                if d.name == LINE_OUT {
+                    body = line_root(mut a, d.at, needs, body)
+                    needs = []
+                    failures = []
+                }
             } else if is_value && a.needs.len() + a.fails.len() > 0 {
                 let uses = std.text.join(join_names(a.needs, a.fails), ", ")
                 let is_macro = a.own.any { f => f.path.ends_with(".bloonk_table") }

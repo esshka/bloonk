@@ -351,10 +351,10 @@ priv fn check_test(mut a: Adapter, at: Pos) {
 }
 
 /// `main` gets the services of `std`, and each one with a `:default`.
-priv fn check_main(mut a: Adapter, at: Pos) {
+priv fn check_main(mut a: Adapter, at: Pos, who: str) {
     for name in a.needs.clone() {
         if name.starts_with("std.") || a.with_default.contains(name) || (a.known.lookup(name) ?? "").contains(" default ") { continue }
-        fault(mut a, at, "`main` uses the service `${name}`, and no layer gives it: write `(provide [SomeLayer] ..)` around it, or give the service a `{:default SomeLayer}`")
+        fault(mut a, at, "${who} uses the service `${name}`, and no layer gives it: write `(provide [SomeLayer] ..)` around it, or give the service a `{:default SomeLayer}`")
     }
 }
 

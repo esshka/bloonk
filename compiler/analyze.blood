@@ -18,6 +18,8 @@ priv struct Scope {
     recurs_to_fn: bool
     in_test: bool
     macros: Vec<str>
+    /// The names from `def` in a REPL.
+    values: Vec<str>
     /// Makes the names of taken-apart values unique.
     parts: u64
 }
@@ -34,6 +36,7 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
         top.push(move bound)
     }
     let macros = macro_names(forms)?
+    let values = [top[i - 1].name.clone() for i in 1..forms.len() if head_name(forms[i]) == VALUE]
     let items: Vec<Item> = []
     for i in 1..forms.len() {
         if head_name(forms[i]) == "defmacro" { continue }
@@ -41,11 +44,12 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
         let .List(parts) = form.kind else { continue }
         let s = Scope {
             top: top.clone(), aliases: head.aliases.clone(), locals: [],
-            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), parts: 0,
+            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0,
         }
         let .Sym(kind) = parts[0].kind else { continue }
         match kind {
             "defn" => items.push(analyze_fn(mut s, form.at, parts)?),
+            _ if kind == VALUE => items.push(analyze_value(s, form.at, parts)?),
             "deftest" => items.push(analyze_test(mut s, form.at, parts)?),
             "defmodel" => items.append_move(analyze_model(s, form.at, parts)?),
             "defproperty" => items.append_move(analyze_property(s, form.at, parts)?),
@@ -126,7 +130,7 @@ priv fn top_name(f: Form) -> Bound fails { Error } {
     if parts.is_empty() { fail problem(f.at, only) }
     let .Sym(kind) = parts[0].kind else { fail problem(f.at, only) }
     let is_type = kind == "defstruct" || kind == "defenum" || kind == "deftype" || kind == "defservice" || kind == "deflayer"
-    let is_value = kind == "defn" || kind == "deftest" || kind == "defproperty" || kind == "defmodel" || kind == "defmacro"
+    let is_value = kind == "defn" || kind == "deftest" || kind == "defproperty" || kind == "defmodel" || kind == "defmacro" || kind == VALUE
     if !is_type && !is_value { fail problem(f.at, only) }
     if parts.len() < 2 { fail problem(f.at, "this form needs a name") }
     let .Sym(name) = parts[1].kind else { fail problem(parts[1].at, "this must be a name") }
@@ -324,7 +328,7 @@ priv fn bind(mut s: Scope, name: str, at: Pos) -> str fails { Error } {
 /// The Blood spelling of a name that the user makes.
 priv fn binder(name: str, at: Pos) -> str fails { Error } {
     if is_form(name) { fail problem(at, "`${name}` is a built-in form: use a different name") }
-    if name == TABLE || name == REST || name.starts_with("bloonk-part") { return munge(name, at)? }
+    if name == TABLE || name == REST || name == LINE || name.starts_with("bloonk-part") { return munge(name, at)? }
     if name.starts_with("bloonk_") || name.starts_with("bloonk-") {
         fail problem(at, "names that start with `bloonk-` are kept for the compiler")
     }
@@ -401,6 +405,7 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
                 if name == "println" { fail problem(at, "`println` needs the outside world, so it cannot be a value: call it") }
                 if is_core(name) { return call(at, "bloonk.data.core", [Node { at, expr: .Text(name.clone()) }]) }
             }
+            if is_value(s, name) { return call(at, munge(name, at)?, []) }
             .Name(resolve(s, name, at)?)
         },
         .Key(name) => .Key(name.clone()),
@@ -513,6 +518,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
     if n == 1 && is_type_path(head) && items[1].kind is .Map(entries) {
         return .Build { path: resolve(s, head, items[0].at)?, fields: field_inits(mut s, entries, 0)?, base: [] }
     }
+    if is_value(s, head) { return .Core { name: "call", args: nodes(mut s, items, 0)? } }
     if find_local(s, head) is .None && !is_known(s, head) {
         if collection(mut s, at, head, items)? is .Some(expr) { return expr }
         if operator(mut s, at, head, items)? is .Some(expr) { return expr }

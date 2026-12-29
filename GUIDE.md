@@ -11,6 +11,7 @@ To install it, see the [README](README.md).
 | `bloonk test FILE.bloonk` | runs its tests, properties and models |
 | `bloonk run FILE.bloonk [-- ARGS...]` | runs its `main` |
 | `bloonk build FILE.bloonk [-o OUT]` | makes a program |
+| `bloonk repl [FILE.bloonk]` | runs code line by line |
 
 Each command writes `FILE.blood` next to your file, then runs `blood` on it.
 It never overwrites a Blood file that it did not make. Errors show the line of the `.bloonk` file.
@@ -18,6 +19,37 @@ It never overwrites a Blood file that it did not make. Errors show the line of t
 Commands on the same package wait for each other, so an editor and a terminal can both use it.
 
 Your folder needs a `package.blood`. One line is enough: `Package { name: "app" }`.
+
+## The REPL
+
+```text
+$ bloonk repl main.bloonk
+app.main=> (def ann :- User (User {:name "Ann" :age 41}))
+#'app.main/ann
+app.main=> (defn six [] 6)
+#'app.main/six
+app.main=> :reload
+main.bloonk is loaded
+```
+
+- `bloonk repl FILE.bloonk` starts with all functions, types and macros of the file. With no file, it starts empty.
+- `(def x value)` keeps a value until you leave. `(def x :- User value)` keeps its type too. `def` works only in a REPL.
+- A new `defn` takes the place of the old one, and all other functions use the new one at once.
+- `:reload` reads your file again after a change. Your values stay. Changes in other files count at once.
+- `(require '[app.tools :as t])` works as in Clojure.
+- A line gets files, the clock, threads, and each service with a `:default` by itself.
+- `Ctrl-C` stops the code that runs. `:quit` or `Ctrl-D` ends the REPL.
+
+**When the program stops**, such as with a number that is too big, the REPL starts again by itself. Your functions and values are still there, because each `def` is saved.
+
+How it works: each line becomes a small library. Blood checks and compiles it, and a running program loads it. That takes about half a second, and a few seconds for the first start.
+
+Limits:
+
+- `def` keeps plain data and types with `{:derive [Data]}`. For a function, write `defn`, or `(def f (fn [x] ..))`.
+- Blood checks all code together. If a new `defn` takes other parameters, give the functions that call it in the same line: `(defn f [a b] ..) (defn g [] (f 1 2))`.
+- There is no `*1`, no `run-tests`, no atom outside a layer, and no server for editors (nREPL) yet.
+- Code in C of your own package cannot run in a REPL yet.
 
 ## What works now
 

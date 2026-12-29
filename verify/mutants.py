@@ -15,6 +15,8 @@ RL = "runtime/laws_tests.blood"
 CL = "compiler/laws_tests.blood"
 # Random whole programs, and the seed that has one which shows the break.
 PROGRAMS = "programs "
+# The same for random REPL sessions.
+SESSION = "session "
 
 # What is wrong, the file, the right code, the broken code, and the laws that must find it.
 MUTANTS = [
@@ -31,6 +33,8 @@ MUTANTS = [
 ('assoc makes the new values before the old struct','compiler/adapt.blood','if base.is_empty() || base[0].expr is .Name(_) || fields.all({ f => is_still(f.value) }) {','if fields.len() > 0 || is_still(n) {',PROGRAMS+'4'),
 ('errdefer runs without a failure too','compiler/analyze.blood','expr: .Defer { word, step:','expr: .Defer { word: "defer", step:',PROGRAMS+'3'),
 ('the values of pvalues change places','compiler/task.blood','let values = [if tasks[i].returns == tasks[i].ty { name_node(at, names[i]) } else { back(at, tasks[i].ty, names[i]) } for i in 0..count]','let values = [if tasks[count - 1 - i].returns == tasks[count - 1 - i].ty { name_node(at, names[count - 1 - i]) } else { back(at, tasks[count - 1 - i].ty, names[count - 1 - i]) } for i in 0..count]',PROGRAMS+'3'),
+('a REPL uses the first definition of a name','compiler/session.blood','for j in i + 1..forms.len() { is_old','for j in 0..i { is_old',SESSION+'1'),
+('a REPL forgets the values after a crash','runtime/repl/session.blood.in','    std.sys.Fs.write_atomic(SAVED, bloonk.data.edn(bloonk.data.table(all)))?\n','',SESSION+'1'),
 ]
 
 
@@ -48,11 +52,13 @@ def find(mutant):
         (copy / file).write_text(code.replace(right, broken))
         if file.startswith("runtime"):
             subprocess.run(["sh", "runtime/embed.sh"], cwd=copy, check=True)
-        if laws.startswith(PROGRAMS):
+        if laws.startswith((PROGRAMS, SESSION)):
             built = subprocess.run([BLOOD, "build", "bloonk.main", "-o", "bloonk"], cwd=copy, capture_output=True, text=True)
             if built.returncode != 0:
                 return False, f"this copy does not compile: {name}"
-            command = ["clojure", "-M", "test/programs.clj", "./bloonk", laws[len(PROGRAMS):], "12"]
+            kind, seed = laws.split()
+            script, count = ("test/programs.clj", "12") if kind == "programs" else ("test/repl.clj", "25")
+            command = ["clojure", "-M", script, "./bloonk", seed, count]
             out = subprocess.run(command, cwd=copy, capture_output=True, text=True).stdout
             is_found = "DIFFERENT" in out
             return is_found, f"{'found' if is_found else 'NOT FOUND'}: {name}"

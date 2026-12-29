@@ -212,14 +212,14 @@ priv fn build_macros(home: str, parts: Vec<Part>) -> str
             _ => ?,
         }
         std.sys.Fs.write_atomic(made, emitted.text)?
-        let origin = Origin { shown: parts[i].source.shown.clone(), source: parts[i].source.text.clone(), made: move made, marks: emitted.marks.clone() }
+        let origin = Origin { shown: parts[i].source.shown.clone(), source: parts[i].source.text.clone(), made: move made, marks: emitted.marks.clone(), below: [] }
         if blood([origin.clone()], work, ["check", "macros${i}.blood"], .Errors)? != 0 { fail Shown {} }
         tables.push("bloonk.data.conj(mut macros, ${module.name}.bloonk_table())?")
     }
     let start = std.path.join(work, "program.blood")
     std.sys.Fs.write_atomic(start, PROGRAM.replace("TABLES", std.text.join(tables, "\n    ")))?
     let fresh = std.path.join(work, "run")
-    let origin = Origin { shown: "the macros", source: "", made: move start, marks: [Mark { line: 1, col: 1, at: Pos { line: 1, col: 1 } }] }
+    let origin = Origin { shown: "the macros", source: "", made: move start, marks: [Mark { line: 1, col: 1, at: Pos { line: 1, col: 1 } }], below: [] }
     if blood([origin.clone()], work, ["build", "bloonk.program.main", "--dev", "-o", fresh.clone()], .Errors)? != 0 { fail Shown {} }
     std.sys.Fs.make_dir_all(home)?
     // Without its key first gone, a stop right here could leave the new program with the old key.

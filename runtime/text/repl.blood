@@ -1,0 +1,218 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const REPL_SESSION: str = r###"
+// Made by Bloonk: what a REPL keeps between two lines. Do not change it.
+namespace bloonk.session
+
+pub struct State { pub values: Map<str, bloonk.data.Kept> }
+
+/// Makes the state, with the values that an earlier host of this REPL saved.
+@export("bloonk_start")
+pub fn bloonk_start() -> u64 {
+    let values: Map<str, bloonk.data.Kept> = Map.new()
+    provide { std.sys.Host } {
+        let text = (try std.sys.Fs.read_text(SAVED)).ok() ?? "{}"
+        if (try bloonk.data.read_edn(text)).ok() is .Some(.Map(saved)) {
+            for name in std.Map.keys(saved) {
+                if name is .Text(n) && saved.lookup(name) is .Some(v) && (try bloonk.data.keep(v)).ok() is .Some(k) { values.insert(n.clone(), k.clone()) }
+            }
+        }
+    }
+    std.hot.box_new_shared(State { values: move values })
+}
+
+/// The value of `(def name ..)`. Another task can hold the state for a moment, so this tries again.
+pub fn value(name: str) -> bloonk.data.Val {
+    loop {
+        let found = std.hot.try_with_box<State, bloonk.data.Val>(RAW) { s =>
+            match s.values.lookup(name) { .Some(k) => bloonk.data.kept(k), .None => .Nil }
+        }
+        if found is .Some(v) { break v.clone() }
+    }
+}
+
+pub fn put(name: str, v: bloonk.data.Val, shown: str)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { bloonk.data.Bad, std.sys.IoError }
+{
+    let new = try { bloonk.data.keep(v)? } catch {
+        bloonk.data.Bad { .. } => fail bloonk.data.bad("the REPL cannot keep a function inside a value: write `(defn ${name} [..] ..)`"),
+    }
+    let all: Vec<bloonk.data.Val> = []
+    std.hot.with_box_mut<State, ()>(RAW) { mut s => {
+        s.values.insert(name.clone(), new.clone())
+        for k in std.Map.keys(s.values) {
+            all.push(.Text(k.clone()))
+            if s.values.lookup(k) is .Some(x) { all.push(bloonk.data.kept(x)) }
+        }
+        ()
+    } }
+    std.sys.Fs.write_atomic(SAVED, bloonk.data.edn(bloonk.data.table(all)))?
+    std.sys.Stdio.write_out("${shown}\n")?
+}
+
+/// `Bad` is here because each line must be ready for it: a layer can fail when it starts.
+pub fn show(v: bloonk.data.Val) needs { std.sys.Stdio } fails { bloonk.data.Bad, std.sys.IoError } { std.sys.Stdio.write_out("${bloonk.data.edn(v)}\n")? }
+
+pub fn show_failure(message: str, data: bloonk.data.Val) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(if data is .Nil { "failed: ${message}" } else { "failed: ${message} ${bloonk.data.edn(data)}" })
+}
+"###;
+
+pub const REPL_HOST: str = r###"
+// Made by Bloonk: the program that runs the lines of a REPL. Do not change it.
+namespace host.main
+
+extern service Load {
+    fn start(path: std.ffi.CStr) -> u64 = "host_start";
+    fn step(path: std.ffi.CStr) -> i32 = "host_step";
+    fn line(prompt: std.ffi.CStr, mut out: [u8]) -> i64 = "host_line";
+}
+
+/// `host BLOONK WORK NAME`: the `bloonk` command, the folder of the session, and the namespace for the prompt.
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let work = args[1].clone()
+    provide { Load, std.mem.Arena } {
+        let raw = Load.start(std.ffi.CStr.from_str("${work}/start${std.os.DLL_SUFFIX}")?)
+        if raw == 0 { return 3 }
+        std.sys.Fs.write_atomic("${work}/bloonk_raw.blood", "namespace bloonk.session\npub const RAW: u64 = ${raw}\n")?
+        let count: u64 = 0
+        let input = ""
+        loop {
+            let is_first = input.is_empty()
+            let .Some(line) = next_line(if is_first { "${args[2]}=> " } else { "${std.text.repeat(" ", args[2].len())}.. " })? else {
+                // At the end, an open bracket is a mistake.
+                if !is_first { let _ = run(args[0], work, input, "last", mut count)? }
+                return 0
+            }
+            if is_first && line.trim() == ":quit" { return 0 }
+            if is_first && line.trim() == ":reload" {
+                let _ = run(args[0], work, "", "reload", mut count)?
+                continue
+            }
+            input.push("${line}\n")
+            if input.trim().is_empty() || !run(args[0], work, input, "line", mut count)? { input = "" }
+        }
+    }
+    0
+}
+
+priv fn next_line(prompt: str) -> Option<str> needs { Load } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let bytes: Vec<u8> = Vec.filled(1048576, 0)
+        let n = Load.line(std.ffi.CStr.from_str(prompt)?, mut bytes)
+        if n < 0 { return if n == -1 { .None } else { .Some("\"a line can have 1 MB at most\"") } }
+        bytes.truncate(std.i64.to_u64(n))
+        .Some(std.bytes.Bytes.from_vec(bytes).to_str() ?? "\"this line is not UTF-8 text\"")
+    }
+}
+
+/// Runs the parts of `input` one after another. True when it needs more text.
+priv fn run(bloonk: str, work: str, input: str, verb: str, mut count: u64) -> bool
+    needs { std.sys.Host, Load }
+    fails { std.sys.IoError, std.Malformed }
+{
+    std.sys.Fs.write_atomic("${work}/input", input)?
+    loop (part: u64 = 0) {
+        count += 1
+        let library = "${work}/line${std.sys.Process.pid()}-${count}${std.os.DLL_SUFFIX}"
+        let c = std.sys.command(bloonk)
+        c.args = ["repl", "--${verb}", work.clone(), "${part}", library.clone()]
+        c.stdout = .Inherit
+        c.stderr = .Inherit
+        match std.sys.Process.run_status(c)?.status {
+            .Code(0) => (),
+            .Code(10) => {
+                let is_ok = provide { std.mem.Arena } { Load.step(std.ffi.CStr.from_str(library)?) == 0 }
+                let _ = try std.sys.Fs.remove(library)
+                if !is_ok { return false }
+                std.sys.Fs.rename("${work}/next", "${work}/session")?
+            },
+            .Code(11) => return true,
+            _ => return false,
+        }
+        continue(part + 1)
+    }
+    false
+}
+"###;
+
+pub const REPL_LOAD: str = r###"
+// Made by Bloonk: loads a library with one line of a REPL, and reads the next line.
+#include <dlfcn.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <editline/readline.h>
+#endif
+
+static void *find(const char *path, const char *name) {
+    void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    void *f = library ? dlsym(library, name) : 0;
+    if (!f) fprintf(stderr, "bloonk: %s\n", dlerror());
+    return f;
+}
+
+uint64_t host_start(const char *path) {
+    uint64_t (*f)(void) = (uint64_t (*)(void))find(path, "bloonk_start");
+    return f ? f() : 0;
+}
+
+static volatile sig_atomic_t is_stopped;
+
+static void stop(int number) { (void)number; is_stopped = 1; }
+
+// Ctrl-C does nothing while the REPL waits. While Bloonk compiles a line, that line does not run any more.
+// While the code runs, it ends the program, and `bloonk repl` starts it again.
+int32_t host_step(const char *path) {
+    int32_t (*f)(void) = (int32_t (*)(void))find(path, "bloonk_step");
+    if (!f || is_stopped) return 1;
+    signal(SIGINT, SIG_DFL);
+    int32_t result = f();
+    signal(SIGINT, stop);
+    return result;
+}
+
+static int64_t read_line(const char *prompt, uint8_t *out, size_t size);
+
+// The length of the next line, -1 at the end, or -2 when it is longer than `size`.
+int64_t host_line(const char *prompt, uint8_t *out, size_t size) {
+    signal(SIGINT, SIG_IGN);
+    int64_t n = read_line(prompt, out, size);
+    is_stopped = 0;
+    signal(SIGINT, stop);
+    return n;
+}
+
+static int64_t read_line(const char *prompt, uint8_t *out, size_t size) {
+#ifdef __APPLE__
+    if (isatty(0)) {
+        char *line = readline(prompt);
+        if (!line) return -1;
+        size_t n = strlen(line);
+        if (n > 0) add_history(line);
+        if (n <= size) memcpy(out, line, n);
+        free(line);
+        return n <= size ? (int64_t)n : -2;
+    }
+#else
+    if (isatty(0)) { fputs(prompt, stdout); fflush(stdout); }
+#endif
+    // One byte at a time: after a crash, the next host reads on from here.
+    size_t n = 0;
+    uint8_t c;
+    ssize_t got;
+    while ((got = read(0, &c, 1)) == 1 && c != '\n') {
+        if (n < size) out[n] = c;
+        n++;
+    }
+    if (got <= 0 && n == 0) return -1;
+    return n <= size ? (int64_t)n : -2;
+}
+"###;

@@ -6,6 +6,7 @@ const USAGE: str = """
            bloonk test  FILE.bloonk
            bloonk run   FILE.bloonk [-- ARGS...]
            bloonk build FILE.bloonk [-o OUT]
+           bloonk repl  [FILE.bloonk]
 
     """
 
@@ -15,19 +16,20 @@ pub struct NotOurs { pub path: str }
 /// There is no `package.blood` for the file.
 priv struct NoPackage {}
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() < 2 || !is_usage_ok(args) {
+    if !is_usage_ok(args) {
         std.sys.Stdio.eprintln(USAGE.trim())
         return 2
     }
-    let file = args[1]
+    let is_repl = args[0] == "repl"
+    let file = args.get_cloned(1) ?? "."
     let text: Option<str> = try std.sys.Fs.read_text(file)
-    if text is .None {
+    if !(is_repl && args.len() != 2) && text is .None {
         std.sys.Stdio.eprintln("bloonk: cannot read `${file}` as text")
         return 1
     }
-    try { run(args)? } catch {
+    try { if !is_repl { run(args)? } else if args.len() == 5 { repl_line(args)? } else { repl(args)? } } catch {
         NoPackage {} => {
             std.sys.Stdio.eprintln("bloonk: there is no `package.blood` next to `${file}` or above it: make one with the line `Package { name: \"app\" }`")
             1
@@ -49,10 +51,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
 }
 
 priv fn is_usage_ok(args: Vec<str>) -> bool {
-    if !args[1].ends_with(".bloonk") { return false }
+    if args.is_empty() { return false }
+    // `--line` is for the program that `bloonk repl` starts.
+    if args[0] == "repl" && (args.len() == 1 || args.len() == 5 && args[1].starts_with("--")) { return true }
+    if args.len() < 2 || !args[1].ends_with(".bloonk") { return false }
     match args[0] {
         // `macros` is only for work on Bloonk itself, see `core/macros.bloonk`.
-        "check" | "test" | "macros" => args.len() == 2,
+        "check" | "test" | "macros" | "repl" => args.len() == 2,
         "run" => args.len() == 2 || args[2] == "--",
         "build" => args.len() == 2 || (args.len() == 4 && args[2] == "-o"),
         _ => false,
@@ -60,11 +65,14 @@ priv fn is_usage_ok(args: Vec<str>) -> bool {
 }
 
 /// An error with its source line, in the same form as Blood's own.
-priv fn report(file: str, source: str, at: Pos, message: str) -> str {
+priv fn report(file: str, source: str, at: Pos, message: str) -> str { report_below(file, source, [], at, message) }
+
+priv fn report_below(file: str, source: str, below: Vec<Below>, at: Pos, message: str) -> str {
     let lines = source.lines()
     let i = at.line.to_u64() - 1
     let code: str = if i < lines.len() { lines[i].clone() } else { "" }
-    "[bloonk] ${message}\n  --> ${file}:${at.line}:${at.col}\n   |\n${at.line} | ${code}"
+    let (shown, line) = text_place(file, below, at.line)
+    "[bloonk] ${message}\n  --> ${shown}:${line}:${at.col}\n   |\n${line} | ${code}"
 }
 
 priv fn run(args: Vec<str>) -> u8
@@ -185,6 +193,14 @@ priv fn generate(folder: str, made: str, source_name: str, m: Module) -> (Emitte
     fails { Error, NotOurs, std.Malformed, std.sys.IoError }
 {
     let known: Map<str, str> = Map.new()
+    generate_with(folder, made, source_name, m, mut known)?
+}
+
+/// Like `generate`, with the signatures that Blood gave before in `known`. It adds the new ones.
+priv fn generate_with(folder: str, made: str, source_name: str, m: Module, mut known: Map<str, str>) -> (Emitted, bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Error, NotOurs, std.Malformed, std.sys.IoError }
+{
     let adapted = adapt(m, known)
     let start = emit(outline(m), source_name)
     if start.text.contains("bloonk.data.") { write_runtime(folder)? }
@@ -244,7 +260,12 @@ priv fn look_up(folder: str, names: Vec<str>) -> Option<Vec<Found>>
 {
     // Blood prints a list only for two names or more.
     let firsts: Vec<str> = ["--json", "show", "--sig", "std.text.trim", "std.text.len"]
-    let .Some(out) = show(folder, firsts, [n.clone() for n in names if !n.starts_with(DEFINITION)])? else { return .None }
+    let signatures = [n.clone() for n in names if !n.starts_with(DEFINITION)]
+    let out: Vec<Found> = []
+    if !signatures.is_empty() {
+        let .Some(found) = show(folder, firsts, signatures)? else { return .None }
+        out = move found
+    }
     let whole = [n[DEFINITION.len()..].clone() for n in names if n.starts_with(DEFINITION)]
     if whole.is_empty() { return .Some(move out) }
     let .Some(more) = show(folder, ["--json", "show", "std.NotFound", "std.Malformed"], whole)? else { return .None }

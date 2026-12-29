@@ -1,0 +1,15 @@
+(ns app.main
+  (:require [app.lib.tools :as t :refer [triple]]))
+
+(defstruct User [name :- str age :- i64] {:derive [Eq Show Data]})
+(defservice Notes (save [x]) (all []) {:default Memory})
+(deflayer Memory :- Notes {:let [xs (atom [])]} (save [x] (swap! xs conj x)) (all [] @xs))
+
+(defn older [u :- User] :- User (assoc u :age (inc (:age u))))
+(defn six [] (triple 2))
+(defn twelve [] (* 2 (six)))
+; A typed number that is too big stops the program.
+(defn crash [n :- i64] :- i64 (* n 9223372036854775807))
+
+(deftest a-test (is (= (six) 6)))
+(defn main [& args] (println "main" args (six)))

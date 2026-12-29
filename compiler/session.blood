@@ -1,0 +1,301 @@
+/// The text of a REPL session, and how one part of a line becomes Blood code.
+namespace bloonk
+
+/// The parts of `forms` that run one after another: definitions that stand together, or one other form.
+priv fn line_parts(forms: Vec<Form>) -> Vec<Vec<Form>> {
+    let out: Vec<Vec<Form>> = []
+    let is_open = false
+    for f in forms {
+        let joins = is_definition(f) || head_name(f) == "require" || defines_function(f)
+        if joins && is_open { out[out.len() - 1].push(f.clone()) } else { out.push([f.clone()]) }
+        is_open = joins
+    }
+    out
+}
+
+priv fn is_definition(f: Form) -> bool {
+    match head_name(f) {
+        "defn" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" => true,
+        name => name == VALUE,
+    }
+}
+
+priv fn is_test(f: Form) -> bool {
+    match head_name(f) { "deftest" | "defproperty" | "defmodel" => true, _ => false }
+}
+
+/// True for `(def f (fn [x] ..))`.
+priv fn defines_function(f: Form) -> bool {
+    head_name(f) == "def" && f.kind is .List(xs) && xs.len() == 3 && head_name(xs[2]) == "fn" && xs[2].kind is .List(ys) && ys.len() > 1 && ys[1].kind is .Vector(_)
+}
+
+/// `f` without the `def` that only a REPL has. The value itself comes from the state.
+priv fn without_def(f: Form) -> Form {
+    let .List(xs) = f.kind else { return f.clone() }
+    if defines_function(f) && xs[2].kind is .List(ys) {
+        let out = [sym(f.at, "defn"), xs[1].clone()].to_vec()
+        for i in 1..ys.len() { out.push(ys[i].clone()) }
+        return list(f.at, move out)
+    }
+    if head_name(f) != "def" || xs.len() < 3 { return f.clone() }
+    let out = [sym(f.at, VALUE), xs[1].clone()].to_vec()
+    if xs.len() == 5 { for i in 2..4 { out.push(xs[i].clone()) } }
+    list(f.at, move out)
+}
+
+/// The code that `(def x 1)` or `(def x :- T 1)` runs.
+priv fn def_step(f: Form, ns: str) -> Form fails { Error } {
+    let shape = "write this as `(def name value)` or `(def name :- the-type value)`"
+    let .List(xs) = f.kind else { fail problem(f.at, shape) }
+    let is_typed = xs.len() == 5 && xs[2].kind is .Key(k) && k == "-"
+    if !(xs.len() == 3 || is_typed) { fail problem(f.at, shape) }
+    let .Sym(name) = xs[1].kind else { fail problem(xs[1].at, "this must be a name") }
+    let value = xs[xs.len() - 1].clone()
+    if is_typed {
+        let part = sym(f.at, "bloonk-part0")
+        value = list(f.at, [sym(f.at, "let"), Form { at: f.at, kind: .Vector([part.clone(), xs[2].clone(), xs[3].clone(), value]) }, part])
+    }
+    list(f.at, [sym(f.at, "bloonk.session/put"), text_form(f.at, name), move value, text_form(f.at, "#'${ns}/${name}")])
+}
+
+priv fn text_form(at: Pos, text: str) -> Form { Form { at, kind: .Text(text.clone()) } }
+
+/// The `:require` clause for `(require '[some.name :as s])`.
+priv fn require_clause(f: Form) -> Form fails { Error } {
+    let shape = "write this as `(require '[some.name :as short])`"
+    let .List(xs) = f.kind else { fail problem(f.at, shape) }
+    let out = [Form { at: f.at, kind: .Key("require") }].to_vec()
+    for i in 1..xs.len() {
+        let .List(quote) = xs[i].kind else { fail problem(xs[i].at, shape) }
+        if head_name(xs[i]) != "quote" || quote.len() != 2 { fail problem(xs[i].at, shape) }
+        out.push(if quote[1].kind is .Sym(_) { Form { at: quote[1].at, kind: .Vector([quote[1].clone()]) } } else { quote[1].clone() })
+    }
+    list(f.at, move out)
+}
+
+/// The `ns` form with the clauses of each `require`. The same one can come again and again in a REPL.
+priv fn with_requires(ns: Form, forms: Vec<Form>) -> Form fails { Error } {
+    let .List(xs) = ns.kind else { return ns.clone() }
+    let out = xs.clone()
+    let seen: Vec<str> = []
+    for x in xs { if x.kind is .List(ys) { for y in ys { seen.push(form_text(y)) } } }
+    for f in forms {
+        if head_name(f) != "require" { continue }
+        let .List(ys) = require_clause(f)?.kind else { continue }
+        let new = [ys[0].clone()].to_vec()
+        for i in 1..ys.len() {
+            let shown = form_text(ys[i])
+            if !seen.contains(shown) {
+                new.push(ys[i].clone())
+                seen.push(shown)
+            }
+        }
+        if new.len() > 1 { out.push(list(f.at, move new)) }
+    }
+    list(ns.at, move out)
+}
+
+/// The last definition of each name. An earlier one is history.
+priv fn latest(forms: Vec<Form>) -> Vec<Form> {
+    let names = [if is_definition(f) && f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(n) { n.clone() } else { "" } for f in forms]
+    let out: Vec<Form> = []
+    for i in 0..forms.len() {
+        let is_old = false
+        for j in i + 1..forms.len() { is_old = is_old || !names[i].is_empty() && names[j] == names[i] }
+        if !is_old { out.push(forms[i].clone()) }
+    }
+    out
+}
+
+/// The body of `main` in place of `(main "a" "b")`: in Blood, only the start of a program can call `main`.
+priv fn inline_main(step: Form, forms: Vec<Form>) -> Form {
+    let .List(call) = step.kind else { return step.clone() }
+    if head_name(step) != "main" { return step.clone() }
+    for f in forms {
+        let .List(xs) = f.kind else { continue }
+        if head_name(f) != "defn" || !(xs[1].kind is .Sym(name) && name == "main") { continue }
+        let bindings: Vec<Form> = []
+        let from: u64 = 2
+        while from < xs.len() && !(xs[from].kind is .Vector(_)) { from += 1 }
+        if from >= xs.len() { return step.clone() }
+        if xs[from].kind is .Vector(params) && params.len() == 2 {
+            let args = [call[i].clone() for i in 1..call.len()]
+            bindings.push(params[1].clone())
+            bindings.push(if args.is_empty() { Form { at: step.at, kind: .Nil } } else { Form { at: step.at, kind: .Vector(args) } })
+        }
+        // A type and `:needs` say nothing here.
+        from += 1
+        if from + 1 < xs.len() && xs[from].kind is .Key(k) && k == "-" { from += 2 }
+        if from + 1 < xs.len() && xs[from].kind is .Map(_) { from += 1 }
+        let out = [sym(step.at, "let"), Form { at: step.at, kind: .Vector(bindings) }].to_vec()
+        for i in from..xs.len() { out.push(xs[i].clone()) }
+        return list(step.at, move out)
+    }
+    step.clone()
+}
+
+/// The function that runs `steps` and shows the last value. It gives 0, or 1 after a failure, which it shows too.
+priv fn line_function(at: Pos, steps: Vec<Form>) -> Form {
+    let e = sym(at, "bloonk-part1")
+    let body = [sym(at, "try")].to_vec()
+    for i in 0..steps.len() {
+        let is_shown = i + 1 == steps.len() && head_name(steps[i]) != "bloonk.session/put" && head_name(steps[i]) != "throw"
+        body.push(if is_shown { list(steps[i].at, [sym(steps[i].at, "bloonk.session/show"), steps[i].clone()]) } else { steps[i].clone() })
+    }
+    body.push(Form { at, kind: .Int("0") })
+    let message = list(at, [sym(at, "ex-message"), e.clone()])
+    let data = list(at, [sym(at, "ex-data"), e.clone()])
+    body.push(list(at, [sym(at, "catch"), sym(at, "Exception"), move e, list(at, [sym(at, "bloonk.session/show_failure"), move message, move data]), Form { at, kind: .Int("1") }]))
+    list(at, [sym(at, "defn"), sym(at, LINE), Form { at, kind: .Vector([]) }, Form { at, kind: .Key("-") }, sym(at, "i32"), list(at, move body)])
+}
+
+/// Signatures from Blood. Each question costs a third of a second, so the next line gets the old answers.
+priv fn read_known(path: str) -> Map<str, str> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let out: Map<str, str> = Map.new()
+    if !std.sys.Fs.exists(path)? { return out }
+    if (try bloonk.data.read_edn(std.sys.Fs.read_text(path)?)).ok() is .Some(.Vector(xs)) {
+        for i in 0..xs.len() / 2 { if xs[i * 2] is .Text(name) && xs[i * 2 + 1] is .Text(text) { out.insert(name.clone(), text.clone()) } }
+    }
+    out
+}
+
+/// The names that no change in the package can touch.
+priv fn lasting(known: Map<str, str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for name in std.Map.keys(known) {
+        if name.starts_with("std.") || name.starts_with("bloonk.") { out.insert(name.clone(), known.lookup(name) ?? "") }
+    }
+    out
+}
+
+priv fn known_text(known: Map<str, str>) -> str {
+    let out: Vec<bloonk.data.Val> = []
+    for name in std.Map.keys(known) {
+        out.push(.Text(name.clone()))
+        out.push(.Text(known.lookup(name) ?? ""))
+    }
+    bloonk.data.edn(.Vector(out))
+}
+
+/// The text of `forms[from]` and all after it, up to the next form of the line.
+priv fn cut(text: str, from: Pos, to: Option<Pos>) -> str {
+    let lines = text.split("\n")
+    let out = ""
+    for i in from.line.to_u64() - 1..lines.len() {
+        let end = to ?? Pos { line: lines.len().to_u32() + 1, col: 1 }
+        if i + 1 > end.line.to_u64() { break }
+        let chars = [c for c in lines[i].chars()]
+        let first: u64 = if i + 1 == from.line.to_u64() { from.col.to_u64() - 1 } else { 0 }
+        let last: u64 = if i + 1 == end.line.to_u64() { end.col.to_u64() - 1 } else { chars.len() }
+        for k in first..last { out.push_char(chars[k]) }
+        out.push("\n")
+    }
+    out
+}
+
+/// The code from before, a `nil`, and the new code of `group`.
+priv fn with_new(old: Vec<Form>, group: Vec<Form>, ns: str) -> Vec<Form> fails { Error } {
+    let all = old.clone()
+    all.append_move(group.clone())
+    let code = [without_def(old[i]) for i in 1..old.len() if !is_test(old[i]) && head_name(old[i]) != "require"]
+    for f in group { if head_name(f) != "require" { code.push(without_def(f)) } }
+    let kept = latest(code)
+    let out: Vec<Form> = [with_requires(old[0], all)?]
+    for f in kept { if !is_new(f, group) { out.push(f.clone()) } }
+    out.push(Form { at: old[0].at, kind: .Nil })
+    for f in kept { if is_new(f, group) { out.push(f.clone()) } }
+    for f in group { if head_name(f) == "def" && !defines_function(f) { out.push(def_step(f, ns)?) } }
+    out
+}
+
+/// The text of `group` in the input.
+priv fn group_text(input: str, forms: Vec<Form>, group: Vec<Form>) -> str {
+    let after: Option<Pos> = .None
+    let last = group[group.len() - 1].at
+    for f in forms { if after is .None && comes_after(f.at, last) { after = .Some(f.at) } }
+    cut(input, group[0].at, after)
+}
+
+/// Compiles part `part` of `input`, after all code in `text`. With no input, it only checks `text`.
+///
+/// The new text of the session goes to `next`, and the host makes it `session` when the code ran well.
+priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
+{
+    let whole = "${input}${text}"
+    let mine = read(input)?
+    let all = read(whole)?
+    let old = [all[i].clone() for i in mine.len()..all.len()]
+    let ns = read_head(old)?.name
+    let parts = line_parts(mine)
+    if !input.is_empty() && part >= parts.len() { return NO_PART }
+    let group: Vec<Form> = if input.is_empty() { [] } else { parts[part].clone() }
+    for f in group {
+        if head_name(f) == "ns" { fail problem(f.at, "a REPL stays in one namespace: start it with `bloonk repl FILE.bloonk` for another one") }
+        if is_test(f) { fail problem(f.at, "a REPL cannot run tests yet: put this into a file, and use `bloonk test`") }
+    }
+
+    let forms = with_new(old, group, ns)?
+    let source = Source { shown: "repl", folder: std.path.join(work, s.folder), stem: s.stem.clone(), text: whole.clone(), head: read_head(forms)?, forms: move forms }
+    let needed = needed_files(work, s, source, input.is_empty())?
+    let known_path = std.path.join(work, "known")
+    let is_changed = copy_package(s.root, work, std.path.join(s.folder, "${s.stem}.blood"))?
+    let known = read_known(known_path)?
+    if is_changed { known = lasting(known) }
+    let count = known.len()
+    write_runtime(source.folder)?
+    needed.push(source.clone())
+    let is_after = false
+    let top = [source.forms[0].clone()].to_vec()
+    let names: Vec<str> = []
+    let steps: Vec<Form> = []
+    let expanded = expand_file(source, needed)?
+    for i in 1..expanded.len() {
+        let f = expanded[i]
+        if f.kind is .Nil && !is_after { is_after = true } else if is_definition(f) {
+            top.push(f.clone())
+            if is_after && head_name(f) != VALUE && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
+        } else if is_after { steps.push(f.clone()) }
+    }
+    top = latest(top)
+    if !steps.is_empty() { top.push(line_function(steps[0].at, [inline_main(f, top) for f in steps])) }
+    let module = analyze(top)?
+    let made = made_path(source)
+    let (emitted, is_complete) = generate_with(source.folder, made, "a REPL", module, mut known)?
+    std.sys.Fs.write_atomic(made, emitted.text)?
+    if is_changed || known.len() != count { std.sys.Fs.write_atomic(known_path, known_text(known))? }
+    if input.is_empty() { return NO_PART }
+    let origin = Origin { shown: "repl", source: whole, made: made.clone(), marks: emitted.marks.clone(), below: below(s, input) }
+    if steps.is_empty() || !is_complete {
+        // Blood does not check a file with nothing in it, such as one with only a `require`.
+        if !module.items.is_empty() && blood([origin.clone()], work, ["check", made.clone()], .Errors)? != 0 || !is_complete { return 1 }
+    } else {
+        let entry = "${module.name}.${LINE_OUT}"
+        if !build_line(work, entry, library)? {
+            // `blood check` gives the places of all errors.
+            if blood([origin.clone()], work, ["check", made.clone()], .Errors)? == 0 { let _ = blood([origin.clone()], work, line_command(entry, library), .Errors)? }
+            return 1
+        }
+    }
+    let stays = !names.is_empty() || group.any({ f => head_name(f) == "def" || head_name(f) == "require" })
+    let next = if stays { "${text.trim_end()}\n${group_text(input, mine, group)}" } else { text.clone() }
+    std.sys.Fs.write_atomic(std.path.join(work, if steps.is_empty() { "session" } else { "next" }), next)?
+    if !steps.is_empty() { return RUN }
+    for name in names { std.sys.Stdio.write_out("#'${ns}/${name}\n")? }
+    DONE
+}
+
+priv fn comes_after(a: Pos, b: Pos) -> bool { a.line > b.line || a.line == b.line && a.col > b.col }
+
+/// True when `f` comes from the new code.
+priv fn is_new(f: Form, group: Vec<Form>) -> bool { group.any { g => g.at == f.at } }
+
+priv fn line_command(entry: str, library: str) -> Vec<str> { ["build", entry.clone(), "--dev", "--emit", "dylib", "-o", library.clone()] }
+
+priv fn build_line(work: str, entry: str, library: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(find_blood()?)
+    c.args = line_command(entry, library)
+    c.cwd = work.clone()
+    exit_code(std.sys.Process.run_status(c)?.status) == 0
+}

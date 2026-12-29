@@ -1,0 +1,75 @@
+// Made by Bloonk: loads a library with one line of a REPL, and reads the next line.
+#include <dlfcn.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <editline/readline.h>
+#endif
+
+static void *find(const char *path, const char *name) {
+    void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    void *f = library ? dlsym(library, name) : 0;
+    if (!f) fprintf(stderr, "bloonk: %s\n", dlerror());
+    return f;
+}
+
+uint64_t host_start(const char *path) {
+    uint64_t (*f)(void) = (uint64_t (*)(void))find(path, "bloonk_start");
+    return f ? f() : 0;
+}
+
+static volatile sig_atomic_t is_stopped;
+
+static void stop(int number) { (void)number; is_stopped = 1; }
+
+// Ctrl-C does nothing while the REPL waits. While Bloonk compiles a line, that line does not run any more.
+// While the code runs, it ends the program, and `bloonk repl` starts it again.
+int32_t host_step(const char *path) {
+    int32_t (*f)(void) = (int32_t (*)(void))find(path, "bloonk_step");
+    if (!f || is_stopped) return 1;
+    signal(SIGINT, SIG_DFL);
+    int32_t result = f();
+    signal(SIGINT, stop);
+    return result;
+}
+
+static int64_t read_line(const char *prompt, uint8_t *out, size_t size);
+
+// The length of the next line, -1 at the end, or -2 when it is longer than `size`.
+int64_t host_line(const char *prompt, uint8_t *out, size_t size) {
+    signal(SIGINT, SIG_IGN);
+    int64_t n = read_line(prompt, out, size);
+    is_stopped = 0;
+    signal(SIGINT, stop);
+    return n;
+}
+
+static int64_t read_line(const char *prompt, uint8_t *out, size_t size) {
+#ifdef __APPLE__
+    if (isatty(0)) {
+        char *line = readline(prompt);
+        if (!line) return -1;
+        size_t n = strlen(line);
+        if (n > 0) add_history(line);
+        if (n <= size) memcpy(out, line, n);
+        free(line);
+        return n <= size ? (int64_t)n : -2;
+    }
+#else
+    if (isatty(0)) { fputs(prompt, stdout); fflush(stdout); }
+#endif
+    // One byte at a time: after a crash, the next host reads on from here.
+    size_t n = 0;
+    uint8_t c;
+    ssize_t got;
+    while ((got = read(0, &c, 1)) == 1 && c != '\n') {
+        if (n < size) out[n] = c;
+        n++;
+    }
+    if (got <= 0 && n == 0) return -1;
+    return n <= size ? (int64_t)n : -2;
+}

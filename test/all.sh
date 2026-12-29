@@ -58,6 +58,17 @@ refused() {
     case $got in *"$words"*"$place"*) ;; *) echo "want: $want"; echo "got: $got"; return 1 ;; esac
 }
 
+# A session with a file: changed functions, a crash, mistakes, and `:reload`.
+repl_session() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    cp -R test/repl/. "$folder/"
+    bloonk="$PWD/bloonk"
+    # The places in memory are new each time.
+    (cd "$folder" && "$bloonk" repl main.bloonk <session.txt 2>&1 | grep -v '^  #[0-9]') | diff test/repl/answers.txt -
+}
+
+random_session() { clojure -M test/repl.clj ./bloonk "$1" 25; }
+
 proved() {
     folder=$(own_folder examples/airlock.bloonk)
     got=$(./bloonk test "$folder/airlock.bloonk") || { echo "$got"; return 1; }
@@ -192,9 +203,11 @@ job bad-data bad_data
 job at-once at_once
 job model-of-the-lock model_of_the_lock
 job found found
+job repl repl_session
 for seed in ${SEEDS:-1 2 3}; do
     job "expressions-$seed" random_expressions "$seed"
     job "programs-$seed" random_programs "$seed"
+    job "session-$seed" random_session "$seed"
 done
 job proved proved
 job wrong-model wrong_model

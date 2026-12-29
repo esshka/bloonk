@@ -7,6 +7,10 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Run code line by line with `bloonk repl`, or `bloonk repl FILE.bloonk` for the code of a file. Functions and values stay until you leave, also when the program crashes. `:reload` reads the file again.
+
 ## [0.12.0] - 2026-12-29
 
 ### Added

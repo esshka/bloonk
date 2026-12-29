@@ -15,3 +15,13 @@ for name in data derive edn function atom; do
         echo '"###;'
     } >"$out/$name.blood"
 done
+{
+    echo '/// Made by `runtime/embed.sh`: do not change it here.'
+    echo 'namespace bloonk'
+    for part in session.blood.in host.blood.in load.c; do
+        echo
+        echo "pub const REPL_$(echo ${part%%.*} | tr a-z A-Z): str = r###\""
+        cat repl/$part
+        echo '"###;'
+    done
+} >"$out/repl.blood"

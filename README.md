@@ -75,6 +75,21 @@ END
 ./bloonk run hello/hello.bloonk
 ```
 
+## Try code line by line
+
+```text
+$ ./bloonk repl
+Write code, or `:quit`.
+user=> (def years [41 7])
+#'user/years
+user=> (defn older [n] (+ n 1))
+#'user/older
+user=> (map older years)
+[42 8]
+```
+
+`./bloonk repl FILE.bloonk` starts with the code of your file. Each line becomes a small library that Blood checks and compiles, so it takes about half a second. The [guide](GUIDE.md#the-repl) has the rest.
+
 ## What you get
 
 - **Types when you want them.** `(defn older [user years] ..)` works on plain maps, keywords and EDN, as in Clojure. Add `:- User`, and Blood checks it before the program runs.
@@ -100,8 +115,9 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | Today | Not yet |
 |---|---|
 | functions, `& more`, `{:keys [a]}`, `[a b]` | lazy sequences |
-| `loop`, `cond`, `case`, `if-let`, `doseq`, `->`, `->>` | a REPL |
-| functions as values, `partial`, `comp`, `apply` | `clojure.string` and other libraries |
+| `loop`, `cond`, `case`, `if-let`, `doseq`, `->`, `->>` | `clojure.string` and other libraries |
+| a REPL: `bloonk repl FILE.bloonk` | a server for editors (nREPL) |
+| functions as values, `partial`, `comp`, `apply` | |
 | your own macros, also from another file | |
 | `try`, `catch`, `finally`, and failures with types | |
 | services, layers, `provide`, `defer` | |
@@ -140,10 +156,11 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | What must be true | How it is checked | Kind |
 |---|---|---|
 | Commands at the same time on one package never build wrong files, also when one crashes | [a model](verify/at-once.bloonk) with three commands, in Bloonk itself | **proved**, for all states of the model |
+| A REPL session gives the same answers as in Clojure, also after a crash | [random sessions](test/repl.clj) run in both | tested |
 | A program means the same in Bloonk and in Clojure | random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [thirteen breaks on purpose](verify/mutants.py), and all are found | tested |
+| These checks can find mistakes | [fifteen breaks on purpose](verify/mutants.py), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 

@@ -8,6 +8,21 @@ pub struct Origin {
     /// Full path of the Blood file.
     pub made: str
     pub marks: Vec<Mark>
+    /// Other texts that stand under the first one in `source`, the first one first.
+    pub below: Vec<Below>
+}
+
+/// A text that starts after the line `above` of another one.
+pub struct Below {
+    pub shown: str
+    pub above: u32
+}
+
+/// The text that has the line, and the number of the line there.
+priv fn text_place(shown: str, below: Vec<Below>, line: u32) -> (str, u32) {
+    let out = (shown.clone(), line)
+    for b in below { if line > b.above { out = (b.shown.clone(), line - b.above) } }
+    out
 }
 
 /// Rewrites each `file.blood:line:col` in `output`, and the code line that Blood prints under it.
@@ -28,7 +43,8 @@ pub fn locate(origin: Origin, output: str) -> str {
         if shown_at is .Some(at) && is_code_line(l) {
             let i = at.line.to_u64() - 1
             let code: str = if i < source_lines.len() { source_lines[i].clone() } else { "" }
-            out.push("${at.line} | ${code}\n")
+            let (_, line) = text_place(origin.shown, origin.below, at.line)
+            out.push("${line} | ${code}\n")
             shown_at = .None
             skips = true
             continue
@@ -64,13 +80,16 @@ priv fn locate_line(origin: Origin, l: str) -> (str, Option<Pos>) {
             continue
         }
         out.push(l[done..from])
-        out.push(origin.shown)
         done = end
         let (row, row_end) = place_number(l, end)
-        if row == 0 { continue }
+        if row == 0 {
+            out.push(origin.shown)
+            continue
+        }
         let (col, col_end) = place_number(l, row_end)
         let at = find_place(origin.marks, row, col)
-        out.push(":${at.line}:${at.col}")
+        let (shown, line) = text_place(origin.shown, origin.below, at.line)
+        out.push("${shown}:${line}:${at.col}")
         last = .Some(at)
         done = col_end
     }
