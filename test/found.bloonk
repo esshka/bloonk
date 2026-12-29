@@ -1,0 +1,118 @@
+(ns test.found)
+
+; Random programs found these. Each of them was refused, or gave another result than Clojure.
+
+(defn same [x] x)
+
+; `[]`, `{}` and `Option/None` do not say what goes into them.
+(defn first-of [] (get [] 0 5))
+(defn none-of [xs :- (Vec i64)] :- (Vec i64) (filter (fn [x] (> x 9)) (if (= (count xs) 0) [] xs)))
+(defn maybe [b :- bool] (if b (Option/Some 1) Option/None))
+(defn or-nine [b :- bool] :- i64 (if-let [x (if b (Option/Some 1) Option/None)] x 9))
+(defn kept [] :- (Vec i64) (loop [i 0 acc (if false [] [])] (if (< i 2) (recur (inc i) (conj acc i)) acc)))
+
+(deftest open-literals
+  (is (= (first-of) 5))
+  (is (= (none-of []) []))
+  (is (= (map (fn [x] x) []) []))
+  (is (= (reduce + 0 []) 0))
+  (is (= (count {}) 0))
+  (is (= (dissoc {} "a") {}))
+  (is (= (= [] {}) false))
+  (is (= (not= [6] [[] 0]) true))
+  (is (= (= Option/None (Option/Some 1)) false))
+  (is (= [(maybe true) (maybe false)] [1 nil]))
+  (is (= [(or-nine true) (or-nine false)] [1 9]))
+  (is (= (kept) [0 1]))
+  (is (= (str [] {} Option/None) "[]{}")))
+
+; A number in a block takes its type from the place around the block.
+(defn less [b :- bool x :- u64] :- u64 (rem (+ (if b 7 x) (let [y 1] 2)) 5))
+(defn either [b :- bool x :- u64] (let [r (if b (let [y 5] 1) x)] r))
+(defenum Many None-Left (Left [n :- u64]) {:derive [Eq Show Data]})
+(defn left [m :- Many] (same (+ (match m Many/None-Left 7 (Many/Left n) n) (rem 7 4))))
+(defn sevens [xs :- (Vec u64)] :- (Vec u64) (map (fn [n] (if (= n 1) 7 5)) xs))
+(defn negative [x :- i64] (+ (- (quot 10 -3)) x))
+
+(defn both [x :- u64 xs] [1 x (count xs) 0.5])
+
+(deftest numbers-in-blocks
+  (is (= [(less true 1) (less false 1)] [4 3]))
+  (is (= [(either true 4) (either false 4)] [1 4]))
+  (is (= (sevens [1 2]) [7 5]))
+  (is (= (negative 1) 4))
+  (is (= [(left Many/None-Left) (left (Many/Left {:n 1}))] [10 4]))
+  (is (= (str "n" (if-let [x (Option/Some "a")] 5 6)) "n5"))
+  (is (= [3.0 (count [1])] [3.0 1]))
+  (is (= (both 1 [5]) [1 1 1 0.5])))
+
+; Plain data goes into the fields of an enum through a check, as for a struct.
+(defenum Sign
+  Some-Thing
+  (Big-One [size :- i64 names :- (Vec str)])
+  {:derive [Eq Show Data]})
+
+(defn sign [size name] (Sign/Big-One {:size size :names ["a" name]}))
+
+; The list of `pmap` can come from a block.
+(defn at-once [b :- bool]
+  {:needs [std.tasks.Tasks]}
+  (pmap (fn [x] (str x "!")) (if b (conj [] "a") (let [y "b"] (conj [] y)))))
+
+(deftest lists-for-tasks
+  (is (= (at-once true) ["a!"]))
+  (is (= (at-once false) ["b!"])))
+
+; Names of Blood's `Option` in an enum of the user.
+(defenum Level None (Some [by :- i64]) {:derive [Eq Show Data]})
+(defn level [n] (if (= n 0) Level/None (Level/Some {:by n})))
+
+(deftest none-and-some
+  (is (= [(level 0) (level 2)] [:None [:Some {:by 2}]]))
+  (is (= (pr-str Level/None) ":None"))
+  (is (= (match Level/None Level/None 1 (Level/Some n) n) 1)))
+
+(deftest fields-of-an-enum
+  (is (= (pr-str (sign 1 "b")) "[:Big-One {:size 1, :names [\"a\" \"b\"]}]"))
+  (is (thrown? Exception (sign "x" "b")))
+  (is (= (pr-str Sign/Some-Thing) ":Some-Thing"))
+  (is (= (let [s :- Sign (same :Some-Thing)] s) Sign/Some-Thing)))
+
+; The names in a function can be the same as the names around it.
+(defn plus-one [xs] (reduce (fn [xs x] (conj xs (+ x 1))) [] xs))
+(defn total [m :- (Vec i64)] :- i64 (reduce (fn [m x] (+ m x)) 0 m))
+
+(deftest same-names
+  (is (= (plus-one [1 2]) [2 3]))
+  (is (= (total [1 2]) 3)))
+
+; A later value of a `loop` can use an earlier one.
+(defn steps [xs]
+  (loop [n (count xs) acc [n] k :- i64 (* n 2)]
+    (if (= n 0) [acc k] (recur (dec n) (conj acc n) (+ k 1)))))
+
+(deftest loop-values
+  (is (= (steps [7 8]) [[2 2 1] 6])))
+
+; A layer can use function values, and gives its values away.
+(defstruct Box [items :- (Vec i64)] {:derive [Eq Show Data]})
+(defservice Words (word [n] :- str) (size [] :- i64))
+(deflayer Long [k :- i64 xs :- (Vec i64)] :- Words
+  (word [n] (let [f (fn [x] (+ x n k))] (str (f 1) (f 2))))
+  (size [] (count xs)))
+
+(defn asked [b :- Box] {:needs [std.sys.Stdio]}
+  (provide [(Long 5 (let [{:keys [items]} b] items))]
+    [(Words/word 1) (Words/size)]))
+
+(deftest functions-in-layers
+  (provide [std.sys.Stdio.Null]
+    (is (= (asked (Box {:items [1 2 3]})) ["78" 3]))))
+
+; The old struct is made before the new values of `assoc`.
+(defn said [n :- i64] :- i64 {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println n) n)
+(defn made [] :- Box {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (Box {:items [(said 1)]}))
+
+(defn main []
+  (println (pr-str (assoc (made) :items [(said 2)])))
+  (println (contains? [(said 3)] (said 0))))

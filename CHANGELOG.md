@@ -7,6 +7,24 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Use an earlier value in a later one of the same `loop`, as in Clojure: `(loop [n (count xs) left n] ..)`.
+- Check the core with random whole programs: structs, enums, failures, services, layers, tasks, and two files that use each other. Each one runs in Bloonk and in real Clojure.
+
+### Changed
+
+- A variant with a `-` in its name has the same name as plain data: `Some-Thing` is `:Some-Thing`. Before, it was `:Some_Thing`. If you saved such data as EDN, change the names in it.
+- `[]`, `{}` and `Option/None` with nothing around them that tells their type are plain data everywhere, and not only in `let`.
+
+### Fixed
+
+- `(assoc (f) :a (g))` on a struct calls `f` first, as in Clojure. Before, it called `g` first. `contains?` on a typed vector had the same mistake.
+- Plain data goes into the fields of an enum, and of types from another file, through a check. Before, Blood refused such a program.
+- Function values work in a service function that gives a `str`.
+- `(reduce (fn [xs x] ..) [] xs)` works: the first name of the function can be the name of the list.
+- Accept many numbers and empty literals in blocks that were refused before, such as `(println (if-let [x v] 1 2))`, `(count {})` and `(if a (Option/Some 1) Option/None)`.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

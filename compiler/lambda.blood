@@ -65,7 +65,18 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     let slots: Vec<Option<str>> = [.Some(VAL) for _ in held]
     let values = own_parts(mut a, [name_node(at, x) for x in held], [Want.Keep for _ in held], slots, live)
     let shown: str = if name.starts_with("fn:") { "${a.ns}/${name}" } else { name.clone() }
-    .Function { name: move shown, takes: params.len(), has_rest: !rest.is_empty(), code: move code, held: move values }
+    let made = Expr.Function { name: move shown, takes: params.len(), has_rest: !rest.is_empty(), code: code.clone(), held: values.clone() }
+    if !a.in_layer { return made }
+    // Blood 0.0.24 refuses such a value in a function of a layer that gives a `str`, so another function makes it.
+    let maker = "${code}_value"
+    let given = [name_node(at, "bloonk_v${i}") for i in 0..held.len()]
+    let .Function { name: whole, takes, has_rest, code: _, held: _ } = made else { return made }
+    a.done.push(.Fn(Defn {
+        at, name: maker.clone(), doc: "", types: [], needs: [], fails: [], pre: [], post: [], returns: VAL,
+        params: [Param { at, name: "bloonk_v${i}", ty: VAL, mode: .Take } for i in 0..held.len()],
+        body: Node { at, expr: .Function { name: whole.clone(), takes, has_rest, code: move code, held: given } },
+    }))
+    call(at, maker, values).expr
 }
 
 /// `name` as item `i` of the list `from`.

@@ -95,13 +95,21 @@ priv fn definition(mut a: Adapter, name: str) -> Option<TypeDef> {
 /// An ask with this start is for the whole text of a type, and not only for its first line.
 pub const DEFINITION: str = "def "
 
-/// Reads a `struct` or an `enum` as `blood show` prints it.
+/// Reads a `struct`, an `enum` or a type with a rule as `blood show` prints it.
 pub fn read_definition(path: str, text: str) -> Option<TypeDef> {
     let code = std.text.join([l.clone() for l in text.lines() if !l.trim().starts_with("//")], "\n")
+    let here = Pos { line: 1, col: 1 }
     let is_struct = code.contains("struct ")
+    if !is_struct && !code.contains("enum ") {
+        let start = code.find(" = ") ?? return .None
+        let end = code.find(" where ") ?? return .None
+        let shape = Shape.Rule { base: code[start + 3..end].trim(), rule: Node { at: here, expr: .Unit } }
+        return .Some(TypeDef { at: here, name: path.clone(), doc: "", types: [], derive: [DATA], is_linear: false, shape: move shape })
+    }
     let at = code.find(if is_struct { "struct " } else { "enum " }) ?? return .None
     let open = code.find_from("{", at) ?? return .None
-    let here = Pos { line: 1, col: 1 }
+    // A type with type parameters.
+    if code[at..open].contains("<") { return .None }
     let derive: Vec<str> = []
     for l in code[..at].lines() {
         if l.trim().starts_with("@derive(") { derive = split_top(l.trim()["@derive(".len()..closing(l.trim(), "@derive".len())]) }
@@ -120,7 +128,7 @@ pub fn read_definition(path: str, text: str) -> Option<TypeDef> {
         }
         .Enum(move variants)
     }
-    .Some(TypeDef { at: here, name: path.clone(), doc: "", types: [], derive: move derive, is_linear: false, shape: move shape })
+    .Some(TypeDef { at: here, name: path.clone(), doc: "", types: [], derive: move derive, is_linear: code[..at].contains("linear "), shape: move shape })
 }
 
 /// `pub name: type = default`

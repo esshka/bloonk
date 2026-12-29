@@ -76,7 +76,7 @@ pub fn derive_data(s: std.meta.Schema) -> std.meta.DerivePlan {
                 let body = std.meta.declared_use(s, "bloonk.data.body")?
                 let no_variant = std.meta.declared_use(s, "bloonk.data.no_variant")?
                 let arms: Vec<std.meta.MatchArm> = []
-                let names = std.text.join(["`:${v.name}`" for v in variants], ", ")
+                let names = std.text.join(["`:${clojure_name(v.name)}`" for v in variants], ", ")
                 let read = quote { $(no_variant)($x, $names)? }
                 for i in 0..variants.len() {
                     let v = variants[variants.len() - 1 - i]
@@ -84,6 +84,7 @@ pub fn derive_data(s: std.meta.Schema) -> std.meta.DerivePlan {
                         fail std.meta.Refused { field: v.name.clone(), reason: "a variant whose fields have no names cannot become data" }
                     }
                     let name = v.name.clone()
+                    let word = clojure_name(name)
                     let values: Vec<std.meta.Expr> = []
                     let inits: Vec<std.meta.FieldInit> = []
                     for f in v.fields {
@@ -93,15 +94,15 @@ pub fn derive_data(s: std.meta.Schema) -> std.meta.DerivePlan {
                         inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $(field)($(body)($x), $key)? } })
                     }
                     let shown = if v.fields.is_empty() {
-                        quote { $(unit)($name) }
+                        quote { $(unit)($word) }
                     } else {
                         let all = record_of(mut b, record, [f.name.clone() for f in v.fields], move values)
-                        quote { $(variant)($name, $all) }
+                        quote { $(variant)($word, $all) }
                     }
                     let pat = std.meta.variant_bind_pat(mut b, target, name, "of_", v.fields)
                     arms.push(std.meta.arm(mut b, pat, shown))
                     let built = if v.fields.is_empty() { std.meta.enum_unit(mut b, target, name) } else { quote { $target.$name { ..$inits } } }
-                    read = quote { if $(is_variant)($x, $name) { $built } else { $read } }
+                    read = quote { if $(is_variant)($x, $word) { $built } else { $read } }
                 }
                 (quote { match $x { ..$arms } }, read)
             },

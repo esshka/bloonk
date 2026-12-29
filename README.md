@@ -140,10 +140,10 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | What must be true | How it is checked | Kind |
 |---|---|---|
 | Commands at the same time on one package never build wrong files, also when one crashes | [a model](verify/at-once.bloonk) with three commands, in Bloonk itself | **proved**, for all states of the model |
-| A program means the same in Bloonk and in Clojure | [random programs](test/random.clj) run in both | tested |
+| A program means the same in Bloonk and in Clojure | random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [ten breaks on purpose](verify/mutants.py), and all are found | tested |
+| These checks can find mistakes | [thirteen breaks on purpose](verify/mutants.py), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 

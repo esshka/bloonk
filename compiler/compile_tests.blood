@@ -114,8 +114,10 @@ test "two names with one Blood spelling are refused" {
 }
 
 test "a loop binding cannot silently use an outer name" {
-    assert refusal("(defn f [i :- i64] :- i64 (loop [i 5, j (+ i 1)] j))").contains("cannot use an earlier one")
     assert refusal("(defn f [i :- i64] :- i64 (loop [j (+ i 1), k 1] j))") == "no error"
+    // As in Clojure, a later value uses the earlier one of the same loop.
+    let out = compiled("(ns t.a)\n(defn f [i :- i64] :- i64 (loop [i 5, j (+ i 1)] j))")?.text
+    assert out.contains("let i: i64 = 5;\n    let j = (i + 1);\n    loop (i = i, j = j)")
 }
 
 test "Blood's messages move to the source file" {

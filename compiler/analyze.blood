@@ -553,8 +553,11 @@ priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail
     let xs = if is_loop { all.clone() } else { open_bindings(mut s, all)? }
     let kept = s.locals.len()
     let bindings: Vec<Binding> = []
+    // `[a a, b :- T b]` for `[a 1, b :- T (f a)]`
+    let same: Vec<Form> = []
     let i: u64 = 0
     while i < xs.len() {
+        let start = i
         let name_at = xs[i].at
         if is_loop && xs[i].kind is .Vector(_) { fail problem(name_at, "`[a b]` works only in `let` and in parameters") }
         let keys = binding_keys(xs[i])?
@@ -567,6 +570,8 @@ priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail
             i += 2
         }
         if i >= xs.len() { fail problem(name_at, "this binding has no value") }
+        for j in start..i { same.push(xs[j].clone()) }
+        same.push(xs[start].clone())
         let init = node(mut s, xs[i], false)?
         i += 1
         let is_guess = ty is .None
@@ -576,13 +581,16 @@ priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail
         bindings.push(Binding { at: name_at, name: move out, keys: move outs, labels: move keys, ty: move ty, is_guess, init: move init })
     }
     if is_loop {
-        // Clojure lets a later `loop` binding use an earlier one; Blood does not, so it would find an outer name.
+        // Blood does not let a later binding use an earlier one. Then a `let` around the loop has the values.
+        let uses_earlier = false
         for a in 0..bindings.len() {
-            for b in a + 1..bindings.len() {
-                if free(bindings[b].init).contains(bindings[a].name) {
-                    fail problem(bindings[b].at, "a `loop` binding cannot use an earlier one yet: put a `let` around the `loop`")
-                }
-            }
+            for b in a + 1..bindings.len() { uses_earlier = uses_earlier || free(bindings[b].init).contains(bindings[a].name) }
+        }
+        if uses_earlier {
+            s.locals.truncate(kept)
+            let walk = items.clone()
+            walk[1] = Form { at: items[1].at, kind: .Vector(same) }
+            return analyze_let(mut s, at, false, [sym(at, "let"), items[1].clone(), list(at, walk)], tail)?
         }
     }
     let target = s.target

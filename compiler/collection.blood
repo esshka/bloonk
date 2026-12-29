@@ -115,6 +115,17 @@ priv fn inline_fn(mut s: Scope, f: Form, want: u64, user: str) -> (Vec<str>, Nod
     (move names, move body)
 }
 
+/// True for code that prints nothing and cannot fail, so nobody can see when it runs.
+priv fn is_still(n: Node) -> bool {
+    match n.expr {
+        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) | .Name(_) => true,
+        .Field { base, .. } => is_still(base),
+        .Vector(xs) | .Infix { args: xs, .. } => xs.all { x => is_still(x) },
+        .Prefix { arg, .. } => is_still(arg),
+        _ => false,
+    }
+}
+
 /// True for `(assoc x :a 1 :b 2)`, which works on a struct too.
 priv fn has_field_names(items: Vec<Form>) -> bool {
     for i in 1..items.len() / 2 {
@@ -162,14 +173,14 @@ priv fn core_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option
         return .Some(call(at, "bloonk.data.${name}", [Node { at, expr: .Vector(args.clone()) }]))
     }
     if name == "pr-str" { return .Some(call(at, "bloonk.data.edn", args.clone())) }
-    if bare(ty) == VAL || ty == UNIT { return val_core(mut a, at, name, args) }
+    if is_plain_source(name, args[0], ty) { return val_core(mut a, at, name, args) }
     match name {
         "nil?" => {
             if kind != "Option" { return no_fit(mut a, at, name, ty) }
             .Some(call(at, "std.Option.is_none", args.clone()))
         },
         "contains?" => {
-            if kind == "Vec" { return .Some(Node { at, expr: .Infix { op: "<", args: [index(mut a, args[1]), call(at, method_path(ty, "len"), [args[0].clone()])] } }) }
+            if kind == "Vec" { return .Some(Node { at, expr: .Infix { op: ">", args: [call(at, method_path(ty, "len"), [args[0].clone()]), index(mut a, args[1])] } }) }
             if kind != "Map" && kind != "Set" { return no_fit(mut a, at, name, ty) }
             .Some(call(at, "std.${kind}.contains", args.clone()))
         },
@@ -217,6 +228,11 @@ priv fn core_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option
     }
 }
 
+/// True when `name` works on plain data. An empty literal is that too, but `conj` and `assoc` tell its type.
+priv fn is_plain_source(name: str, source: Node, ty: str) -> bool {
+    bare(ty) == VAL || ty == UNIT || is_unknown(source, ty) && name != "conj" && name != "assoc"
+}
+
 /// True for `(get xs 0 x)` when `x` can be of another kind than the items. It must not fail when nobody needs it.
 priv fn has_other_default(mut a: Adapter, args: Vec<Node>) -> bool {
     let ty = type_of(mut a, args[0]) ?? "?"
@@ -236,9 +252,13 @@ priv fn index(mut a: Adapter, n: Node) -> Node {
     call(n.at, "std.i64.to_u64", [n.clone()])
 }
 
+/// True for `[]` and for blocks that give only that.
+priv fn is_unknown(n: Node, ty: str) -> bool { ty.contains("?") && lacks_type(n) }
+
 /// What a loop over `source` walks through.
 priv fn walked(mut a: Adapter, source: Node) -> Node {
-    if is_val(type_of(mut a, source)) { call(source.at, "bloonk.data.items", [source.clone()]) } else { source.clone() }
+    let ty = type_of(mut a, source)
+    if is_val(ty) || ty is .Some(t) && is_unknown(source, t) { call(source.at, "bloonk.data.items", [source.clone()]) } else { source.clone() }
 }
 
 /// A loop can walk through a fixed array, so a plain `[1 2]` needs no type for the whole.
@@ -246,22 +266,31 @@ priv fn walk_type(mut a: Adapter, source: Node, new: Node) -> Node {
     if source.expr is .Vector(xs) && !xs.any({ x => is_block_number(x) }) { pin(a, new) } else { with_type(mut a, source, new) }
 }
 
-priv fn own_each(mut a: Adapter, item: str, source: Node, keep: Node, body: Node, live: Vec<str>) -> Expr {
+priv fn own_each(mut a: Adapter, item: str, source: Node, keep: Node, body: Node, ty: Option<str>, live: Vec<str>) -> Expr {
     let kept = a.locals.len()
     let source = walked(mut a, source)
     let outer = join_names(live, without_all(join_names(free(keep), free(body)), [item.clone()]))
     let own_source = own(mut a, source, .Read, outer)
     let new_source = walk_type(mut a, source, own_source)
-    let ty = item_type(mut a, source)
-    push_local(mut a, item, true, move ty)
+    let item_ty = item_type(mut a, source)
+    push_local(mut a, item, true, move item_ty)
     // The body runs again for the next item, so an outer name in it is always still in use.
     let new_test = own_test(mut a, keep, outer)
-    let new_body = own(mut a, body, .Keep, outer)
+    let slot: Option<str> = if ty is .Some(t) && last_part(type_head(t)) == "Vec" { type_args(t).get_cloned(0) } else { .None }
+    let new_body = own_slot(mut a, body, slot, .Give, outer)
+    if is_block_number(body) && literal_type(body) is .None { new_body = with_whole_type(mut a, body, new_body, slot) }
     a.locals.truncate(kept)
     .Each { item: item.clone(), source: move new_source, keep: move new_test, body: move new_body }
 }
 
 priv fn own_fold(mut a: Adapter, acc: Binding, item: str, source: Node, body: Node, live: Vec<str>) -> Expr {
+    if free(source).contains(acc.name) {
+        // `(reduce (fn [xs x] ..) [] xs)`: the loop must not take the new `xs` for the old one.
+        let other = fresh(mut a, "acc")
+        let same = Binding { ty: .None, is_guess: true, init: name_node(body.at, other), ..acc.clone() }
+        let inner = Node { at: body.at, expr: .Let { bindings: [move same], body: body.clone() } }
+        return own_fold(mut a, Binding { name: move other, ..acc.clone() }, item, source, inner, live)
+    }
     let kept = a.locals.len()
     let names: Vec<str> = [acc.name.clone(), item.clone()]
     let outer = join_names(without_all(live, names), without_all(free(body), names))

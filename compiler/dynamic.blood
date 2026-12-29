@@ -143,7 +143,7 @@ priv fn loop_types(mut a: Adapter, bindings: Vec<Binding>, body: Node) -> Vec<Op
         if is_same { break }
     }
     for i in 0..bindings.len() {
-        if bindings[i].is_guess && is_empty_literal(bindings[i].init) && complete(types[i]) is .None { types[i] = .Some(VAL) }
+        if bindings[i].is_guess && lacks_type(bindings[i].init) && complete(types[i]) is .None { types[i] = .Some(VAL) }
     }
     types
 }
@@ -164,7 +164,7 @@ priv fn recur_types(mut a: Adapter, n: Node, mut out: Vec<Vec<Option<str>>>) {
         },
         .IfSome { .. } => recur_types(mut a, opened_if(mut a, n), mut out),
         .Match { value, arms } => {
-            let whole = type_of(mut a, value)
+            let whole = known_type(mut a, value)
             for arm in arms {
                 push_pattern(mut a, whole, arm)
                 recur_types(mut a, arm.body, mut out)
@@ -176,8 +176,17 @@ priv fn recur_types(mut a: Adapter, n: Node, mut out: Vec<Vec<Option<str>>>) {
     a.locals.truncate(kept)
 }
 
-/// `[]` and `{}` say nothing about what goes into them.
-priv fn is_empty_literal(n: Node) -> bool { n.expr is .Vector(xs) && xs.is_empty() || n.expr is .Table(ys) && ys.is_empty() }
+/// True for the variant of Blood's own `Option`. An enum of the user can have a variant with the same name.
+priv fn is_option(path: str, variant: str) -> bool { path == "Option.${variant}" || path == "std.Option.${variant}" }
+
+/// `[]`, `{}` and `Option/None` say nothing about what goes into them.
+priv fn is_empty_literal(n: Node) -> bool {
+    match n.expr {
+        .Vector(xs) | .Table(xs) => xs.is_empty(),
+        .Name(x) => is_option(x, "None"),
+        _ => false,
+    }
+}
 
 /// True for a form that can be a `Val` because its parts differ.
 priv fn has_parts(n: Node) -> bool {
@@ -192,7 +201,7 @@ priv fn fitted(mut a: Adapter, n: Node, slot: str) -> Option<Node> {
     let at = n.at
     if n.expr is .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Recur(_) | .Assert(_) | .Provide { .. } | .Try { .. } | .Fail(_) | .Tasks { .. } { return .None }
     if bare(slot) != VAL {
-        let is_whole = n.expr is .Vector(_) && type_head(slot) == "Vec" || n.expr is .Table(_) && type_head(slot) == "Map"
+        let is_whole = n.expr is .Vector(_) && last_part(type_head(slot)) == "Vec" || n.expr is .Table(_) && last_part(type_head(slot)) == "Map"
         if is_whole || slot == UNIT || slot.contains("?") { return .None }
         let .Some(ty) = type_of(mut a, n) else { return .None }
         if !mixes(a, ty, slot) { return .None }
@@ -211,6 +220,7 @@ priv fn fitted(mut a: Adapter, n: Node, slot: str) -> Option<Node> {
         .Key(k) => return .Some(call(at, "${VAL}.Key", [Node { at, expr: .Text(k.clone()) }])),
         .Vector(_) => return .Some(call(at, "${VAL}.Vector", [n.clone()])),
         .Table(xs) => return .Some(call(at, "bloonk.data.table", [Node { at, expr: .Vector(xs.clone()) }])),
+        .Name(x) if is_option(x, "None") => return .Some(name_node(at, "${VAL}.Nil")),
         _ => (),
     }
     if literal_type(n) is .Some(ty) { return .Some(call(at, if ty == "i64" { "${VAL}.Int" } else { "${VAL}.Float" }, [n.clone()])) }
@@ -287,16 +297,32 @@ priv fn val_operator(mut a: Adapter, at: Pos, op: str, args: Vec<Node>) -> Optio
     .Some(move out)
 }
 
+/// The type of `n`. A part that only an empty literal could tell is plain data.
+priv fn known_type(mut a: Adapter, n: Node) -> Option<str> {
+    let ty = type_of(mut a, n)
+    if ty is .Some(t) && lacks_type(n) { .Some(t.replace("?", VAL)) } else { ty }
+}
+
 /// The calls that a form means because it works on a `Val`. `.None` for a form on typed values.
 priv fn val_form(mut a: Adapter, n: Node) -> Option<Node> {
     let at = n.at
     match n.expr {
         // A typed collection shows itself as plain data too.
-        .Shown(x) => if type_of(mut a, x) is .Some(ty) && (ty.contains(VAL) || shows_as_data(a, ty)) { .Some(call(at, "bloonk.data.print", [x.clone()])) } else { .None },
+        .Shown(x) => if known_type(mut a, x) is .Some(ty) && (ty.contains(VAL) || shows_as_data(a, ty)) { .Some(call(at, "bloonk.data.print", [x.clone()])) } else { .None },
         .Join(xs) => {
-            let types = [type_of(mut a, x) ?? "" for x in xs]
+            let types = [known_type(mut a, x) ?? "" for x in xs]
             if !types.any({ ty => shows_as_data(a, ty) }) { return .None }
-            .Some(Node { at, expr: .Join([if shows_as_data(a, types[i]) { call(at, "bloonk.data.val", [xs[i].clone()]) } else { xs[i].clone() } for i in 0..xs.len()]) })
+            let parts: Vec<Node> = []
+            for i in 0..xs.len() {
+                if !shows_as_data(a, types[i]) {
+                    parts.push(xs[i].clone())
+                } else if is_empty_literal(xs[i]) && fitted(mut a, xs[i], VAL) is .Some(new) {
+                    parts.push(new.clone())
+                } else {
+                    parts.push(call(at, "bloonk.data.val", [xs[i].clone()]))
+                }
+            }
+            .Some(Node { at, expr: .Join(move parts) })
         },
         .Infix { op, args } => {
             if op != "&&" && op != "||" { return val_operator(mut a, at, op, args) }

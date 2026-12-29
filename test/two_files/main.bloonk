@@ -18,6 +18,15 @@
   (is (= (m/shout (trim " a ")) "a!"))
   (is (= (m/repeated 3 :a) [:a :a :a])))
 
+; Plain data goes into the types of another file through a check.
+(defn mark [part x] (m/Mark/Given {:part part :at [(m/Point {:x x :y 1})] :names {"a" x}}))
+
+(deftest types-from-another-file
+  (is (= (pr-str (mark 7 2)) "[:Given {:part 7, :at [{:x 2, :y 1}], :names {\"a\" 2}}]"))
+  (is (thrown? Exception (mark 101 2)))
+  (is (thrown? Exception (mark 7 "b")))
+  (is (= (pr-str m/Mark/None-Yet) ":None-Yet")))
+
 ; A layer here for the service of another file.
 (deflayer Memory :- Notes
   {:let [all (atom [])]}

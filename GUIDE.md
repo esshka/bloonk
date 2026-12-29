@@ -191,6 +191,7 @@ A macro gets code as plain data, and gives new code. It runs while Bloonk compil
 - After `(catch Exception e ..)`, `(throw e)` gives an `ex-info` with the same text, and not the old type.
 - A stop of the program is not a failure: a typed number that is too big, or a broken `:pre`. Nothing can catch it.
 - `recur` cannot jump out of a `try`.
+- A place with a type checks plain data inside the `try`: with `(let [n :- i64 (try (f) (catch Exception _ 0))] ..)`, `n` is 0 when `f` gives a text.
 
 ## Services and layers
 
@@ -263,6 +264,7 @@ Work that runs at the same time:
 - `(defer ..)` runs at the end of the body that it is in, also after a failure. The last `defer` runs first.
 - `(errdefer ..)` runs only after a failure. A failure of its own is dropped, because the first one counts.
 - A stop of the program, such as a number that is too big, runs neither of them.
+- Blood 0.0.24 refuses a loop over a new list inside a `defer`, such as `(defer (println (map f (conj xs 1))))`. Put the loop in a function, and call it.
 
 ## Proofs
 
@@ -321,12 +323,11 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.
 - `assoc` on a vector fails with `std.NotFound` if the place is not there.
 - EDN has no characters, tags or big numbers here. `#{ }` works only in EDN, not in code.
-- A `loop` binding cannot use an earlier binding of the same `loop`.
 - `a-b` and `a_b` cannot be used together: they have the same name in Blood.
 
 ## Limits
 
-- An empty `[]` or `{}` in `let` is plain data. Write `(let [xs :- (Vec i64) []] ..)` for a typed one.
+- An empty `[]` or `{}`, or `Option/None`, is plain data when nothing around it tells its type. Write `(let [xs :- (Vec i64) []] ..)` for a typed one.
 - A changed copy of a big collection is a full copy. Clojure shares the old parts.
 - The text for wrong data does not say which line of your code asked for it.
 - A function of a service cannot have `& more`, contracts or type parameters.

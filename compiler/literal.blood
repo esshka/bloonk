@@ -6,13 +6,14 @@ namespace bloonk
 priv fn needs_type(n: Node) -> bool {
     match n.expr {
         .Vector(_) | .Tasks { .. } => true,
+        .Call { target, args } if is_option(target, "Some") => args.any { x => lacks_type(x) },
         .Each { body, .. } | .Provide { body, .. } | .Let { body, .. } | .Loop { body, .. } => lacks_type(body),
         .Do(xs) => lacks_type(xs[xs.len() - 1]),
         // `pin` is enough for two numbers.
         .If { yes, no, .. } | .IfSome { yes, no, .. } => needs_type(yes) || needs_type(no),
         .Match { arms, .. } => arms.any { arm => lacks_type(arm.body) },
         .Try { body, catches } => lacks_type(body) || catches.any { c => lacks_type(c.body) },
-        _ => false,
+        _ => is_empty_literal(n),
     }
 }
 
@@ -23,7 +24,7 @@ priv fn is_loose(n: Node) -> bool {
     match n.expr {
         .Vector(xs) => xs.any { x => is_loose(x) },
         .Build { fields, .. } => fields.any { f => is_loose(f.value) },
-        .Call { target, args } if last_part(target) == "Some" => args.any { x => is_loose(x) },
+        .Call { target, args } if is_option(target, "Some") => args.any { x => is_loose(x) },
         _ => literal_type(n) is .Some(_),
     }
 }
@@ -36,8 +37,9 @@ priv fn pin(a: Adapter, n: Node) -> Node {
         .Prefix { op, arg } if op == "-" => .Prefix { op: op.clone(), arg: pin(a, arg) },
         .Infix { op, args } if literal_type(n) is .Some(_) => .Infix { op: op.clone(), args: [pin(a, x) for x in args] },
         .Vector(xs) => .Vector([pin(a, x) for x in xs]),
+        .Do(xs) => .Do([if i + 1 == xs.len() { pin(a, xs[i]) } else { xs[i].clone() } for i in 0..xs.len()]),
         .If { cond, yes, no } => .If { cond: cond.clone(), yes: pin(a, yes), no: pin(a, no) },
-        .Call { target, args } if last_part(target) == "Some" => .Call { target: target.clone(), args: [pin(a, x) for x in args] },
+        .Call { target, args } if is_option(target, "Some") => .Call { target: target.clone(), args: [pin(a, x) for x in args] },
         .Build { path, fields, base } if base.is_empty() => {
             let out: Vec<FieldInit> = []
             for f in fields { out.push(if is_open_field(a, path, f.name) { FieldInit { value: pin(a, f.value), ..f.clone() } } else { f.clone() }) }
@@ -59,6 +61,10 @@ priv fn is_open_field(a: Adapter, path: str, field: str) -> bool {
 priv fn is_block_number(n: Node) -> bool {
     match n.expr {
         .If { yes, no, .. } | .IfSome { yes, no, .. } => lacks_type(yes) || lacks_type(no) || is_block_number(yes) || is_block_number(no),
+        .Let { body, .. } | .Loop { body, .. } | .Provide { body, .. } => lacks_type(body) || is_block_number(body),
+        .Do(xs) => lacks_type(xs[xs.len() - 1]) || is_block_number(xs[xs.len() - 1]),
+        .Infix { op, args } => is_number_operator(op) && args.all({ x => lacks_type(x) || is_block_number(x) }) && args.any({ x => is_block_number(x) }),
+        .Prefix { op, arg } => op == "-" && (is_block_number(arg) || arg.expr is .Infix { .. } && lacks_type(arg)),
         _ => needs_type(n),
     }
 }
@@ -68,4 +74,12 @@ priv fn with_type(mut a: Adapter, n: Node, new: Node) -> Node {
     let is_free = needs_type(n) || is_block_number(n) && literal_type(n) is .None
     if is_free && complete(type_of(mut a, n)) is .Some(ty) { return changed(mut a, n.at, new, .Some(ty)) { _ => [] } }
     pin(a, new)
+}
+
+/// Like `with_type`, for a place where Blood must know the whole type at once. A part that nothing tells is plain data.
+priv fn with_whole_type(mut a: Adapter, n: Node, new: Node, near: Option<str>) -> Node {
+    if !lacks_type(n) && !is_block_number(n) { return new.clone() }
+    let ty = if complete(near) is .Some(t) { t.clone() } else { join_types(a, near ?? "?", type_of(mut a, n) ?? "?") }
+    if ty == "?" { return with_type(mut a, n, new) }
+    changed(mut a, n.at, new, .Some(ty.replace("?", VAL))) { _ => [] }
 }

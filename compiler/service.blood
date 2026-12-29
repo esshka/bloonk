@@ -404,7 +404,9 @@ priv fn adapt_layer(mut a: Adapter, l: Layer) -> Layer {
     }
     let stated = join_names(l.fails, [x.clone() for x in a.fails if x == BAD])
     let own_fails = std.mem.replace(mut a.fails, [])
+    a.in_layer = true
     let ops = [adapt_op(mut a, l, o) for o in l.ops]
+    a.in_layer = false
     if l.needs.is_empty() && !a.needs.is_empty() || l.fails.is_empty() && own_fails.any({ x => x != BAD }) {
         let rows: Vec<str> = []
         if !a.needs.is_empty() { rows.push(":needs [${std.text.join(a.needs, " ")}]") }

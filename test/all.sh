@@ -98,7 +98,7 @@ Bo!' ] || return 1
     # A mistake in the other file shows the line there.
     sed 's/(\* 2 n)/(when)/' test/two_files/lib/my-macros.bloonk >"$folder/lib/my-macros.bloonk"
     if got=$(./bloonk check "$folder/main.bloonk" 2>&1); then echo "this was accepted"; return 1; fi
-    case $got in *'my-macros.bloonk:8:17'*) ;; *) echo "$got"; return 1 ;; esac
+    case $got in *'my-macros.bloonk:10:17'*) ;; *) echo "$got"; return 1 ;; esac
 }
 
 # Four commands at the same time on one package, and one more that dies on the way: each of them does its own job right.
@@ -131,7 +131,19 @@ model_of_the_lock() {
 }
 
 # Random programs mean the same in Bloonk and in real Clojure. Each seed is a new set of programs.
-random_programs() { clojure -M test/random.clj ./bloonk "$1" 80; }
+random_expressions() { clojure -M test/random.clj ./bloonk "$1" 80; }
+random_programs() { clojure -M test/programs.clj ./bloonk "$1" 12; }
+
+# What the random programs found once stays right.
+found() {
+    folder=$(own_folder test/found.bloonk)
+    ./bloonk test "$folder/found.bloonk" && [ "$(./bloonk run "$folder/found.bloonk")" = '1
+2
+{:items [2]}
+3
+0
+true' ]
+}
 
 # `main` shows what is wrong with the data.
 bad_data() {
@@ -179,7 +191,11 @@ job users example users
 job bad-data bad_data
 job at-once at_once
 job model-of-the-lock model_of_the_lock
-for seed in ${SEEDS:-1 2 3}; do job "random-$seed" random_programs "$seed"; done
+job found found
+for seed in ${SEEDS:-1 2 3}; do
+    job "expressions-$seed" random_expressions "$seed"
+    job "programs-$seed" random_programs "$seed"
+done
 job proved proved
 job wrong-model wrong_model
 job lines example lines 'x

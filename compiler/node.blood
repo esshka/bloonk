@@ -286,13 +286,15 @@ priv fn bound_names(b: Binding) -> Vec<str> { if b.keys.is_empty() { [b.name.clo
 
 priv fn without_all(names: Vec<str>, gone: Vec<str>) -> Vec<str> { [x.clone() for x in names if !gone.contains(x)] }
 
+priv fn is_number_operator(op: str) -> bool { op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "|" }
+
 /// Clojure's default for a number that has no other type: `i64` or `f64`.
 priv fn literal_type(n: Node) -> Option<str> {
     match n.expr {
         .Int(_) => .Some("i64"),
         .Float(_) => .Some("f64"),
         .Infix { op, args } => {
-            if !(op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "|") { return .None }
+            if !is_number_operator(op) { return .None }
             let first = literal_type(args[0])
             for a in args {
                 if literal_type(a) != first { return .None }

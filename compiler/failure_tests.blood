@@ -72,6 +72,10 @@ test "a type as blood shows it" {
     assert [v.name.clone() for v in vs] == ["Plain", "Pair", "Named"]
     assert vs[1].fields.len() == 2 && vs[1].fields[1].ty == "Map<str, i64>" && vs[1].fields[0].name == ""
     assert vs[2].fields[0].name == "at" && vs[2].fields[0].ty == "i64"
+    let .Some(rule) = read_definition("h.Percent", "namespace h;\npub type Percent = u64 where (self <= 100)") else { fail std.NotFound {} }
+    assert rule.shape is .Rule { base, .. } && base == "u64"
+    // Bloonk does not fill in type parameters here.
+    assert read_definition("h.Pair", "namespace h;\npub struct Pair<T> {\n    a: T,\n}") is .None
 }
 
 test "what is refused in try" {

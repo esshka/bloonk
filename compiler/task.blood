@@ -81,7 +81,8 @@ priv fn is_throw(n: Node) -> bool { n.expr is .Fail(_) || n.expr is .Do(xs) && i
 priv fn task_type(mut a: Adapter, xs: Vec<Node>) -> Option<str> {
     if xs.all({ x => is_throw(x) }) { return .Some(VAL) }
     let ty = common_type(mut a, xs)
-    if ty == UNIT { .Some(VAL) } else { complete(.Some(move ty)) }
+    if ty == UNIT { return .Some(VAL) }
+    complete(.Some(if xs.all({ x => lacks_type(x) || is_throw(x) }) { ty.replace("?", VAL) } else { ty }))
 }
 
 priv fn tasks_type(mut a: Adapter, word: str, item: str, from: Vec<Node>, arms: Vec<Node>) -> Option<str> {
@@ -315,7 +316,10 @@ priv fn own_pmap(mut a: Adapter, at: Pos, item: str, source: Node, body: Node, t
         let x = "bloonk_i"
         items = Node { at, expr: .Each { item: x, source: source.clone(), keep: Node { at, expr: .Bool(true) }, body: call(at, "bloonk.data.keep", [name_node(at, x)]) } }
     }
-    let args: Vec<Node> = [own(mut a, items, .Read, outer)]
+    let own_items = own(mut a, items, .Read, outer)
+    // `(conj [] x)` has no type of its own for the function that starts the tasks.
+    let has_type = items.expr is .Name(_) | .Call { .. } | .Field { .. } | .Vector(_) | .Each { .. }
+    let args: Vec<Node> = [if has_type { walk_type(mut a, items, own_items) } else { changed(mut a, at, own_items, type_of(mut a, items)) { _ => [] } }]
     for i in 1..task.params.len() { args.push(name_node(at, task.params[i].name)) }
     let bindings = task.lets.clone()
     let all = fresh(mut a, "v")
