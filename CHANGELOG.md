@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-29
+
 ### Changed
 
 - In a REPL, a simple line such as `(f 1 2)` runs at once, with no compiler. Before, each line took about half a second. The [guide](GUIDE.md#the-repl) says which lines are simple.
@@ -207,7 +209,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/esshka/bloonk/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/esshka/bloonk/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/esshka/bloonk/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/esshka/bloonk/compare/v0.10.0...v0.11.0
