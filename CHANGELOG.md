@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
 ### Added
 
 - Run code line by line with `bloonk repl`, or `bloonk repl FILE.bloonk` for the code of a file. Functions and values stay until you leave, also when the program crashes. `:reload` reads the file again.
@@ -197,7 +199,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/esshka/bloonk/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/esshka/bloonk/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/esshka/bloonk/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/esshka/bloonk/compare/v0.9.0...v0.10.0
