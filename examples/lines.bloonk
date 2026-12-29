@@ -1,0 +1,24 @@
+(ns demo.lines
+  (:require [std.sys.Fs :as fs]
+            [std.text :as t]))
+
+; Prints the lines of a file that are not blank:  bloonk run lines.bloonk -- FILE
+
+(defn full-lines [text :- str] :- (Vec str)
+  (let [lines (t/lines text)
+        out :- (Vec str) (std.Vec.new)]
+    (loop [i :- u64 0]
+      (when (< i (.len lines))
+        (let [line (t/trim (.unwrap_or (.get_cloned lines i) ""))]
+          (when (not (.is_empty line))
+            (.push (mut out) line)))
+        (recur (+ i 1))))
+    out))
+
+(deftest blank-lines-go
+  (is (= (t/join (full-lines " a \n\n  b\n") "|") "a|b")))
+
+(defn main [] :- unit
+  (let [args (std.os.args)
+        file (.unwrap_or (.get_cloned args 0) "README.md")]
+    (println (t/join (full-lines (fs/read_text file)) "\n"))))

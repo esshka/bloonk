@@ -91,7 +91,7 @@ priv fn emit_item(mut w: Writer, item: Item) {
             block(mut w, body, .Drop)
             leave(mut w)
         },
-        .Fn { at, name, doc, params, returns, needs, fails: failures, pre, post, body } => {
+        .Fn(Defn { at, name, doc, params, returns, needs, fails: failures, pre, post, body }) => {
             enter(mut w, at)
             if !doc.is_empty() {
                 for l in doc.lines() {
@@ -324,6 +324,27 @@ priv fn emit_expr(mut w: Writer, n: Node) {
             put(mut w, "assert ")
             in_parens(mut w, x)
         },
+        .Field { base, name } => {
+            atom(mut w, base)
+            put(mut w, ".${name}")
+        },
+        // Only seen while Bloonk still looks for the full path of the method.
+        .Method { name, args } => {
+            if args[0].expr is .Mut(x) { put(mut w, x) } else { atom(mut w, args[0]) }
+            put(mut w, ".${name}(")
+            commas(mut w, [args[i].clone() for i in 1..args.len()])
+            put(mut w, ")")
+        },
+        .Mut(x) => put(mut w, "mut ${x}"),
+        .Give(x) => put(mut w, "move ${x}"),
+        .Clone(x) => {
+            atom(mut w, x)
+            put(mut w, ".clone()")
+        },
+        .Owned(x) => {
+            atom(mut w, x)
+            put(mut w, ".to_owned()")
+        },
     }
     leave(mut w)
 }
@@ -391,9 +412,10 @@ priv fn interpolate(mut w: Writer, xs: Vec<Node>) {
 priv fn has_block(n: Node) -> bool {
     if needs_block(n) { return true }
     match n.expr {
-        .Call { args, .. } | .Infix { args, .. } => args.any { a => has_block(a) },
+        .Call { args, .. } | .Infix { args, .. } | .Method { args, .. } => args.any { a => has_block(a) },
         .Prefix { arg, .. } => has_block(arg),
-        .Pass(x) => has_block(x),
+        .Pass(x) | .Clone(x) | .Owned(x) => has_block(x),
+        .Field { base, .. } => has_block(base),
         .Join(xs) => xs.any { x => has_block(x) },
         _ => false,
     }

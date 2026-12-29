@@ -1,7 +1,9 @@
 namespace bloonk
 
+priv fn compiled(source: str) -> Emitted fails { Error } { emit(analyze(read(source)?)?, "a.bloonk") }
+
 priv fn made(source: str) -> str fails { Error } {
-    let (_, emitted) = compile("(ns t.a)\n${source}", "a.bloonk")?
+    let emitted = compiled("(ns t.a)\n${source}")?
     let start = "// Made by Bloonk from a.bloonk. Change that file, not this one.\nnamespace t.a\n\n"
     assert emitted.text.starts_with(start)
     emitted.text[start.len()..].trim()
@@ -10,7 +12,7 @@ priv fn made(source: str) -> str fails { Error } {
 /// The error for `source`, as `line:col message`. The first line of the file is `(ns t.a)`.
 priv fn refusal(source: str) -> str {
     try {
-        let _ = compile("(ns t.a)\n${source}", "a.bloonk")?
+        let _ = compiled("(ns t.a)\n${source}")?
         "no error"
     } catch {
         Error { at, message } => "${at.line}:${at.col} ${message}",
@@ -117,7 +119,7 @@ test "a loop binding cannot silently use an outer name" {
 
 test "Blood's messages move to the source file" {
     let source = "(ns t.a)\n(defn f [n :- i64] :- i64\n  (g \"é\" nope))"
-    let (_, emitted) = compile(source, "a.bloonk")?
+    let emitted = compiled(source)?
     let origin = Origin { shown: "x/a.bloonk", source: source.clone(), made: "/p q/x/a.blood", marks: emitted.marks.clone() }
     let line_of_call: u32 = 5
     assert emitted.text.lines()[4] == "    g(\"é\", nope)"
@@ -139,4 +141,20 @@ test "the command keeps a Blood file that it did not make" {
         assert main() == 1
         assert std.sys.Fs.read_text("/a.blood")? == "namespace own"
     }
+}
+
+test "short names stand for full paths, in calls and in types" {
+    let source = "(ns t.a (:require [std.text :as t] [my.lib-x :as l]))\n(defn f [t :- l/Thing] :- (Vec t/Chars) (t/go-on t (other/one)))"
+    let out = compiled(source)?.text
+    assert out.contains("pub fn f(t: my.lib_x.Thing) -> Vec<std.text.Chars>")
+    assert out.contains("std.text.go_on(t, other.one())")
+}
+
+priv fn is_refused(source: str) -> bool { (try compiled(source)) is .Err(_) }
+
+test "a wrong ns form is refused" {
+    assert is_refused("(ns t.a (:use b))")
+    assert is_refused("(ns t.a (:require [b :refer [c]]))")
+    assert is_refused("(ns t.a (:require [b :as x] [c :as x]))")
+    assert !is_refused("(ns t.a (:require [b] [c :as x]))")
 }

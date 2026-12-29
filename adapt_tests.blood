@@ -1,0 +1,121 @@
+namespace bloonk
+
+const SIGNATURES: [(str, str); 12] = [
+    ("std.text.trim", "pub fn std.text.trim(s: str) -> str"),
+    ("std.text.push", "pub fn std.text.push(mut s: str, x: str)"),
+    ("std.sys.Fs", "pub shareable service std.sys.Fs default std.sys.SystemFs\n  fn read_text(path: str) -> str"),
+    ("std.sys.Fs.read_text", "fn std.sys.Fs.read_text(path: str) -> str fails { IoError, std.Malformed }"),
+    ("std.sys.IoError", "pub struct std.sys.IoError"),
+    ("std.Malformed", "pub struct Malformed"),
+    ("std.sys.Stdio", "pub shareable service std.sys.Stdio default std.sys.SystemStdio"),
+    ("std.sys.Stdio.write_out", "fn std.sys.Stdio.write_out(bytes: [u8]) fails { IoError }"),
+    ("h.keep", "pub fn h.keep(move s: str) -> str"),
+    ("h.pair", "pub fn h.pair(a: str, move b: str) -> str"),
+    ("h.part", "pub fn h.part(s: str) -> view str"),
+    ("h.count", "pub fn h.count(move n: i64) -> i64"),
+]
+
+/// Compiles `source` as `main` does, with the table in place of Blood.
+priv fn adapted(source: str) -> str fails { Error } {
+    let module = analyze(read("(ns t.a)\n${source}")?)?
+    let known: Map<str, str> = Map.new()
+    loop {
+        let out = adapt(module, known)
+        if out.asks.is_empty() {
+            if out.problem is .Some(e) { fail e.clone() }
+            let text = emit(out.module, "a").text
+            return text[text.find("pub fn") ?? 0..].trim()
+        }
+        for name in out.asks {
+            assert !known.contains(name)
+            known.insert(name.clone(), "")
+            for s in SIGNATURES {
+                if s.0 == name { known.insert(name.clone(), s.1.clone()) }
+            }
+        }
+    }
+}
+
+/// The body of a function with a `str` parameter `s` and a `bool` parameter `c`.
+priv fn body(text: str) -> str fails { Error } {
+    let out = adapted("(defn f [s :- str, c :- bool] :- str ${text})")?
+    out["pub fn f(s: str, c: bool) -> str {".len()..out.len() - 1].trim().replace("\n    ", " ")
+}
+
+priv fn refusal_of(source: str) -> str {
+    try { adapted(source)? } catch { Error { at, message } => "${at.line}:${at.col} ${message}" }
+}
+
+test "a parameter is copied when it leaves, and only then" {
+    assert body("s")? == "s.clone()"
+    assert body("(std.text.trim s)")? == "std.text.trim(s)"
+    assert body("(h.keep s)")? == "h.keep(s.clone())"
+}
+
+test "a local moves at its last use" {
+    assert body("(let [a (str s)] (h.keep a))")? == "let a = \"$${s}\"; h.keep(move a)"
+    assert body("(let [a (str s) b (h.keep a)] (str a b))")?.contains("h.keep(a.clone())")
+    assert body("(let [a (str s)] a)")? == "let a = \"$${s}\"; a"
+}
+
+test "two parts of one call never share a moved local" {
+    assert body("(let [a (str s)] (h.pair a a))")?.ends_with("h.pair(a, a.clone())")
+}
+
+test "a new local with an old name does not keep the old one in use" {
+    assert body("(let [a (str s) a (h.keep a)] (h.keep a))")?.ends_with("let a = h.keep(move a); h.keep(move a)")
+}
+
+test "a name from outside of a loop is copied in the loop" {
+    let out = body("(let [a (str s)] (loop [i 0] (if (= i 1) \"\" (do (h.keep a) (recur (inc i))))))")?
+    assert out.contains("h.keep(a.clone())")
+}
+
+test "each branch gives its value away" {
+    let out = body("(std.text.trim (if c s (let [a (str s)] a)))")?
+    assert out.contains("s.clone()") && out.contains("  a")
+}
+
+test "numbers need no copy" {
+    assert adapted("(defn f [n :- i64] :- i64 (h.count n))")?.contains("h.count(n)")
+    assert adapted("(defn f [n :- i64] :- i64 (let [m (+ n 1)] (h.count m) m))")?.contains("h.count(m)")
+}
+
+test "a view becomes a value when somebody keeps it" {
+    assert body("(h.part s)")? == "h.part(s).to_owned()"
+    assert body("(str (h.part s))")? == "\"$${h.part(s)}\""
+}
+
+test "methods become full calls" {
+    assert body("(-> s .trim (.trim))")? == "std.text.trim(std.text.trim(s))"
+    assert body("(let [a (str s)] (.push (mut a) s) a)")?.contains("std.text.push(mut a, s);")
+}
+
+test "main says what it uses, and calls pass failures up" {
+    let out = adapted("(defn main [] :- unit (println (std.sys.Fs.read_text \"x\") nil 1))")?
+    assert out.contains("needs { std.sys.Stdio, std.sys.Fs }")
+    assert out.contains("fails { std.sys.IoError, std.Malformed }")
+    assert out.contains("std.sys.Stdio.write_out(\"$${std.sys.Fs.read_text(\"x\")?} nil $${1i64}\\n\")?;")
+}
+
+test "main also uses what its helpers use" {
+    let source = "(defn hi [] :- unit {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println 1))\n(defn main [] :- unit (hi))"
+    let out = adapted(source)?
+    assert out[out.find("pub fn main")?..].contains("needs { std.sys.Stdio }")
+    assert out[out.find("pub fn main")?..].contains("hi()?;")
+}
+
+test "a written ? is not doubled" {
+    assert adapted("(defn main [] :- unit (? (println 1)))")?.contains("\\n\")?;")
+}
+
+test "what Bloonk refuses here" {
+    assert refusal_of("(defn f [] :- unit (println 1))")
+        == "2:1 this function must say what it uses: add `{:needs [std.sys.Stdio] :fails [std.sys.IoError]}` after its return type"
+    assert refusal_of("(defn f [s :- str] :- unit (std.text.push s \"a\"))").contains("2:43 `std.text.push` changes this value")
+    assert refusal_of("(defn f [s :- str] :- unit (std.text.push (mut s) \"a\"))").contains("is a parameter, so it cannot change")
+    assert refusal_of("(defn f [] :- unit (let [s \"\"] (std.text.trim (mut s))))").contains("does not change this value")
+    assert refusal_of("(defn f [s :- str] :- unit (.nope s))") == "2:28 the type `str` has no function `nope`"
+    assert refusal_of("(defn f [s :- str] :- unit (.trim (.-x s)))").contains("does not know the type here")
+    assert refusal_of("(defn f [] :- unit (let [s \"\"] (mut s)))").contains("can only be an argument")
+}

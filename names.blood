@@ -1,0 +1,91 @@
+/// How Bloonk names are spelled in Blood.
+namespace bloonk
+
+priv fn is_form(name: str) -> bool {
+    match name {
+        "ns" | "defn" | "deftest" | "if" | "do" | "let" | "loop" | "recur" | "?" | "is" | "when" | "cond" | "->" | "&" | "mut" => true,
+        _ => false,
+    }
+}
+
+/// `(Vec i64)` is `Vec<i64>`; `unit` is `()`.
+priv fn type_name(aliases: Vec<Bound>, f: Form) -> str fails { Error } {
+    match f.kind {
+        .Sym(name) => {
+            if name == "unit" { return UNIT }
+            let out = unalias(aliases, name)
+            for i in 0..out.len() {
+                let b = out.byte(i)
+                if !(is_word(b) || b == '.') { fail problem(f.at, "`${name}` is not a type name") }
+            }
+            out
+        },
+        .List(parts) => {
+            if parts.len() < 2 { fail problem(f.at, "write a type with parts like this: `(Vec i64)`") }
+            let args: Vec<str> = []
+            for i in 1..parts.len() { args.push(type_name(aliases, parts[i])?) }
+            "${type_name(aliases, parts[0])?}<${std.text.join(args, ", ")}>"
+        },
+        _ => fail problem(f.at, "this is not a type"),
+    }
+}
+
+priv fn is_word(b: u8) -> bool {
+    b == '_' || is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+/// Clojure's own spelling for signs, and `r#` for Blood's words.
+priv fn munge(name: str, at: Pos) -> str fails { Error } {
+    let out = ""
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        out.push(match b {
+            '-' => "_",
+            '?' => "_QMARK_",
+            '!' => "_BANG_",
+            '*' => "_STAR_",
+            '+' => "_PLUS_",
+            '=' => "_EQ_",
+            '<' => "_LT_",
+            '>' => "_GT_",
+            '%' => "_PERCENT_",
+            '\'' => "_SINGLEQUOTE_",
+            '/' => "_SLASH_",
+            _ if is_word(b) => name[i..i + 1],
+            _ => fail problem(at, "`${name}` has a character that a name cannot have"),
+        })
+    }
+    if is_blood_word(out) { "r#${out}" } else { out }
+}
+
+priv fn is_blood_word(s: str) -> bool {
+    match s {
+        "namespace" | "priv" | "pub" | "fn" | "struct" | "enum" | "const" | "test" | "requires" | "ensures" => true,
+        "view" | "mut" | "move" | "let" | "if" | "else" | "match" | "loop" | "for" | "recur" | "continue" => true,
+        "while" | "return" | "break" | "region" | "self" | "Self" | "assert" | "fail" | "try" | "provide" => true,
+        "scope" | "fork" | "all" | "race" | "race_ok" | "quote" | "with_timeout" | "is" | "as" | "in" => true,
+        "where" | "from" | "needs" | "fails" | "catch" | "extern" | "service" | "layer" | "bundle" => true,
+        "default" | "trait" | "impl" | "type" | "linear" | "defer" | "errdefer" | "copy" | "shareable" => true,
+        "prop" | "dyn" | "buf" | "simd" | "true" | "false" => true,
+        _ => false,
+    }
+}
+
+/// `demo.tools/read-all` is `demo.tools.read_all`.
+priv fn path(name: str, at: Pos) -> str fails { Error } {
+    let parts: Vec<str> = []
+    for part in name.replace("/", ".").split(".") {
+        if part.is_empty() { fail problem(at, "`${name}` is not a full path") }
+        parts.push(munge(part, at)?)
+    }
+    std.text.join(parts, ".")
+}
+
+/// `t/trim` is `std.text.trim` when the file has `[std.text :as t]`.
+priv fn unalias(aliases: Vec<Bound>, name: str) -> str {
+    let slash = name.find("/") ?? name.len()
+    for a in aliases {
+        if a.name == name[..slash] && slash < name.len() { return "${a.out}.${name[slash + 1..]}" }
+    }
+    name.replace("/", ".")
+}

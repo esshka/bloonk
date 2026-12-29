@@ -9,13 +9,6 @@ const USAGE: str = """
 
     """
 
-/// Compiles the text of one `.bloonk` file. `source_name` is used only in the first comment line.
-pub fn compile(source: str, source_name: str) -> (Module, Emitted) fails { Error } {
-    let module = analyze(read(source)?)?
-    let emitted = emit(module, source_name)
-    (move module, move emitted)
-}
-
 /// The generated file belongs to somebody else.
 pub struct NotOurs { pub path: str }
 
@@ -83,9 +76,13 @@ priv fn run(args: Vec<str>, source: str) -> u8
     let made_name = "${stem}.blood"
     let made = std.path.join(folder, made_name)
 
-    let (module, emitted) = compile(source, source_name)?
+    let module = analyze(read(source)?)?
+    if (verb == "run" || verb == "build") && !has_main(module) {
+        fail problem(module.at, "this file has no `main` function, so it cannot run: add one, or use `bloonk test`")
+    }
     if stem == "package" || stem == "workspace" { fail NotOurs { path: move made } }
     if std.sys.Fs.exists(made)? && !std.sys.Fs.read_text(made)?.starts_with(HEADER) { fail NotOurs { path: move made } }
+    let emitted = emit(adapt_to(folder, made, source_name, module)?, source_name)
     std.sys.Fs.write_atomic(made, emitted.text)?
 
     let origin = Origin { shown: file.clone(), source: source.clone(), made: move made, marks: emitted.marks.clone() }
@@ -112,6 +109,63 @@ priv fn run(args: Vec<str>, source: str) -> u8
             exit_code(std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)?)
         },
     }
+}
+
+priv fn has_main(m: Module) -> bool {
+    for item in m.items {
+        if item is .Fn(d) && d.name == "main" { return true }
+    }
+    false
+}
+
+/// Adapts `m`, and asks Blood for each signature that this needs.
+priv fn adapt_to(folder: str, made: str, source_name: str, m: Module) -> Module
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Error, std.sys.IoError }
+{
+    let known: Map<str, str> = Map.new()
+    let adapted = adapt(m, known)
+    // Blood answers only when all names in the package exist, and an old file here can have a wrong one.
+    if !adapted.asks.is_empty() { std.sys.Fs.write_atomic(made, emit(m, source_name).text)? }
+    while !adapted.asks.is_empty() {
+        // The package does not load: `blood check` tells why.
+        let .Some(answers) = look_up(folder, adapted.asks)? else { return m.clone() }
+        for name in adapted.asks { known.insert(name.clone(), "") }
+        for a in answers { known.insert(a.name.clone(), a.text.clone()) }
+        adapted = adapt(m, known)
+    }
+    if adapted.problem is .Some(e) { fail e.clone() }
+    adapted.module.clone()
+}
+
+/// A name that Blood has, and its signature.
+priv struct Shown {
+    name: str
+    text: str
+}
+
+priv fn look_up(folder: str, names: Vec<str>) -> Option<Vec<Shown>>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let c = std.sys.command(find_blood()?)
+    // Blood prints a list only for two names or more.
+    c.args = ["--json", "show", "--sig", "std.text.trim", "std.text.len"]
+    for n in names { c.args.push(n.clone()) }
+    c.cwd = folder.clone()
+    read_shown(std.sys.Process.run_status(c)?.stdout)
+}
+
+/// `.None` when Blood gives an error and no list.
+priv fn read_shown(json: str) -> Option<Vec<Shown>> {
+    try {
+        let items = std.json.Cursor.new(json).field("items")?
+        let out: Vec<Shown> = []
+        while items.next_elem()? is .Some(x) {
+            out.push(Shown { name: x.field("name")?.as_str()?, text: x.field("text")?.as_str()? })
+        }
+        .Some(move out)
+    } catch { std.json.Bad { .. } => .None }
 }
 
 priv fn remove_quiet(path: str) needs { std.sys.Fs } {

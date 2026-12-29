@@ -1,0 +1,56 @@
+namespace bloonk
+
+priv fn sig(text: str) -> Signature fails { std.NotFound } {
+    let .Some(s) = read_signature("a.b", text) else { fail std.NotFound {} }
+    s
+}
+
+test "a plain signature" {
+    let s = sig("pub fn std.text.trim(s: str) -> str")?
+    assert s.modes == [Mode.Borrow]
+    assert s.returns == "str"
+    assert s.needs.is_empty() && s.fails.is_empty()
+}
+
+test "modes, type parameters and a missing return type" {
+    let s = sig("pub fn std.Map.insert<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, move k: K, v: V)")?
+    assert s.modes == [Mode.Change, Mode.Take, Mode.Borrow]
+    assert s.returns == UNIT
+}
+
+test "a return type that is only a type parameter is not known" {
+    assert sig("pub fn std.Vec.pop<T: ?Discard>(mut v: std.Vec<T>) -> T fails { std.NotFound }")?.returns == ""
+    assert sig("pub fn std.Vec.new<T: ?Discard>() -> std.Vec<T>")?.returns == "std.Vec<T>"
+}
+
+test "rows, and the parts that end a return type" {
+    let s = sig("pub fn std.x.run(c: Cap = Cap.new(1, 2)) -> std.Vec<u8> from {} needs { std.sys.Env, std.sys.Fs } fails { IoError }")?
+    assert s.modes.len() == 1
+    assert s.returns == "std.Vec<u8>"
+    assert s.needs == ["std.sys.Env", "std.sys.Fs"]
+    assert s.fails == ["IoError"]
+    assert sig("pub fn std.text.len(s: str) -> u64 = @intrinsic(\"str_len\")")?.returns == "u64"
+    assert sig("pub fn a.f(n: u64) -> u64 requires n < 3 ensures { r => r > 0 }")?.returns == "u64"
+}
+
+test "closure parameters do not confuse the brackets" {
+    let s = sig("pub fn std.Vec.sort_by<T>(mut v: std.Vec<T>, cmp: (T, T) -> std.Ordering fails E, n: |T, T| -> u64) fails E")?
+    assert s.modes.len() == 4 && s.modes[0] == Mode.Change
+    assert s.fails.is_empty()
+}
+
+test "types and services are not functions" {
+    assert read_signature("a", "pub struct std.sys.IoError") is .None
+    assert read_signature("a", "pub shareable service std.sys.Fs default std.sys.X\n  fn read(path: str) -> str") is .None
+}
+
+test "names are looked up from the inside out" {
+    assert candidates("IoError", "std.sys.Fs") == ["std.sys.Fs.IoError", "std.sys.IoError", "std.IoError", "IoError"]
+    assert candidates("std.text.trim", "demo")[0] == "std.text.trim"
+}
+
+test "methods live with the type" {
+    assert method_path("view str", "trim") == "std.text.trim"
+    assert method_path("std.Vec<Vec<str>>", "len") == "std.Vec.len"
+    assert method_path("[u8]", "len") == "std.bytes.len"
+}
