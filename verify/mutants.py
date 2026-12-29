@@ -17,6 +17,9 @@ CL = "compiler/laws_tests.blood"
 PROGRAMS = "programs "
 # The same for random REPL sessions.
 SESSION = "session "
+# The editor server against the real one of Clojure.
+EDITOR = "editor "
+WL = "compiler/wire_tests.blood"
 
 # What is wrong, the file, the right code, the broken code, and the laws that must find it.
 MUTANTS = [
@@ -37,6 +40,10 @@ MUTANTS = [
 ('a REPL forgets the values after a crash','runtime/repl/session.blood.in','    std.sys.Fs.write_atomic(SAVED, bloonk.data.edn(bloonk.data.table(all)))?\n','',SESSION+'1'),
 ('a REPL calls the old function after a new defn','runtime/repl/host.blood.in','            0 => Load.forget(),\n','            0 => (),\n',SESSION+'1'),
 ('an if with no compiler takes the wrong branch','runtime/repl/session.blood.in','if bloonk.data.is_true(eval(names, xs[1])?) { return','if !bloonk.data.is_true(eval(names, xs[1])?) { return',SESSION+'1'),
+('a mark that comes in two parts is lost','compiler/wire.blood','            bytes.consume(whole_letters(bytes, at))\n','            bytes.consume(bytes.len())\n',WL),
+('a letter is cut in two','compiler/wire.blood','return if size > back { end - back } else { end }','return end',WL),
+('a mistake is one line too low in the editor','compiler/nrepl.blood','std.text.repeat("\\n", job.line - 1)','std.text.repeat("\\n", job.line)',EDITOR+'0'),
+('an editor stops the wrong line','compiler/nrepl.blood','        if id is .Some(x) && d.turns[i].to.id != x { continue }\n','',EDITOR+'0'),
 ]
 
 
@@ -54,13 +61,15 @@ def find(mutant):
         (copy / file).write_text(code.replace(right, broken))
         if file.startswith("runtime"):
             subprocess.run(["sh", "runtime/embed.sh"], cwd=copy, check=True)
-        if laws.startswith((PROGRAMS, SESSION)):
+        if laws.startswith((PROGRAMS, SESSION, EDITOR)):
             built = subprocess.run([BLOOD, "build", "bloonk.main", "-o", "bloonk"], cwd=copy, capture_output=True, text=True)
             if built.returncode != 0:
                 return False, f"this copy does not compile: {name}"
             kind, seed = laws.split()
             script, count = ("test/programs.clj", "12") if kind == "programs" else ("test/repl.clj", "25")
             command = ["clojure", "-M", script, "./bloonk", seed, count]
+            if kind == "editor":
+                command = ["clojure", "-Sdeps", '{:deps {nrepl/nrepl {:mvn/version "1.3.1"}}}', "-J-Djdk.attach.allowAttachSelf", "-M", "test/nrepl.clj", "./bloonk"]
             out = subprocess.run(command, cwd=copy, capture_output=True, text=True).stdout
             is_found = "DIFFERENT" in out
             return is_found, f"{'found' if is_found else 'NOT FOUND'}: {name}"

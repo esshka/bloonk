@@ -19,6 +19,8 @@ priv const RUN_NEW: u8 = 13
 priv const HAS_TABLE: u8 = 10
 priv const UNFINISHED: u8 = 11
 priv const NO_PART: u8 = 12
+/// The line says only what the session knows already.
+priv const SAME: u8 = 14
 
 priv fn is_value(s: Scope, name: str) -> bool { s.values.contains(name) && find_local(s, name) is .None }
 
@@ -72,31 +74,30 @@ priv struct Session {
     shown: str
     /// The number of lines of the file.
     lines: u32
+    /// Stands before each value in the output for a server, see `wire.blood`. Empty for a person.
+    mark: str
+    /// Where the text of the line is: a file, or `repl`.
+    place: str
 }
 
-/// The file as it is now, with the lines from before under it. A definition in the file is the newer one.
-priv fn reload(work: str, s: Session, text: str) -> u8
+/// The new text of the file, with the lines from before under it. A definition in the file is the newer one.
+priv fn reload(work: str, s: Session, text: str, file: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
-    if s.shown.is_empty() {
-        std.sys.Stdio.eprintln("`:reload` reads the file of `bloonk repl FILE.bloonk` again, and this REPL has no file")
-        return 1
-    }
-    let file = std.sys.Fs.read_text(std.path.join(s.root, std.path.join(s.folder, "${s.stem}.bloonk")))?
     try {
         let names = top_names(read(file)?)
         let forms = read(text)?
         let new = "${file.trim_end()}\n"
         for i in 0..forms.len() {
             let end: Option<Pos> = if i + 1 < forms.len() { .Some(forms[i + 1].at) } else { .None }
-            if forms[i].at.line > s.lines && !top_names([forms[i].clone()]).any({ n => names.contains(n) }) { new.push(cut(text, forms[i].at, end)) }
+            if forms[i].at.line > s.lines && head_name(forms[i]) != "ns" && !top_names([forms[i].clone()]).any({ n => names.contains(n) }) { new.push(cut(text, forms[i].at, end)) }
         }
         let session = Session { lines: file.trim_end().lines().len().to_u32(), ..s.clone() }
         let _ = compile(work, session, new, "", 0, "", false)?
         std.sys.Fs.write_atomic(std.path.join(work, "about"), about(session))?
         std.sys.Fs.write_atomic(std.path.join(work, "session"), new)?
-        std.sys.Stdio.write_out("${s.shown} is loaded\n")?
+        if s.mark.is_empty() { std.sys.Stdio.write_out("${s.shown} is loaded\n")? } else { tell(s, "nil")? }
         NO_PART
     } catch {
         Error { at, message } => {
@@ -107,14 +108,19 @@ priv fn reload(work: str, s: Session, text: str) -> u8
     }
 }
 
-priv fn about(s: Session) -> str { std.text.join([s.root.clone(), s.folder.clone(), s.stem.clone(), s.shown.clone(), "${s.lines}"], "\n") }
+priv fn about(s: Session) -> str { std.text.join([s.root.clone(), s.folder.clone(), s.stem.clone(), s.shown.clone(), "${s.lines}", s.mark.clone()], "\n") }
 
 priv fn read_session(work: str) -> Session needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let lines = std.sys.Fs.read_text(std.path.join(work, "about"))?.split("\n")
-    Session { root: lines[0].clone(), folder: lines[1].clone(), stem: lines[2].clone(), shown: lines[3].clone(), lines: (std.num.parse_u64(lines[4]) ?? 0).to_u32() }
+    Session { root: lines[0].clone(), folder: lines[1].clone(), stem: lines[2].clone(), shown: lines[3].clone(), lines: (std.num.parse_u64(lines[4]) ?? 0).to_u32(), mark: lines[5].clone(), place: "repl" }
 }
 
-/// `bloonk repl [FILE.bloonk]`
+/// Shows a value, to a person or to a server.
+priv fn tell(s: Session, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(if s.mark.is_empty() { "${text}\n" } else { marked(s.mark, "v", text) })?
+}
+
+/// `bloonk repl [FILE.bloonk]`, or `bloonk repl --serve MARK [FILE.bloonk]` for `nrepl.blood`, which sends the text of the file.
 priv fn repl(args: Vec<str>) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { NoPackage, NotOurs, Shown, std.Malformed, std.sys.IoError }
@@ -124,7 +130,9 @@ priv fn repl(args: Vec<str>) -> u8
     defer { let _ = try std.sys.Signals.close(move watcher) }
     let temp = std.path.join(std.sys.temp_dir(), "bloonk-repl-${std.sys.Process.pid()}")
     let here = std.path.resolve(".")?
-    let file: str = if args.len() == 2 { std.path.resolve(args[1])? } else { "" }
+    let is_served = args.len() > 2
+    let shown = args.get_cloned(if is_served { 3 } else { 1 }) ?? ""
+    let file: str = if shown.is_empty() { "" } else { std.path.resolve(shown)? }
     let root = package_root(if file.is_empty() { here.clone() } else { std.path.parent(file) ?? "/" })?
     if !std.sys.Fs.exists(std.path.join(root, "package.blood"))? {
         if !file.is_empty() { fail NoPackage {} }
@@ -139,16 +147,16 @@ priv fn repl(args: Vec<str>) -> u8
     std.sys.Fs.make_dir_all(home)?
     let (work, lock) = session_folder(home)?
     defer std.sys.Fs.close_quiet(move lock)
-    let text: str = if file.is_empty() { "(ns user)\n" } else { "${std.sys.Fs.read_text(file)?.trim_end()}\n" }
+    let text: str = if file.is_empty() { "(ns user)\n" } else { "${(if is_served { sent_text()? } else { std.sys.Fs.read_text(file)? }).trim_end()}\n" }
     let folder: str = if file.is_empty() { "." } else { std.path.relative(root, std.path.parent(file) ?? "/") }
     let session = Session {
         root: root.clone(), folder: if folder == "." { "" } else { move folder },
         stem: if file.is_empty() { "bloonk_user" } else { (std.path.file_name(file) ?? "").replace(".bloonk", "") },
-        shown: if file.is_empty() { "" } else { args[1].clone() }, lines: text.lines().len().to_u32(),
+        shown: shown.clone(), lines: text.lines().len().to_u32(), mark: if is_served { args[2].clone() } else { "" }, place: "repl",
     }
     let (host, name) = try { prepare(home, work, session, text)? } catch {
         Error { at, message } => {
-            std.sys.Stdio.eprintln(report(args[args.len() - 1], text, at, message))
+            std.sys.Stdio.eprintln(report(shown, text, at, message))
             return 1
         },
         _ => ?,
@@ -168,6 +176,18 @@ priv fn repl(args: Vec<str>) -> u8
                 std.sys.Stdio.eprintln("\nThe program stopped, so it starts again. Your functions and values are still here.")
             },
         }
+    }
+}
+
+/// The text that a server sends before all else: its length, a new line, and the text.
+priv fn sent_text() -> str needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Stdio.read_in(mut bytes)? == 0 { fail std.Malformed { at: bytes.len() } }
+        let start = std.bytes.find_byte(bytes, 0, bytes.len(), '\n') + 1
+        if start > bytes.len() { continue }
+        let size = std.num.parse_u64(bytes.to_str_range(0, start - 1)?) ?? 0
+        if start + size <= bytes.len() { break bytes.to_str_range(start, start + size)? }
     }
 }
 
@@ -203,7 +223,7 @@ priv fn prepare(home: str, work: str, session: Session, text: str) -> (str, str)
         ("version", version.clone()),
         ("known", known_text(known)),
         ("bloonk_session.blood", REPL_SESSION),
-        ("bloonk_place.blood", "namespace bloonk.session\npub const SAVED: str = ${quoted(std.path.join(work, "saved.edn"))}\n"),
+        ("bloonk_place.blood", "namespace bloonk.session\npub const SAVED: str = ${quoted(std.path.join(work, "saved.edn"))}\npub const MARK: str = ${quoted(session.mark)}\n"),
         ("bloonk_raw.blood", "namespace bloonk.session\npub const RAW: u64 = 0\n"),
     ]
     for (name, content) in put { std.sys.Fs.write_atomic(std.path.join(work, name), content)? }
@@ -251,24 +271,31 @@ priv fn build_host(home: str, version: str) -> str
     host
 }
 
-/// `bloonk repl --line WORK PART LIBRARY TABLE`: compiles one part of the text that the host wrote to `input`.
+/// `bloonk repl --line WORK PART LIBRARY TABLE PLACE`: compiles one part of the text that the host wrote to `input`.
 /// `TABLE` is `table` when the host needs a new one.
 priv fn repl_line(args: Vec<str>) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NoPackage, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
     let work = args[2]
-    let session = read_session(work)?
+    let session = Session { place: args[6].clone(), ..read_session(work)? }
     let input = std.sys.Fs.read_text(std.path.join(work, "input"))?
     let lock = lock_package(std.path.join(session.root, "package.blood"))?
     defer std.sys.Fs.close_quiet(move lock)
     let text = std.sys.Fs.read_text(std.path.join(work, "session"))?
-    if args[1] == "--reload" { return reload(work, session, text)? }
+    if args[1] == "--load" { return reload(work, session, text, input)? }
+    if args[1] == "--reload" {
+        if session.shown.is_empty() {
+            std.sys.Stdio.eprintln("`:reload` reads the file of `bloonk repl FILE.bloonk` again, and this REPL has no file")
+            return 1
+        }
+        return reload(work, session, text, std.sys.Fs.read_text(std.path.join(session.root, std.path.join(session.folder, "${session.stem}.bloonk")))?)?
+    }
     let part = std.num.parse_u64(args[3]) ?? 0
     try { compile(work, session, text, input, part, args[4], args[5] == "table")? } catch {
         Error { at, message } => {
             if args[1] == "--line" && is_unfinished(Error { at, message: message.clone() }) && (try read(input)) is .Err(_) { return UNFINISHED }
-            std.sys.Stdio.eprintln(report_below("repl", "${input}${text}", below(session, input), at, message))
+            std.sys.Stdio.eprintln(report_below(session.place, "${input}${text}", below(session, input), at, message))
             1
         },
         _ => ?,

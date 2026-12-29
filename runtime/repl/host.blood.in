@@ -9,9 +9,26 @@ extern service Load {
     fn run(text: [u8]) -> i32 = "host_run";
     fn forget() = "host_forget";
     fn line(prompt: std.ffi.CStr, mut out: [u8]) -> i64 = "host_line";
+    fn detach() = "host_detach";
+    fn text(mut out: [u8]) -> i32 = "host_text";
 }
 
-/// `host BLOONK WORK NAME`: the `bloonk` command, the folder of the session, and the namespace for the prompt.
+struct Repl {
+    /// The `bloonk` command.
+    bloonk: str
+    /// The folder of the session, and the package.
+    work: str
+    root: str
+    /// The number of libraries so far.
+    count: u64
+    /// How the package was before the last library ran.
+    seen: u64
+}
+
+/// How a text ended.
+enum End { Well, Badly, Unfinished }
+
+/// `host BLOONK WORK NAME WHEN`: the `bloonk` command, the folder of the session, the namespace for the prompt, and `first` or `again`.
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
     let args = std.os.args()
     let work = args[1].clone()
@@ -19,45 +36,58 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
         let raw = Load.start(std.ffi.CStr.from_str("${work}/start${std.os.DLL_SUFFIX}")?)
         if raw == 0 { return 3 }
         std.sys.Fs.write_atomic("${work}/bloonk_raw.blood", "namespace bloonk.session\npub const RAW: u64 = ${raw}\n")?
-        let count: u64 = 0
-        let input = ""
-        let root = std.sys.Fs.read_text("${work}/about")?.split("\n")[0].clone()
-        let seen: u64 = 0
+        let about = std.sys.Fs.read_text("${work}/about")?.split("\n")
+        let r = Repl { bloonk: args[0].clone(), work: work.clone(), root: about[0].clone(), count: 0, seen: 0 }
+        let mark = about[5].clone()
+        if !mark.is_empty() { Load.detach() }
         // With a table from the start, the first simple line is fast too.
-        if args[3] == "first" { let _ = run(args[0], work, root, "nil", "table", mut count, mut seen)? }
-        loop {
-            let is_first = input.is_empty()
-            let .Some(line) = next_line(if is_first { "${args[2]}=> " } else { "${std.text.repeat(" ", args[2].len())}.. " })? else {
-                // At the end, an open bracket is a mistake.
-                if !is_first { let _ = run(args[0], work, root, input, "last", mut count, mut seen)? }
-                return 0
-            }
-            if is_first && line.trim() == ":quit" { return 0 }
-            if is_first && line.trim() == ":reload" {
-                let _ = run(args[0], work, root, "", "reload", mut count, mut seen)?
-                Load.forget()
-                continue
-            }
-            input.push("${line}\n")
-            if input.trim().is_empty() {
-                input = ""
-                continue
-            }
-            // After a change in the package, the functions of the table are old.
-            if stamp(root, 0)? != seen { Load.forget() }
-            match Load.run(std.bytes.of_str(input)) {
-                0 | 1 => input = "",
-                3 => {
-                    let session = std.sys.Fs.read_text("${work}/session")?
-                    std.sys.Fs.write_atomic("${work}/session", "${session.trim_end()}\n${input}")?
-                    input = ""
-                },
-                _ => if !run(args[0], work, root, input, "line", mut count, mut seen)? { input = "" },
-            }
-        }
+        if args[3] == "first" { let _ = compile(mut r, "nil", "table", "")? }
+        if mark.is_empty() { talk(mut r, args[2])? } else { serve(mut r, mark)? }
     }
     0
 }
+
+/// Answers the lines of a person.
+priv fn talk(mut r: Repl, name: str) needs { std.sys.Host, Load } fails { std.sys.IoError, std.Malformed } {
+    let input = ""
+    loop {
+        let is_first = input.is_empty()
+        let .Some(line) = next_line(if is_first { "${name}=> " } else { "${std.text.repeat(" ", name.len())}.. " })? else {
+            // At the end, an open bracket is a mistake.
+            if !is_first { let _ = compile(mut r, input, "last", "repl")? }
+            return
+        }
+        if is_first && line.trim() == ":quit" { return }
+        if is_first && line.trim() == ":reload" {
+            let _ = compile(mut r, "", "reload", "repl")?
+            Load.forget()
+            continue
+        }
+        input.push("${line}\n")
+        if input.trim().is_empty() || !(run(mut r, input, "line", "repl")? is .Unfinished) { input = "" }
+    }
+}
+
+/// Answers a server: `eval 7 PLACE` or `load 7 PLACE`, and then 7 bytes. See `compiler/wire.blood` for the answers.
+priv fn serve(mut r: Repl, mark: str) needs { std.sys.Host, Load } fails { std.sys.IoError, std.Malformed } {
+    tell(mark, "r", "${std.sys.Process.pid()}")?
+    loop {
+        let .Some(head) = next_line("")? else { return }
+        let words = head.split(" ")
+        let bytes: Vec<u8> = Vec.filled(std.num.parse_u64(words[1]) ?? 0, 0)
+        if Load.text(mut bytes) != 0 { return }
+        let input = "${std.bytes.Bytes.from_vec(bytes).to_str()?}\n"
+        let place = head[words[0].len() + words[1].len() + 2..].clone()
+        let end: End = if words[0] == "load" {
+            let done = compile(mut r, input, "load", place)?
+            Load.forget()
+            done
+        } else { run(mut r, input, "last", place)? }
+        tell(mark, "d", if end is .Well { "0" } else { "1" })?
+    }
+}
+
+priv fn tell(mark: str, kind: str, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${mark}${kind}${text.len()}\n${text}")? }
 
 priv fn next_line(prompt: str) -> Option<str> needs { Load } fails { std.Malformed } {
     provide { std.mem.Arena } {
@@ -85,43 +115,56 @@ priv fn stamp(folder: str, start: u64) -> u64 needs { std.sys.Fs } fails { std.s
     out
 }
 
-/// Compiles and runs the parts of `input` one after another. True when it needs more text.
-/// The new library brings a table when there is none. `seen` is how the package was before the code ran.
-priv fn run(bloonk: str, work: str, root: str, input: str, verb: str, mut count: u64, mut seen: u64) -> bool
-    needs { std.sys.Host, Load }
-    fails { std.sys.IoError, std.Malformed }
-{
-    std.sys.Fs.write_atomic("${work}/input", input)?
+/// Runs `input`, with no compiler if it can. `place` is the file of the text for a message, or `repl`.
+priv fn run(mut r: Repl, input: str, verb: str, place: str) -> End needs { std.sys.Host, Load } fails { std.sys.IoError, std.Malformed } {
+    // After a change in the package, the functions of the table are old.
+    if stamp(r.root, 0)? != r.seen { Load.forget() }
+    match Load.run(std.bytes.of_str(input)) {
+        0 => .Well,
+        1 => .Badly,
+        3 => {
+            let session = std.sys.Fs.read_text("${r.work}/session")?
+            std.sys.Fs.write_atomic("${r.work}/session", "${session.trim_end()}\n${input.trim()}\n")?
+            .Well
+        },
+        _ => compile(mut r, input, verb, place)?,
+    }
+}
+
+/// Compiles and runs the parts of `input` one after another. The new library brings a table when there is none.
+priv fn compile(mut r: Repl, input: str, verb: str, place: str) -> End needs { std.sys.Host, Load } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.write_atomic("${r.work}/input", input)?
     loop (part: u64 = 0) {
-        count += 1
-        let library = "${work}/line${std.sys.Process.pid()}-${count}${std.os.DLL_SUFFIX}"
+        r.count += 1
+        let library = "${r.work}/line${std.sys.Process.pid()}-${r.count}${std.os.DLL_SUFFIX}"
         let needs_table = Load.has_table() == 0
-        let c = std.sys.command(bloonk)
-        c.args = ["repl", "--${verb}", work.clone(), "${part}", library.clone(), if needs_table { "table" } else { "" }]
+        let c = std.sys.command(r.bloonk)
+        c.args = ["repl", "--${verb}", r.work.clone(), "${part}", library.clone(), if needs_table { "table" } else { "" }, place.clone()]
         c.stdout = .Inherit
         c.stderr = .Inherit
         let code: u8 = match std.sys.Process.run_status(c)?.status { .Code(n) => n, _ => 1 }
         let is_ok = true
         match code {
             0 => Load.forget(),
-            11 => return true,
+            11 => return .Unfinished,
+            12 => return .Well,
+            14 => (),
             10 | 13 | 20 | 23 => {
                 // The code itself can change a file.
-                seen = stamp(root, 0)?
+                r.seen = stamp(r.root, 0)?
                 let has_table: i32 = if code >= 20 { 1 } else { 0 }
                 is_ok = provide { std.mem.Arena } {
                     let path = std.ffi.CStr.from_str(library)?
                     if verb == "table" { has_table == 0 || Load.take(path) == 0 } else { Load.step(path, has_table) == 0 }
                 }
                 let _ = try std.sys.Fs.remove(library)
-                if is_ok { std.sys.Fs.rename("${work}/next", "${work}/session")? }
+                if is_ok { std.sys.Fs.rename("${r.work}/next", "${r.work}/session")? }
                 // The functions of this line do not count after a failure, and an old table does not have them.
                 if code == 23 && !is_ok || code == 13 { Load.forget() }
             },
-            _ => return false,
+            _ => return .Badly,
         }
-        if !is_ok { return false }
+        if !is_ok { return .Badly }
         continue(part + 1)
     }
-    false
 }

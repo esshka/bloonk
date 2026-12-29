@@ -45,11 +45,16 @@ pub fn put(name: str, v: bloonk.data.Val, shown: str)
         ()
     } }
     std.sys.Fs.write_atomic(SAVED, bloonk.data.edn(bloonk.data.table(all)))?
-    std.sys.Stdio.write_out("${shown}\n")?
+    tell(shown)?
+}
+
+/// Shows a value. A server gets it apart from the output of the program, see `compiler/wire.blood`.
+priv fn tell(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(if MARK.is_empty() { "${text}\n" } else { "${MARK}v${text.len()}\n${text}" })?
 }
 
 /// `Bad` is here because each line must be ready for it: a layer can fail when it starts.
-pub fn show(v: bloonk.data.Val) needs { std.sys.Stdio } fails { bloonk.data.Bad, std.sys.IoError } { std.sys.Stdio.write_out("${bloonk.data.edn(v)}\n")? }
+pub fn show(v: bloonk.data.Val) needs { std.sys.Stdio } fails { bloonk.data.Bad, std.sys.IoError } { tell(bloonk.data.edn(v))? }
 
 /// Runs one line with no compiler: 0 when it ran, 1 after a failure, 2 when it needs the compiler, and 3 after a `def`.
 /// `names` is what `names_function` of the compiler makes.

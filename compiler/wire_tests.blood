@@ -1,0 +1,110 @@
+/// Tests for the formats of the editor server. `test/nrepl.clj` uses the real client of nREPL.
+namespace bloonk
+
+priv const MARK: str = "\u{1}m:"
+
+priv fn bytes_of(s: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(s)) }
+
+priv fn written(b: Ben) -> str {
+    let out = std.bytes.Bytes.new()
+    write_ben(mut out, b)
+    out.into_str_lossy()
+}
+
+priv fn is_no_message(s: str) -> bool {
+    let bytes = bytes_of(s)
+    (try take_message(mut bytes)) is .Err(_)
+}
+
+test "a message in bencode" {
+    let message: Ben = .Dict([Entry { key: "op", value: .Text("eval") }, Entry { key: "id", value: .Int(-7) }, Entry { key: "xs", value: .List([.Text("é"), .Text("")]) }])
+    assert written(message) == "d2:idi-7e2:op4:eval2:xsl2:é0:ee"
+}
+
+test "what is no message is refused at once" {
+    for s in ["POST / HTTP/1.1\r\n", "\n", "4:text", "i1e", "d1:ae", "di1ei2ee", "d1:ai1x", "-1:a", "d99999999999999", "d3:a"] { assert is_no_message(s) == (s != "d3:a") }
+    assert is_no_message(std.text.repeat("l", 100))
+}
+
+priv fn random_ben(mut random: std.Tape, depth: u64) -> Ben {
+    match random.pick(if depth == 0 { 2 } else { 4 }) {
+        0 => .Int(random.int_span(-9_999_999_999, 9_999_999_999)),
+        1 => .Text(random.utf8(6)),
+        2 => .List([random_ben(mut random, depth - 1) for _ in 0..random.pick(4)]),
+        _ => .Dict([Entry { key: "k${i}", value: random_ben(mut random, depth - 1) } for i in 0..random.pick(4)]),
+    }
+}
+
+test "law: each message comes out as it went in, in any pieces" {
+    for round in 0..2000 {
+        let random = std.tape.fresh(round)
+        let sent: Vec<Ben> = [.Dict([Entry { key: "a", value: random_ben(mut random, 3) }]) for _ in 0..3]
+        let all = std.bytes.Bytes.new()
+        for b in sent { write_ben(mut all, b) }
+        let got: Vec<Ben> = []
+        let waiting = std.bytes.Bytes.new()
+        let i: u64 = 0
+        while i < all.len() {
+            let n = std.num.min(1 + random.pick(9), all.len() - i)
+            waiting.push_bytes(all.view_range(i, i + n))
+            i += n
+            while take_message(mut waiting)? is .Some(b) { got.push(b.clone()) }
+        }
+        assert got == sent && waiting.is_empty()
+    }
+}
+
+/// Two pieces of output that stand together are one.
+priv fn together(all: Vec<Said>) -> Vec<Said> {
+    let out: Vec<Said> = []
+    for s in all {
+        if s is .Out(b) && !out.is_empty() && out[out.len() - 1] is .Out(a) { out[out.len() - 1] = .Out("${a}${b}") } else { out.push(s.clone()) }
+    }
+    out
+}
+
+test "law: the output of a program, its values and its end stay apart, in any pieces" {
+    for round in 0..2000 {
+        let random = std.tape.fresh(round)
+        let sent: Vec<Said> = []
+        let all = std.bytes.Bytes.new()
+        for _ in 0..random.pick(8) {
+            let text = "${random.utf8(4)}${["", "\u{1}", "\u{1}m", "é", "\n"][random.pick(5)]}"
+            match random.pick(4) {
+                0 => {
+                    all.push_str(text)
+                    if !text.is_empty() { sent.push(.Out(move text)) }
+                },
+                1 => {
+                    all.push_str(marked(MARK, "v", text))
+                    sent.push(.Value(move text))
+                },
+                2 => {
+                    all.push_str(marked(MARK, "d", "1"))
+                    sent.push(.Done(false))
+                },
+                _ => {
+                    all.push_str(marked(MARK, "r", "42"))
+                    sent.push(.Ready(42))
+                },
+            }
+        }
+        // The end makes all output complete.
+        all.push_str(marked(MARK, "d", "0"))
+        sent.push(.Done(true))
+        let got: Vec<Said> = []
+        let waiting = std.bytes.Bytes.new()
+        let i: u64 = 0
+        while i < all.len() {
+            let n = std.num.min(1 + random.pick(5), all.len() - i)
+            waiting.push_bytes(all.view_range(i, i + n))
+            i += n
+            for s in take_said(mut waiting, MARK) {
+                // A letter never comes in two parts.
+                if s is .Out(text) { assert !text.contains("\u{fffd}") }
+                got.push(s.clone())
+            }
+        }
+        assert together(got) == together(sent) && waiting.is_empty()
+    }
+}

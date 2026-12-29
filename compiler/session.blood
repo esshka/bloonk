@@ -6,7 +6,7 @@ priv fn line_parts(forms: Vec<Form>) -> Vec<Vec<Form>> {
     let out: Vec<Vec<Form>> = []
     let is_open = false
     for f in forms {
-        let joins = is_definition(f) || head_name(f) == "require" || defines_function(f)
+        let joins = is_definition(f) || is_require(f) || defines_function(f)
         if joins && is_open { out[out.len() - 1].push(f.clone()) } else { out.push([f.clone()]) }
         is_open = joins
     }
@@ -19,6 +19,9 @@ priv fn is_definition(f: Form) -> bool {
         name => name == VALUE,
     }
 }
+
+/// An editor sends the `ns` of a file again, and it can have a new `:require`.
+priv fn is_require(f: Form) -> bool { head_name(f) == "require" || head_name(f) == "ns" }
 
 priv fn is_test(f: Form) -> bool {
     match head_name(f) { "deftest" | "defproperty" | "defmodel" => true, _ => false }
@@ -197,10 +200,12 @@ priv fn cut(text: str, from: Pos, to: Option<Pos>) -> str {
 priv fn with_new(old: Vec<Form>, group: Vec<Form>, ns: str) -> Vec<Form> fails { Error } {
     let all = old.clone()
     all.append_move(group.clone())
-    let code = [without_def(old[i]) for i in 1..old.len() if !is_test(old[i]) && head_name(old[i]) != "require"]
-    for f in group { if head_name(f) != "require" { code.push(without_def(f)) } }
+    let code = [without_def(f) for f in old if !is_test(f) && !is_require(f)]
+    for f in group { if !is_require(f) { code.push(without_def(f)) } }
+    let head = old[0].clone()
+    for f in all { if head_name(f) == "ns" { head = f.clone() } }
     let kept = latest(code)
-    let out: Vec<Form> = [with_requires(old[0], all)?]
+    let out: Vec<Form> = [with_requires(head, all)?]
     for f in kept { if !is_new(f, group) { out.push(f.clone()) } }
     out.push(Form { at: old[0].at, kind: .Nil })
     for f in kept { if is_new(f, group) { out.push(f.clone()) } }
@@ -233,11 +238,15 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     if !input.is_empty() && part >= parts.len() { return NO_PART }
     let group: Vec<Form> = if input.is_empty() { [] } else { parts[part].clone() }
     for f in group {
-        if head_name(f) == "ns" { fail problem(f.at, "a REPL stays in one namespace: start it with `bloonk repl FILE.bloonk` for another one") }
+        if head_name(f) == "ns" && !(f.kind is .List(xs) && xs.len() > 1 && is_sym(xs[1], ns)) { fail problem(f.at, "a REPL stays in one namespace: start it with `bloonk repl FILE.bloonk` for another one") }
         if is_test(f) { fail problem(f.at, "a REPL cannot run tests yet: put this into a file, and use `bloonk test`") }
     }
 
     let forms = with_new(old, group, ns)?
+    if group.len() == 1 && head_name(group[0]) == "ns" && form_text(forms[0]) == form_text(with_new(old, [], ns)?[0]) {
+        tell(s, "nil")?
+        return SAME
+    }
     let source = Source { shown: "repl", folder: std.path.join(work, s.folder), stem: s.stem.clone(), text: whole.clone(), head: read_head(forms)?, forms: move forms }
     let needed = needed_files(work, s, source, input.is_empty())?
     let known_path = std.path.join(work, "known")
@@ -270,7 +279,7 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     std.sys.Fs.write_atomic(made, emitted.text)?
     if is_changed || known.len() != count { std.sys.Fs.write_atomic(known_path, known_text(known))? }
     if input.is_empty() { return NO_PART }
-    let origin = Origin { shown: "repl", source: whole, made: made.clone(), marks: emitted.marks.clone(), below: below(s, input) }
+    let origin = Origin { shown: s.place.clone(), source: whole, made: made.clone(), marks: emitted.marks.clone(), below: below(s, input) }
     if steps.is_empty() || !is_complete {
         // Blood does not check a file with nothing in it, such as one with only a `require`.
         if !module.items.is_empty() && blood([origin.clone()], work, ["check", made.clone()], .Errors)? != 0 || !is_complete { return 1 }
@@ -284,14 +293,16 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
             return 1
         }
     }
-    let stays = !names.is_empty() || group.any({ f => head_name(f) == "def" || head_name(f) == "require" })
+    let stays = !names.is_empty() || group.any({ f => head_name(f) == "def" || is_require(f) })
     let next = if stays { "${text.trim_end()}\n${group_text(input, mine, group)}" } else { text.clone() }
     std.sys.Fs.write_atomic(std.path.join(work, if steps.is_empty() { "session" } else { "next" }), next)?
     if !steps.is_empty() {
         let code = if stays && changes_names(group, old) { RUN_NEW } else { RUN }
         return if has_names { code + HAS_TABLE } else { code }
     }
-    for name in names { std.sys.Stdio.write_out("#'${ns}/${name}\n")? }
+    for name in names { tell(s, "#'${ns}/${name}")? }
+    // A `require` shows nothing to a person, but an editor waits for a value.
+    if names.is_empty() && !s.mark.is_empty() { tell(s, "nil")? }
     DONE
 }
 

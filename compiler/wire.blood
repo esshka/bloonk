@@ -1,0 +1,189 @@
+/// The two formats of the editor server: the messages of nREPL (bencode), and what a REPL writes for the server.
+namespace bloonk
+
+/// A value in bencode.
+@derive(std.Eq, std.Show)
+priv enum Ben {
+    Int(i64),
+    Text(str),
+    List(Vec<Ben>),
+    Dict(Vec<Entry>),
+}
+
+@derive(std.Eq, std.Show)
+priv struct Entry { key: str, value: Ben }
+
+/// More brackets than this are an attack and not a message.
+priv const MOST_BRACKETS: u64 = 32
+
+/// The value at `at`, and where it ends. `.None` when the rest must come first.
+/// All else, such as a web page that sends HTTP to this port, is a failure.
+priv fn read_ben(bytes: std.bytes.Bytes, at: u64, depth: u64) -> Option<(Ben, u64)> fails { std.Malformed } {
+    if at >= bytes.len() { return .None }
+    if depth > MOST_BRACKETS { fail std.Malformed { at } }
+    let first = bytes.byte(at)
+    match first {
+        'i' => {
+            let (n, end) = read_length(bytes, at + 1, 'e')? ?? return .None
+            .Some((.Int(n), end))
+        },
+        'l' | 'd' => {
+            let items: Vec<Ben> = []
+            let i = at + 1
+            loop {
+                if i >= bytes.len() { return .None }
+                if bytes.byte(i) == 'e' { break }
+                let (item, end) = read_ben(bytes, i, depth + 1)? ?? return .None
+                items.push(move item)
+                i = end
+                continue
+            }
+            if first == 'l' { return .Some((.List(move items), i + 1)) }
+            if items.len() % 2 == 1 { fail std.Malformed { at } }
+            let entries: Vec<Entry> = []
+            for k in 0..items.len() / 2 {
+                let .Text(key) = items[k * 2] else { fail std.Malformed { at } }
+                entries.push(Entry { key: key.clone(), value: items[k * 2 + 1].clone() })
+            }
+            .Some((.Dict(move entries), i + 1))
+        },
+        _ => {
+            let (n, start) = read_length(bytes, at, ':')? ?? return .None
+            if n < 0 { fail std.Malformed { at } }
+            let end = start + std.i64.to_u64(n)
+            if end > bytes.len() { return .None }
+            .Some((.Text(bytes.to_str_range(start, end)?), end))
+        },
+    }
+}
+
+/// The number at `at` up to the sign `last`, and the place after it.
+priv fn read_length(bytes: std.bytes.Bytes, at: u64, last: u8) -> Option<(i64, u64)> fails { std.Malformed } {
+    let i = at
+    while i < bytes.len() && bytes.byte(i) != last {
+        // No message needs a longer number, so this one is no message.
+        if i - at > 11 || !(bytes.byte(i) >= '0' && bytes.byte(i) <= '9' || i == at && bytes.byte(i) == '-') { fail std.Malformed { at: i } }
+        i += 1
+    }
+    if i >= bytes.len() { return .None }
+    let n = try { std.num.parse_i64(bytes.to_str_range(at, i)?)? } catch { _ => fail std.Malformed { at } }
+    .Some((n, i + 1))
+}
+
+/// Takes the first message out of `bytes` when all of it is there.
+priv fn take_message(mut bytes: std.bytes.Bytes) -> Option<Ben> fails { std.Malformed } {
+    let (message, end) = read_ben(bytes, 0, 0)? ?? return .None
+    if !(message is .Dict(_)) { fail std.Malformed { at: 0 } }
+    bytes.consume(end)
+    .Some(move message)
+}
+
+priv fn write_ben(mut out: std.bytes.Bytes, b: Ben) {
+    match b {
+        .Int(n) => out.push_str("i${n}e"),
+        .Text(s) => out.push_str("${s.len()}:${s}"),
+        .List(xs) => {
+            out.push_byte('l')
+            for x in xs { write_ben(mut out, x) }
+            out.push_byte('e')
+        },
+        .Dict(entries) => {
+            // The format wants the keys in order.
+            let sorted = entries.clone()
+            sorted.sort_by { a, b => std.Ord.cmp(a.key, b.key) }
+            out.push_byte('d')
+            for e in sorted {
+                write_ben(mut out, .Text(e.key.clone()))
+                write_ben(mut out, e.value)
+            }
+            out.push_byte('e')
+        },
+    }
+}
+
+priv fn value_at(message: Ben, key: str) -> Option<Ben> {
+    if message is .Dict(entries) { for e in entries { if e.key == key { return .Some(e.value.clone()) } } }
+    .None
+}
+
+/// The text at `key` of a message, or empty.
+priv fn text_at(message: Ben, key: str) -> str { if value_at(message, key) is .Some(.Text(s)) { s.clone() } else { "" } }
+
+/// The number at `key`, or 0. Some editors send it as text.
+priv fn number_at(message: Ben, key: str) -> u64 {
+    if value_at(message, key) is .Some(.Int(n)) && n > 0 { return std.i64.to_u64(n) }
+    std.num.parse_u64(text_at(message, key)) ?? 0
+}
+
+/// What a REPL tells the server. Between these marks comes the output of the program.
+@derive(std.Eq, std.Show)
+priv enum Said {
+    Out(str),
+    Value(str),
+    /// The line is over, and it went well or not.
+    Done(bool),
+    /// The REPL waits for the first line, also after a crash. This is the process that `Ctrl-C` stops.
+    Ready(u64),
+}
+
+/// `kind` is `v`, `d` or `r`. `runtime/repl` writes the same.
+priv fn marked(mark: str, kind: str, text: str) -> str { "${mark}${kind}${text.len()}\n${text}" }
+
+/// Takes all that is complete out of `bytes`.
+priv fn take_said(mut bytes: std.bytes.Bytes, mark: str) -> Vec<Said> {
+    let out: Vec<Said> = []
+    loop {
+        let at = find_mark(bytes, mark)
+        let is_whole = at + mark.len() <= bytes.len()
+        // The end of a letter can come later, but not after a mark.
+        push_out(mut out, bytes, if is_whole { at } else { whole_letters(bytes, at) })
+        if !is_whole {
+            bytes.consume(whole_letters(bytes, at))
+            break
+        }
+        bytes.consume(at)
+        let head = mark.len() + 1
+        if head >= bytes.len() { break }
+        let end = std.bytes.find_byte(bytes, head, bytes.len(), '\n')
+        if end >= bytes.len() { break }
+        let size = std.num.parse_u64(bytes.to_str_range(head, end) ?? "") ?? 0
+        if end + 1 + size > bytes.len() { break }
+        let text = bytes.to_str_range(end + 1, end + 1 + size) ?? ""
+        out.push(match bytes.byte(mark.len()) {
+            'v' => .Value(move text),
+            'd' => .Done(text == "0"),
+            _ => .Ready(std.num.parse_u64(text) ?? 0),
+        })
+        bytes.consume(end + 1 + size)
+        continue
+    }
+    out
+}
+
+priv fn push_out(mut out: Vec<Said>, bytes: std.bytes.Bytes, end: u64) {
+    if end > 0 { out.push(.Out(std.bytes.Bytes.from_vec(bytes.view_range(0, end).to_vec()).into_str_lossy())) }
+}
+
+/// Where `mark` starts, or where a part of it stands at the end.
+priv fn find_mark(bytes: std.bytes.Bytes, mark: str) -> u64 {
+    for i in 0..bytes.len() {
+        let n = std.num.min(mark.len(), bytes.len() - i)
+        let is_same = for k in 0..n { if bytes.byte(i + k) != mark.byte(k) { break false } } else { true }
+        if is_same { return i }
+    }
+    bytes.len()
+}
+
+/// `end`, or the start of the last letter before it when that one is not complete.
+priv fn whole_letters(bytes: std.bytes.Bytes, end: u64) -> u64 {
+    for back in 1..4 {
+        if back > end { break }
+        let b = bytes.byte(end - back)
+        if b < 128 { break }
+        if b >= 192 {
+            let size: u64 = if b >= 240 { 4 } else if b >= 224 { 3 } else { 2 }
+            return if size > back { end - back } else { end }
+        }
+    }
+    end
+}

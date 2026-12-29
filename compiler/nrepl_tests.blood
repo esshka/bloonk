@@ -1,0 +1,28 @@
+/// Tests for the parts of the editor server that need no connection. `test/nrepl.clj` tests all of it.
+namespace bloonk
+
+priv fn turn(session: str, id: str) -> Turn { Turn { to: To { client: 1, session: session.clone(), id: .Text(id.clone()) }, is_stopped: false } }
+
+/// What `interrupt` answers when three lines wait, and which of them it stops.
+priv fn after_stop(session: str, id: Option<Ben>) -> (str, Vec<bool>) {
+    let d = Desk { clients: Map.new(), sessions: Map.new(), turns: [turn("a", "1"), turn("b", "2"), turn("a", "3")], count: 0 }
+    let words = stop_turn(mut d, session, id)
+    (std.text.join(words, " "), [t.is_stopped for t in d.turns])
+}
+
+test "an editor stops only its own line" {
+    assert after_stop("a", .None) == ("done", [true, false, false])
+    assert after_stop("a", .Some(.Text("3"))) == ("done", [false, false, true])
+    assert after_stop("b", .Some(.Text("1"))) == ("error interrupt-id-mismatch done", [false, false, false])
+    assert after_stop("c", .None) == ("session-idle done", [false, false, false])
+}
+
+test "the namespace that a line names" {
+    for (code, want, is_only) in [
+        ("(ns a.b (:require [c :as d]))", "a.b", false), ("(ns a.b) (f)", "a.b", false), ("(in-ns 'a.b)", "a.b", true), ("(in-ns 'a.b) (f)", "", false),
+        ("(f) (ns a.b)", "", false), ("(ns)", "", false), ("(+ 1", "", false), ("", "", false), ("a", "", false),
+    ] {
+        let (name, only) = named_ns(code)
+        assert name == want && only == is_only
+    }
+}

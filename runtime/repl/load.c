@@ -1,5 +1,6 @@
 // Made by Bloonk: loads a library with one line of a REPL, and reads the next line.
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -59,6 +60,28 @@ int32_t host_run(const uint8_t *text, size_t size) { return table ? run(table, t
 
 void host_forget(void) { table = 0; }
 
+// Where the lines come from.
+static int input;
+
+// For a server, the program itself must not read what the server sends, so its own input is empty.
+void host_detach(void) {
+    input = fcntl(0, F_DUPFD_CLOEXEC, 3);
+    int empty = open("/dev/null", O_RDONLY);
+    dup2(empty, 0);
+    close(empty);
+}
+
+// Reads `size` bytes, or gives 1 when the server is gone.
+int32_t host_text(uint8_t *out, size_t size) {
+    while (size > 0) {
+        ssize_t got = read(input, out, size);
+        if (got <= 0) return 1;
+        out += got;
+        size -= (size_t)got;
+    }
+    return 0;
+}
+
 static int64_t read_line(const char *prompt, uint8_t *out, size_t size);
 
 // The length of the next line, -1 at the end, or -2 when it is longer than `size`.
@@ -88,7 +111,7 @@ static int64_t read_line(const char *prompt, uint8_t *out, size_t size) {
     size_t n = 0;
     uint8_t c;
     ssize_t got;
-    while ((got = read(0, &c, 1)) == 1 && c != '\n') {
+    while ((got = read(input, &c, 1)) == 1 && c != '\n') {
         if (n < size) out[n] = c;
         n++;
     }

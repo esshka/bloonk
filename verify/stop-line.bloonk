@@ -1,0 +1,87 @@
+(ns verified.stop-line)
+
+; Three editors use `bloonk nrepl` at the same time, and each can stop its own line. A line goes into two lists:
+; `turns` says who waits and who wants to stop, and `jobs` is what the one task that runs the lines takes.
+; That task looks at the first turn while it runs a job, so both must be the same line.
+
+; What an editor does.
+(defenum At Quiet HasTurn Waits {:derive [Copy Eq Hash Show]})
+
+(defstruct Turn [editor :- i64 stops :- bool] {:derive [Copy Eq Hash Show]})
+
+; `runs` is the editor whose line runs, or -1.
+(defstruct State
+  [editors :- (Vec At)
+   turns :- (Vec Turn)
+   jobs :- (Vec i64)
+   runs :- i64]
+  {:derive [Eq Hash Show]})
+
+(defenum Action
+  (Send [n :- i64])
+  (SendJob [n :- i64])
+  (Stop [n :- i64])
+  Take
+  End
+  {:derive [Show]})
+
+(defn go-to [s :- State n :- i64 at :- At] :- State
+  (assoc s :editors (try (assoc (:editors s) n at) (catch std.NotFound _ (:editors s)))))
+
+(defn is-at [s :- State n :- i64 at :- At] :- bool
+  (= (get (:editors s) n At/Quiet) at))
+
+(defn first-turn [s :- State] :- Turn
+  (get (:turns s) 0 (Turn {:editor -1 :stops false})))
+
+(defn with-turn [s :- State n :- i64] :- State
+  (assoc s :turns (conj (:turns s) (Turn {:editor n :stops false}))))
+
+(defn with-job [s :- State n :- i64] :- State
+  (go-to (assoc s :jobs (conj (:jobs s) n)) n At/Waits))
+
+(defn without-first-turn [s :- State] :- (Vec Turn)
+  (loop [i 1 out :- (Vec Turn) []]
+    (if (< i (count (:turns s)))
+      (recur (+ i 1) (conj out (get (:turns s) i (first-turn s))))
+      out)))
+
+(defn without-first-job [s :- State] :- (Vec i64)
+  (loop [i 1 out :- (Vec i64) []]
+    (if (< i (count (:jobs s)))
+      (recur (+ i 1) (conj out (get (:jobs s) i -1)))
+      out)))
+
+(defn with-stop [s :- State n :- i64] :- (Vec Turn)
+  (loop [i 0 out :- (Vec Turn) []]
+    (if (< i (count (:turns s)))
+      (let [t :- Turn (get (:turns s) i (first-turn s))]
+        (recur (+ i 1) (conj out (if (= (:editor t) n) (assoc t :stops true) t))))
+      out)))
+
+; `at-once`: an editor holds the lock from the first list to the second one.
+(defmodel stop-line [at-once]
+  (start (State {:editors [At/Quiet At/Quiet At/Quiet] :turns [] :jobs [] :runs -1}))
+  (actions (Action/Send 0) (Action/Send 1) (Action/Send 2)
+           (Action/SendJob 0) (Action/SendJob 1) (Action/SendJob 2)
+           (Action/Stop 0) (Action/Stop 1) (Action/Stop 2)
+           Action/Take Action/End)
+  (step [s :- State a :- Action]
+    (match a
+      (Action/Send n) (cond
+                        (not (is-at s n At/Quiet)) Option/None
+                        at-once (Option/Some (with-job (with-turn s n) n))
+                        :else (Option/Some (go-to (with-turn s n) n At/HasTurn)))
+      (Action/SendJob n) (if (is-at s n At/HasTurn) (Option/Some (with-job s n)) Option/None)
+      (Action/Stop n) (Option/Some (assoc s :turns (with-stop s n)))
+      Action/Take (if (and (= (:runs s) -1) (> (count (:jobs s)) 0))
+                    (Option/Some (assoc s :runs (get (:jobs s) 0 -1) :jobs (without-first-job s)))
+                    Option/None)
+      Action/End (if (= (:runs s) -1)
+                   Option/None
+                   (Option/Some (go-to (assoc s :runs -1 :turns (without-first-turn s)) (:runs s) At/Quiet)))))
+  (never "a stop ends the line of another editor" [s]
+    (and (not= (:runs s) -1) (:stops (first-turn s)) (not= (:editor (first-turn s)) (:runs s))))
+  (never "a line runs with the turn of another one" [s]
+    (and (not= (:runs s) -1) (not= (:editor (first-turn s)) (:runs s))))
+  {:deadlock true :max-states 1000000})

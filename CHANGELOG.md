@@ -7,6 +7,11 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Run code from your editor with `bloonk nrepl`, a server for tools that know nREPL, such as Calva. The [guide](GUIDE.md#editors) shows how to connect.
+- A REPL takes the `ns` form of its own file again, for example with a new `:require`.
+
 ## [0.14.0] - 2026-12-29
 
 ### Changed

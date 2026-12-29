@@ -12,6 +12,7 @@ To install it, see the [README](README.md).
 | `bloonk run FILE.bloonk [-- ARGS...]` | runs its `main` |
 | `bloonk build FILE.bloonk [-o OUT]` | makes a program |
 | `bloonk repl [FILE.bloonk]` | runs code line by line |
+| `bloonk nrepl` | runs code from your [editor](#editors) |
 
 Each command writes `FILE.blood` next to your file, then runs `blood` on it.
 It never overwrites a Blood file that it did not make. Errors show the line of the `.bloonk` file.
@@ -52,8 +53,36 @@ Limits:
 
 - `def` keeps plain data and types with `{:derive [Data]}`. For a function, write `defn`, or `(def f (fn [x] ..))`.
 - Blood checks all code together. If a new `defn` takes other parameters, give the functions that call it in the same line: `(defn f [a b] ..) (defn g [] (f 1 2))`.
-- There is no `*1`, no `run-tests`, no atom outside a layer, and no server for editors (nREPL) yet.
+- There is no `*1`, no `run-tests`, and no atom outside a layer yet.
 - Code in C of your own package cannot run in a REPL yet.
+
+## Editors
+
+```text
+$ cd my-project
+$ bloonk nrepl
+nREPL server started on port 50123 on host localhost - nrepl://localhost:50123
+```
+
+`bloonk nrepl` is a server for editors that know [nREPL](https://nrepl.org). Start it in the folder of your project. The port is also in the file `.nrepl-port`, where editors look for it. `Ctrl-C` ends the server.
+
+In VS Code with [Calva](https://calva.io):
+
+1. Put `"files.associations": {"*.bloonk": "clojure"}` into your settings.
+2. Run the command `Calva: Connect to a Running REPL Server in the Project`, and pick `generic`.
+3. Open a `.bloonk` file, and run its code as in Clojure.
+
+All code for the [REPL](#the-repl) works here too. These things are special:
+
+- Each file has a REPL of its own. It starts with the first code that you run from the file, which takes a few seconds. All functions of the file are there at once.
+- A `def` is only in the REPL of its file. A saved `defn` is there for the other files too.
+- When you load a file, the server takes the text from the editor, also when it is not saved.
+- A mistake shows the line and the column in your file.
+- You can stop a line that does not end. The server runs one line at a time, for all files and editors together.
+- After a failure, the rest of the text does not run. Clojure goes on with the next form.
+- A program that reads its input finds nothing there.
+- Only programs on your computer can connect. Each of them can run code with your rights, as with all nREPL servers.
+- The server does not complete names and does not show documentation yet.
 
 ## What works now
 

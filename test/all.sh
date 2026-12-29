@@ -133,13 +133,16 @@ b 5
 b 5' ]
 }
 
-# The model behind this is proved for all of its states.
-model_of_the_lock() {
+# core_model FILE NAME TWINS: a model of Bloonk itself is proved for all of its states, and each broken twin fails.
+core_model() {
     folder=$(mktemp -d "$logs/XXXXXX")
     cp verify/* "$folder/"
-    got=$(./bloonk test "$folder/at-once.bloonk") || { echo "$got"; return 1; }
-    case $got in *'commands-at-once: Proved for all '*'2 broken twin(s) Violated'*) ;; *) echo "$got"; return 1 ;; esac
+    got=$(./bloonk test "$folder/$1.bloonk") || { echo "$got"; return 1; }
+    case $got in *"$2: Proved for all "*"$3 broken twin(s) Violated"*) ;; *) echo "$got"; return 1 ;; esac
 }
+
+# An editor gets the same answers as from the real nREPL server of Clojure.
+editor() { clojure -J-Djdk.attach.allowAttachSelf -Sdeps '{:deps {nrepl/nrepl {:mvn/version "1.3.1"}}}' -M test/nrepl.clj ./bloonk; }
 
 # Random programs mean the same in Bloonk and in real Clojure. Each seed is a new set of programs.
 random_expressions() { clojure -M test/random.clj ./bloonk "$1" 80; }
@@ -201,8 +204,10 @@ job functions example functions '[11 12 13]'
 job users example users
 job bad-data bad_data
 job at-once at_once
-job model-of-the-lock model_of_the_lock
+job model-of-the-lock core_model at-once commands-at-once 2
+job model-of-the-editors core_model stop-line stop-line 1
 job found found
+job editor editor
 job repl repl_session
 for seed in ${SEEDS:-1 2 3}; do
     job "expressions-$seed" random_expressions "$seed"
