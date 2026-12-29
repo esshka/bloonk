@@ -74,6 +74,20 @@ wrong_model() {
 # The text in the compiler is the runtime that the unit tests check.
 embedded() { runtime/embed.sh "$logs/text" && diff -r "$logs/text" runtime/text; }
 
+# The Blood file in the compiler is what the compiler makes from the Bloonk file.
+core_macros() {
+    folder=$(own_folder core/macros.bloonk)
+    ./bloonk macros "$folder/macros.bloonk" && diff "$folder/macros.blood" core/macros.blood
+}
+
+# A changed macro runs in its new form, and not from the program that was built before.
+changed_macro() {
+    folder=$(own_folder examples/macros.bloonk)
+    [ "$(./bloonk run "$folder/macros.bloonk")" = 'a macro made this' ] || return 1
+    sed 's/nil (do ~@body)/nil "changed"/' examples/macros.bloonk >"$folder/macros.bloonk"
+    [ "$(./bloonk run "$folder/macros.bloonk")" = 'changed' ]
+}
+
 # `main` shows what is wrong with the data.
 bad_data() {
     folder=$(own_folder examples/users.bloonk)
@@ -85,7 +99,7 @@ job embedded embedded
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
-for name in sum numbers collections edn functions; do
+for name in sum numbers collections edn functions macros; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
 finish
@@ -100,6 +114,9 @@ job shapes example shapes 'Ann is 42 next year
 area: 12'
 job edn example edn 'Hi, Ann!
 {:name Ann, :age 42, :langs [:clojure :blood]}'
+job core-macros core_macros
+job changed-macro changed_macro
+job macros example macros 'a macro made this'
 job functions example functions '[11 12 13]'
 job users example users
 job bad-data bad_data

@@ -6,24 +6,30 @@ pub const RUNTIME_FUNCTION: str = r###"
 /// `code` cannot hold values itself, so it gets the ones from the place where the function was made in `held`.
 pub struct Function {
     pub name: str
-    /// The number of arguments, or `.None` when `code` checks them.
-    pub takes: Option<u64>
+    /// The number of arguments. With `has_rest`, there can be more.
+    pub takes: u64
+    pub has_rest: bool
     pub code: fn(Vec<Val>, Vec<Val>) -> Result<Val, Bad>
     pub held: Vec<Val>
 }
 
-pub fn function(name: str, takes: u64, code: fn(Vec<Val>, Vec<Val>) -> Result<Val, Bad>, move held: Vec<Val>) -> Val {
-    .Fn(Function { name: name.clone(), takes: .Some(takes), code, held: move held })
+pub fn function(name: str, takes: u64, has_rest: bool, code: fn(Vec<Val>, Vec<Val>) -> Result<Val, Bad>, move held: Vec<Val>) -> Val {
+    .Fn(Function { name: name.clone(), takes, has_rest, code, held: move held })
 }
 
 /// Item `i` of what a function holds or gets.
 pub fn at(xs: Vec<Val>, i: u64) -> Val { xs[i].clone() }
 
+/// What `& more` gets: the arguments from number `from` on, or `nil` when there are none.
+pub fn rest_from(xs: Vec<Val>, from: u64) -> Val {
+    if from >= xs.len() { .Nil } else { .List([xs[i].clone() for i in from..xs.len()]) }
+}
+
 /// `(f a b)`. As in Clojure, a keyword, a map, a set and a vector look something up.
 pub fn call(f: Val, args: Vec<Val>) -> Val fails { Bad } {
     match f {
         .Fn(it) => {
-            if it.takes is .Some(n) && n != args.len() { fail wrong_count(it.name, args) }
+            if args.len() < it.takes || (args.len() > it.takes && !it.has_rest) { fail wrong_count(it.name, args) }
             let code = it.code
             match code(it.held, args) { .Ok(v) => v.clone(), .Err(e) => fail e.clone() }
         },
@@ -40,7 +46,7 @@ priv fn wrong_count(name: str, args: Vec<Val>) -> Bad { Bad { message: "`${name}
 
 /// `(partial f a b)` from `[f a b]`.
 pub fn partial(move xs: Vec<Val>) -> Val {
-    .Fn(Function { name: "partial", takes: .None, held: move xs, code: { held, args => try call_partial(held, args) } })
+    .Fn(Function { name: "partial", takes: 0, has_rest: true, held: move xs, code: { held, args => try call_partial(held, args) } })
 }
 
 priv fn call_partial(held: Vec<Val>, args: Vec<Val>) -> Val fails { Bad } {
@@ -49,7 +55,7 @@ priv fn call_partial(held: Vec<Val>, args: Vec<Val>) -> Val fails { Bad } {
 
 /// `(comp f g h)` from `[f g h]`: the last one runs first.
 pub fn comp(move xs: Vec<Val>) -> Val {
-    .Fn(Function { name: "comp", takes: .None, held: move xs, code: { held, args => try call_comp(held, args) } })
+    .Fn(Function { name: "comp", takes: 0, has_rest: true, held: move xs, code: { held, args => try call_comp(held, args) } })
 }
 
 priv fn call_comp(held: Vec<Val>, args: Vec<Val>) -> Val fails { Bad } {
@@ -66,18 +72,19 @@ pub fn apply(xs: Vec<Val>) -> Val fails { Bad } {
 }
 
 /// Clojure's functions that can be a value, such as `+` in `(partial + 1)`.
-pub const CORE: [str; 33] = [
+pub const CORE: [str; 50] = [
     "+", "-", "*", "/", "quot", "rem", "mod", "inc", "dec", "=", "not=", "<", ">", "<=", ">=", "not", "str", "pr-str",
     "count", "get", "contains?", "assoc", "dissoc", "conj", "keys", "vals", "nil?", "map", "filter", "reduce",
-    "partial", "comp", "apply",
+    "partial", "comp", "apply", "list", "first", "second", "rest", "next", "cons", "concat", "empty?", "vec", "symbol", "name",
+    "seq?", "vector?", "map?", "symbol?", "keyword?", "string?",
 ]
 
 pub fn core(name: str) -> Val {
-    .Fn(Function { name: name.clone(), takes: .None, held: [Val.Text(name.clone())], code: { held, args => try call_core(held, args) } })
+    .Fn(Function { name: name.clone(), takes: 0, has_rest: true, held: [Val.Text(name.clone())], code: { held, args => try run("${held[0]}", args) } })
 }
 
-priv fn call_core(held: Vec<Val>, args: Vec<Val>) -> Val fails { Bad } {
-    let .Text(name) = held[0] else { fail wrong("a name", held[0]) }
+/// Calls one of the functions in `CORE`.
+pub fn run(name: str, args: Vec<Val>) -> Val fails { Bad } {
     let n = args.len()
     match name {
         "+" => fold(.Int(0), args, { a, b => try add(a, b) })?,
@@ -128,8 +135,69 @@ priv fn call_core(held: Vec<Val>, args: Vec<Val>) -> Val fails { Bad } {
         "partial" if n > 0 => partial(args.clone()),
         "comp" if n > 0 => comp(args.clone()),
         "apply" if n > 1 => apply(args)?,
+        "list" => .List(args.clone()),
+        "first" if n == 1 => items(args[0])?.get_cloned(0) ?? .Nil,
+        "second" if n == 1 => items(args[0])?.get_cloned(1) ?? .Nil,
+        "rest" if n == 1 => if rest_from(items(args[0])?, 1) is .List(xs) { .List(xs.clone()) } else { .List([]) },
+        "next" if n == 1 => rest_from(items(args[0])?, 1),
+        "cons" if n == 2 => list_of([.Vector([args[0].clone()]), args[1].clone()])?,
+        "concat" => list_of(args)?,
+        "empty?" if n == 1 => .Bool(count(args[0])? == 0),
+        "vec" if n == 1 => .Vector(items(args[0])?),
+        "symbol" if n == 1 => .Sym(name_of(args[0])?),
+        "name" if n == 1 => .Text(name_of(args[0])?),
+        "seq?" if n == 1 => .Bool(args[0] is .List(_)),
+        "vector?" if n == 1 => .Bool(args[0] is .Vector(_)),
+        "map?" if n == 1 => .Bool(args[0] is .Map(_)),
+        "symbol?" if n == 1 => .Bool(args[0] is .Sym(_)),
+        "keyword?" if n == 1 => .Bool(args[0] is .Key(_)),
+        "string?" if n == 1 => .Bool(args[0] is .Text(_)),
         _ => fail wrong_count(name, args),
     }
+}
+
+priv fn name_of(v: Val) -> str fails { Bad } {
+    match v { .Text(x) | .Key(x) | .Sym(x) => x.clone(), _ => fail wrong("a name", v) }
+}
+
+/// One list from the items of all `parts`. A `` ` `` in the code becomes this call, and the next two.
+pub fn list_of(parts: Vec<Val>) -> Val fails { Bad } { .List(joined(parts)?) }
+
+pub fn vector_of(parts: Vec<Val>) -> Val fails { Bad } { .Vector(joined(parts)?) }
+
+pub fn map_of(parts: Vec<Val>) -> Val fails { Bad } {
+    let xs = joined(parts)?
+    if xs.len() % 2 != 0 { fail Bad { message: "this map has a key with no value" } }
+    table(move xs)
+}
+
+priv fn joined(parts: Vec<Val>) -> Vec<Val> fails { Bad } {
+    let out: Vec<Val> = []
+    for p in parts {
+        for x in items(p)? { out.push(x.clone()) }
+    }
+    out
+}
+
+/// `(throw (ex-info "text" {}))`
+pub fn refuse(message: Val) -> Val fails { Bad } { fail Bad { message: "${message}" } }
+
+/// Runs a macro for each of `calls`. The answer for a call is `[true form]`, or `[false "what is wrong"]`.
+pub fn expand_calls(macros: Val, calls: Val) -> Val fails { Bad } {
+    let out: Vec<Val> = []
+    for c in items(calls)? {
+        out.push(match try expand_call(macros, items(c)?) {
+            .Ok(form) => .Vector([.Bool(true), form.clone()]),
+            .Err(e) => .Vector([.Bool(false), .Text(e.message.clone())]),
+        })
+    }
+    .Vector(move out)
+}
+
+priv fn expand_call(macros: Val, parts: Vec<Val>) -> Val fails { Bad } {
+    let name = "${parts[0]}"
+    let .Fn(it) = get(macros, .Text(name.clone())) else { fail wrong("a macro", parts[0]) }
+    call(.Fn(Function { name: name.clone(), ..it.clone() }), rest_of(parts))?
 }
 
 priv fn rest_of(xs: Vec<Val>) -> Vec<Val> { [xs[i].clone() for i in 1..xs.len()] }

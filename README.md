@@ -80,6 +80,7 @@ END
 - **Types when you want them.** `(defn older [user years] ..)` works on plain maps, keywords and EDN, as in Clojure. Add `:- User`, and Blood checks it before the program runs.
 - **Mistakes stop early.** A missing `match` case, a number out of range or a `:linear` value that you forgot to close is refused before the program runs. The error shows your own line.
 - **Values never change.** `conj` and `assoc` work in place when nobody else uses the value, and on a copy when somebody does. Bloonk decides, and Blood checks it.
+- **Your own macros.** `defmacro` works as in Clojure. A macro runs while Bloonk compiles, and Blood checks the code that it makes. An error in that code still shows your own line.
 - **Blood code is one call away.** `(std.text.trim s)` works with no bindings. Bloonk reads the signature and adds `move`, `.clone()`, `?`, `needs` and `fails`.
 - **Proofs.** `defproperty` tries random values. `defmodel` visits every state of a small model.
 
@@ -97,9 +98,10 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 
 | Today | Not yet |
 |---|---|
-| functions, `loop`, `cond`, `->`, `->>` | your own macros |
+| functions, `loop`, `cond`, `->`, `->>` | macros from another file |
 | functions as values, `partial`, `comp`, `apply` | lazy sequences |
-| structs, enums, `match`, types with rules | a REPL |
+| your own macros | a REPL |
+| structs, enums, `match`, types with rules | |
 | vectors, maps, keywords, EDN, `map`, `filter`, `reduce` | |
 | `deftest`, contracts, models, properties | |
 | calls to Blood functions, methods and fields | |
@@ -116,6 +118,7 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [collections](examples/collections.bloonk) | vectors and maps |
 | [shapes](examples/shapes.bloonk) | structs, enums, types with rules, JSON |
 | [functions](examples/functions.bloonk) | functions that you store, pass and return |
+| [macros](examples/macros.bloonk) | your own macros |
 | [edn](examples/edn.bloonk) | code with no types: maps, keywords and EDN |
 | [users](examples/users.bloonk) | a struct that goes to EDN and back |
 | [lines](examples/lines.bloonk) | files, and calls to Blood code |
@@ -126,10 +129,11 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 Bloonk is written in Blood.
 
 - `compiler/`: the steps are `read`, `analyze`, `adapt` and `emit`, and each one is a file. Tests sit next to the code.
+- `core/`: `when`, `cond`, `->` and `->>`, written in Bloonk. After a change there, run `./bloonk macros core/macros.bloonk`.
 - `runtime/`: the code behind plain data. After a change there, run `runtime/embed.sh`.
 - `examples/`, `test/`, and `docs/` for the website.
 
-`test/all.sh` runs every check. It also runs five of the examples on real Clojure, which must agree, so it needs `clojure`.
+`test/all.sh` runs every check. It also runs six of the examples on real Clojure, which must agree, so it needs `clojure`.
 
 ## License
 

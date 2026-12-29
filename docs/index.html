@@ -285,6 +285,53 @@ pub fn main()
   </div>
 </section>
 
+<section id="macros">
+  <div class="rail">
+    <h2>Your own macros</h2>
+    <p>a macro gets code as plain data, and gives new code. it runs while Bloonk compiles.</p>
+    <p><code>when</code>, <code>cond</code> and <code>-&gt;</code> are written this way too.</p>
+  </div>
+  <div class="stage">
+    <div class="tabs" role="tablist" aria-label="Macros">
+      <button role="tab">write one</button><button role="tab">a mistake</button><button role="tab">an unsafe name</button>
+    </div>
+    <div class="panels">
+      <div class="panel on">
+        <p>one line makes a function for each key.</p>
+<pre data-lang="clj">(defmacro defgetters [&amp; keys]
+  `(do ~@(map (fn [k] `(defn ~(symbol (str "get-" (name k))) [m#] (get m# ~k))) keys)))
+
+(defgetters :color :size)
+
+(defn main []
+  (println (get-color {:color :red :size 2})))</pre>
+<pre class="says">:red</pre>
+      </div>
+      <div class="panel">
+        <p>Blood checks the code that a macro makes. the error shows your own line, inside the call.</p>
+<pre data-lang="clj">(ns demo.unless)
+
+(defmacro unless [test &amp; body]
+  `(if ~test nil (do ~@body)))
+
+(defn f [n :- i64] :- i64
+  (unless (= n 1)
+    <b>(+ n "a")</b>))</pre>
+<pre class="says"><i>rejected type_mismatch</i>: expected `i64`, found `str` (demo.unless.f) at unless.bloonk:8:5</pre>
+      </div>
+      <div class="panel">
+        <p>this <code>x</code> could hide an <code>x</code> of the user. Clojure refuses it too. write <code>x#</code>.</p>
+<pre data-lang="clj">(ns demo.twice)
+
+(defmacro twice [a]
+  `(let [<b>x</b> ~a] (+ x x)))</pre>
+<pre class="says"><i>a name that a macro makes must end with `#`, such as `x#`: a plain `x` could hide a name of the user</i>
+  --&gt; twice.bloonk:4:10</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="proofs">
   <div class="rail">
     <h2>Model checking</h2>
@@ -385,6 +432,7 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
       <ul>
         <li>functions, <code>loop</code>, <code>cond</code>, <code>-&gt;</code>, <code>-&gt;&gt;</code></li>
         <li>functions as values, <code>partial</code>, <code>comp</code></li>
+        <li>your own macros</li>
         <li>structs, enums, <code>match</code>, types with rules</li>
         <li>vectors and maps, <code>map</code>, <code>filter</code>, <code>reduce</code></li>
         <li>keywords, EDN, and values with no type</li>
@@ -395,7 +443,7 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
     <div class="later">
       <h3>not yet</h3>
       <ul>
-        <li>your own macros</li>
+        <li>macros from another file</li>
         <li>lazy sequences</li>
         <li>a REPL</li>
       </ul>

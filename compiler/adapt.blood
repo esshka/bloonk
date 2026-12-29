@@ -173,7 +173,13 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
                 needs = join_names(needs, a.needs)
                 failures = join_names(failures, a.fails)
             } else if is_value && a.needs.len() + a.fails.len() > 0 {
-                fault(mut a, d.at, "a function value cannot use the outside world yet, and this one uses ${std.text.join(join_names(a.needs, a.fails), ", ")}: call the function by its name")
+                let uses = std.text.join(join_names(a.needs, a.fails), ", ")
+                let is_macro = a.own.any { f => f.path.ends_with(".bloonk_table") }
+                fault(mut a, d.at, if is_macro {
+                    "a macro cannot use the outside world, and this one uses ${uses}"
+                } else {
+                    "a function value cannot use the outside world yet, and this one uses ${uses}: call the function by its name"
+                })
             } else if d.name.starts_with("bloonk_") && a.needs.len() + a.fails.len() > 0 {
                 fault(mut a, d.at, "a property or a model cannot call something that can fail or that needs the outside world: here ${std.text.join(join_names(a.needs, a.fails), ", ")}")
             } else if needs.len() + stated.len() == 0 && a.needs.len() + a.fails.len() > 0 {
@@ -311,7 +317,9 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         .Infix { op, args } => {
             let left = type_of(mut a, args[0]) ?? "?"
             let right = type_of(mut a, args[args.len() - 1]) ?? "?"
-            let slot: Option<str> = if has_val(mut a, args) || mixes(a, left, right) { .Some(VAL) } else { .None }
+            // `nil` is plain data, so what stands next to it becomes plain data too.
+            let is_nil = (op == "==" || op == "!=") && left != right && (left == UNIT || right == UNIT)
+            let slot: Option<str> = if is_nil || has_val(mut a, args) || mixes(a, left, right) { .Some(VAL) } else { .None }
             let parts = own_parts(mut a, args, [Want.Read for _ in args], [slot.clone() for _ in args], live)
             if literal_type(args[0]) is .None && args.len() == 2 && is_loose(args[0]) && is_loose(args[1]) { parts[0] = pin(a, parts[0]) }
             .Infix { op: op.clone(), args: move parts }

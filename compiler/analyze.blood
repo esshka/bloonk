@@ -17,6 +17,7 @@ priv struct Scope {
     in_loop: bool
     recurs_to_fn: bool
     in_test: bool
+    macros: Vec<str>
 }
 
 priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.clone() } }
@@ -38,13 +39,15 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
         check_free(top, bound, forms[i].at, "this file")?
         top.push(move bound)
     }
+    let macros = macro_names(forms)?
     let items: Vec<Item> = []
     for i in 1..forms.len() {
+        if head_name(forms[i]) == "defmacro" { continue }
         let form = expand(forms[i])?
         let .List(parts) = form.kind else { continue }
         let s = Scope {
             top: top.clone(), aliases: aliases.clone(), locals: [],
-            target: .None, in_loop: false, recurs_to_fn: false, in_test: false,
+            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(),
         }
         let .Sym(kind) = parts[0].kind else { continue }
         match kind {
@@ -85,12 +88,12 @@ priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
 
 /// The name that a top-level form defines. A Blood test keeps its name as plain text.
 priv fn top_name(f: Form) -> Bound fails { Error } {
-    let only = "only `defn`, `deftest`, `defstruct`, `defenum`, `deftype`, `defproperty` and `defmodel` can be at the top level for now"
+    let only = "only `defn`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defproperty` and `defmodel` can be at the top level for now"
     let .List(parts) = f.kind else { fail problem(f.at, only) }
     if parts.is_empty() { fail problem(f.at, only) }
     let .Sym(kind) = parts[0].kind else { fail problem(f.at, only) }
     let is_type = kind == "defstruct" || kind == "defenum" || kind == "deftype"
-    let is_value = kind == "defn" || kind == "deftest" || kind == "defproperty" || kind == "defmodel"
+    let is_value = kind == "defn" || kind == "deftest" || kind == "defproperty" || kind == "defmodel" || kind == "defmacro"
     if !is_type && !is_value { fail problem(f.at, only) }
     if parts.len() < 2 { fail problem(f.at, "this form needs a name") }
     let .Sym(name) = parts[1].kind else { fail problem(parts[1].at, "this must be a name") }
@@ -203,7 +206,11 @@ priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { 
     if items.len() < 2 { fail problem(at, "`fn` needs its parameters in `[ ]`") }
     let .Vector(forms) = items[1].kind else { fail problem(items[1].at, "expected the parameters in `[ ]` here, such as `(fn [x] ..)`") }
     let outer = s.clone()
-    let params = analyze_params(mut s, forms)?
+    let count = forms.len()
+    let has_rest = count > 1 && is_sym(forms[count - 2], "&") && forms[count - 1].kind is .Sym(_)
+    let params = analyze_params(mut s, if has_rest { [forms[i].clone() for i in 0..count - 2] } else { forms.clone() })?
+    let rest: str = ""
+    if has_rest && forms[count - 1].kind is .Sym(name) { rest = bind(mut s, name, forms[count - 1].at)? }
     for p in params {
         if !(p.mode is .Borrow) { fail problem(p.at, "a function value cannot have a `(mut ..)` or `(move ..)` parameter: use `defn`") }
     }
@@ -213,14 +220,16 @@ priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { 
         returns = type_name(s.aliases, items[3])?
         from = 4
     }
-    s.target = .Some(params.len())
+    let all = params.clone()
+    if has_rest { all.push(Param { at, name: rest.clone(), ty: VAL, mode: .Borrow }) }
+    s.target = .Some(all.len())
     s.in_loop = false
     s.recurs_to_fn = false
     s.in_test = false
     let body = sequence(mut s, at, items, from, true)?
-    if s.recurs_to_fn { body = loop_over(at, params, body) }
+    if s.recurs_to_fn { body = loop_over(at, all, body) }
     s = move outer
-    .Lambda { name: "fn:${at.line}:${at.col}", params: move params, returns: move returns, body: move body }
+    .Lambda { name: "fn:${at.line}:${at.col}", params: move params, rest: move rest, returns: move returns, body: move body }
 }
 
 priv const RESULT: str = "_PERCENT_"
@@ -250,6 +259,7 @@ priv fn analyze_params(mut s: Scope, forms: Vec<Form>) -> Vec<Param> fails { Err
 
 /// `x`, `(move x)` when the function takes the value for good, or `(mut x)` when it changes it.
 priv fn param_name(f: Form) -> (str, Mode) fails { Error } {
+    if is_sym(f, "&") { fail problem(f.at, "`& more` works only in `fn` and `defmacro` for now, as the last parameter") }
     if f.kind is .Sym(name) { return (name.clone(), .Borrow) }
     if f.kind is .List(parts) && parts.len() == 2 && parts[1].kind is .Sym(name) {
         if is_sym(parts[0], "move") { return (name.clone(), .Take) }
@@ -261,6 +271,7 @@ priv fn param_name(f: Form) -> (str, Mode) fails { Error } {
 /// Adds a local and gives its Blood spelling.
 priv fn bind(mut s: Scope, name: str, at: Pos) -> str fails { Error } {
     if name == "_" { return "_" }
+    if s.macros.contains(name) { fail problem(at, "`${name}` is a macro of this file: use a different name") }
     if name.contains(".") || name.contains("/") { fail problem(at, "a new name cannot have `.` or `/`") }
     let new = Bound { name: name.clone(), out: binder(name, at)? }
     check_free(s.locals, new, at, "this function")?
@@ -272,6 +283,7 @@ priv fn bind(mut s: Scope, name: str, at: Pos) -> str fails { Error } {
 /// The Blood spelling of a name that the user makes.
 priv fn binder(name: str, at: Pos) -> str fails { Error } {
     if is_form(name) { fail problem(at, "`${name}` is a built-in form: use a different name") }
+    if name == TABLE { return munge(name, at)? }
     if name.starts_with("bloonk_") || name.starts_with("bloonk-") {
         fail problem(at, "names that start with `bloonk-` are kept for the compiler")
     }
@@ -329,6 +341,7 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
         .Text(t) => .Text(t.clone()),
         .Sym(name) => {
             if is_form(name) { fail problem(at, "`${name}` is a form, not a value") }
+            if s.macros.contains(name) { fail problem(at, "`${name}` is a macro, not a value") }
             if find_local(s, name) is .None && !is_top(s, name) {
                 if name == "and" || name == "or" { fail problem(at, "`${name}` is a form, not a value") }
                 if name == "println" { fail problem(at, "`println` needs the outside world, so it cannot be a value: call it") }
@@ -340,7 +353,7 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
         .Vector(xs) => .Vector(nodes(mut s, xs, 0)?),
         .Map(xs) => .Table(nodes(mut s, xs, 0)?),
         .List(items) => {
-            if items.is_empty() { fail problem(at, "an empty list is not a value yet") }
+            if items.is_empty() { return quoted_node(f) }
             match items[0].kind {
                 .Sym(head) => analyze_list(mut s, at, head, items, tail)?,
                 .Key(field) => {
@@ -418,8 +431,15 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         },
         "match" => return analyze_match(mut s, at, items, tail)?,
         "fn" => return analyze_lambda(mut s, at, items)?,
-        "ns" | "defn" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" => fail problem(at, "`${head}` can only be at the top level"),
+        "quote" => {
+            if n != 1 { fail problem(at, "`quote` takes one form") }
+            return quoted_node(items[1]).expr
+        },
+        "unquote" | "unquote-splicing" => fail problem(at, "`~` works only inside a `` ` ``"),
+        "ns" | "defn" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" => fail problem(at, "`${head}` can only be at the top level"),
         "&" => fail problem(at, "`&` is not a function"),
+        "when" | "cond" | "->" | "->>" => fail problem(at, "`${head}` is a macro, not a value"),
+        _ if s.macros.contains(head) => fail problem(at, "`${head}` is a macro, not a value"),
         _ => (),
     }
     if head.starts_with(".") {
@@ -437,9 +457,22 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
     if find_local(s, head) is .None && !is_top(s, head) {
         if collection(mut s, at, head, items)? is .Some(expr) { return expr }
         if operator(mut s, at, head, items)? is .Some(expr) { return expr }
+        if head == "throw" { return analyze_throw(mut s, at, items)? }
+        if is_core(head) {
+            let args = Node { at, expr: .Vector(arguments(mut s, items)?) }
+            return .Call { target: "bloonk.data.run", args: [Node { at, expr: .Text(head.clone()) }, move args] }
+        }
     }
     let target = resolve(s, head, items[0].at)?
     .Call { target: move target, args: arguments(mut s, items)? }
+}
+
+/// `(throw (ex-info "text" {}))`: Clojure's own words for a failure with a text.
+priv fn analyze_throw(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
+    if items.len() == 2 && head_name(items[1]) == "ex-info" && items[1].kind is .List(parts) && (parts.len() == 2 || parts.len() == 3) {
+        return .Call { target: "bloonk.data.refuse", args: [node(mut s, parts[1], false)?] }
+    }
+    fail problem(at, "write this as `(throw (ex-info \"what is wrong\" {}))`")
 }
 
 /// The names in `{:keys [a b]}`, or nothing for a plain name.

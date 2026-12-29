@@ -20,13 +20,13 @@ priv fn named_function(mut a: Adapter, at: Pos, path: str) -> Option<Node> {
     let .Some(f) = find_function(mut a, path, a.ns) else { return .None }
     let params = [Param { at, name: "bloonk_a${i}", ty: VAL, mode: .Borrow } for i in 0..f.types.len()]
     let args = [name_node(at, p.name) for p in params]
-    .Some(Node { at, expr: .Lambda { name: f.path.clone(), params: move params, returns: VAL, body: call(at, path, move args) } })
+    .Some(Node { at, expr: .Lambda { name: f.path.clone(), params: move params, rest: "", returns: VAL, body: call(at, path, move args) } })
 }
 
 /// Adds the function to the file, and gives the value that stands for it.
 priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     let at = n.at
-    let .Lambda { name, params, returns, body } = n.expr else { return n.expr.clone() }
+    let .Lambda { name, params, rest, returns, body } = n.expr else { return n.expr.clone() }
     let held: Vec<str> = []
     for x in free(n) {
         if find_local_type(a, x) is .Some(_) && !held.contains(x) { held.push(x.clone()) }
@@ -38,6 +38,10 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
         bindings.push(taken(at, held[i], bare(found ?? VAL), "bloonk_held", i))
     }
     for i in 0..params.len() { bindings.push(taken(params[i].at, params[i].name, params[i].ty, "bloonk_args", i)) }
+    if !rest.is_empty() {
+        let more = call(at, "bloonk.data.rest_from", [name_node(at, "bloonk_args"), Node { at, expr: .Int("${params.len()}") }])
+        bindings.push(Binding { at, name: rest.clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: move more })
+    }
     let result = body.clone()
     if returns != VAL {
         let whole = Binding { at, name: "bloonk_r", keys: [], labels: [], ty: .Some(returns.clone()), is_guess: false, init: move result }
@@ -55,7 +59,7 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     let slots: Vec<Option<str>> = [.Some(VAL) for _ in held]
     let values = own_parts(mut a, [name_node(at, x) for x in held], [Want.Keep for _ in held], slots, live)
     let shown: str = if name.starts_with("fn:") { "${a.ns}/${name}" } else { name.clone() }
-    .Function { name: move shown, takes: params.len(), code: move code, held: move values }
+    .Function { name: move shown, takes: params.len(), has_rest: !rest.is_empty(), code: move code, held: move values }
 }
 
 /// `name` as item `i` of the list `from`.

@@ -1,0 +1,80 @@
+/// `` ` ``, `~` and `~@`: a template for code. The reader turns it into calls that build the code.
+namespace bloonk
+
+/// The form that builds what `` `f `` means.
+priv fn template(f: Form, at: Pos) -> Form fails { Error } {
+    match f.kind {
+        .Nil | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) => f.clone(),
+        // Two templates can both have an `x#`, so the place is part of the name.
+        .Sym(name) => quote_form(f.at, sym(f.at, if is_fresh(name) { "${name[..name.len() - 1]}__${at.line}_${at.col}__auto__" } else { name.clone() })),
+        .List(items) => {
+            let head = head_name(f)
+            if head == "unquote" { return items[1].clone() }
+            if head == "unquote-splicing" { fail problem(f.at, "`~@` works only inside a list, a vector or a map") }
+            if head == "bloonk.data/list_of" { fail problem(f.at, "a `` ` `` inside another one is not supported") }
+            check_names(items)?
+            joined_parts("list_of", items, at)?
+        },
+        .Vector(items) => joined_parts("vector_of", items, at)?,
+        .Map(items) => joined_parts("map_of", items, at)?,
+    }
+}
+
+priv fn is_fresh(name: str) -> bool { name.len() > 1 && name.ends_with("#") }
+
+priv fn quote_form(at: Pos, move f: Form) -> Form { list(at, [sym(at, "quote"), move f]) }
+
+/// `(bloonk.data/list_of [[a b] c [d]])` for `(a b ~@c d)`.
+priv fn joined_parts(name: str, items: Vec<Form>, at: Pos) -> Form fails { Error } {
+    let parts: Vec<Form> = []
+    let run: Vec<Form> = []
+    for x in items {
+        if head_name(x) == "unquote-splicing" && x.kind is .List(pair) {
+            if !run.is_empty() { parts.push(Form { at, kind: .Vector(std.mem.replace(mut run, [])) }) }
+            parts.push(pair[1].clone())
+        } else {
+            run.push(template(x, at)?)
+        }
+    }
+    if !run.is_empty() { parts.push(Form { at, kind: .Vector(move run) }) }
+    list(at, [sym(at, "bloonk.data/${name}"), Form { at, kind: .Vector(move parts) }])
+}
+
+/// Refuses `` `(let [x 1] ..) ``: this `x` could hide an `x` of the user, and nobody would see it.
+priv fn check_names(items: Vec<Form>) fails { Error } {
+    let .Sym(head) = items[0].kind else { return }
+    let is_let = head == "let" || head == "loop"
+    if !is_let && head != "fn" && head != "defn" { return }
+    for f in items {
+        let .Vector(xs) = f.kind else { continue }
+        let i: u64 = 0
+        while i < xs.len() {
+            // After `~@` nobody knows which place is a name.
+            if head_name(xs[i]) == "unquote-splicing" { return }
+            if xs[i].kind is .Sym(name) && !is_fresh(name) && name != "_" && name != "&" {
+                fail problem(xs[i].at, "a name that a macro makes must end with `#`, such as `${name}#`: a plain `${name}` could hide a name of the user")
+            }
+            i += 1
+            if i < xs.len() && xs[i].kind is .Key(k) && k == "-" { i += 2 }
+            if is_let { i += 1 }
+        }
+        return
+    }
+}
+
+/// The node for `'f`: `f` itself as plain data.
+priv fn quoted_node(f: Form) -> Node {
+    let at = f.at
+    match f.kind {
+        .Nil => Node { at, expr: .Unit },
+        .Bool(b) => Node { at, expr: .Bool(b) },
+        .Int(s) => Node { at, expr: .Int(s.clone()) },
+        .Float(s) => Node { at, expr: .Float(s.clone()) },
+        .Text(s) => Node { at, expr: .Text(s.clone()) },
+        .Key(s) => Node { at, expr: .Key(s.clone()) },
+        .Sym(s) => call(at, "${VAL}.Sym", [Node { at, expr: .Text(s.clone()) }]),
+        .List(items) => call(at, "${VAL}.List", [Node { at, expr: .Vector([quoted_node(x) for x in items]) }]),
+        .Vector(items) => call(at, "${VAL}.Vector", [Node { at, expr: .Vector([quoted_node(x) for x in items]) }]),
+        .Map(items) => call(at, "bloonk.data.table", [Node { at, expr: .Vector([quoted_node(x) for x in items]) }]),
+    }
+}

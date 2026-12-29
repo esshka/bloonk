@@ -97,6 +97,28 @@ A parameter or a result with no type is a `Val`: its kind is known only when the
 - Contracts and models work only on typed values, because they cannot fail.
 - Bloonk writes the code behind this to `bloonk_data.blood`, next to your `package.blood`.
 
+## Macros
+
+A macro gets code as plain data, and gives new code. It runs while Bloonk compiles the file.
+
+```clojure
+(defmacro unless [test & body]
+  `(if ~test nil (do ~@body)))
+
+(unless (= 1 2) "a" "b")                       ; "b"
+```
+
+- `` ` `` starts a template. `~x` puts in one form, and `~@xs` puts in all items of `xs`. `'x` is code as it stands.
+- A name that a macro makes ends with `#`: `` `(let [x# ~a] ..) ``. A plain `x` there could hide a name of the user, so Bloonk refuses it.
+- With types, `if` takes only `true` and `false`. For a macro that must take each value, write `` `(let [x# :- Val ~a] (if x# ..)) ``.
+- For work with code: `list`, `first`, `second`, `rest`, `next`, `cons`, `concat`, `empty?`, `vec`, `symbol`, `name`, `seq?`, `vector?`, `map?`, `symbol?`, `keyword?`, `string?`. They work in all your code.
+- To refuse wrong code: `(throw (ex-info "what is wrong" {}))`. The user of the macro sees this text at their own line.
+- A macro can make functions, types and tests. To make more than one, give a `(do ..)`.
+- A macro can use the functions of its file. It cannot run another macro of its file, but the code that it makes can use all of them.
+- A macro cannot use the outside world, and must end in 10 seconds.
+- A macro works only in its own file for now.
+- Bloonk builds the macros of a file as a small program in `.blood/bloonk/`, and builds it again only after a change.
+
 ## Proofs
 
 First add Blood's `verify` package to your own package: `blood pkg add verify --test`.
@@ -148,12 +170,13 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 - Very big and very small floats print as `1e21`, not `1.0E21`.
 - A typed whole number that is too big stops the program. In plain data it is a failure.
 - `map` and `filter` work at once, on vectors and plain data, and give a vector. There are no lazy sequences.
-- `fn` cannot have a name, `& rest` or `[{:keys [a]}]` in its parameters yet. The same goes for `defn`.
+- `& more` works in `fn` and `defmacro`, but not in `defn` yet. `fn` cannot have a name, and no parameter can be `{:keys [a]}`.
+- `` ` `` does not add a namespace to names. Another `` ` `` inside it needs a `~` between the two.
 - Two function values are equal when they come from the same place in the code and hold equal values.
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.
 - `assoc` on a vector fails with `std.NotFound` if the place is not there.
 - `(println [1 2])` prints `[1, 2]`, because this vector has a type.
-- EDN has no characters, tags or big numbers here. `#{ }` and `'` work only in EDN, not in code.
+- EDN has no characters, tags or big numbers here. `#{ }` works only in EDN, not in code.
 - A `loop` binding cannot use an earlier binding of the same `loop`.
 - `a-b` and `a_b` cannot be used together: they have the same name in Blood.
 

@@ -7,6 +7,22 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Write your own macros with `defmacro`, `` ` ``, `~`, `~@`, `'` and names such as `x#`. A macro can use the functions of its file, and can make functions, types and tests.
+- Use `list`, `first`, `second`, `rest`, `next`, `cons`, `concat`, `empty?`, `vec`, `symbol`, `name`, `seq?`, `vector?`, `map?`, `symbol?`, `keyword?` and `string?`.
+- Stop with a text of your own: `(throw (ex-info "what is wrong" {}))`.
+- Use `& more` as the last parameter of `fn`.
+- Match on a symbol, such as `'a`.
+
+### Changed
+
+- `list`, `first`, `name` and the other new functions are built in now. Your own function with such a name still wins in its file.
+
+### Fixed
+
+- Compare a typed value with `nil`: `(= 5 nil)` is `false`. Before, Blood refused it.
+
 ## [0.6.0] - 2026-12-29
 
 ### Added

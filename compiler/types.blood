@@ -126,6 +126,9 @@ priv fn val_pattern(f: Form) -> str {
         .Int(n) => "${VAL}.Int(${n})",
         .Text(t) => "${VAL}.Text(${quoted(t)})",
         .Key(k) if k != "else" => "${VAL}.Key(${quoted(k)})",
+        .List(parts) if parts.len() == 2 && is_sym(parts[0], "quote") => {
+            if parts[1].kind is .Sym(name) { "${VAL}.Sym(${quoted(name)})" } else { "" }
+        },
         .Nil => "${VAL}.Nil",
         .List(parts) if parts.len() > 1 && is_sym(parts[0], "or") => {
             let texts = [val_pattern(parts[i]) for i in 1..parts.len()]
@@ -156,6 +159,7 @@ priv fn pattern(mut s: Scope, f: Form, mut names: Vec<PatternName>, path: str, f
         },
         .List(parts) => {
             if parts.len() < 2 { fail problem(f.at, "this is not a pattern") }
+            if is_sym(parts[0], "quote") && !val_pattern(f).is_empty() { return val_pattern(f) }
             let .Sym(head) = parts[0].kind else { fail problem(f.at, "this is not a pattern") }
             let texts: Vec<str> = []
             if head == "or" {

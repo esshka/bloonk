@@ -1,0 +1,23 @@
+(ns bloonk.core)
+
+; The macros that every Bloonk file has. The compiler uses the Blood file made from this one.
+; After a change: ./bloonk macros core/macros.bloonk, and then build the compiler again.
+
+(defmacro when [test & body]
+  `(if ~test (do ~@body)))
+
+(defmacro cond [& clauses]
+  (if clauses
+    (if (nil? (next clauses))
+      (throw (ex-info "the last test of `cond` has no value after it" {}))
+      (if (= (first clauses) :else)
+        (if (next (next clauses))
+          (throw (ex-info "nothing can follow `:else`" {}))
+          (second clauses))
+        `(if ~(first clauses) ~(second clauses) (cond ~@(next (next clauses))))))))
+
+(defmacro -> [x & steps]
+  (reduce (fn [acc step] (if (seq? step) `(~(first step) ~acc ~@(rest step)) (list step acc))) x steps))
+
+(defmacro ->> [x & steps]
+  (reduce (fn [acc step] (if (seq? step) `(~@step ~acc) (list step acc))) x steps))

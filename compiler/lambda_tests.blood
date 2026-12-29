@@ -2,7 +2,7 @@ namespace bloonk
 
 test "a function value holds copies of the locals that it uses" {
     let out = dynamic("(defn f [n :- i64, s] (fn [x] (g x n s)))\n(defn g [a b c] a)")?
-    assert out.contains("function(\"t.a/fn:2:23\", 1, { held, args => try bloonk_fn_0(held, args) }, [val(n), s.clone()])")
+    assert out.contains("function(\"t.a/fn:2:23\", 1, false, { held, args => try bloonk_fn_0(held, args) }, [val(n), s.clone()])")
     let made = out[(out.find("pub fn bloonk_fn_0") ?? 0)..]
     assert made.starts_with("pub fn bloonk_fn_0(bloonk_held: Vec<Val>, bloonk_args: Vec<Val>) -> Val\n    fails { Bad }")
     assert made.contains("let n: i64 = to<i64>(at(bloonk_held, 0))?;")
@@ -12,7 +12,7 @@ test "a function value holds copies of the locals that it uses" {
 test "names of functions are values" {
     assert body_of("inc")? == "core(\"inc\")"
     assert body_of("(partial + x)")? == "partial([core(\"+\"), x.clone()])"
-    assert dynamic("(defn f [] g)\n(defn g [a b] a)")?.contains("function(\"t.a.g\", 2, ")
+    assert dynamic("(defn f [] g)\n(defn g [a b] a)")?.contains("function(\"t.a.g\", 2, false, ")
 }
 
 test "a call of a value" {
@@ -29,6 +29,7 @@ test "a function in a loop stays in the loop" {
 test "what a function value refuses" {
     assert refused("(defn f [] (fn self [x] x))") == "2:16 `fn` cannot have a name yet: use `defn`"
     assert refused("(defn f [] (fn [(mut x)] x))").contains("a function value cannot have a `(mut ..)`")
+    assert refused("(defn f [a & more] a)").contains("works only in `fn` and `defmacro`")
     assert refused("(defn f [] println)").contains("`println` needs the outside world")
     assert refused("(defn f [g :- i64] (g 1))") == "2:20 `g` has the type `i64`, so it is not a function"
     assert refused("(defn f [] :- i64 (fn [x] x))") == "2:19 this place takes the type `i64`, and this is not one"

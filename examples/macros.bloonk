@@ -1,0 +1,56 @@
+(ns demo.macros)
+
+; Your own macros. They run while Bloonk compiles this file. The tests also run on real Clojure.
+
+(defmacro unless [test & body]
+  `(if ~test nil (do ~@body)))
+
+(defmacro either
+  "The value of `a`, or of `b` when `a` is nil or false. `a` runs once."
+  [a b]
+  `(let [x# :- Val ~a] (if x# x# ~b)))
+
+(defn pairs [xs]
+  (loop [xs xs, out []]
+    (if (empty? xs) out (recur (rest (rest xs)) (conj out [(first xs) (second xs)])))))
+
+; A macro can use the functions of its file.
+(defmacro table-of [& entries]
+  (vec (map (fn [p] `{:name ~(name (first p)) :value ~(second p)}) (pairs entries))))
+
+; A macro can make functions.
+(defmacro defgetters [& keys]
+  `(do ~@(map (fn [k] `(defn ~(symbol (str "get-" (name k))) [m#] (get m# ~k))) keys)))
+
+(defgetters :color :size)
+
+(defmacro all-of [& tests]
+  (if (empty? tests)
+    true
+    `(if ~(first tests) (all-of ~@(rest tests)) false)))
+
+(deftest small-macros
+  (is (= (unless false 1 2) 2))
+  (is (= (unless true 1) nil))
+  (is (= (either nil 3) 3))
+  (let [x 5]
+    (is (= (either false x) 5)))
+  (is (= (-> 5 (either 6) inc) 6)))
+
+(deftest macros-with-functions
+  (is (= (table-of :a 1 b (+ 1 1)) [{:name "a" :value 1} {:name "b" :value 2}]))
+  (is (= (get-color {:color :red :size 2}) :red))
+  (is (= (get-size {:color :red :size 2}) 2)))
+
+(deftest macros-that-use-themselves
+  (is (= (all-of true (= 1 1) (< 1 2)) true))
+  (is (= (all-of true (= 1 2)) false))
+  (is (= (all-of) true)))
+
+(deftest quoted-code-is-data
+  (is (= '(a [b 1] {:c "d"}) (list 'a ['b 1] {:c "d"})))
+  (is (= (first '(+ 1 2)) '+))
+  (is (= (count '()) 0)))
+
+(defn main []
+  (println (unless false "a macro made this")))

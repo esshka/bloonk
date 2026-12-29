@@ -81,3 +81,10 @@ test "functions that hold values" {
     assert call(.Key("a"), [read_edn("{}")?, .Int(7)])? == .Int(7)
     assert add_two == partial([core("+"), .Int(2)]) && add_two != partial([core("+"), .Int(3)])
 }
+
+test "macros run on plain data" {
+    let twice = function("f", 1, true, { _, args => Result.Ok(Val.List([Val.Sym("do"), at(args, 0), rest_from(args, 1)])) }, [])
+    let answer = expand_calls(table([.Text("twice"), move twice]), read_edn("[(twice a b c) (twice) (twice a)]")?)?
+    assert edn(answer) == "[[true (do a (b c))] [false \"`twice` cannot take 0 values\"] [true (do a nil)]]"
+    assert edn(list_of([read_edn("[1 2]")?, .Nil, read_edn("(3)")?])?) == "(1 2 3)"
+}

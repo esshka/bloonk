@@ -1,0 +1,71 @@
+// Made by Bloonk from macros.bloonk. Change that file, not this one.
+namespace bloonk.core
+
+pub fn bloonk_table() -> bloonk.data.Val {
+    bloonk.data.table([bloonk.data.Val.Text("when"), bloonk.data.function("bloonk.core/fn:6:1", 1, true, { held, args => try bloonk_fn_0(held, args) }, []), bloonk.data.Val.Text("cond"), bloonk.data.function("bloonk.core/fn:9:1", 0, true, { held, args => try bloonk_fn_1(held, args) }, []), bloonk.data.Val.Text("->"), bloonk.data.function("bloonk.core/fn:19:1", 1, true, { held, args => try bloonk_fn_2(held, args) }, []), bloonk.data.Val.Text("->>"), bloonk.data.function("bloonk.core/fn:22:1", 1, true, { held, args => try bloonk_fn_3(held, args) }, [])])
+}
+
+pub fn bloonk_fn_0(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let r#test: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let body: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 1);
+    bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("if"), r#test, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do")]), body])?])])?
+}
+
+pub fn bloonk_fn_1(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let clauses: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    if bloonk.data.is_true(clauses) {
+        if (bloonk.data.run("next", [clauses.clone()])? == bloonk.data.Val.Nil) {
+            bloonk.data.refuse(bloonk.data.Val.Text("the last test of `cond` has no value after it"))?
+        } else if (bloonk.data.run("first", [clauses.clone()])? == bloonk.data.Val.Key("else")) {
+            if bloonk.data.is_true(bloonk.data.run("next", [bloonk.data.run("next", [clauses.clone()])?])?) {
+                bloonk.data.refuse(bloonk.data.Val.Text("nothing can follow `:else`"))?
+            } else {
+                bloonk.data.run("second", [clauses])?
+            }
+        } else {
+            bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("if"), bloonk.data.run("first", [clauses.clone()])?, bloonk.data.run("second", [clauses.clone()])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("cond")]), bloonk.data.run("next", [bloonk.data.run("next", [clauses.clone()])?])?])?])])?
+        }
+    } else {
+        bloonk.data.Val.Nil
+    }
+}
+
+pub fn bloonk_fn_2(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let x: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let steps: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 1);
+    {
+        let acc = x;
+        for step in bloonk.data.items(steps)? {
+            acc = if bloonk.data.is_true(bloonk.data.run("seq?", [step.clone()])?) {
+                bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.run("first", [step.clone()])?, acc]), bloonk.data.run("rest", [step.clone()])?])?
+            } else {
+                bloonk.data.run("list", [step.clone(), acc])?
+            };
+        };
+        acc
+    }
+}
+
+pub fn bloonk_fn_3(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let x: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let steps: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 1);
+    {
+        let acc = x;
+        for step in bloonk.data.items(steps)? {
+            acc = if bloonk.data.is_true(bloonk.data.run("seq?", [step.clone()])?) {
+                bloonk.data.list_of([step.clone(), bloonk.data.Val.Vector([acc])])?
+            } else {
+                bloonk.data.run("list", [step.clone(), acc])?
+            };
+        };
+        acc
+    }
+}

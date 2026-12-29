@@ -1,0 +1,168 @@
+/// `defmacro`: the macros of a file become a small program, which runs while Bloonk compiles the file.
+namespace bloonk
+
+/// The function that gives all macros by name. `core/macros.blood` has it too.
+priv const TABLE: str = "bloonk-table"
+
+/// The names of the macros in a file.
+pub fn macro_names(forms: Vec<Form>) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    for f in forms {
+        if head_name(f) != "defmacro" { continue }
+        let (name, _) = macro_parts(f)?
+        if out.contains(name) { fail problem(f.at, "`${name}` is defined twice") }
+        out.push(name)
+    }
+    out
+}
+
+/// The name, and `(fn [params] body ..)`.
+priv fn macro_parts(f: Form) -> (str, Form) fails { Error } {
+    let shape = "write this as `(defmacro name [a & more] ..)`"
+    let .List(items) = f.kind else { fail problem(f.at, shape) }
+    if items.len() < 3 { fail problem(f.at, shape) }
+    let .Sym(name) = items[1].kind else { fail problem(items[1].at, "this must be a name") }
+    let from: u64 = if items[2].kind is .Text(_) { 3 } else { 2 }
+    if from >= items.len() || !(items[from].kind is .Vector(_)) { fail problem(f.at, shape) }
+    let parts: Vec<Form> = [sym(f.at, "fn")]
+    for i in from..items.len() { parts.push(items[i].clone()) }
+    (name.clone(), list(f.at, move parts))
+}
+
+/// A file with only the macros, and the functions and types of `forms` that they use.
+pub fn macro_file(forms: Vec<Form>) -> Vec<Form> fails { Error } {
+    let at = forms[0].at
+    let entries: Vec<Form> = []
+    for f in forms {
+        if head_name(f) != "defmacro" { continue }
+        let (name, code) = macro_parts(f)?
+        entries.push(Form { at: f.at, kind: .Text(move name) })
+        entries.push(move code)
+    }
+    let table = Form { at, kind: .Map(move entries) }
+    let used: Vec<str> = []
+    note_names(table, mut used)
+    let is_in = [false for _ in forms]
+    loop {
+        let is_done = true
+        for i in 1..forms.len() {
+            let kind = head_name(forms[i])
+            if is_in[i] || !(kind == "defn" || kind == "defstruct" || kind == "defenum" || kind == "deftype") { continue }
+            let .List(items) = forms[i].kind else { continue }
+            if items.len() < 2 || !(items[1].kind is .Sym(name) && used.contains(name)) { continue }
+            is_in[i] = true
+            is_done = false
+            note_names(forms[i], mut used)
+        }
+        if is_done { break }
+    }
+    let out: Vec<Form> = [forms[0].clone()]
+    for i in 1..forms.len() { if is_in[i] { out.push(forms[i].clone()) } }
+    out.push(list(at, [sym(at, "defn"), sym(at, TABLE), Form { at, kind: .Vector([]) }, move table]))
+    out
+}
+
+/// Adds each name in the code of `f`. Quoted code is data, so its names do not count.
+priv fn note_names(f: Form, mut out: Vec<str>) {
+    if head_name(f) == "quote" { return }
+    match f.kind {
+        .Sym(name) => {
+            // `Shape/Circle` uses `Shape`.
+            let first = name[..name.find("/") ?? name.len()]
+            if !out.contains(first) { out.push(first.clone()) }
+        },
+        .List(items) | .Vector(items) | .Map(items) => { for x in items { note_names(x, mut out) } },
+        _ => (),
+    }
+}
+
+/// The start of the program: it reads calls, and writes the answers.
+const PROGRAM: str = r#"// Made by Bloonk.
+namespace bloonk.program
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad } {
+    let calls = std.sys.Stdio.read_all_bytes(1 << 30)?.to_str() ?? ""
+    std.sys.Stdio.write_out(bloonk.data.edn(bloonk.data.expand_calls(NAME.bloonk_table(), bloonk.data.read_edn(calls)?)?))?
+}
+"#
+
+/// Messages about the user's macros are on the screen already.
+pub struct Shown {}
+
+/// Expands all macros of a file. When the file has its own, this builds and runs their program.
+/// The program stays next to Blood's own build files, and is made again only when a macro changes.
+pub fn expand_file(shown: str, source: str, folder: str, stem: str, forms: Vec<Form>) -> Vec<Form>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
+{
+    let names = macro_names(forms)?
+    let known: Map<str, Form> = Map.new()
+    let state = expand_all(forms, names, known)?
+    if names.is_empty() { return state.forms }
+    let home = std.path.join(package_root(folder)?, ".blood/bloonk/${std.text.fmt_hex_u64(std.hash.xxh64(std.bytes.of_str(std.path.join(folder, stem)), 0), 16)}")
+    let program = build_macros(shown, source, home, forms, names)?
+    let rounds: u64 = 0
+    while !state.asks.is_empty() {
+        rounds += 1
+        if rounds > MAX_NESTED { fail problem(state.asks[0].at, "the macro `${head_name(state.asks[0])}` never ends: it makes itself again and again") }
+        let answers = read_answers(run_macros(program, state.asks)?, state.asks)?
+        for i in 0..answers.len() { known.insert(form_text(state.asks[i]), answers[i].clone()) }
+        state = expand_all(forms, names, known)?
+    }
+    state.forms
+}
+
+priv fn build_macros(shown: str, source: str, home: str, forms: Vec<Form>, names: Vec<str>) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
+{
+    let program = std.path.join(home, "run")
+    let own = macro_file(forms)?
+    let key = "${std.text.join([form_text(f) for f in own], "\n")}\n${runtime_text()}"
+    let key_path = std.path.join(home, "key")
+    if std.sys.Fs.exists(program)? && std.sys.Fs.exists(key_path)? && std.sys.Fs.read_text(key_path)? == key { return program }
+
+    let state = expand_all(own, names, Map.new())?
+    if !state.asks.is_empty() {
+        fail problem(state.asks[0].at, "a macro cannot run another macro of its own file, only make code that uses it: write a function for the shared part")
+    }
+    let module = analyze(state.forms)?
+    // Another Bloonk can be at work on the same file, so each one builds in its own folder.
+    let work = "${home}-${std.sys.Process.pid()}"
+    defer remove_folder(work)
+    std.sys.Fs.make_dir_all(work)?
+    std.sys.Fs.write_atomic(std.path.join(work, "package.blood"), "Package { name: \"macros\" }\n")?
+    let made = std.path.join(work, "macros.blood")
+    let (emitted, _) = generate(work, made, std.path.file_name(shown) ?? shown.clone(), module)?
+    std.sys.Fs.write_atomic(made, emitted.text)?
+    std.sys.Fs.write_atomic(std.path.join(work, "program.blood"), PROGRAM.replace("NAME", module.name))?
+    let origin = Origin { shown: shown.clone(), source: source.clone(), made: move made, marks: emitted.marks.clone() }
+    if blood(origin, work, ["check"], .Errors)? != 0 { fail Shown {} }
+    let fresh = std.path.join(work, "run")
+    if blood(origin, work, ["build", "bloonk.program.main", "--dev", "-o", fresh.clone()], .Errors)? != 0 { fail Shown {} }
+    std.sys.Fs.make_dir_all(home)?
+    // Without its key first gone, a stop right here could leave the new program with the old key.
+    if std.sys.Fs.exists(key_path)? { std.sys.Fs.remove(key_path)? }
+    std.sys.Fs.rename(fresh, program)?
+    std.sys.Fs.write_atomic(key_path, key)?
+    program
+}
+
+priv fn remove_folder(path: str) needs { std.sys.Fs } {
+    // `build_macros` made this folder, and a folder that stays does no harm.
+    let _ = try std.sys.Fs.remove_tree(path)
+}
+
+/// 10 seconds.
+priv const MACRO_TIME: u64 = 10000000000
+
+priv fn run_macros(program: str, calls: Vec<Form>) -> str needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let c = std.sys.command(program)
+    c.timeout_ns = MACRO_TIME
+    let child = std.sys.spawn_stdin(c)?
+    // When the program stops early, its own message says why.
+    let _ = try child.write_all(std.bytes.of_str("[${texts(calls)}]"))
+    let o = (try std.sys.PipeChild.close(move child)).ok() ?? fail problem(calls[0].at, "the macros of this file need more than 10 seconds")
+    if exit_code(o.status) != 0 { fail problem(calls[0].at, "the macros of this file stopped: ${o.stderr.lines().get_cloned(0) ?? ""}") }
+    o.stdout.clone()
+}
