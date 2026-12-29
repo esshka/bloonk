@@ -62,10 +62,15 @@ pub enum Expr {
     Lambda { name: str, params: Vec<Param>, rest: str, returns: str, body: Node },
     /// `(provide [Layer ..] ..)`
     Provide { layers: Vec<Provided>, body: Node },
+    /// `(throw ..)`
+    Fail(Node),
+    Try { body: Node, catches: Vec<Catch> },
     /// `(defer ..)` and `(errdefer ..)`, by `word`: a step for the end of the block. It is never the last step.
     /// With `is_safe`, it drops its own failure.
     Defer { word: str, step: Node, is_safe: bool },
-    // Only `adapt` makes the last five.
+    // Only `adapt` makes the last six.
+    /// A `Try` with patterns. With `passes_on`, all other failures go up.
+    Handled { body: Node, arms: Vec<Arm>, passes_on: bool },
     /// The function `code` of this file as a value, with the values that it holds.
     Function { name: str, takes: u64, has_rest: bool, code: str, held: Vec<Node> },
     /// A `Val` as a value of type `ty`, which can fail.
@@ -217,7 +222,13 @@ priv fn free(n: Node) -> Vec<str> {
             for b in bindings { out = join_names(out, free(b.init)) }
             out
         },
-        .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) => free(x),
+        .Try { body, catches } => {
+            let out = free(body)
+            for c in catches { out = join_names(out, free_catch(c)) }
+            out
+        },
+        .Handled { body, arms, .. } => join_names(free(body), free_arms(arms)),
+        .Fail(x) | .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) => free(x),
         .As { value, .. } | .Spread(value) | .Defer { step: value, .. } => free(value),
         .Provide { layers, body } => {
             let out = free(body)

@@ -20,12 +20,15 @@ pub enum Val {
 
 /// The data does not fit what the program does with it.
 @derive(std.Eq, std.Show)
-pub struct Bad { pub message: str }
+pub struct Bad { pub message: str, pub data: Val }
+
+/// A failure with only a text.
+pub fn bad(message: str) -> Bad { Bad { message: message.clone(), data: .Nil } }
 
 pub fn wrong(wanted: str, v: Val) -> Bad {
     let text = edn(v)
     let found: str = if text.char_count() > 60 { "${std.text.from_utf8_lossy(std.bytes.of_str(text)[..60])}.." } else { text }
-    Bad { message: "wanted ${wanted}, found `${found}`" }
+    bad("wanted ${wanted}, found `${found}`")
 }
 
 /// As in Clojure, a list and a vector with the same items are equal, and `1` is not `1.0`.
@@ -359,21 +362,21 @@ priv const TOO_BIG: str = "the result is too big for a whole number"
 
 pub fn add(a: Val, b: Val) -> Val fails { Bad } {
     match pair(a, b)? {
-        .Whole { a: x, b: y } => .Int((try std.i64.checked_add(x, y)).ok() ?? fail Bad { message: TOO_BIG }),
+        .Whole { a: x, b: y } => .Int((try std.i64.checked_add(x, y)).ok() ?? fail bad(TOO_BIG)),
         .Real { a: x, b: y } => .Float(x + y),
     }
 }
 
 pub fn sub(a: Val, b: Val) -> Val fails { Bad } {
     match pair(a, b)? {
-        .Whole { a: x, b: y } => .Int((try std.i64.checked_sub(x, y)).ok() ?? fail Bad { message: TOO_BIG }),
+        .Whole { a: x, b: y } => .Int((try std.i64.checked_sub(x, y)).ok() ?? fail bad(TOO_BIG)),
         .Real { a: x, b: y } => .Float(x - y),
     }
 }
 
 pub fn mul(a: Val, b: Val) -> Val fails { Bad } {
     match pair(a, b)? {
-        .Whole { a: x, b: y } => .Int((try std.i64.checked_mul(x, y)).ok() ?? fail Bad { message: TOO_BIG }),
+        .Whole { a: x, b: y } => .Int((try std.i64.checked_mul(x, y)).ok() ?? fail bad(TOO_BIG)),
         .Real { a: x, b: y } => .Float(x * y),
     }
 }
@@ -382,11 +385,11 @@ pub fn mul(a: Val, b: Val) -> Val fails { Bad } {
 priv fn check_divide(p: Pair, is_exact: bool) fails { Bad } {
     match p {
         .Whole { a, b } => {
-            if b == 0 { fail Bad { message: "a number cannot be divided by zero" } }
-            if a == std.i64.MIN && b == -1 { fail Bad { message: TOO_BIG } }
-            if is_exact && a % b != 0 { fail Bad { message: "`${a}` divided by `${b}` is not a whole number: use `quot`, or a float" } }
+            if b == 0 { fail bad("a number cannot be divided by zero") }
+            if a == std.i64.MIN && b == -1 { fail bad(TOO_BIG) }
+            if is_exact && a % b != 0 { fail bad("`${a}` divided by `${b}` is not a whole number: use `quot`, or a float") }
         },
-        .Real { b, .. } => { if b == 0.0 && !is_exact { fail Bad { message: "a number cannot be divided by zero" } } },
+        .Real { b, .. } => { if b == 0.0 && !is_exact { fail bad("a number cannot be divided by zero") } },
     }
 }
 

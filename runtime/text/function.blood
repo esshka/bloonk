@@ -42,7 +42,7 @@ pub fn call(f: Val, args: Vec<Val>) -> Val fails { Bad } {
     }
 }
 
-priv fn wrong_count(name: str, args: Vec<Val>) -> Bad { Bad { message: "`${name}` cannot take ${args.len()} values" } }
+priv fn wrong_count(name: str, args: Vec<Val>) -> Bad { bad("`${name}` cannot take ${args.len()} values") }
 
 /// `(partial f a b)` from `[f a b]`.
 pub fn partial(move xs: Vec<Val>) -> Val {
@@ -175,7 +175,7 @@ pub fn vector_of(parts: Vec<Val>) -> Val fails { Bad } { .Vector(joined(parts)?)
 
 pub fn map_of(parts: Vec<Val>) -> Val fails { Bad } {
     let xs = joined(parts)?
-    if xs.len() % 2 != 0 { fail Bad { message: "this map has a key with no value" } }
+    if xs.len() % 2 != 0 { fail bad("this map has a key with no value") }
     table(move xs)
 }
 
@@ -187,8 +187,12 @@ priv fn joined(parts: Vec<Val>) -> Vec<Val> fails { Bad } {
     out
 }
 
-/// `(throw (ex-info "text" {}))`
-pub fn refuse(message: Val) -> Val fails { Bad } { fail Bad { message: "${message}" } }
+/// `(ex-info "text" {:a 1})`
+pub fn ex_info(message: Val, data: Val) -> Bad { Bad { message: "${message}", data: data.clone() } }
+
+pub fn ex_message(e: Bad) -> str { e.message.clone() }
+
+pub fn ex_data(e: Bad) -> Val { e.data.clone() }
 
 /// Runs a macro for each of `calls`. The answer for a call is `[true form]`, or `[false "what is wrong"]`.
 pub fn expand_calls(macros: Val, calls: Val) -> Val fails { Bad } {

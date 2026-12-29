@@ -401,6 +401,71 @@ bloonk: it broke</pre>
   </div>
 </section>
 
+<section id="failures">
+  <div class="rail">
+    <h2>Failures have types</h2>
+    <p>a function says how it can fail. its caller catches the failure, or says it too.</p>
+    <p><code>ex-info</code> and <code>(catch Exception e ..)</code> work as in Clojure, with no types.</p>
+  </div>
+  <div class="stage">
+    <div class="tabs" role="tablist" aria-label="Failures">
+      <button role="tab">catch it</button><button role="tab">nobody catches</button><button role="tab">cannot happen</button>
+    </div>
+    <div class="panels">
+      <div class="panel on">
+        <p><code>catch</code> takes the fields out of the failure.</p>
+<pre data-lang="clj">(ns demo.seats)
+
+(defstruct Full [seats :- i64])
+
+(defn book [n :- i64] :- i64
+  {:fails [Full]}
+  (if (&gt; n 9) (throw (Full {:seats 9})) n))
+
+(defn try-book [n :- i64] :- str
+  (try
+    (str "seat " (book n))
+    (catch Full {:keys [seats]}
+      (str "only " seats " seats"))))
+
+(defn main []
+  (println (try-book 4))
+  (println (try-book 12)))</pre>
+<pre class="says">seat 4
+only 9 seats</pre>
+      </div>
+      <div class="panel">
+        <p>this caller forgot the failure. the error has the text to add.</p>
+<pre data-lang="clj">(ns demo.forgot)
+
+(defstruct Full [seats :- i64])
+
+(defn book [n :- i64] :- i64
+  {:fails [Full]}
+  (if (&gt; n 9) (throw (Full {:seats 9})) n))
+
+<b>(defn book-two</b> [n :- i64] :- i64
+  (+ (book n) (book (inc n))))</pre>
+<pre class="says"><i>this function must say what it uses: add `{:fails [Full]}` before its body</i>
+  --&gt; forgot.bloonk:9:1</pre>
+      </div>
+      <div class="panel">
+        <p>a <code>catch</code> that nobody needs is refused too.</p>
+<pre data-lang="clj">(ns demo.never)
+
+(defstruct Full [seats :- i64])
+
+(defn double [n :- i64] :- i64
+  (try
+    (* 2 n)
+    <b>(catch Full _</b> 0)))</pre>
+<pre class="says"><i>nothing in this `try` can fail with `Full`</i>
+  --&gt; never.bloonk:8:5</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="proofs">
   <div class="rail">
     <h2>Model checking</h2>
@@ -503,6 +568,7 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
         <li><code>{:keys [a]}</code>, <code>[a b]</code>, <code>&amp; more</code>, <code>if-let</code></li>
         <li>functions as values, <code>partial</code>, <code>comp</code></li>
         <li>your own macros, also from another file</li>
+        <li><code>try</code>, <code>catch</code>, failures with types</li>
         <li>services, layers, <code>provide</code>, <code>defer</code></li>
         <li>structs, enums, <code>match</code>, types with rules</li>
         <li>vectors and maps, <code>map</code>, <code>filter</code>, <code>reduce</code></li>
@@ -516,7 +582,7 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
       <ul>
         <li>lazy sequences</li>
         <li><code>clojure.string</code> and other libraries</li>
-        <li><code>try</code> and <code>catch</code>, tasks</li>
+        <li>tasks</li>
         <li>a REPL</li>
       </ul>
     </div>

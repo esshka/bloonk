@@ -383,6 +383,8 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         .Let { bindings, body } => own_let(mut a, open_keys(mut a, bindings), body, ty, end, live),
         .Loop { bindings, body } => own_loop(mut a, bindings, body, ty, live),
         .Provide { layers, body } => own_provide(mut a, layers, body, ty, end, live),
+        .Fail(x) => own_fail(mut a, at, x, live),
+        .Try { body, catches } => own_try(mut a, body, catches, ty, end, live),
         .Pass(x) => {
             let inner = own(mut a, x, want, live)
             if inner.expr is .Pass(_) | .Owned(_) { return inner }
@@ -398,7 +400,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             fault(mut a, at, "`(mut ${x})` can only be an argument of a call")
             n.expr.clone()
         },
-        .Give(_) | .Clone(_) | .Owned(_) | .Defer { .. } => n.expr.clone(),
+        .Give(_) | .Clone(_) | .Owned(_) | .Defer { .. } | .Handled { .. } => n.expr.clone(),
     }
     Node { at, expr: move expr }
 }

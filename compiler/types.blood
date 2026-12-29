@@ -200,3 +200,69 @@ priv fn field_patterns(mut s: Scope, entries: Vec<Form>, mut names: Vec<PatternN
     }
     out
 }
+
+priv fn emit_type(mut w: Writer, t: TypeDef) {
+    enter(mut w, t.at)
+    emit_doc(mut w, t.doc)
+    if t.derive.len() > 0 && !(t.shape is .Rule { .. }) {
+        put(mut w, "@derive(${std.text.join(t.derive, ", ")})")
+        line(mut w)
+    }
+    let kind = if t.is_linear { "pub linear" } else { "pub" }
+    match t.shape {
+        .Struct(fields) => {
+            put(mut w, "${kind} struct ${t.name}${type_params(t.types)} {")
+            w.indent += 1
+            for f in fields {
+                start_line(mut w)
+                enter(mut w, f.at)
+                put(mut w, "pub ${f.name}: ${f.ty},")
+                leave(mut w)
+            }
+            w.indent -= 1
+            start_line(mut w)
+            put(mut w, "}")
+        },
+        .Enum(variants) => {
+            put(mut w, "${kind} enum ${t.name}${type_params(t.types)} {")
+            w.indent += 1
+            for v in variants {
+                start_line(mut w)
+                enter(mut w, v.at)
+                put(mut w, v.name)
+                for i in 0..v.fields.len() {
+                    put(mut w, if i == 0 { " { " } else { ", " })
+                    enter(mut w, v.fields[i].at)
+                    put(mut w, "${v.fields[i].name}: ${v.fields[i].ty}")
+                    leave(mut w)
+                }
+                put(mut w, if v.fields.is_empty() { "," } else { " }," })
+                leave(mut w)
+            }
+            w.indent -= 1
+            start_line(mut w)
+            put(mut w, "}")
+        },
+        .Rule { base, rule } => {
+            put(mut w, "pub type ${t.name} = ${base} where ")
+            in_parens(mut w, rule)
+            if t.derive.contains(DATA) {
+                line(mut w)
+                line(mut w)
+                put(mut w, "impl ${DATA} for ${t.name} {")
+                put_lines(mut w, """
+                    fn to_val(x: ${t.name}) -> ${VAL} {
+                        let plain: ${base} = x
+                        bloonk.data.val(plain)
+                    }
+                    fn from_val(v: ${VAL}) -> ${t.name} fails { ${BAD} } {
+                        ${t.name}.check(bloonk.data.to<${base}>(v)?) ?? fail bloonk.data.wrong("a value that fits the rule of `${t.name}`", v)
+                    }
+                    """)
+                start_line(mut w)
+                put(mut w, "}")
+            }
+        },
+    }
+    leave(mut w)
+}

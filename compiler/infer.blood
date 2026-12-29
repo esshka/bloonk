@@ -227,6 +227,7 @@ priv fn needs_type(n: Node) -> bool {
         .Each { body, .. } | .Provide { body, .. } => literal_type(body) is .Some(_) || needs_type(body),
         .If { yes, no, .. } => needs_type(yes) || needs_type(no),
         .Match { arms, .. } => arms.any { arm => needs_type(arm.body) },
+        .Try { body, .. } => literal_type(body) is .Some(_) || needs_type(body),
         .Do(xs) => needs_type(xs[xs.len() - 1]),
         .IfSome { yes, no, .. } => needs_type(yes) || needs_type(no),
         .Let { body, .. } => needs_type(body),
@@ -281,6 +282,10 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
         },
         .Field { base, name, key } => match type_of(mut a, base) {
             .Some(ty) if bare(ty) == VAL && !key.is_empty() => .Some(VAL),
+            .Some(ty) if find_type(a, ty) is .None && !ty.contains("<") && !ty.contains("[") && is_type_path(bare(ty)) => {
+                let full = full_name(mut a, bare(ty), a.ns)
+                known_field(mut a, full, "", name)
+            },
             .Some(ty) => field_type(a, ty, name),
             .None => .None,
         },
@@ -316,7 +321,17 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
             .Some("Vec<${ty ?? "?"}>")
         },
         .Fold { acc, item, source, body } => fold_type(mut a, acc, item, source, body),
-        .Recur(_) | .Assert(_) | .Defer { .. } | .Give(_) | .Clone(_) | .Owned(_) => .None,
+        .Try { body, catches } => {
+            let ty = common_type(mut a, [body.clone()])
+            for c in catches {
+                push_catch(mut a, c)
+                let found = common_type(mut a, [c.body.clone()])
+                a.locals.truncate(kept)
+                ty = join_types(a, ty, found)
+            }
+            if ty == "?" { .None } else { .Some(move ty) }
+        },
+        .Recur(_) | .Fail(_) | .Handled { .. } | .Assert(_) | .Defer { .. } | .Give(_) | .Clone(_) | .Owned(_) => .None,
     }
 }
 
@@ -324,8 +339,8 @@ priv fn core_type(mut a: Adapter, name: str, args: Vec<Node>) -> Option<str> {
     match name {
         "count" => return .Some("i64"),
         "contains?" | "nil?" => return .Some("bool"),
-        "pr-str" => return .Some("str"),
-        "call" | "partial" | "comp" | "apply" | "deref" | "swap!" | "reset!" => return .Some(VAL),
+        "pr-str" | "ex-message" => return .Some("str"),
+        "call" | "partial" | "comp" | "apply" | "deref" | "swap!" | "reset!" | "ex-data" => return .Some(VAL),
         _ => (),
     }
     let .Some(ty) = type_of(mut a, args[0]) else { return .None }

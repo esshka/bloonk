@@ -45,10 +45,10 @@ pub fn bloonk_fn_1(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.da
     let clauses = bloonk_rest;
     if bloonk.data.is_true(clauses) {
         if (bloonk.data.run("next", [clauses.clone()])? == bloonk.data.Val.Nil) {
-            bloonk.data.refuse(bloonk.data.Val.Text("the last test of `cond` has no value after it"))?
+            fail bloonk.data.ex_info(bloonk.data.Val.Text("the last test of `cond` has no value after it"), bloonk.data.table([]))
         } else if (bloonk.data.run("first", [clauses.clone()])? == bloonk.data.Val.Key("else")) {
             if bloonk.data.is_true(bloonk.data.run("next", [bloonk.data.run("next", [clauses.clone()])?])?) {
-                bloonk.data.refuse(bloonk.data.Val.Text("nothing can follow `:else`"))?
+                fail bloonk.data.ex_info(bloonk.data.Val.Text("nothing can follow `:else`"), bloonk.data.table([]))
             } else {
                 bloonk.data.run("second", [clauses])?
             }
@@ -133,7 +133,7 @@ pub fn bloonk_fn_6(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.da
     } else if (name == bloonk.data.Val.Key("let")) {
         bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), value, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("doseq"), more]), body])?])])?
     } else if bloonk.data.is_true(bloonk.data.run("keyword?", [name.clone()])?) {
-        bloonk.data.refuse(bloonk.data.Val.Text("`doseq` knows only `:when` and `:let`"))?
+        fail bloonk.data.ex_info(bloonk.data.Val.Text("`doseq` knows only `:when` and `:let`"), bloonk.data.table([]))
     } else {
         bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("reduce"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("fn"), bloonk.data.vector_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("done__51_13__auto__"), name])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("doseq"), more]), body])?, bloonk.data.Val.Bool(true)])])?, bloonk.data.Val.Bool(true), value])])?, bloonk.data.Val.Nil])])?
     }

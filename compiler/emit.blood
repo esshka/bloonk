@@ -176,7 +176,7 @@ priv fn explained(mut w: Writer, body: Node, end: End, failures: Vec<str>, then:
     block(mut w, body, end)
     put(mut w, " catch {")
     w.indent += 1
-    clause(mut w, "${BAD} { message } => ${then},")
+    clause(mut w, "${BAD} { message, .. } => ${then},")
     if failures.len() > 1 { clause(mut w, "_ => ?,") }
     w.indent -= 1
     start_line(mut w)
@@ -198,72 +198,6 @@ priv fn type_params(types: Vec<TypeParam>) -> str {
     if types.is_empty() { return "" }
     let parts = [if t.bounds.is_empty() { t.name.clone() } else { "${t.name}: ${std.text.join(t.bounds, " + ")}" } for t in types]
     "<${std.text.join(parts, ", ")}>"
-}
-
-priv fn emit_type(mut w: Writer, t: TypeDef) {
-    enter(mut w, t.at)
-    emit_doc(mut w, t.doc)
-    if t.derive.len() > 0 && !(t.shape is .Rule { .. }) {
-        put(mut w, "@derive(${std.text.join(t.derive, ", ")})")
-        line(mut w)
-    }
-    let kind = if t.is_linear { "pub linear" } else { "pub" }
-    match t.shape {
-        .Struct(fields) => {
-            put(mut w, "${kind} struct ${t.name}${type_params(t.types)} {")
-            w.indent += 1
-            for f in fields {
-                start_line(mut w)
-                enter(mut w, f.at)
-                put(mut w, "pub ${f.name}: ${f.ty},")
-                leave(mut w)
-            }
-            w.indent -= 1
-            start_line(mut w)
-            put(mut w, "}")
-        },
-        .Enum(variants) => {
-            put(mut w, "${kind} enum ${t.name}${type_params(t.types)} {")
-            w.indent += 1
-            for v in variants {
-                start_line(mut w)
-                enter(mut w, v.at)
-                put(mut w, v.name)
-                for i in 0..v.fields.len() {
-                    put(mut w, if i == 0 { " { " } else { ", " })
-                    enter(mut w, v.fields[i].at)
-                    put(mut w, "${v.fields[i].name}: ${v.fields[i].ty}")
-                    leave(mut w)
-                }
-                put(mut w, if v.fields.is_empty() { "," } else { " }," })
-                leave(mut w)
-            }
-            w.indent -= 1
-            start_line(mut w)
-            put(mut w, "}")
-        },
-        .Rule { base, rule } => {
-            put(mut w, "pub type ${t.name} = ${base} where ")
-            in_parens(mut w, rule)
-            if t.derive.contains(DATA) {
-                line(mut w)
-                line(mut w)
-                put(mut w, "impl ${DATA} for ${t.name} {")
-                put_lines(mut w, """
-                    fn to_val(x: ${t.name}) -> ${VAL} {
-                        let plain: ${base} = x
-                        bloonk.data.val(plain)
-                    }
-                    fn from_val(v: ${VAL}) -> ${t.name} fails { ${BAD} } {
-                        ${t.name}.check(bloonk.data.to<${base}>(v)?) ?? fail bloonk.data.wrong("a value that fits the rule of `${t.name}`", v)
-                    }
-                    """)
-                start_line(mut w)
-                put(mut w, "}")
-            }
-        },
-    }
-    leave(mut w)
 }
 
 priv fn clause(mut w: Writer, s: str) {
@@ -305,7 +239,7 @@ priv fn finish(mut w: Writer, n: Node, end: End) {
             emit_match(mut w, value, arms, end)
             leave(mut w)
         },
-        .Recur(_) => {
+        .Recur(_) | .Fail(_) => {
             start_line(mut w)
             emit_expr(mut w, n)
         },
@@ -350,6 +284,11 @@ priv fn statement(mut w: Writer, n: Node) {
         .Provide { layers, body } => {
             enter(mut w, n.at)
             emit_provide(mut w, layers, body, .Drop)
+            leave(mut w)
+        },
+        .Handled { body, arms, passes_on } => {
+            enter(mut w, n.at)
+            emit_try(mut w, body, arms, passes_on, .Drop)
             leave(mut w)
         },
         .Defer { word, step, is_safe } => {
@@ -440,7 +379,7 @@ priv fn atom(mut w: Writer, n: Node) {
 
 priv fn needs_block(n: Node) -> bool {
     match n.expr {
-        .If { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Fold { .. } | .Provide { .. } => true,
+        .If { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Fold { .. } | .Provide { .. } | .Handled { .. } | .Fail(_) => true,
         _ => false,
     }
 }
@@ -465,7 +404,12 @@ priv fn emit_expr(mut w: Writer, n: Node) {
         // `adapt` replaces these.
         .Lambda { .. } | .IfSome { .. } | .Spread(_) => put(mut w, "()"),
         // This is always a step, see `statement`.
-        .Defer { .. } => put(mut w, "()"),
+        .Defer { .. } | .Try { .. } => put(mut w, "()"),
+        .Handled { body, arms, passes_on } => emit_try(mut w, body, arms, passes_on, .Value),
+        .Fail(x) => {
+            put(mut w, "fail ")
+            emit_expr(mut w, x)
+        },
         .Provide { layers, body } => emit_provide(mut w, layers, body, .Value),
         .Function { name, takes, has_rest, code, held } => {
             put(mut w, "bloonk.data.function(${quoted(name)}, ${takes}, ${has_rest}, { held, args => try ${code}(held, args) }, [")
@@ -529,6 +473,7 @@ priv fn emit_expr(mut w: Writer, n: Node) {
             commas(mut w, xs)
             put(mut w, "]")
         },
+        .Build { path, fields, base } if fields.is_empty() && base.is_empty() => put(mut w, "${path} {}"),
         .Build { path, fields, base } => {
             put(mut w, "${path} { ")
             for i in 0..fields.len() {

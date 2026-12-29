@@ -23,6 +23,7 @@ Your folder needs a `package.blood`. One line is enough: `Package { name: "app" 
 - `let`, `if`, `do`, `loop`, `recur`, `when`, `cond`, `case`, `if-let`, `when-let`, `doseq`, `->`, `->>`
 - `+ - * / quot rem mod inc dec`, `= not= < > <= >=`, `and or not`, `str`
 - `:pre`, `:post`, `:needs`, `:fails`
+- `try`, `catch`, `finally`, `throw`, `ex-info`, `ex-message`, `ex-data`
 - `defservice`, `deflayer`, `provide`, `defer`, `errdefer`
 
 ## Parameters and patterns
@@ -149,6 +150,45 @@ A macro gets code as plain data, and gives new code. It runs while Bloonk compil
 - A macro works in other files too: `(t/unless ..)`, or `(unless ..)` after `:refer`. Its templates keep the names of their own file.
 - Bloonk builds the macros of a file as a small program in `.blood/bloonk/`, and builds it again only after a change.
 
+## Failures
+
+```clojure
+(defn check-age [age]
+  (if (< age 0) (throw (ex-info "negative" {:age age})) age))
+
+(try
+  (check-age -1)
+  (catch Exception e (str (ex-message e) (ex-data e)))
+  (finally (println "done")))
+```
+
+- This works as in Clojure. Work with plain data that does not fit, such as `(+ x "a")`, is a failure of the same kind.
+- `Exception` is each failure. `ExceptionInfo` is only `ex-info` and wrong data.
+- In a test: `(is (thrown? Exception (check-age -1)))`.
+
+**Failures can have types.** Then a function says how it can fail, and Blood checks that somebody catches it.
+
+```clojure
+(defstruct Full [seats :- i64])
+
+(defn book [n :- i64] :- i64
+  {:fails [Full]}
+  (if (> n 9) (throw (Full {:seats 9})) n))
+
+(defn try-book [n :- i64] :- str
+  (try
+    (str "seat " (book n))
+    (catch Full {:keys [seats]} (str "only " seats " seats"))))
+```
+
+- A `defstruct` or a `defenum` can be a failure. So can each failure of Blood: `(catch std.sys.IoError {:keys [path]} ..)`.
+- Write `{:keys [..]}` for the fields, a name for the whole failure, or `_`. One variant of an enum is `(catch Load/Late e ..)`.
+- A `catch` for a failure that cannot happen is refused.
+- `(ex-message e)` of a type of your own needs `{:derive [Show]}`. Without it, the text is only the name of the type.
+- After `(catch Exception e ..)`, `(throw e)` gives an `ex-info` with the same text, and not the old type.
+- A stop of the program is not a failure: a typed number that is too big, or a broken `:pre`. Nothing can catch it.
+- `recur` cannot jump out of a `try`.
+
 ## Services and layers
 
 A service says what a program asks from outside. A layer is one answer to it.
@@ -232,7 +272,7 @@ The full example is `examples/airlock.bloonk`.
 Bloonk reads the signature of each Blood function that you call, and makes the call fit.
 
 - Full path: `(std.text.trim s)`. Short name: `(:require [std.text :as t])` in `ns`, then `(t/trim s)`.
-- Method: `(.trim s)`. Field: `(.-name user)`. Bloonk must know the type of the value.
+- Method: `(.trim s)`. Field: `(:name user)`. Bloonk must know the type of the value.
 - `move`, `.clone()` and `?` come by themselves. A value moves at its last use, and is copied before that.
 - Only a change is visible: `(.push (mut xs) 1)`. It works on a local from `let`, or on a parameter written as `(mut xs)`.
 - `main` gets its `:needs` and `:fails` from its calls. Other functions must say them. If you forget, the error shows the exact text to add.
@@ -259,10 +299,8 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 
 ## Limits
 
-- Bloonk does not know the fields of a struct that is written in Blood. Bind the field first: `(let [n :- str (:name user)] ..)`.
 - An empty `[]` or `{}` in `let` is plain data. Write `(let [xs :- (Vec i64) []] ..)` for a typed one.
 - A changed copy of a big collection is a full copy. Clojure shares the old parts.
 - The text for wrong data does not say which line of your code asked for it.
-- There is no `try` and no `catch` yet: a failure goes up to `main` or to the test.
 - A function of a service cannot have `& more`, contracts or type parameters.
 - A stop at run time in `bloonk run` shows the line of the `.blood` file.

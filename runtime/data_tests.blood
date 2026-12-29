@@ -7,7 +7,7 @@ enum Shape { Empty, Circle { r: i64 }, Rect { w: i64, tall_side: Option<i64> } }
 struct User { first_name: str, age: i64, is_ok_QMARK_: bool, shapes: Vec<Shape>, notes: Map<str, i64> }
 
 priv fn refusal(text: str) -> str {
-    try { "read: ${edn(read_edn(text)?)}" } catch { Bad { message } => message }
+    try { "read: ${edn(read_edn(text)?)}" } catch { Bad { message, .. } => message }
 }
 
 test "random data goes to EDN and back" (seed: u64, mut random: std.Tape) {
@@ -27,9 +27,9 @@ test "a struct has Clojure names" {
 }
 
 test "wrong data says where" {
-    let message = try { let _ = to<User>(read_edn("{:first-name \"A\" :age \"x\"}")?)?; "" } catch { Bad { message } => message }
+    let message = try { let _ = to<User>(read_edn("{:first-name \"A\" :age \"x\"}")?)?; "" } catch { Bad { message, .. } => message }
     assert message == "`:age`: wanted a whole number, found `\"x\"`"
-    let shape = try { let _ = to<Shape>(.Key("Square"))?; "" } catch { Bad { message } => message }
+    let shape = try { let _ = to<Shape>(.Key("Square"))?; "" } catch { Bad { message, .. } => message }
     assert shape == "wanted one of `:Empty`, `:Circle`, `:Rect`, found `:Square`"
 }
 
@@ -66,9 +66,9 @@ test "text for str and for println" {
 test "each core function can be a value" {
     for name in CORE {
         // Each one either works on these values or says why not. None of them is missing.
-        let message = try { let _ = call(core(name), [.Vector([.Int(1)])])?; "" } catch { Bad { message } => message }
-        let more = try { let _ = call(core(name), [.Vector([.Int(1)]), .Int(0)])?; "" } catch { Bad { message } => message }
-        let most = try { let _ = call(core(name), [.Vector([.Int(1)]), .Int(0), .Int(5)])?; "" } catch { Bad { message } => message }
+        let message = try { let _ = call(core(name), [.Vector([.Int(1)])])?; "" } catch { Bad { message, .. } => message }
+        let more = try { let _ = call(core(name), [.Vector([.Int(1)]), .Int(0)])?; "" } catch { Bad { message, .. } => message }
+        let most = try { let _ = call(core(name), [.Vector([.Int(1)]), .Int(0), .Int(5)])?; "" } catch { Bad { message, .. } => message }
         assert !(message.contains("cannot take") && more.contains("cannot take") && most.contains("cannot take"))
     }
 }

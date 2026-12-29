@@ -7,6 +7,24 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Handle a failure with `try`, `catch` and `finally`, and read it with `ex-message` and `ex-data`.
+- Throw your own types: `(throw (Full {:seats 9}))`. The function says it with `{:fails [Full]}`.
+- Catch the failures of Blood, with their fields: `(catch std.sys.IoError {:keys [path]} ..)`.
+- Test a failure with `(is (thrown? Exception ..))`.
+- Use the fields of a struct from Blood or from another file, with no `let` before it.
+
+### Changed
+
+- `(throw (ex-info "text" {:a 1}))` keeps its data. Before, the data was lost.
+- `try`, `catch` and `finally` are built-in names now. Rename a function or a value of yours that has one of these names.
+- For your own Blood code: `bloonk.data.Bad` has the field `data` now. Make one with `bloonk.data.bad("text")`.
+
+### Fixed
+
+- Call a function of another file whose name is a word of Blood, such as `copy` or `test`, with plain data.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added

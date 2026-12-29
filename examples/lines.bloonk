@@ -21,4 +21,7 @@
 (defn main [] :- unit
   (let [args (std.os.args)
         file (.unwrap_or (.get_cloned args 0) "README.md")]
-    (println (t/join (full-lines (fs/read_text file)) "\n"))))
+    (println
+      (try
+        (t/join (full-lines (fs/read_text file)) "\n")
+        (catch std.sys.IoError {:keys [path]} (str "cannot read " path))))))

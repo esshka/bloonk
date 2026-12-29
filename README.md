@@ -102,8 +102,9 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | functions, `& more`, `{:keys [a]}`, `[a b]` | lazy sequences |
 | `loop`, `cond`, `case`, `if-let`, `doseq`, `->`, `->>` | a REPL |
 | functions as values, `partial`, `comp`, `apply` | `clojure.string` and other libraries |
-| your own macros, also from another file | `try` and `catch` |
-| services, layers, `provide`, `defer` | tasks |
+| your own macros, also from another file | tasks |
+| `try`, `catch`, `finally`, and failures with types | |
+| services, layers, `provide`, `defer` | |
 | structs, enums, `match`, types with rules | |
 | vectors, maps, keywords, EDN, `map`, `filter`, `reduce` | |
 | `deftest`, contracts, models, properties | |
@@ -125,6 +126,7 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [macros](examples/macros.bloonk) | your own macros |
 | [edn](examples/edn.bloonk) | code with no types: maps, keywords and EDN |
 | [users](examples/users.bloonk) | a struct that goes to EDN and back |
+| [failures](examples/failures.bloonk) | `throw`, `try`, `catch`, `finally` |
 | [services](examples/services.bloonk) | one program with files, and with memory in its tests |
 | [lines](examples/lines.bloonk) | files, and calls to Blood code |
 | [airlock](examples/airlock.bloonk) | a model and its proof |
@@ -138,7 +140,7 @@ Bloonk is written in Blood.
 - `runtime/`: the code behind plain data. After a change there, run `runtime/embed.sh`.
 - `examples/`, `test/`, and `docs/` for the website.
 
-`test/all.sh` runs every check. It also runs seven of the examples on real Clojure, which must agree, so it needs `clojure`.
+`test/all.sh` runs every check. It also runs eight of the examples on real Clojure, which must agree, so it needs `clojure`.
 
 ## License
 

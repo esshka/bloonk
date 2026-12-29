@@ -15,7 +15,8 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
         "partial" | "comp" => n >= 1,
         "apply" => n >= 2,
         "reduce" => n == 3,
-        "atom" | "deref" => n == 1,
+        "atom" | "deref" | "ex-message" | "ex-data" => n == 1,
+        "ex-info" => n == 1 || n == 2,
         "reset!" => n == 2,
         "swap!" => n >= 2,
         _ => return .None,
@@ -57,6 +58,11 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
         "assoc" if has_field_names(items) => {
             let base = node(mut s, items[1], false)?
             .Build { path: "", fields: field_inits(mut s, items, 2)?, base: [move base] }
+        },
+        "ex-info" => {
+            let args = arguments(mut s, items)?
+            if n == 1 { args.push(Node { at, expr: .Unit }) }
+            .Call { target: "bloonk.data.ex_info", args: move args }
         },
         _ => .Core { name: head.clone(), args: arguments(mut s, items)? },
     })
@@ -143,6 +149,7 @@ priv fn table(mut a: Adapter, at: Pos, xs: Vec<Node>, ty: Option<str>) -> Node {
 
 /// The calls that `name` means for the type of its first value. `.None` after a problem.
 priv fn core_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
+    if name == "ex-message" || name == "ex-data" { return failure_part(mut a, at, name, args[0]) }
     if is_atom_form(name) { return atom_call(mut a, at, name, args) }
     if name == "call" { return .Some(call_value(at, args[0], [args[i].clone() for i in 1..args.len()])) }
     let .Some(ty) = type_of(mut a, args[0]) else {

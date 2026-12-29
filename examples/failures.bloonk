@@ -1,0 +1,46 @@
+(ns examples.failures)
+
+; `throw`, `try`, `catch` and `finally` work as in Clojure.
+(defn check-age [age]
+  (if (< age 0)
+    (throw (ex-info "an age cannot be negative" {:age age}))
+    age))
+
+(defn describe [age]
+  (try
+    (str "age " (check-age age))
+    (catch Exception e
+      (str (ex-message e) ": " (:age (ex-data e))))))
+
+(deftest a-failure-has-a-text-and-data
+  (is (= (describe 5) "age 5"))
+  (is (= (describe -1) "an age cannot be negative: -1")))
+
+; Work with data that does not fit is a failure too.
+(defn total [xs]
+  (try
+    (reduce + 0 xs)
+    (catch Exception _ :not-numbers)))
+
+(deftest wrong-data
+  (is (= (total [1 2]) 3))
+  (is (= (total [1 "a"]) :not-numbers))
+  (is (thrown? Exception (check-age -1))))
+
+; A failure in a `catch` goes up to the next `try`.
+(defn checked [age]
+  (try
+    (check-age age)
+    (catch Exception e
+      (throw (ex-info (str "bad user, " (ex-message e)) (ex-data e))))))
+
+(deftest a-new-failure
+  (is (= (try (checked -2) (catch Exception e [(ex-message e) (ex-data e)]))
+         ["bad user, an age cannot be negative" {:age -2}])))
+
+(defn main []
+  (doseq [age [41 -1]]
+    (try
+      (println (check-age age))
+      (catch Exception e (println "no:" (ex-message e)))
+      (finally (println "checked" age)))))

@@ -170,7 +170,7 @@ priv fn is_empty_literal(n: Node) -> bool { n.expr is .Vector(xs) && xs.is_empty
 /// True for a form that can be a `Val` because its parts differ.
 priv fn has_parts(n: Node) -> bool {
     match n.expr {
-        .Key(_) | .Vector(_) | .Table(_) | .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Provide { .. } => true,
+        .Key(_) | .Vector(_) | .Table(_) | .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Provide { .. } | .Try { .. } => true,
         _ => false,
     }
 }
@@ -178,7 +178,7 @@ priv fn has_parts(n: Node) -> bool {
 /// `n` made to fit a place of type `slot`. `.None` when it fits already, or when only its last values must fit.
 priv fn fitted(mut a: Adapter, n: Node, slot: str) -> Option<Node> {
     let at = n.at
-    if n.expr is .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Recur(_) | .Assert(_) | .Provide { .. } { return .None }
+    if n.expr is .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Recur(_) | .Assert(_) | .Provide { .. } | .Try { .. } | .Fail(_) { return .None }
     if bare(slot) != VAL {
         let is_whole = n.expr is .Vector(_) && type_head(slot) == "Vec" || n.expr is .Table(_) && type_head(slot) == "Map"
         if is_whole || slot == UNIT || slot.contains("?") { return .None }
@@ -204,6 +204,10 @@ priv fn fitted(mut a: Adapter, n: Node, slot: str) -> Option<Node> {
     if literal_type(n) is .Some(ty) { return .Some(call(at, if ty == "i64" { "${VAL}.Int" } else { "${VAL}.Float" }, [n.clone()])) }
     match type_of(mut a, n) {
         .Some(ty) if bare(ty) == VAL => .None,
+        .Some(ty) if bare(ty) == BAD => {
+            fault(mut a, at, "a failure is not plain data: use `(ex-message e)` or `(ex-data e)`")
+            .None
+        },
         // A call that gives nothing gives `nil`.
         .Some(ty) if ty == UNIT => .Some(Node { at, expr: .Do([n.clone(), Node { at, expr: .Unit }]) }),
         .Some(ty) => {

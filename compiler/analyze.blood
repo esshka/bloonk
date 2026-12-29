@@ -476,7 +476,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         "is" => {
             if !s.in_test { fail problem(at, "`is` can only be in a `deftest`") }
             if n != 1 { fail problem(at, "`is` takes one test for now") }
-            return .Assert(node(mut s, items[1], false)?)
+            return .Assert(node(mut s, thrown(items[1])?, false)?)
         },
         "mut" => {
             if n != 1 { fail problem(at, "`mut` takes one local name") }
@@ -487,6 +487,8 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         "match" => return analyze_match(mut s, at, items, tail)?,
         "fn" => return analyze_lambda(mut s, at, items)?,
         "provide" => return analyze_provide(mut s, at, items)?,
+        "try" => return analyze_try(mut s, at, items)?,
+        "catch" | "finally" => fail problem(at, "`${head}` can only be at the end of a `try`"),
         "defer" | "errdefer" => fail problem(at, "`${head}` must be a step of a body, with more steps after it"),
         "quote" | "bloonk-quote" => {
             if n != 1 { fail problem(at, "`quote` takes one form") }
@@ -514,7 +516,10 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
     if find_local(s, head) is .None && !is_known(s, head) {
         if collection(mut s, at, head, items)? is .Some(expr) { return expr }
         if operator(mut s, at, head, items)? is .Some(expr) { return expr }
-        if head == "throw" { return analyze_throw(mut s, at, items)? }
+        if head == "throw" {
+            if n != 1 { fail problem(at, "`throw` takes one failure, such as `(ex-info \"what is wrong\" {})`") }
+            return .Fail(node(mut s, items[1], false)?)
+        }
         if is_core(head) {
             let args = Node { at, expr: .Vector(arguments(mut s, items)?) }
             return .Call { target: "bloonk.data.run", args: [Node { at, expr: .Text(head.clone()) }, move args] }
@@ -522,14 +527,6 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
     }
     let target = resolve(s, head, items[0].at)?
     .Call { target: move target, args: arguments(mut s, items)? }
-}
-
-/// `(throw (ex-info "text" {}))`: Clojure's own words for a failure with a text.
-priv fn analyze_throw(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
-    if items.len() == 2 && head_name(items[1]) == "ex-info" && items[1].kind is .List(parts) && (parts.len() == 2 || parts.len() == 3) {
-        return .Call { target: "bloonk.data.refuse", args: [node(mut s, parts[1], false)?] }
-    }
-    fail problem(at, "write this as `(throw (ex-info \"what is wrong\" {}))`")
 }
 
 /// The names in `{:keys [a b]}`, or nothing for a plain name.

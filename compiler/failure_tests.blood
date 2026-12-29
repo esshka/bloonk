@@ -1,0 +1,89 @@
+namespace bloonk
+
+const FAILURES: str = """
+    (defstruct Low [left :- i64])
+    (defenum Load Gone (Late [by :- i64 why :- str]) {:derive [Show]})
+    (defn f [x :- i64] :- i64 {:fails [Low Load]} (cond (= x 1) (throw (Low {:left 3})) (= x 2) (throw Load/Gone) :else x))
+
+    """
+
+/// `text` as the body of `(defn g [x :- i64] :- i64 ..)` that can call `f`, on one line.
+priv fn tried(text: str) -> str fails { Error } {
+    let out = dynamic("${FAILURES}(defn g [x :- i64] :- i64 {:fails [Low Load]} ${text})")?
+    let flat = std.text.join([l.trim() for l in out[out.find("pub fn g") ?? 0..].lines()], " ")
+    flat[(flat.find("Load } { ") ?? 0) + "Load } { ".len()..flat.len() - 2].clone()
+}
+
+priv fn not_tried(text: str) -> str {
+    try { tried(text)? } catch { Error { message, .. } => message.clone() }
+}
+
+test "throw" {
+    assert dynamic("(defn f [x] (throw (ex-info \"no\" {})))")?.contains("fail ex_info(Val.Text(\"no\"), table([]))")
+    assert dynamic(FAILURES)?.contains("fail Low { left: 3 }") && dynamic(FAILURES)?.contains("fail Load.Gone")
+    assert refused("(defn f [x] (throw x))").contains("only a failure can be thrown")
+    assert refused("(defn f [] (throw 1))").contains("only a failure can be thrown")
+    assert refused("(defstruct N [a :- i64])\n(defn f [] (throw (N {:a 1})))").contains("add `{:fails [N]}`")
+}
+
+test "catch takes a failure apart" {
+    assert tried("(try (f x) (catch Low {:keys [left]} left))")? == "try { f(x)? } catch { Low { left, .. } => { left }, _ => ?, }"
+    assert tried("(try (f x) (catch Low _ 1))")? == "try { f(x)? } catch { Low { .. } => { 1 }, _ => ?, }"
+    assert tried("(try (f x) (catch Load _ 1))")?.contains("Load.Gone | Load.Late { .. } => { 1 }, _ => ?,")
+    assert tried("(try (f x) (catch Load/Late {:keys [by]} by) (catch Load _ 1) (catch Low _ 2))")?
+        .contains("Load.Late { by, .. } => { by }, Load.Gone => { 1 }, Low { .. } => { 2 }, }")
+}
+
+test "catch gives a name to a whole failure" {
+    // The parts get names that hide no name of the user.
+    assert tried("(try (f x) (catch Low e (:left e)))")?.contains("Low { left: bloonk_e_left } => { let e = Low { left: bloonk_e_left };")
+    // The arm for a whole enum is the last one, so the other failures go up by name.
+    assert tried("(try (f x) (catch Load e (match e Load/Gone 1 :else 2)))")?
+        .contains("catch { Low { left: bloonk_e_left } => { fail Low { left: bloonk_e_left } }, e => { match e {")
+    assert dynamic("(defn f [x] (try (+ x 1) (catch Exception e (ex-message e))))")?.contains("catch {\n        e => {\n            val(ex_message(e))")
+}
+
+test "Exception is each failure" {
+    let out = tried("(try (f x) (catch Exception e (count (ex-message e))))")?
+    // `Load` can show itself, and `Low` cannot.
+    assert out.contains("let e = ex_info(Val.Text(\"Low\"), Val.Nil);") && out.contains("bloonk_e => { let e = ex_info(Val.Text(\"$${bloonk_e}\"), Val.Nil);")
+    assert tried("(try (f x) (catch Low _ 1) (catch Exception _ 2))")? == "try { f(x)? } catch { Low { .. } => { 1 }, _ => { 2 }, }"
+    // Nothing here can fail.
+    assert tried("(try (+ x 1) (catch Exception _ 2))")? == "(x + 1)"
+}
+
+test "finally, and a value that both parts use" {
+    assert tried("(try (f x) (finally (+ x 1)))")? == "defer { (x + 1); () }; f(x)?"
+    let out = dynamic("(defn use [(move s) :- str] (throw (ex-info s {})))\n(defn g [] (let [s (str 1)] (try (use s) (catch Exception _ s))))")?
+    assert out.contains("use(s.clone())?")
+}
+
+test "a failure that nobody catches must be in :fails" {
+    let start = "(defstruct N [a :- i64])\n(defn f [] :- i64 {:fails [N]} (throw (N {:a 1})))\n"
+    assert refused("${start}(defn g [] :- i64 (f))").contains("add `{:fails [N]}`")
+    assert dynamic("${start}(defn g [] :- i64 (try (f) (catch N _ 1)))")?.contains("pub fn g() -> i64 {")
+}
+
+test "a type as blood shows it" {
+    let text = "namespace h;\n/// A { in the text.\n@derive(std.Eq, std.Show)\npub enum Kind {\n    Plain,\n    /// Two.\n    Pair(i64, Map<str, i64>),\n    Named { at: i64 = 3 },\n}"
+    let .Some(def) = read_definition("h.Kind", text) else { fail std.NotFound {} }
+    assert def.derive == ["std.Eq", "std.Show"]
+    let .Enum(vs) = def.shape else { fail std.NotFound {} }
+    assert [v.name.clone() for v in vs] == ["Plain", "Pair", "Named"]
+    assert vs[1].fields.len() == 2 && vs[1].fields[1].ty == "Map<str, i64>" && vs[1].fields[0].name == ""
+    assert vs[2].fields[0].name == "at" && vs[2].fields[0].ty == "i64"
+}
+
+test "what is refused in try" {
+    assert not_tried("(try (+ x 1) (catch Low _ 1))") == "nothing in this `try` can fail with `Low`"
+    assert not_tried("(try (f x) (catch Low _ 1) (catch Low _ 2))") == "an earlier `catch` takes `Low` already"
+    assert not_tried("(try (f x) (catch Exception _ 1) (catch Low _ 2))").contains("nothing can follow `(catch Exception ..)`")
+    assert not_tried("(try (f x) (catch Exception {:keys [a]} 1))").contains("so it has no fields")
+    assert not_tried("(try (f x) (catch Load {:keys [by]} by))").contains("has more than one variant")
+    assert not_tried("(try (f x) (finally 1) (catch Low _ 1))").contains("then one `finally`")
+    assert not_tried("(try (f x) (catch Low))").contains("write this as `(catch Exception e ..)`")
+    assert not_tried("(catch Low e 1)").contains("can only be at the end of a `try`")
+    assert not_tried("(loop [i 0] (try (recur 1) (catch Low e 1)))").contains("`recur` must be the last step")
+    assert not_tried("(ex-message x)") == "`ex-message` needs a failure from a `catch`"
+    assert refused("(defn f [x] (try (+ x 1) (catch Exception e [e])))").contains("a failure is not plain data")
+}
