@@ -1,0 +1,73 @@
+# Changelog
+
+This file records all notable changes to Bloonk.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+The version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Before 1.0.0, a new minor version can break your code. The entry then says what to do.
+
+## [Unreleased]
+
+## [0.5.0] - 2026-12-29
+
+### Added
+
+- Leave out the type of a parameter or a result. The value is then plain data (`Val`), and its kind is known only when the program runs.
+- Use keywords and `nil` as values, `{:a 1}`, and vectors with mixed items such as `[1 "a" :b]`.
+- Write EDN with `pr-str`, and read it with `clojure.edn/read-string`.
+- Use `contains?`, `dissoc`, `keys`, `vals`, `nil?` and `(:key m default)`.
+- Derive `Data` for a struct, an enum or a type with a rule. It can then become a map, and a map can become the type.
+- Match on plain data: `nil`, `:red`, `1`, `"a"` and `(Val/Int n)`.
+- Show what is wrong with the data when `main` or a test fails, for example ``:age: wanted a whole number, found `"old"` ``.
+- Add the website, the guide and the MIT license.
+
+### Changed
+
+- `main` needs no return type.
+- An empty `[]` or `{}` in `let` is plain data. Before, Blood refused it. Write `(let [xs :- (Vec i64) []] ..)` for a typed one.
+- `Val` is a built-in type name. Rename your type if it has this name.
+
+### Fixed
+
+- Use `count`, `get` and methods in `:pre` and `:post`. Before, Bloonk wrote wrong Blood code for them.
+
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- Write `defmodel`: Blood's `verify` package visits every state, and a failure shows each step to the bad state.
+- Check a broken twin for each safety switch of a model. Bloonk refuses a switch or a rule that does nothing.
+- Write `defproperty`: Bloonk tries random values, and shows the values when the rule is wrong.
+
+## [0.3.0] - 2026-12-29
+
+### Added
+
+- Write `defstruct`, `defenum`, and `deftype` with a rule such as `(<= % 100)`.
+- Use `match`. Blood refuses a missing case.
+- Mark a struct with `{:linear true}`. Blood then refuses a program that does not close it.
+- Use vectors and maps with `conj`, `assoc`, `get`, `count`, `map`, `filter`, `reduce`, `fn` and `#( )`.
+- Use type parameters with `{:types [T]}`.
+
+## [0.2.0] - 2026-12-29
+
+### Added
+
+- Call Blood code with no extra work: Bloonk reads the signatures, and adds `move`, `.clone()` and `?`.
+- Use short names with `(:require [std.text :as t])`, methods with `(.trim s)`, and fields with `(.-name user)`.
+- Use `println`. `main` gets its `:needs` and `:fails` from its calls.
+
+## [0.1.0] - 2026-12-29
+
+### Added
+
+- Compile Clojure syntax to Blood source with `bloonk check`, `test`, `run` and `build`.
+- Use `ns`, `defn`, `let`, `if`, `do`, `loop`, `recur`, `when`, `cond`, `->`, `->>`, `deftest` and `is`.
+- Write contracts with `:pre` and `:post`.
+- Show each error of Blood at the line of the `.bloonk` file.
+
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/esshka/bloonk/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/esshka/bloonk/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/esshka/bloonk/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/esshka/bloonk/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/esshka/bloonk/releases/tag/v0.1.0

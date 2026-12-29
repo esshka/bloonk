@@ -4,7 +4,7 @@
 
 **Clojure syntax for the [Blood](https://blood-lang.org) language.**
 
-[Website](https://esshka.github.io/bloonk/) · [Get started](#get-started) · [Guide](GUIDE.md) · [Examples](examples)
+[Website](https://esshka.github.io/bloonk/) · [Get started](#get-started) · [Guide](GUIDE.md) · [Examples](examples) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -121,8 +121,11 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 
 ## Work on Bloonk
 
-Bloonk is written in Blood. The steps are `read`, `analyze`, `adapt` and `emit`, and each one is a file in this folder.
-`runtime/` has the code behind plain data. After a change there, run `runtime/embed.sh`.
+Bloonk is written in Blood.
+
+- `compiler/`: the steps are `read`, `analyze`, `adapt` and `emit`, and each one is a file. Tests sit next to the code.
+- `runtime/`: the code behind plain data. After a change there, run `runtime/embed.sh`.
+- `examples/`, `test/`, and `docs/` for the website.
 
 `test/all.sh` runs every check. It also runs four of the examples on real Clojure, which must agree, so it needs `clojure`.
 
