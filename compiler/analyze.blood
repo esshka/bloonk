@@ -49,6 +49,8 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
             "deftest" => items.push(analyze_test(mut s, form.at, parts)?),
             "defmodel" => items.append_move(analyze_model(s, form.at, parts)?),
             "defproperty" => items.append_move(analyze_property(s, form.at, parts)?),
+            "defservice" => items.push(analyze_service(mut s, form.at, parts)?),
+            "deflayer" => items.push(analyze_layer(mut s, form.at, parts)?),
             _ => items.push(.Type(analyze_type(mut s, form.at, kind, parts)?)),
         }
     }
@@ -119,11 +121,11 @@ priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
 
 /// The name that a top-level form defines. A Blood test keeps its name as plain text.
 priv fn top_name(f: Form) -> Bound fails { Error } {
-    let only = "only `defn`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defproperty` and `defmodel` can be at the top level for now"
+    let only = "only `defn`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `defproperty` and `defmodel` can be at the top level for now"
     let .List(parts) = f.kind else { fail problem(f.at, only) }
     if parts.is_empty() { fail problem(f.at, only) }
     let .Sym(kind) = parts[0].kind else { fail problem(f.at, only) }
-    let is_type = kind == "defstruct" || kind == "defenum" || kind == "deftype"
+    let is_type = kind == "defstruct" || kind == "defenum" || kind == "deftype" || kind == "defservice" || kind == "deflayer"
     let is_value = kind == "defn" || kind == "deftest" || kind == "defproperty" || kind == "defmodel" || kind == "defmacro"
     if !is_type && !is_value { fail problem(f.at, only) }
     if parts.len() < 2 { fail problem(f.at, "this form needs a name") }
@@ -369,7 +371,16 @@ priv fn sequence(mut s: Scope, at: Pos, forms: Vec<Form>, from: u64, tail: bool)
     if from >= forms.len() { return Node { at, expr: .Unit } }
     if from + 1 == forms.len() { return node(mut s, forms[from], tail)? }
     let nodes: Vec<Node> = []
-    for i in from..forms.len() { nodes.push(node(mut s, forms[i], tail && i + 1 == forms.len())?) }
+    for i in from..forms.len() {
+        let is_last = i + 1 == forms.len()
+        let word = head_name(forms[i])
+        if !is_last && (word == "defer" || word == "errdefer") && forms[i].kind is .List(xs) {
+            if xs.len() != 2 { fail problem(forms[i].at, "`${word}` takes one step") }
+            nodes.push(Node { at: forms[i].at, expr: .Defer { word, step: node(mut s, xs[1], false)?, is_safe: false } })
+            continue
+        }
+        nodes.push(node(mut s, forms[i], tail && is_last)?)
+    }
     Node { at, expr: .Do(move nodes) }
 }
 
@@ -475,12 +486,14 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         },
         "match" => return analyze_match(mut s, at, items, tail)?,
         "fn" => return analyze_lambda(mut s, at, items)?,
+        "provide" => return analyze_provide(mut s, at, items)?,
+        "defer" | "errdefer" => fail problem(at, "`${head}` must be a step of a body, with more steps after it"),
         "quote" | "bloonk-quote" => {
             if n != 1 { fail problem(at, "`quote` takes one form") }
             return quoted_node(items[1]).expr
         },
         "unquote" | "unquote-splicing" => fail problem(at, "`~` works only inside a `` ` ``"),
-        "ns" | "defn" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" => fail problem(at, "`${head}` can only be at the top level"),
+        "ns" | "defn" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" => fail problem(at, "`${head}` can only be at the top level"),
         "&" => fail problem(at, "`&` is not a function"),
         "when" | "cond" | "->" | "->>" | "when-let" | "case" | "doseq" => fail problem(at, "`${head}` is a macro, not a value"),
         _ if s.macros.contains(head) => fail problem(at, "`${head}` is a macro, not a value"),

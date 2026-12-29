@@ -1,5 +1,7 @@
 (ns two.main
   (:require [two.my-macros :as m :refer [unless twice]]
+            [two.words :as words]
+            [two.notes :as notes :refer [Notes]]
             [std.text :refer [trim]]))
 
 (defmacro own [x] `(m/unless false ~x))
@@ -15,6 +17,18 @@
   (is (= (:x (m/point 1 2)) 1))
   (is (= (m/shout (trim " a ")) "a!"))
   (is (= (m/repeated 3 :a) [:a :a :a])))
+
+; A layer here for the service of another file.
+(deflayer Memory :- Notes
+  {:let [all (atom [])]}
+  (save [text] (swap! all conj text))
+  (size [] (count @all)))
+
+(deftest a-service-of-another-file
+  (provide [Memory]
+    (is (= (notes/save-loud "a") ["a!"]))
+    (is (= (notes/save-loud "b") ["a!" (words/loud "b")]))
+    (is (= (Notes/size) 2))))
 
 (defn main [& names]
   (doseq [n names] (println (m/shout n))))

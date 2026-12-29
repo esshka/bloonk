@@ -23,6 +23,7 @@ Your folder needs a `package.blood`. One line is enough: `Package { name: "app" 
 - `let`, `if`, `do`, `loop`, `recur`, `when`, `cond`, `case`, `if-let`, `when-let`, `doseq`, `->`, `->>`
 - `+ - * / quot rem mod inc dec`, `= not= < > <= >=`, `and or not`, `str`
 - `:pre`, `:post`, `:needs`, `:fails`
+- `defservice`, `deflayer`, `provide`, `defer`, `errdefer`
 
 ## Parameters and patterns
 
@@ -148,6 +149,53 @@ A macro gets code as plain data, and gives new code. It runs while Bloonk compil
 - A macro works in other files too: `(t/unless ..)`, or `(unless ..)` after `:refer`. Its templates keep the names of their own file.
 - Bloonk builds the macros of a file as a small program in `.blood/bloonk/`, and builds it again only after a change.
 
+## Services and layers
+
+A service says what a program asks from outside. A layer is one answer to it.
+The same code then works with files in the program, and with memory in a test.
+
+```clojure
+(defservice Notes
+  (save [name text])
+  (find [name]))
+
+(deflayer Memory :- Notes
+  {:let [notes (atom {})]}
+  (save [name text] (swap! notes assoc name text))
+  (find [name] (get @notes name)))
+
+(defn greet [name]
+  {:needs [Notes]}
+  (if (Notes/find name) "again" "first time"))
+
+(deftest a-new-name
+  (provide [Memory]
+    (is (= (greet "Ann") "first time"))))
+```
+
+- The types and `:fails` are in the service: `(find [id :- i64] :- User {:fails [std.sys.IoError]})`. A layer has only the names.
+- A layer can have parameters: `(deflayer Folder [path :- str] :- Notes ..)`, and then `(provide [(Folder "notes")] ..)`.
+- A layer that uses other services says `{:needs [..]}`. `provide` takes more than one layer, and their order is not important.
+- `:let` has the values that live as long as the `provide`. `:defer [(close file)]` has the calls for its end.
+- `(atom x)` is for a value that changes. It works only in the `:let` of a layer, with `@a`, `swap!` and `reset!`. It holds all plain data but functions.
+- `main` gets the services of Blood by itself, such as files and the clock. For your own service, write `provide`, or `{:default SomeLayer}` at the end of the `defservice`.
+- A test gets nothing by itself. Blood has layers for tests: `std.sys.MemFs`, `std.sys.Clock.Fixed`, `std.sys.Env.Test`, `std.sys.Stdio.Null` and `std.sys.Stdio.Capture`.
+- A layer that needs its own service wraps the layer before it. With `..` at its end, it passes on all functions that it does not have: `(deflayer Noon :- std.sys.Clock {:needs [std.sys.Clock]} (now [] 12) ..)`.
+
+The full example is `examples/services.bloonk`.
+
+## Clean up with defer
+
+```clojure
+(let [file (std.sys.Fs/open path std.sys.OpenHow/Append)]
+  (defer (std.sys.Fs/close_quiet file))
+  (std.sys.Fs/write_all file "one more line\n"))
+```
+
+- `(defer ..)` runs at the end of the body that it is in, also after a failure. The last `defer` runs first.
+- `(errdefer ..)` runs only after a failure. A failure of its own is dropped, because the first one counts.
+- A stop of the program, such as a number that is too big, runs neither of them.
+
 ## Proofs
 
 First add Blood's `verify` package to your own package: `blood pkg add verify --test`.
@@ -215,5 +263,6 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 - An empty `[]` or `{}` in `let` is plain data. Write `(let [xs :- (Vec i64) []] ..)` for a typed one.
 - A changed copy of a big collection is a full copy. Clojure shares the old parts.
 - The text for wrong data does not say which line of your code asked for it.
-- A test cannot call a function that needs the outside world, such as `println`.
+- There is no `try` and no `catch` yet: a failure goes up to `main` or to the test.
+- A function of a service cannot have `& more`, contracts or type parameters.
 - A stop at run time in `bloonk run` shows the line of the `.blood` file.

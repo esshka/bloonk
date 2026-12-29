@@ -332,6 +332,75 @@ pub fn main()
   </div>
 </section>
 
+<section id="services">
+  <div class="rail">
+    <h2>Swap the outside world</h2>
+    <p>a service says what a program asks from outside. a layer answers. <code>provide</code> chooses the layer.</p>
+    <p>so a test needs no files and no network.</p>
+  </div>
+  <div class="stage">
+    <div class="tabs" role="tablist" aria-label="Services">
+      <button role="tab">a layer for tests</button><button role="tab">nobody answers</button><button role="tab">defer</button>
+    </div>
+    <div class="panels">
+      <div class="panel on">
+        <p><code>greet</code> does not know where the notes are. another layer can keep them in files.</p>
+<pre data-lang="clj">(ns demo.notes)
+
+(defservice Notes
+  (save [name text])
+  (find [name]))
+
+(deflayer Memory :- Notes
+  {:let [notes (atom {})]}
+  (save [name text] (swap! notes assoc name text))
+  (find [name] (get @notes name)))
+
+(defn greet [name]
+  {:needs [Notes]}
+  (if (Notes/find name)
+    "again"
+    (do (Notes/save name "hi") "first time")))
+
+(deftest a-new-name
+  (provide [Memory]
+    (is (= (greet "Ann") "first time"))
+    (is (= (greet "Ann") "again"))))</pre>
+<pre class="says">passed=1 failed=0</pre>
+      </div>
+      <div class="panel">
+        <p>a test gets nothing from outside by itself. the error says what to write.</p>
+<pre data-lang="clj">(ns demo.clock)
+
+<b>(deftest now</b>
+  (is (= (std.sys.Clock/now) 0)))</pre>
+<pre class="says"><i>this test uses `std.sys.Clock`, and a test gets nothing from outside: write `(provide [std.sys.Clock.Fixed] ..)` around it</i>
+  --&gt; clock.bloonk:3:1</pre>
+      </div>
+      <div class="panel">
+        <p><code>defer</code> runs at the end of the body, also after a failure.</p>
+<pre data-lang="clj">(ns demo.closing)
+
+(defn work [bad?]
+  {:needs [std.sys.Stdio] :fails [std.sys.IoError]}
+  (println "open")
+  (defer (println "close"))
+  (if bad? (throw (ex-info "it broke" {})) (println "work")))
+
+(defn main []
+  (work false)
+  (work true))</pre>
+<pre class="says">open
+work
+close
+open
+close
+bloonk: it broke</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="proofs">
   <div class="rail">
     <h2>Model checking</h2>
@@ -434,6 +503,7 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
         <li><code>{:keys [a]}</code>, <code>[a b]</code>, <code>&amp; more</code>, <code>if-let</code></li>
         <li>functions as values, <code>partial</code>, <code>comp</code></li>
         <li>your own macros, also from another file</li>
+        <li>services, layers, <code>provide</code>, <code>defer</code></li>
         <li>structs, enums, <code>match</code>, types with rules</li>
         <li>vectors and maps, <code>map</code>, <code>filter</code>, <code>reduce</code></li>
         <li>keywords, EDN, and values with no type</li>
@@ -446,6 +516,7 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
       <ul>
         <li>lazy sequences</li>
         <li><code>clojure.string</code> and other libraries</li>
+        <li><code>try</code> and <code>catch</code>, tasks</li>
         <li>a REPL</li>
       </ul>
     </div>

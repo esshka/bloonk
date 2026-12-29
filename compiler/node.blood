@@ -60,6 +60,11 @@ pub enum Expr {
     /// `(fn [x] ..)` as a value. `name` says where it is, for messages.
     /// `rest` is the name after `&`, or empty.
     Lambda { name: str, params: Vec<Param>, rest: str, returns: str, body: Node },
+    /// `(provide [Layer ..] ..)`
+    Provide { layers: Vec<Provided>, body: Node },
+    /// `(defer ..)` and `(errdefer ..)`, by `word`: a step for the end of the block. It is never the last step.
+    /// With `is_safe`, it drops its own failure.
+    Defer { word: str, step: Node, is_safe: bool },
     // Only `adapt` makes the last five.
     /// The function `code` of this file as a value, with the values that it holds.
     Function { name: str, takes: u64, has_rest: bool, code: str, held: Vec<Node> },
@@ -171,6 +176,8 @@ pub enum Item {
     Type(TypeDef),
     Model(Model),
     Property(Property),
+    Service(Service),
+    Layer(Layer),
     /// `fails` comes from `adapt`.
     Test { at: Pos, title: str, fails: Vec<str>, body: Node },
 }
@@ -211,7 +218,12 @@ priv fn free(n: Node) -> Vec<str> {
             out
         },
         .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) => free(x),
-        .As { value, .. } | .Spread(value) => free(value),
+        .As { value, .. } | .Spread(value) | .Defer { step: value, .. } => free(value),
+        .Provide { layers, body } => {
+            let out = free(body)
+            for l in layers { out = join_names(out, free_all(l.args)) }
+            out
+        },
         .IfSome { name, value, yes, no } => join_names(free(value), join_names(without_all(free(yes), [name.clone()]), free(no))),
         .Lambda { params, rest, body, .. } => without_all(without_all(free(body), [p.name.clone() for p in params]), [rest.clone()]),
         .Function { held, .. } => free_all(held),

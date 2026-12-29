@@ -47,6 +47,10 @@ priv struct Adapter {
     /// Makes the names of new locals unique.
     made: u64
     lifted: Vec<Lifted>
+    /// Functions for the values of layers, complete already.
+    done: Vec<Item>
+    /// The services of this file with a `:default`.
+    with_default: Vec<str>
     /// Names of values that the function around has only as copies.
     held: Vec<str>
 }
@@ -57,7 +61,8 @@ pub fn outline(m: Module) -> Module {
     for item in m.items {
         match item {
             .Fn(d) => items.push(.Fn(Defn { pre: [], post: [], body: Node { at: d.at, expr: .Unit }, ..d.clone() })),
-            .Type(_) => items.push(item.clone()),
+            .Type(_) | .Service(_) => items.push(item.clone()),
+            .Layer(l) => items.push(.Layer(Layer { lets: [], ends: [], ops: [], ..l.clone() })),
             .Test { .. } | .Model(_) | .Property(_) => (),
         }
     }
@@ -67,6 +72,7 @@ pub fn outline(m: Module) -> Module {
 pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
     let own: Vec<Signature> = []
     let types: Vec<TypeDef> = []
+    let with_default: Vec<str> = []
     for item in m.items {
         match item {
             .Fn(d) => own.push(Signature {
@@ -75,12 +81,17 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
                 has_rest: d.params.any({ p => p.name == REST_OUT }),
             }),
             .Type(t) => types.push(t.clone()),
+            .Service(v) => {
+                own.append_move(op_signatures(m.name, v))
+                if !v.usual.is_empty() { with_default.push(v.name.clone()) }
+            },
+            .Layer(l) => own.push(layer_signature(m.name, l)),
             .Test { .. } | .Model(_) | .Property(_) => (),
         }
     }
     let a = Adapter {
         known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
-        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], held: [],
+        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], with_default: move with_default, held: [],
     }
     let items = adapt_items(mut a, m.items)
     // Work with a `Val` can fail, and then each function that calls this one can fail too.
@@ -98,6 +109,7 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
 priv fn adapt_items(mut a: Adapter, items: Vec<Item>) -> Vec<Item> {
     a.made = 0
     a.lifted = []
+    a.done = []
     a.held = []
     let out = [adapt_item(mut a, item) for item in items]
     let i: u64 = 0
@@ -107,22 +119,28 @@ priv fn adapt_items(mut a: Adapter, items: Vec<Item>) -> Vec<Item> {
         out.push(adapt_item(mut a, .Fn(next.item.clone())))
         i += 1
     }
+    for item in a.done { out.push(item.clone()) }
     out
 }
 
 /// Notes the functions in `items` that can fail with `BAD`. True when there is a new one.
 priv fn spread_bad(mut a: Adapter, items: Vec<Item>) -> bool {
-    let is_new = false
-    let i: u64 = 0
+    let names: Vec<str> = []
     for item in items {
-        let .Fn(d) = item else { continue }
-        // What `lambda.blood` made comes last.
-        if i >= a.own.len() { break }
-        if d.fails.contains(BAD) && !a.own[i].fails.contains(BAD) {
-            a.own[i].fails.push(BAD.clone())
-            is_new = true
+        match item {
+            .Fn(d) => { if d.fails.contains(BAD) { names.push(d.name.clone()) } },
+            .Layer(l) => {
+                if l.fails.contains(BAD) { names.push(l.name.clone()) }
+                for o in l.ops { if o.fails.contains(BAD) { names.push("${l.service}.${o.name}") } }
+            },
+            _ => (),
         }
-        i += 1
+    }
+    let is_new = false
+    for i in 0..a.own.len() {
+        if a.own[i].fails.contains(BAD) || !names.any({ n => a.own[i].path == n || a.own[i].path == "${a.ns}.${n}" }) { continue }
+        a.own[i].fails.push(BAD.clone())
+        is_new = true
     }
     is_new
 }
@@ -145,8 +163,11 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
         .Type(_) => item.clone(),
         .Model(m) => .Model(adapt_model(mut a, m)),
         .Property(p) => .Property(adapt_property(mut a, p)),
+        .Service(v) => .Service(adapt_service(a, v)),
+        .Layer(l) => .Layer(adapt_layer(mut a, l)),
         .Test { at, title, body } => {
             let new_body = own(mut a, body, .Drop, [])
+            check_test(mut a, at)
             .Test { at, title: title.clone(), fails: a.fails.clone(), body: move new_body }
         },
         .Fn(d) => {
@@ -171,6 +192,7 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
             }
             let stated = without_all(failures, [BAD])
             if d.name == "main" {
+                check_main(mut a, d.at)
                 needs = join_names(needs, a.needs)
                 failures = join_names(failures, a.fails)
             } else if is_value && a.needs.len() + a.fails.len() > 0 {
@@ -342,9 +364,16 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         .Spread(x) => return own_slot(mut a, x, ty, want, live),
         .Do(xs) => {
             let out: Vec<Node> = []
+            // A `defer` runs last, and the last one first, so each other step still needs its names.
+            let kept = live.clone()
             for i in 0..xs.len() {
                 let is_last = i + 1 == xs.len()
-                let later = live.clone()
+                if xs[i].expr is .Defer { word, step, .. } {
+                    out.push(Node { at: xs[i].at, expr: own_defer(mut a, word, step, kept) })
+                    kept = join_names(kept, free(step))
+                    continue
+                }
+                let later = kept.clone()
                 for j in i + 1..xs.len() { later = join_names(later, free(xs[j])) }
                 let slot: Option<str> = if is_last { ty.clone() } else { .None }
                 out.push(own_slot(mut a, xs[i], slot, if !is_last { .Drop } else if xs.len() == 1 { want } else { end }, later))
@@ -353,6 +382,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         },
         .Let { bindings, body } => own_let(mut a, open_keys(mut a, bindings), body, ty, end, live),
         .Loop { bindings, body } => own_loop(mut a, bindings, body, ty, live),
+        .Provide { layers, body } => own_provide(mut a, layers, body, ty, end, live),
         .Pass(x) => {
             let inner = own(mut a, x, want, live)
             if inner.expr is .Pass(_) | .Owned(_) { return inner }
@@ -368,7 +398,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             fault(mut a, at, "`(mut ${x})` can only be an argument of a call")
             n.expr.clone()
         },
-        .Give(_) | .Clone(_) | .Owned(_) => n.expr.clone(),
+        .Give(_) | .Clone(_) | .Owned(_) | .Defer { .. } => n.expr.clone(),
     }
     Node { at, expr: move expr }
 }

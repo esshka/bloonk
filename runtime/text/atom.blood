@@ -1,0 +1,89 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_ATOM: str = r###"
+
+/// A `Val` with no functions in it. Blood shares only data like this, because a function can hold anything.
+pub enum Kept {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(str),
+    Key(str),
+    Sym(str),
+    List(Vec<Kept>),
+    Vector(Vec<Kept>),
+    Set(Vec<Kept>),
+    /// Keys and values in turn.
+    Map(Vec<Kept>),
+}
+
+priv fn keep(v: Val) -> Kept fails { Bad } {
+    match v {
+        .Nil => .Nil,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Int(n),
+        .Float(n) => .Float(n),
+        .Text(s) => .Text(s.clone()),
+        .Key(s) => .Key(s.clone()),
+        .Sym(s) => .Sym(s.clone()),
+        .List(xs) => .List([keep(x)? for x in xs]),
+        .Vector(xs) => .Vector([keep(x)? for x in xs]),
+        .Set(xs) => .Set([keep(x)? for x in xs.items_view()]),
+        .Map(m) => {
+            let out: Vec<Kept> = []
+            for (k, x) in m.entries() {
+                out.push(keep(k)?)
+                out.push(keep(x)?)
+            }
+            .Map(move out)
+        },
+        .Fn(_) => fail wrong("data for an atom, which cannot hold a function", v),
+    }
+}
+
+priv fn kept(k: Kept) -> Val {
+    match k {
+        .Nil => .Nil,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Int(n),
+        .Float(n) => .Float(n),
+        .Text(s) => .Text(s.clone()),
+        .Key(s) => .Key(s.clone()),
+        .Sym(s) => .Sym(s.clone()),
+        .List(xs) => .List([kept(x) for x in xs]),
+        .Vector(xs) => .Vector([kept(x) for x in xs]),
+        .Set(xs) => {
+            let out: Set<Val> = Set.new()
+            for x in xs { out.insert(kept(x)) }
+            .Set(move out)
+        },
+        .Map(xs) => table([kept(x) for x in xs]),
+    }
+}
+
+/// `(atom v)`
+pub fn atom(v: Val) -> std.sync.Mutex<Kept> fails { Bad } { std.sync.Mutex.new(keep(v)?) }
+
+/// `@a`
+pub fn deref(a: std.sync.Mutex<Kept>) -> Val { a.with { k => kept(k) } }
+
+/// `(reset! a new)`
+pub fn reset(a: std.sync.Mutex<Kept>, new: Val) -> Val fails { Bad } {
+    let next = keep(new)?
+    a.with { k => k = move next }
+    new.clone()
+}
+
+/// `(swap! a f x y)`: the new value is `(f old x y)`. After a failure, the old value stays.
+pub fn swap(a: std.sync.Mutex<Kept>, f: Val, args: Vec<Val>) -> Val fails { Bad } {
+    a.with { k =>
+        let all: Vec<Val> = [kept(k)]
+        for x in args { all.push(x.clone()) }
+        let new = call(f, all)?
+        k = keep(new)?
+        new
+    }
+}
+"###;

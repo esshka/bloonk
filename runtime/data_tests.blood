@@ -88,3 +88,16 @@ test "macros run on plain data" {
     assert edn(answer) == "[[true (do a (b c))] [false \"`twice` cannot take 0 values\"] [true (do a nil)]]"
     assert edn(list_of([read_edn("[1 2]")?, .Nil, read_edn("(3)")?])?) == "(1 2 3)"
 }
+
+test "an atom keeps its old value after a failure" {
+    let a = atom(read_edn("{:n 1 :all [nil true 1.5 :k x (1 2) #{3} \"t\"]}")?)?
+    defer { let _ = std.sync.Mutex.into_inner(move a) }
+    assert deref(a) == read_edn("{:n 1 :all [nil true 1.5 :k x (1 2) #{3} \"t\"]}")?
+    assert reset(a, .Int(1))? == Val.Int(1)
+    assert swap(a, core("+"), [Val.Int(2), Val.Int(3)])? == Val.Int(6)
+    assert (try swap(a, core("+"), [Val.Text("x")])) is .Err(_)
+    // A function in it is refused, also deep inside.
+    assert (try swap(a, core("vector?"), [Val.Nil])) is .Err(_)
+    assert (try reset(a, .Vector([core("+")]))) is .Err(_)
+    assert deref(a) == Val.Int(6)
+}

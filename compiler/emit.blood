@@ -98,6 +98,8 @@ priv fn emit_item(mut w: Writer, item: Item) {
         .Type(t) => emit_type(mut w, t),
         .Model(m) => emit_model(mut w, m),
         .Property(p) => emit_property(mut w, p),
+        .Service(v) => emit_service(mut w, v),
+        .Layer(l) => emit_layer(mut w, l),
         .Fn(d) if d.name == "main" && d.fails.contains(BAD) => emit_main(mut w, d),
         .Fn(Defn { at, name, doc, types, params, returns, needs, fails: failures, pre, post, body }) => {
             enter(mut w, at)
@@ -110,13 +112,7 @@ priv fn emit_item(mut w: Writer, item: Item) {
                 copied.push(TypeParam { name: t.name.clone(), bounds: move bounds })
             }
             put(mut w, "pub fn ${name}${type_params(copied)}(")
-            for i in 0..params.len() {
-                if i > 0 { put(mut w, ", ") }
-                enter(mut w, params[i].at)
-                put(mut w, match params[i].mode { .Borrow => "", .Change => "mut ", .Take => "move " })
-                put(mut w, "${params[i].name}: ${params[i].ty}")
-                leave(mut w)
-            }
+            emit_params(mut w, params)
             put(mut w, ")")
             if returns != UNIT { put(mut w, " -> ${returns}") }
             w.indent += 1
@@ -140,6 +136,16 @@ priv fn emit_item(mut w: Writer, item: Item) {
             block(mut w, body, if returns == UNIT { .Drop } else { .Value })
             leave(mut w)
         },
+    }
+}
+
+priv fn emit_params(mut w: Writer, params: Vec<Param>) {
+    for i in 0..params.len() {
+        if i > 0 { put(mut w, ", ") }
+        enter(mut w, params[i].at)
+        put(mut w, match params[i].mode { .Borrow => "", .Change => "mut ", .Take => "move " })
+        put(mut w, "${params[i].name}: ${params[i].ty}")
+        leave(mut w)
     }
 }
 
@@ -341,6 +347,16 @@ priv fn statement(mut w: Writer, n: Node) {
             emit_match(mut w, value, arms, .Drop)
             leave(mut w)
         },
+        .Provide { layers, body } => {
+            enter(mut w, n.at)
+            emit_provide(mut w, layers, body, .Drop)
+            leave(mut w)
+        },
+        .Defer { word, step, is_safe } => {
+            enter(mut w, n.at)
+            emit_defer(mut w, word, step, is_safe)
+            leave(mut w)
+        },
         .Do(_) | .Let { .. } => block(mut w, n, .Drop),
         _ => typed(mut w, n),
     }
@@ -424,7 +440,7 @@ priv fn atom(mut w: Writer, n: Node) {
 
 priv fn needs_block(n: Node) -> bool {
     match n.expr {
-        .If { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Fold { .. } => true,
+        .If { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Fold { .. } | .Provide { .. } => true,
         _ => false,
     }
 }
@@ -448,6 +464,9 @@ priv fn emit_expr(mut w: Writer, n: Node) {
         .Shown(x) => emit_expr(mut w, x),
         // `adapt` replaces these.
         .Lambda { .. } | .IfSome { .. } | .Spread(_) => put(mut w, "()"),
+        // This is always a step, see `statement`.
+        .Defer { .. } => put(mut w, "()"),
+        .Provide { layers, body } => emit_provide(mut w, layers, body, .Value),
         .Function { name, takes, has_rest, code, held } => {
             put(mut w, "bloonk.data.function(${quoted(name)}, ${takes}, ${has_rest}, { held, args => try ${code}(held, args) }, [")
             commas(mut w, held)

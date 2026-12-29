@@ -126,6 +126,8 @@ job shapes example shapes 'Ann is 42 next year
 area: 12'
 job edn example edn 'Hi, Ann!
 {:name Ann, :age 42, :langs [:clojure :blood]}'
+job services example services 'first time
+again: hi Ann'
 job core-macros core_macros
 job changed-macro changed_macro
 job macros example macros 'a macro made this'

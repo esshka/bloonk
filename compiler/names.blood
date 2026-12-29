@@ -6,6 +6,7 @@ priv fn is_form(name: str) -> bool {
         "ns" | "defn" | "deftest" | "if" | "do" | "let" | "loop" | "recur" | "?" | "is" | "when" | "cond" | "->" | "->>" | "&" => true,
         "if-let" | "when-let" | "case" | "doseq" | "defmacro" | "quote" | "unquote" | "unquote-splicing" => true,
         "mut" | "match" | "fn" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" => true,
+        "defservice" | "deflayer" | "provide" | "defer" | "errdefer" => true,
         _ => false,
     }
 }
@@ -103,7 +104,7 @@ priv fn unalias(aliases: Vec<Alias>, name: str) -> str {
     let slash = name.find("/") ?? name.len()
     let out = name.replace("/", ".")
     for a in aliases {
-        if a.is_name && a.name == name { out = a.out.clone() }
+        if a.is_name && a.name == name[..slash] { out = if slash < name.len() { "${a.out}.${name[slash + 1..]}" } else { a.out.clone() } }
         if !a.is_name && a.name == name[..slash] && slash < name.len() { out = "${a.out}.${name[slash + 1..]}" }
     }
     if out == "Val" || out.starts_with("Val.") { return "bloonk.data.${out}" }

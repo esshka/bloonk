@@ -1,0 +1,106 @@
+namespace bloonk
+
+const LAYERS: [(str, str); 5] = [
+    ("std.sys.Clock", "pub shareable service std.sys.Clock default std.sys.Clock.Live\n  fn now() -> u64"),
+    ("std.sys.Clock.now", "fn std.sys.Clock.now() -> u64"),
+    ("std.sys.Clock.Fixed", "pub layer std.sys.Clock.Fixed: std.sys.Clock"),
+    ("h.Both", "pub bundle Both"),
+    ("h.Slow", "pub layer Slow(move by: str): std.sys.Clock needs { std.sys.Clock } fails { std.NotFound }"),
+]
+
+/// The whole file after all stages, with the table in place of Blood.
+priv fn served(source: str) -> str fails { Error } {
+    let known: Map<str, str> = Map.new()
+    let module = analyze(read("(ns t.a)\n${source}")?)?
+    loop {
+        let out = adapt(module, known)
+        if out.asks.is_empty() {
+            if out.problem is .Some(e) { fail e.clone() }
+            return emit(out.module, "a").text.replace("bloonk.data.", "")
+        }
+        for name in out.asks {
+            known.insert(name.clone(), "")
+            for l in LAYERS { if l.0 == name { known.insert(name.clone(), l.1.clone()) } }
+        }
+    }
+}
+
+priv fn not_served(source: str) -> str {
+    try { served(source)? } catch { Error { at, message } => "${at.line}:${at.col} ${message}" }
+}
+
+const COUNTER: str = "(defservice C \"Counts.\" (next [by :- i64] :- i64) {:default One})\n(deflayer One :- C (next [by] by))\n"
+
+test "a service, and a layer with the types from it" {
+    let out = served(COUNTER)?
+    assert out.contains("/// Counts.\npub service C default One {\n    fn next(by: i64) -> i64\n}")
+    assert out.contains("pub layer One: C {\n    fn next(by: i64) -> i64 {\n        by\n    }\n}")
+}
+
+test "the values of a layer" {
+    let out = served("${COUNTER}(deflayer Many [start :- i64] :- C {:let [n (atom start) twice (* start 2)]} (next [by] (swap! n + by twice)))")?
+    assert out.contains("pub layer Many(move start: i64): C\n    fails { Bad }\n{\n    let n: std.sync.Mutex<Kept> = bloonk_let_0(start)?;\n    let twice: i64 = bloonk_let_1(start, n);")
+    assert out.contains("pub fn bloonk_let_1(start: i64, n: std.sync.Mutex<Kept>) -> i64 {\n    (start * 2)\n}")
+    // The result of `swap!` is plain data, so this layer can fail, and with it each caller.
+    assert out.contains("fn next(by: i64) -> i64 fails { Bad }\n}")
+    assert out.contains("to<i64>(swap(n, core(\"+\"), [val(by), val(twice)])?)?")
+}
+
+test "who gives a service does not need it" {
+    let use = "(defn f [] :- i64 {:needs [C]} (C/next 1))\n"
+    assert served("${COUNTER}${use}(defn main [] (provide [One] (f)))")?.contains("pub fn main() {\n    provide { One } {")
+    assert served("${COUNTER}${use}(defn main [] (f))")?.contains("pub fn main()\n    needs { C }")
+    assert served("${COUNTER}(defn f [] :- i64 (provide [One] (C/next 1)))")?.contains("pub fn f() -> i64 {\n    provide { One } {")
+}
+
+test "a layer that wraps its own service still needs one" {
+    let clock = "(defn main [] (let [now (provide [NAME] (std.sys.Clock/now))] nil))"
+    assert !served(clock.replace("NAME", "std.sys.Clock/Fixed"))?.contains("needs")
+    assert !served(clock.replace("NAME", "h/Both"))?.contains("needs")
+    assert served(clock.replace("NAME", "(h/Slow \"a\")"))?.contains("needs { std.sys.Clock }\n    fails { std.NotFound }")
+    assert !served(clock.replace("NAME", "std.sys.Clock/Fixed (h/Slow \"a\")"))?.contains("needs")
+}
+
+test "a layer passes on what it does not do" {
+    let out = served("(deflayer Noon :- std.sys.Clock {:needs [std.sys.Clock]} (now [] 12) ..)")?
+    assert out.contains("fn now() -> u64 {\n        12\n    }\n    ..\n}")
+}
+
+test "defer" {
+    let start = "(defstruct F [n :- i64] {:linear true})\n(defn shut [(move f) :- F] :- unit nil)\n(defn bad [] :- unit (throw (ex-info \"\" {})))\n(defn tell [f :- F] :- unit nil)\n"
+    let out = served("${start}(defn g [(move f) :- F] :- unit (defer (shut f)) (errdefer (bad)) (tell f))")?
+    assert out.contains("defer shut(move f);\n    errdefer { try {\n        bad()?;\n        ()\n    } catch { _ => () } };\n    tell(f);")
+    assert served("${start}(defn g [] :- unit (defer (do (bad) (bad))) (bad))")?.contains("defer {\n        bad()?;\n        bad()?;\n        ()\n    };")
+    // The value that leaves the function is a copy, because the `defer` still needs its own.
+    assert served("(defn tell [s :- str] :- unit nil)\n(defn g [] :- str (let [s (str 1)] (defer (tell s)) s))")?.contains("s.clone()")
+}
+
+test "what is refused in services" {
+    assert not_served("(defservice C)").contains("needs at least one function")
+    assert not_served("(defservice C (next [] 1))").contains("its code is in the layers")
+    assert not_served("(defservice C (next [& x]))").contains("cannot have `& more`")
+    assert not_served("(defservice C (next []) (next []))").contains("twice")
+    assert not_served("(defservice C (next []) {:needs [a.B]})").contains("the options here are `:default`")
+    assert not_served("${COUNTER}(deflayer L C (next [x] x))").contains("write this as `(deflayer L :- SomeService")
+    assert not_served("${COUNTER}(deflayer L :- C (next [x :- i64] x))").contains("the service has the types already")
+    assert not_served("${COUNTER}(deflayer L :- C (next [] 1))").contains("`next` takes 1 values in the service, not 0")
+    assert not_served("${COUNTER}(deflayer L :- C (nxt [x] 1))").contains("has no function `nxt`")
+    assert not_served("${COUNTER}(deflayer L :- C (next [x] (std.sys.Clock/now)))").contains("add `{:needs [std.sys.Clock]}` after the service")
+    assert not_served("${COUNTER}(deflayer L :- C {:needs [std.sys.Clock]} (next [x] (provide [(h/Slow \"\")] x)))")
+        .contains("this can fail with `std.NotFound`, and `next` of the service cannot: write `{:fails [std.NotFound]}`")
+    assert not_served("${COUNTER}(deflayer L :- C {:defer [(+ 1 2)]} (next [x] x))").contains("takes only calls with names")
+}
+
+test "what is refused in provide, defer and atoms" {
+    assert not_served("${COUNTER}(deftest a (is (= (C/next 1) 1)))").contains("4:1 this test uses `C`, and a test gets nothing from outside")
+    assert not_served("(deftest a (std.sys.Clock/now))").contains("`(provide [std.sys.Clock.Fixed] ..)`")
+    assert not_served("(defservice C (next []))\n(defn main [] (C/next))").contains("`main` uses the service `C`, and no layer gives it")
+    assert not_served("${COUNTER}(defn f [] (provide [(One 1)] 1))").contains("the layer `One` takes 0 values, not 1")
+    assert not_served("(defn f [] (provide [] 1))").contains("write this as `(provide [SomeLayer")
+    assert not_served("(defn f [] (loop [i 0] (provide [h/Both] (recur 1))))").contains("`recur` must be the last step")
+    assert not_served("(defn f [] (defer 1))").contains("`defer` must be a step of a body")
+    assert not_served("(defn f [] (defer) 1)").contains("`defer` takes one step")
+    assert not_served("(defn f [] (atom 1))").contains("only a layer can have an atom")
+    assert not_served("(defn f [x] @x)").contains("`deref` needs an atom")
+    assert not_served("${COUNTER}(deflayer L :- C {:let [n (atom 1)]} (next [x] (let [f (fn [] @n)] x)))").contains("cannot use the atom `n`")
+}

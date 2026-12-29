@@ -81,6 +81,7 @@ END
 - **Mistakes stop early.** A missing `match` case, a number out of range or a `:linear` value that you forgot to close is refused before the program runs. The error shows your own line.
 - **Values never change.** `conj` and `assoc` work in place when nobody else uses the value, and on a copy when somebody does. Bloonk decides, and Blood checks it.
 - **Your own macros.** `defmacro` works as in Clojure. A macro runs while Bloonk compiles, and Blood checks the code that it makes. An error in that code still shows your own line.
+- **No hidden outside world.** A function says that it needs files, a clock or your own service. `provide` decides who gives it: the real thing in the program, and memory in a test.
 - **Blood code is one call away.** `(std.text.trim s)` works with no bindings. Bloonk reads the signature and adds `move`, `.clone()`, `?`, `needs` and `fails`.
 - **Proofs.** `defproperty` tries random values. `defmodel` visits every state of a small model.
 
@@ -101,7 +102,8 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | functions, `& more`, `{:keys [a]}`, `[a b]` | lazy sequences |
 | `loop`, `cond`, `case`, `if-let`, `doseq`, `->`, `->>` | a REPL |
 | functions as values, `partial`, `comp`, `apply` | `clojure.string` and other libraries |
-| your own macros, also from another file | |
+| your own macros, also from another file | `try` and `catch` |
+| services, layers, `provide`, `defer` | tasks |
 | structs, enums, `match`, types with rules | |
 | vectors, maps, keywords, EDN, `map`, `filter`, `reduce` | |
 | `deftest`, contracts, models, properties | |
@@ -123,6 +125,7 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [macros](examples/macros.bloonk) | your own macros |
 | [edn](examples/edn.bloonk) | code with no types: maps, keywords and EDN |
 | [users](examples/users.bloonk) | a struct that goes to EDN and back |
+| [services](examples/services.bloonk) | one program with files, and with memory in its tests |
 | [lines](examples/lines.bloonk) | files, and calls to Blood code |
 | [airlock](examples/airlock.bloonk) | a model and its proof |
 

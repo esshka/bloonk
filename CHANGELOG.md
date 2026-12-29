@@ -7,6 +7,22 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Define what a program asks from outside with `defservice`, answer it with `deflayer`, and choose the answer with `provide`. Tests can now use code that needs files, the clock or `println`.
+- Keep a value that changes in a layer: `atom`, `@a`, `swap!` and `reset!`.
+- Clean up with `defer`, and undo with `errdefer`.
+
+### Changed
+
+- A test that uses the outside world without `provide` gets an error that shows what to write.
+- `defservice`, `deflayer`, `provide`, `defer` and `errdefer` are built-in names now. Rename a function or a value of yours that has one of these names.
+
+### Fixed
+
+- Translate a file before all files that need it. Before, a package could fail when two files needed the same third one.
+- Use a variant of an enum from `:refer`, such as `Shape/Circle`.
+
 ## [0.8.0] - 2026-12-29
 
 ### Added

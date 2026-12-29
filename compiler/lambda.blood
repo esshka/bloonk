@@ -32,7 +32,9 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     let .Lambda { name, params, rest, returns, body } = n.expr else { return n.expr.clone() }
     let held: Vec<str> = []
     for x in free(n) {
-        if find_local_type(a, x) is .Some(_) && !held.contains(x) { held.push(x.clone()) }
+        let .Some(l) = find_local_type(a, x) else { continue }
+        if l.ty is .Some(ty) && ty == ATOM { fault(mut a, at, "a function value cannot use the atom `${x}`: read it first, `(let [now @${x}] ..)`") }
+        if !held.contains(x) { held.push(x.clone()) }
     }
     let code = "bloonk_fn_${a.lifted.len()}"
     let bindings: Vec<Binding> = []

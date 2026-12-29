@@ -136,7 +136,11 @@ priv fn read_form(text: str, mut c: Cursor, depth: u64) -> Form fails { Error } 
             if next == '@' { step(text, mut c) }
             .List([sym(at, name), read_after(text, mut c, at, depth)?])
         },
-        '@' | '^' | '#' | '\\' =>
+        '@' => {
+            step(text, mut c)
+            .List([sym(at, "deref"), read_after(text, mut c, at, depth)?])
+        },
+        '^' | '#' | '\\' =>
             fail Error { at, message: "`${text[c.i..c.i + 1]}` is not supported yet" },
         ':' => {
             step(text, mut c)

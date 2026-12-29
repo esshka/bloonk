@@ -1,0 +1,63 @@
+(ns examples.services)
+
+; A service says what a program asks from outside. A layer is one answer to it.
+(defservice Notes
+  "Keeps texts by name."
+  (save [name :- str text :- str] :- unit {:fails [std.sys.IoError]})
+  (find [name :- str] {:fails [std.sys.IoError std.Malformed]}))
+
+(deflayer Memory
+  "Notes that are gone after the `provide`."
+  :- Notes
+  {:let [notes (atom {})]}
+  (save [name text] (swap! notes assoc name text))
+  (find [name] (get @notes name)))
+
+(deflayer Folder
+  "Each note is a file."
+  [folder :- str]
+  :- Notes
+  {:needs [std.sys.Fs]}
+  (save [name text]
+    (std.sys.Fs/make_dir_all folder)
+    (std.sys.Fs/write_atomic (str folder "/" name) text))
+  (find [name]
+    (let [path (str folder "/" name)]
+      (when (std.sys.Fs/exists path) (std.sys.Fs/read_text path)))))
+
+; This code does not know where the notes are.
+(defn greet [name :- str]
+  {:needs [Notes] :fails [std.sys.IoError std.Malformed]}
+  (if-let [text (Notes/find name)]
+    (str "again: " text)
+    (do
+      (Notes/save name (str "hi " name))
+      "first time")))
+
+(deftest in-memory
+  (provide [Memory]
+    (is (= (greet "Ann") "first time"))
+    (is (= (greet "Ann") "again: hi Ann"))))
+
+(deftest in-files
+  (provide [(Folder "notes") std.sys.MemFs]
+    (is (= (greet "Bo") "first time"))
+    (is (= (std.sys.Fs/read_text "notes/Bo") "hi Bo"))))
+
+; `defer` runs at the end of the body, also after a failure.
+(defn add-line [path :- str line :- str] :- unit
+  {:needs [std.sys.Fs] :fails [std.sys.IoError]}
+  (let [file (std.sys.Fs/open path std.sys.OpenHow/Append)]
+    (defer (std.sys.Fs/close_quiet file))
+    (std.sys.Fs/write_all file (str line "\n"))))
+
+(deftest lines
+  (provide [std.sys.MemFs]
+    (add-line "log" "one")
+    (add-line "log" "two")
+    (is (= (std.sys.Fs/read_text "log") "one\ntwo\n"))))
+
+(defn main []
+  (provide [Memory]
+    (println (greet "Ann"))
+    (println (greet "Ann"))))

@@ -224,7 +224,7 @@ priv fn fold_type(mut a: Adapter, acc: Binding, item: str, source: Node, body: N
 priv fn needs_type(n: Node) -> bool {
     match n.expr {
         .Vector(_) => true,
-        .Each { body, .. } => literal_type(body) is .Some(_) || needs_type(body),
+        .Each { body, .. } | .Provide { body, .. } => literal_type(body) is .Some(_) || needs_type(body),
         .If { yes, no, .. } => needs_type(yes) || needs_type(no),
         .Match { arms, .. } => arms.any { arm => needs_type(arm.body) },
         .Do(xs) => needs_type(xs[xs.len() - 1]),
@@ -271,7 +271,7 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
             if ty == "?" { .None } else { .Some(move ty) }
         },
         .Do(xs) => type_of(mut a, xs[xs.len() - 1]),
-        .Pass(x) | .Spread(x) => type_of(mut a, x),
+        .Pass(x) | .Spread(x) | .Provide { body: x, .. } => type_of(mut a, x),
         .IfSome { .. } => type_of(mut a, opened_if(mut a, n)),
         .Let { bindings, body } | .Loop { bindings, body } => {
             for b in bindings { push_binding(mut a, b) }
@@ -316,7 +316,7 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
             .Some("Vec<${ty ?? "?"}>")
         },
         .Fold { acc, item, source, body } => fold_type(mut a, acc, item, source, body),
-        .Recur(_) | .Assert(_) | .Give(_) | .Clone(_) | .Owned(_) => .None,
+        .Recur(_) | .Assert(_) | .Defer { .. } | .Give(_) | .Clone(_) | .Owned(_) => .None,
     }
 }
 
@@ -325,7 +325,7 @@ priv fn core_type(mut a: Adapter, name: str, args: Vec<Node>) -> Option<str> {
         "count" => return .Some("i64"),
         "contains?" | "nil?" => return .Some("bool"),
         "pr-str" => return .Some("str"),
-        "call" | "partial" | "comp" | "apply" => return .Some(VAL),
+        "call" | "partial" | "comp" | "apply" | "deref" | "swap!" | "reset!" => return .Some(VAL),
         _ => (),
     }
     let .Some(ty) = type_of(mut a, args[0]) else { return .None }

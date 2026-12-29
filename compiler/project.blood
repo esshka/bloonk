@@ -45,20 +45,25 @@ pub fn load_sources(file: str, text: str) -> Vec<Source>
 {
     let first = read_source(file, std.path.resolve(file)?, text)?
     let root = package_root(first.folder)?
-    let found: Vec<Source> = [move first]
+    let out: Vec<Source> = []
+    let seen: Vec<str> = []
     let files: Vec<str> = []
-    let is_listed = false
-    let i: u64 = 0
-    while i < found.len() {
-        for name in found[i].head.needed.clone() {
-            if is_outside(name) || found.any({ s => s.head.name == name }) { continue }
-            if !is_listed { list_files(root, mut files)? }
-            is_listed = true
-            if find_source(files, name)? is .Some(s) { found.push(s.clone()) }
-        }
-        i += 1
+    add_source(first, root, mut files, mut seen, mut out)?
+    out
+}
+
+/// Adds the files that `s` needs, and then `s`.
+priv fn add_source(s: Source, root: str, mut files: Vec<str>, mut seen: Vec<str>, mut out: Vec<Source>)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { Shown, std.Malformed, std.sys.IoError }
+{
+    seen.push(s.head.name.clone())
+    for name in s.head.needed {
+        if is_outside(name) || seen.contains(name) { continue }
+        if files.is_empty() { list_files(root, mut files)? }
+        if find_source(files, name)? is .Some(other) { add_source(other, root, mut files, mut seen, mut out)? }
     }
-    [found[found.len() - 1 - j].clone() for j in 0..found.len()]
+    out.push(s.clone())
 }
 
 priv fn is_outside(name: str) -> bool { name.starts_with("std.") || name.starts_with("clojure.") }
@@ -120,6 +125,7 @@ pub fn translate(sources: Vec<Source>) -> (Vec<Translated>, bool)
     // An old Blood file can call a name that another file does not have any more. With only the new
     // signatures in all of them, the package loads.
     let outlines = [outline_of(sources[i], modules[i]) for i in 0..sources.len()]
+    if outlines.any({ t => t.emitted.text.contains("bloonk.data.") }) { write_runtime(sources[0].folder)? }
     for t in outlines { std.sys.Fs.write_atomic(t.made, t.emitted.text)? }
     let (again, is_ok) = generate_all(sources, modules)?
     if is_ok { return (move again, true) }
