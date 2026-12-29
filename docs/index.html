@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloonk: Clojure syntax for the Blood language</title>
+<meta name="description" content="Bloonk compiles Clojure syntax to plain Blood source. Blood then checks types, ownership, effects and proofs.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="canonical" href="https://esshka.github.io/bloonk/">
+<link rel="icon" href="favicon.svg">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Bloonk: Clojure syntax for the Blood language">
+<meta property="og:description" content="Bloonk compiles Clojure syntax to plain Blood source. Blood then checks types, ownership, effects and proofs.">
+<meta property="og:url" content="https://esshka.github.io/bloonk/">
+<meta property="og:image" content="https://esshka.github.io/bloonk/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="fonts/openmono-kinky-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>document.documentElement.className = "js"</script>
+<script src="site.js" defer></script>
+</head>
+<body>
+<svg class="defs" width="0" height="0" aria-hidden="true">
+  <filter id="worn-1" x="-12%" y="-25%" width="124%" height="150%"><feTurbulence type="fractalNoise" baseFrequency=".05 .09" numOctaves="2" seed="11"/><feDisplacementMap in="SourceGraphic" scale="3.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+  <filter id="worn-2" x="-12%" y="-25%" width="124%" height="150%"><feTurbulence type="fractalNoise" baseFrequency=".05 .09" numOctaves="2" seed="23"/><feDisplacementMap in="SourceGraphic" scale="3.4" xChannelSelector="R" yChannelSelector="G"/></filter>
+</svg>
+<div class="grain" aria-hidden="true"></div>
+
+<main>
+<header class="hero">
+  <canvas id="drop" aria-hidden="true"></canvas>
+  <nav><a href="https://github.com/esshka/bloonk/blob/main/GUIDE.md">guide</a><a href="https://github.com/esshka/bloonk">github</a></nav>
+  <h1><img src="logo.svg" alt="Bloonk" width="262" height="60"></h1>
+  <p class="lead">
+    <a class="stamp" href="#output">Clojure syntax</a> for the <a href="https://blood-lang.org">Blood</a> language.<br>
+    your code becomes plain Blood source. then Blood checks<br class="wide">
+    <a class="stamp" href="#refused">types</a>, <a class="stamp" href="#refused">ownership</a>, <a class="stamp" href="#output">effects</a> and <a class="stamp" href="#proofs">proofs</a>.
+  </p>
+  <p><em class="warn">early version.</em> Blood is pre-alpha, and Bloonk is younger. many parts of Clojure are <a href="#status">not here yet</a>.</p>
+  <div class="command">
+    <pre id="install">curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.24
+export PATH="$HOME/.blood/bin:$PATH"
+git clone https://github.com/esshka/bloonk &amp;&amp; cd bloonk
+blood build bloonk.main -o bloonk
+./bloonk run examples/hello.bloonk</pre>
+    <button type="button" data-copy="install">copy</button>
+  </div>
+</header>
+
+<section id="output">
+  <div class="rail">
+    <h2>Clojure in, Blood out</h2>
+    <p>each function becomes Blood source that you can read. there is no virtual machine and no garbage collector.</p>
+    <p><code>.bloonk</code> and <code>.blood</code> files in one package can call each other.</p>
+  </div>
+  <div class="stage">
+    <div class="tabs" role="tablist" aria-label="Examples">
+      <button role="tab">loops</button><button role="tab">match</button><button role="tab">values</button><button role="tab">effects</button>
+    </div>
+    <div class="panels">
+      <div class="panel on">
+        <p><code>recur</code> becomes a loop, <code>:pre</code> and <code>:post</code> become contracts. <span class="do">point at a line to see its pair.</span></p>
+        <div class="pair">
+<figure><figcaption class="stamp">Bloonk</figcaption><pre data-lang="clj">(ns demo.sum)
+
+(defn sum-to [n :- i64] :- i64
+  {:pre [(&gt;= n 0)] :post [(&gt;= % n)]}
+  (loop [i 0, acc 0]
+    (if (&gt; i n)
+      acc
+      (recur (inc i) (+ acc i)))))</pre></figure>
+<figure><figcaption>Blood</figcaption><pre data-lang="blood" data-map="1 0 3 4 4 3 5 6 7 6 8 6 5 3">namespace demo.sum
+
+pub fn sum_to(n: i64) -&gt; i64
+    requires (n &gt;= 0)
+    ensures { _PERCENT_ =&gt; (_PERCENT_ &gt;= n) }
+{
+    loop (i: i64 = 0, acc: i64 = 0) {
+        if (i &gt; n) {
+            break acc
+        } else {
+            continue((i + 1), (acc + i))
+        }
+    }
+}</pre></figure>
+        </div>
+      </div>
+      <div class="panel">
+        <p>an enum, and a function for each of its cases. <span class="do">point at a line to see its pair.</span></p>
+        <div class="pair">
+<figure><figcaption class="stamp">Bloonk</figcaption><pre data-lang="clj">(ns demo.shape)
+
+(defenum Shape
+  Empty
+  (Square [side :- i64]))
+
+(defn area [s :- Shape] :- i64
+  (match s
+    Shape/Empty 0
+    (Shape/Square n) (* n n)))</pre></figure>
+<figure><figcaption>Blood</figcaption><pre data-lang="blood" data-map="1 0 3 4 5 3 0 7 8 9 9 9 10 10 10 8 7">namespace demo.shape
+
+pub enum Shape {
+    Empty,
+    Square { side: i64 },
+}
+
+pub fn area(s: Shape) -&gt; i64 {
+    match s {
+        Shape.Empty =&gt; {
+            0
+        },
+        Shape.Square(n) =&gt; {
+            (n * n)
+        },
+    }
+}</pre></figure>
+        </div>
+      </div>
+      <div class="panel">
+        <p>your values never change. <code>a</code> is used again, so <code>conj</code> gets a copy. <code>b</code> is not, so it moves and nothing is copied.</p>
+        <div class="pair">
+<figure><figcaption class="stamp">Bloonk</figcaption><pre data-lang="clj">(ns demo.own)
+
+(defn grow [] :- (Vec (Vec i64))
+  (let [a [1 2]
+        b (conj a 3)
+        c (conj b 4)]
+    [a c]))</pre></figure>
+<figure><figcaption>Blood</figcaption><pre data-lang="blood" data-map="1 0 3 4 5 5 5 5 5 6 6 6 6 6 7 3">namespace demo.own
+
+pub fn grow() -&gt; Vec&lt;Vec&lt;i64&gt;&gt; {
+    let a: Vec&lt;i64&gt; = [1, 2];
+    let b = {
+        let bloonk_v0 = <b>a.clone()</b>;
+        std.Vec.push(mut bloonk_v0, 3);
+        bloonk_v0
+    };
+    let c = {
+        let bloonk_v1 = <b>b</b>;
+        std.Vec.push(mut bloonk_v1, 4);
+        bloonk_v1
+    };
+    [a, c]
+}</pre></figure>
+        </div>
+      </div>
+      <div class="panel">
+        <p>Bloonk reads the signature of each Blood function that you call. then it writes <code>needs</code>, <code>fails</code> and <code>?</code> for <code>main</code>.</p>
+        <div class="pair">
+<figure><figcaption class="stamp">Bloonk</figcaption><pre data-lang="clj">(ns demo.note
+  (:require [std.sys.Fs :as fs]
+            [std.text :as t]))
+
+(defn main [] :- unit
+  (let [text (fs/read_text "note.txt")
+        title (t/trim text)]
+    (println "read:" title)))</pre></figure>
+<figure><figcaption>Blood</figcaption><pre data-lang="blood" data-map="1 0 5 5 5 5 6 7 8 5 5">namespace demo.note
+
+pub fn main()
+    <b>needs</b> { std.sys.Fs, std.sys.Stdio }
+    <b>fails</b> { std.sys.IoError, std.Malformed }
+{
+    let text = std.sys.Fs.read_text("note.txt")<b>?</b>;
+    let title = std.text.trim(text);
+    std.sys.Stdio.write_out("read: ${title}\n")<b>?</b>;
+    ()
+}</pre></figure>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="refused">
+  <div class="rail">
+    <h2>Refused before it runs</h2>
+    <p>Blood finds the mistake. Bloonk shows it at your own line, not in the generated file.</p>
+  </div>
+  <div class="stage">
+    <div class="tabs" role="tablist" aria-label="Mistakes">
+      <button role="tab">missing case</button><button role="tab">out of range</button><button role="tab">not closed</button>
+    </div>
+    <div class="panels">
+      <div class="panel on">
+        <p>a shape can also be a <code>Rect</code>. this match forgot it.</p>
+<pre data-lang="clj">(ns demo.missing)
+
+(defenum Shape
+  Empty
+  (Circle [r :- i64])
+  (Rect [w :- i64, h :- i64]))
+
+(defn area [s :- Shape] :- i64
+  <b>(match s</b>
+    Shape/Empty 0
+    (Shape/Circle r) (* 3 r r)))</pre>
+<pre class="says"><i>rejected non_exhaustive_match</i>: no arm matches `Rect`; add an arm for each, or a `_ =&gt;` arm (demo.missing.area) at missing.bloonk:9:3</pre>
+      </div>
+      <div class="panel">
+        <p>a type can have a rule. <code>Percent</code> is a number, and never above 100.</p>
+<pre data-lang="clj">(ns demo.percent)
+
+(deftype Percent :- u64 (&lt;= % 100))
+
+(defn half [p :- Percent] :- u64
+  (quot p 2))
+
+(defn too-much [] :- u64
+  (half <b>150</b>))</pre>
+<pre class="says"><i>rejected contract_violation_static</i>: this value is always above 100, and the type's `where` rule allows nothing above that: pass a smaller value, or change the rule (demo.percent.too_much) at percent.bloonk:9:9</pre>
+      </div>
+      <div class="panel">
+        <p>a <code>:linear</code> thing must be closed exactly once. this ticket stays open.</p>
+<pre data-lang="clj">(ns demo.ticket)
+
+(defstruct Ticket [id :- i64] {:linear true})
+
+(defn open [id :- i64] :- Ticket
+  (Ticket {:id id}))
+
+(defn close [(move t) :- Ticket] :- i64
+  (let [{:keys [id]} t] id))
+
+(defn forget [] :- i64
+  (let [t <b>(open 7)</b>]
+    0))</pre>
+<pre class="says"><i>rejected linear_not_consumed</i>: linear value `t` must be consumed before scope exit; a `linear` value must be consumed exactly once: pass it on to the function that consumes it (`close(move x)`, `send(move x)`), or return it (demo:demo.ticket.forget) at ticket.bloonk:12:11</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="proofs">
+  <div class="rail">
+    <h2>Model checking</h2>
+    <p>a model has states and steps. Blood's <code>verify</code> visits every state that the steps can reach.</p>
+    <p>Bloonk also checks a broken twin: the same model with the safety rule off. the twin must fail. if it does not, your model tests nothing, and Bloonk refuses it.</p>
+  </div>
+  <div class="stage">
+    <div class="tabs" role="tablist" aria-label="Airlock model" id="airlock-tabs">
+      <button role="tab">the model</button><button role="tab">broken twin</button>
+    </div>
+    <p>an airlock. its doors must never both be open. <span class="do">open the doors.</span></p>
+    <div class="airlock" id="airlock">
+      <div class="lock">
+        <span class="room ship">ship</span>
+        <button type="button" class="door" data-door="inner" aria-pressed="false"><span class="leaf"></span><span class="name">inner</span></button>
+        <span class="room chamber"></span>
+        <button type="button" class="door" data-door="outer" aria-pressed="false"><span class="leaf"></span><span class="name">outer</span></button>
+        <span class="room space">space</span>
+      </div>
+      <svg class="graph" viewBox="0 0 300 220" role="img" aria-label="The four states of the airlock and the steps between them">
+        <g class="edges"><path d="M150 28 60 106"/><path d="M150 28 240 106"/><path class="twin" d="M60 106 150 184"/><path class="twin" d="M240 106 150 184"/></g>
+        <g class="states"><circle data-s="00" cx="150" cy="28" r="7"/><circle data-s="10" cx="60" cy="106" r="7"/><circle data-s="01" cx="240" cy="106" r="7"/><circle data-s="11" cx="150" cy="184" r="7"/></g>
+        <g class="labels"><text x="150" y="12">both shut</text><text x="48" y="110" class="end">inner</text><text x="252" y="110" class="start">outer</text><text x="150" y="210">both open</text></g>
+      </svg>
+    </div>
+    <p class="verdict" id="verdict" aria-live="polite">both doors are shut.</p>
+<div class="panels" id="airlock-says">
+      <div class="panel on">
+        <p><code>bloonk test</code> says:</p>
+<pre class="says">airlock: <i>Proved</i> for all 3 states and 4 steps of the model
+airlock: 1 broken twin(s) Violated, as they must be</pre>
+      </div>
+      <div class="panel">
+        <p>if the rule in your real model is wrong, <code>bloonk test</code> shows each step to the bad state:</p>
+<pre class="says">airlock is <i>Violated</i>: both doors are open
+  start: State { inner: Door.Shut, outer: Door.Shut }
+  Action.Inner: State { inner: Door.Open, outer: Door.Shut }
+  Action.Outer: State { inner: Door.Open, outer: Door.Open }</pre>
+      </div>
+    </div>
+<pre data-lang="clj">(defmodel airlock [<b>interlock</b>]
+  (start (State {:inner Door/Shut :outer Door/Shut}))
+  (actions Action/Inner Action/Outer)
+  (step [s :- State, a :- Action]
+    (match a
+      Action/Inner (if (and <b>interlock</b> (= (:outer s) Door/Open))
+                     Option/None
+                     (Option/Some (assoc s :inner (toggle (:inner s)))))
+      Action/Outer (if (and <b>interlock</b> (= (:inner s) Door/Open))
+                     Option/None
+                     (Option/Some (assoc s :outer (toggle (:outer s)))))))
+  (never "both doors are open" [s]
+    (and (= (:inner s) Door/Open) (= (:outer s) Door/Open)))
+  {:deadlock true})</pre>
+  </div>
+</section>
+
+<section id="properties">
+  <div class="rail">
+    <h2>Property tests</h2>
+    <p>a property must be true for random values. Bloonk tries 200, and shows the values when one is wrong.</p>
+  </div>
+  <div class="stage">
+    <p><code>clamp</code> keeps numbers in order. is this property right?</p>
+<pre data-lang="clj">(defn clamp [n :- i64] :- i64
+  (if (&gt; n 9) 9 n))
+
+(defproperty clamp-keeps-order [a :- i64 :in [-20 20], b :- i64 :in [-20 20]]
+  (or (&gt; a b) (<b>&lt;</b> (clamp a) (clamp b))))</pre>
+<pre class="says"><i>clamp-keeps-order is false for: a=9, b=9</i></pre>
+    <p>no. equal numbers stay equal, so it must say <code>&lt;=</code>.</p>
+  </div>
+</section>
+
+<section id="interop">
+  <div class="rail">
+    <h2>Use Blood code</h2>
+    <p>there are no bindings to write. Bloonk asks Blood for the signature and makes the call fit.</p>
+  </div>
+  <div class="stage">
+<pre data-lang="clj">(std.text.trim s)         ; full path
+(t/trim s)                ; short name, from (:require [std.text :as t])
+(.trim s)                 ; method
+(.-name user)             ; field
+(.push (mut out) line)    ; a call that changes a value always says mut</pre>
+  </div>
+</section>
+
+<section id="status">
+  <div class="rail">
+    <h2>What works now</h2>
+    <p>the tests with no Blood calls also run on real Clojure, and must give the same results.</p>
+    <p><a class="more" href="https://github.com/esshka/bloonk/blob/main/GUIDE.md">read the guide</a></p>
+  </div>
+  <div class="stage lists">
+    <div>
+      <h3>today</h3>
+      <ul>
+        <li>functions, <code>loop</code>, <code>cond</code>, <code>-&gt;</code>, <code>-&gt;&gt;</code></li>
+        <li>structs, enums, <code>match</code>, types with rules</li>
+        <li>vectors and maps, <code>map</code>, <code>filter</code>, <code>reduce</code></li>
+        <li><code>deftest</code>, contracts, models, properties</li>
+        <li>calls to Blood functions, methods and fields</li>
+      </ul>
+    </div>
+    <div class="later">
+      <h3>not yet</h3>
+      <ul>
+        <li>keywords as values, EDN, maps with mixed types</li>
+        <li>parameters with no type</li>
+        <li>your own macros</li>
+        <li>lazy sequences, <code>partial</code>, <code>comp</code></li>
+        <li>a REPL</li>
+      </ul>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Bloonk is an independent project. it is not made by the Blood team.</p>
+  <p><a href="https://github.com/esshka/bloonk">github</a><a href="https://github.com/esshka/bloonk/blob/main/LICENSE">MIT license</a><a href="https://blood-lang.org">blood-lang.org</a><a href="fonts/OFL.txt">type: OpenMono</a></p>
+</footer>
+</body>
+</html>
