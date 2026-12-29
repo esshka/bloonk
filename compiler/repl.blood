@@ -13,6 +13,10 @@ priv const VALUE: str = "bloonk-value"
 /// What `bloonk repl --line` tells the host.
 priv const DONE: u8 = 0
 priv const RUN: u8 = 10
+/// The same, and the table of an earlier library is old after it.
+priv const RUN_NEW: u8 = 13
+/// Comes on top of one of these two when the library has a table.
+priv const HAS_TABLE: u8 = 10
 priv const UNFINISHED: u8 = 11
 priv const NO_PART: u8 = 12
 
@@ -89,7 +93,7 @@ priv fn reload(work: str, s: Session, text: str) -> u8
             if forms[i].at.line > s.lines && !top_names([forms[i].clone()]).any({ n => names.contains(n) }) { new.push(cut(text, forms[i].at, end)) }
         }
         let session = Session { lines: file.trim_end().lines().len().to_u32(), ..s.clone() }
-        let _ = compile(work, session, new, "", 0, "")?
+        let _ = compile(work, session, new, "", 0, "", false)?
         std.sys.Fs.write_atomic(std.path.join(work, "about"), about(session))?
         std.sys.Fs.write_atomic(std.path.join(work, "session"), new)?
         std.sys.Stdio.write_out("${s.shown} is loaded\n")?
@@ -151,7 +155,7 @@ priv fn repl(args: Vec<str>) -> u8
     }
     let argv0 = std.os.argv0_bytes() ?? std.bytes.Bytes.from_vec(std.bytes.of_str("bloonk"))
     let own = argv0.to_str() ?? "bloonk"
-    let words: Vec<str> = [host, if own.contains("/") { std.path.resolve(own)? } else { own.clone() }, work, name]
+    let words: Vec<str> = [host, if own.contains("/") { std.path.resolve(own)? } else { own.clone() }, work, name, "first"]
     if std.sys.Stdio.is_tty(0) { std.sys.Stdio.write_out("Write code, or `:quit`.\n")? }
     let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     loop {
@@ -159,7 +163,10 @@ priv fn repl(args: Vec<str>) -> u8
         match std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)? {
             .Code(0) => break 0,
             .Code(3) => break 1,
-            _ => std.sys.Stdio.eprintln("\nThe program stopped, so it starts again. Your functions and values are still here."),
+            _ => {
+                words[4] = "again"
+                std.sys.Stdio.eprintln("\nThe program stopped, so it starts again. Your functions and values are still here.")
+            },
         }
     }
 }
@@ -202,7 +209,7 @@ priv fn prepare(home: str, work: str, session: Session, text: str) -> (str, str)
     for (name, content) in put { std.sys.Fs.write_atomic(std.path.join(work, name), content)? }
     let head = read_head(read(text)?)?
     // This finds the mistakes of the file, before the first line.
-    if compile(work, session, text, "", 0, "")? != NO_PART { fail Shown {} }
+    if compile(work, session, text, "", 0, "", false)? != NO_PART { fail Shown {} }
     let host = build_host(home, version)?
     let library = std.path.join(work, "start${std.os.DLL_SUFFIX}")
     if blood([], work, ["build", "bloonk.session.bloonk_start", "--dev", "--emit", "dylib", "-o", library], .Errors)? != 0 { fail Shown {} }
@@ -231,7 +238,7 @@ priv fn build_host(home: str, version: str) -> str
         Package {
             name: "host",
             ffi: Ffi {
-                symbols: ["host_start", "host_step", "host_line"],
+                symbols: ["host_*"],
                 common: Link { c_sources: ["load.c"] },
                 macos: Link { libs: ["edit"] },
             },
@@ -244,7 +251,8 @@ priv fn build_host(home: str, version: str) -> str
     host
 }
 
-/// `bloonk repl --line WORK PART LIBRARY`: compiles one part of the text that the host wrote to `input`.
+/// `bloonk repl --line WORK PART LIBRARY TABLE`: compiles one part of the text that the host wrote to `input`.
+/// `TABLE` is `table` when the host needs a new one.
 priv fn repl_line(args: Vec<str>) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NoPackage, NotOurs, Shown, std.Malformed, std.sys.IoError }
@@ -256,7 +264,8 @@ priv fn repl_line(args: Vec<str>) -> u8
     defer std.sys.Fs.close_quiet(move lock)
     let text = std.sys.Fs.read_text(std.path.join(work, "session"))?
     if args[1] == "--reload" { return reload(work, session, text)? }
-    try { compile(work, session, text, input, std.num.parse_u64(args[3]) ?? 0, args[4])? } catch {
+    let part = std.num.parse_u64(args[3]) ?? 0
+    try { compile(work, session, text, input, part, args[4], args[5] == "table")? } catch {
         Error { at, message } => {
             if args[1] == "--line" && is_unfinished(Error { at, message: message.clone() }) && (try read(input)) is .Err(_) { return UNFINISHED }
             std.sys.Stdio.eprintln(report_below("repl", "${input}${text}", below(session, input), at, message))

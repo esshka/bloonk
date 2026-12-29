@@ -88,7 +88,7 @@ user=> (map older years)
 [42 8]
 ```
 
-`./bloonk repl FILE.bloonk` starts with the code of your file. Each line becomes a small library that Blood checks and compiles, so it takes about half a second. The [guide](GUIDE.md#the-repl) has the rest.
+`./bloonk repl FILE.bloonk` starts with the code of your file. A simple line, such as a call of your function, runs at once. Each other line becomes a small library that Blood checks and compiles, which takes about half a second. The [guide](GUIDE.md#the-repl) has the rest.
 
 ## What you get
 
@@ -160,7 +160,7 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | A program means the same in Bloonk and in Clojure | random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [fifteen breaks on purpose](verify/mutants.py), and all are found | tested |
+| These checks can find mistakes | [seventeen breaks on purpose](verify/mutants.py), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 

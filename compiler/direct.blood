@@ -1,0 +1,114 @@
+/// The table of a REPL: the functions that a line can call with no compiler. `runtime/repl/session.blood.in` has the other half.
+namespace bloonk
+
+/// The function that gives the table, as a form and in Blood.
+priv const NAMES: str = "bloonk-names"
+priv const NAMES_OUT: str = "bloonk_names"
+
+/// `(defn bloonk-names [] {"" "my.ns" "f" f "g" nil "x" true})`: `f` can run directly, and `g` needs the compiler.
+/// `x` is a value with a type, so only the compiler can change it. A value with no type is not in the table.
+priv fn names_function(at: Pos, ns: str, forms: Vec<Form>) -> Form fails { Error } {
+    let entries: Vec<Form> = [text_form(at, ""), text_form(at, ns)]
+    // A name from `:refer` can hide a function of Clojure.
+    for a in read_head(forms)?.aliases {
+        if !a.is_name { continue }
+        entries.push(text_form(at, a.name))
+        entries.push(Form { at, kind: .Nil })
+    }
+    for f in forms {
+        let .List(xs) = f.kind else { continue }
+        if !is_definition(f) || xs.len() < 2 { continue }
+        let .Sym(name) = xs[1].kind else { continue }
+        if head_name(f) == VALUE && xs.len() == 2 { continue }
+        entries.push(text_form(at, name))
+        entries.push(if head_name(f) == VALUE { Form { at, kind: .Bool(true) } } else if is_callable(f, forms) { sym(at, name) } else { Form { at, kind: .Nil } })
+    }
+    list(at, [sym(at, "defn"), sym(at, NAMES), Form { at, kind: .Vector([]) }, Form { at, kind: .Map(move entries) }])
+}
+
+/// True for a function that works on plain data, and needs nothing from outside.
+priv fn is_callable(f: Form, forms: Vec<Form>) -> bool {
+    let .List(xs) = f.kind else { return false }
+    if head_name(f) != "defn" || xs[1].kind is .Sym(name) && name == "main" { return false }
+    let i: u64 = 2
+    while i < xs.len() && xs[i].kind is .Text(_) { i += 1 }
+    if i >= xs.len() { return false }
+    let .Vector(params) = xs[i].kind else { return false }
+    for k in 0..params.len() {
+        // `(mut x)` and `(move x)`
+        if params[k].kind is .List(_) && !(k > 0 && is_type_mark(params[k - 1])) { return false }
+        if k > 0 && is_type_mark(params[k - 1]) && !is_plain_type(params[k], forms) { return false }
+    }
+    i += 1
+    if i + 1 < xs.len() && is_type_mark(xs[i]) {
+        if !is_plain_type(xs[i + 1], forms) { return false }
+        i += 2
+    }
+    if i + 1 < xs.len() && xs[i].kind is .Map(options) {
+        for k in 0..options.len() / 2 { if !(options[k * 2].kind is .Key(word) && (word == "pre" || word == "post")) { return false } }
+    }
+    true
+}
+
+priv fn is_type_mark(f: Form) -> bool { f.kind is .Key(k) && k == "-" }
+
+/// True for a type whose values can come from plain data and become plain data.
+priv fn is_plain_type(f: Form, forms: Vec<Form>) -> bool {
+    match f.kind {
+        .Sym(name) => match name {
+            "i64" | "i32" | "u8" | "u32" | "u64" | "f64" | "bool" | "str" => true,
+            _ if name == VAL => true,
+            _ => forms.any { d => d.kind is .List(xs) && xs.len() > 2 && xs[1].kind is .Sym(n) && n == name && derives_data(xs[xs.len() - 1]) },
+        },
+        .List(xs) => {
+            let head = head_name(f)
+            if !(head == "Vec" || head == "Map" || head == "Option") { return false }
+            for i in 1..xs.len() { if !is_plain_type(xs[i], forms) { return false } }
+            true
+        },
+        _ => false,
+    }
+}
+
+/// `{:derive [Eq Data]}`
+priv fn derives_data(options: Form) -> bool {
+    let .Map(xs) = options.kind else { return false }
+    for i in 0..xs.len() / 2 {
+        if xs[i * 2].kind is .Key(k) && k == "derive" && xs[i * 2 + 1].kind is .Vector(names) { return names.any({ n => is_sym(n, "Data") }) }
+    }
+    false
+}
+
+/// True when the definitions of `group` change what the table of an earlier library says.
+priv fn changes_names(group: Vec<Form>, old: Vec<Form>) -> bool {
+    for f in group {
+        if head_name(f) != "def" || defines_function(f) { return true }
+        let .List(xs) = f.kind else { return true }
+        for o in old {
+            let .List(ys) = o.kind else { continue }
+            if is_test(o) || ys.len() < 2 || !(ys[1].kind is .Sym(a) && xs[1].kind is .Sym(b) && a == b) { continue }
+            // The last one of an earlier line and this one must both be a `def` with no type.
+            if head_name(o) != "def" || ys.len() != 3 || xs.len() != 3 { return true }
+        }
+        if xs.len() != 3 { return true }
+    }
+    false
+}
+
+/// A line as the only function that the host calls. With a table, it also runs the text that the host gives it.
+priv fn emit_library(mut w: Writer, d: Defn, has_names: bool) {
+    enter(mut w, d.at)
+    put(mut w, "@export(\"bloonk_step\")")
+    line(mut w)
+    put(mut w, "pub fn ${d.name}(bloonk_text: [u8]) -> i32 {")
+    w.indent += 1
+    if has_names {
+        start_line(mut w)
+        put(mut w, "if bloonk_text.len() > 0 { return provide { std.sys.Host } { bloonk.session.run(${NAMES_OUT}(), bloonk_text) } }")
+    }
+    finish(mut w, d.body, .Value)
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+    leave(mut w)
+}

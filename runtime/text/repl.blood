@@ -55,6 +55,99 @@ pub fn put(name: str, v: bloonk.data.Val, shown: str)
 /// `Bad` is here because each line must be ready for it: a layer can fail when it starts.
 pub fn show(v: bloonk.data.Val) needs { std.sys.Stdio } fails { bloonk.data.Bad, std.sys.IoError } { std.sys.Stdio.write_out("${bloonk.data.edn(v)}\n")? }
 
+/// Runs one line with no compiler: 0 when it ran, 1 after a failure, 2 when it needs the compiler, and 3 after a `def`.
+/// `names` is what `names_function` of the compiler makes.
+pub fn run(names: bloonk.data.Val, bytes: [u8]) -> i32 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.bytes.Bytes.from_vec(bytes.to_vec()).to_str() ?? ""
+    // The key at the end is only there when the brackets of the line are right.
+    let form = match (try bloonk.data.read_edn("[${text}\n:bloonk-end]")) {
+        .Ok(.Vector(xs)) if xs.len() == 2 && xs[1] is .Key(k) && k == "bloonk-end" => xs[0].clone(),
+        _ => return 2,
+    }
+    try {
+        if form is .List(xs) && xs.len() == 3 && xs[0] is .Sym(word) && word == "def" && xs[1] is .Sym(name) {
+            // The compiler must see a new name first.
+            if !is_kept(name) || bloonk.data.contains(names, .Text(name.clone()))? || !is_direct(names, xs[2]) { return 2 }
+            put(name, eval(names, xs[2])?, "#'${bloonk.data.get(names, .Text(""))}/${name}")?
+            return 3
+        }
+        if !is_direct(names, form) { return 2 }
+        show(eval(names, form)?)?
+        0
+    } catch {
+        bloonk.data.Bad { message, data } => {
+            show_failure(message, bloonk.data.kept(data))
+            1
+        },
+        std.sys.IoError { .. } => 1,
+    }
+}
+
+priv fn is_kept(name: str) -> bool {
+    loop {
+        let found = std.hot.try_with_box<State, bool>(RAW) { s => s.values.contains(name) }
+        if found is .Some(yes) { break yes }
+    }
+}
+
+/// True when all of `v` can run directly: values, functions of the table and of Clojure, `if` and `do`.
+priv fn is_direct(names: bloonk.data.Val, v: bloonk.data.Val) -> bool {
+    match v {
+        .Set(_) => false,
+        .Vector(xs) => xs.all { x => is_direct(names, x) },
+        .Map(m) => std.Map.keys(m).all { k => is_direct(names, k) && is_direct(names, m.lookup(k) ?? .Nil) },
+        .Sym(name) => find(names, name) is .Some(_),
+        .List(xs) => {
+            if xs.is_empty() { return false }
+            let is_form = xs[0] is .Sym(word) && find(names, word) is .None && (word == "if" && (xs.len() == 3 || xs.len() == 4) || word == "do" && xs.len() > 1)
+            let can_call = xs[0] is .Sym(_) | .Key(_) | .List(_) | .Vector(_) | .Map(_)
+            if !is_form && !(can_call && is_direct(names, xs[0])) { return false }
+            for i in 1..xs.len() { if !is_direct(names, xs[i]) { return false } }
+            true
+        },
+        _ => true,
+    }
+}
+
+/// What a name means. A function of the session wins over a function of Clojure, as in compiled code.
+priv fn find(names: bloonk.data.Val, name: str) -> Option<bloonk.data.Val> {
+    match bloonk.data.get_or(names, .Text(name.clone()), .Bool(false)) {
+        .Fn(f) => .Some(.Fn(f.clone())),
+        .Nil => .None,
+        .Bool(true) => .Some(value(name)),
+        _ => if is_kept(name) { .Some(value(name)) } else if bloonk.data.CORE.any({ x => x == name }) { .Some(bloonk.data.core(name)) } else { .None },
+    }
+}
+
+priv fn eval(names: bloonk.data.Val, v: bloonk.data.Val) -> bloonk.data.Val fails { bloonk.data.Bad } {
+    match v {
+        .Sym(name) => find(names, name) ?? .Nil,
+        .Vector(xs) => .Vector([eval(names, x)? for x in xs]),
+        .Map(m) => {
+            let out: Vec<bloonk.data.Val> = []
+            for k in std.Map.keys(m) {
+                out.push(eval(names, k)?)
+                out.push(eval(names, m.lookup(k) ?? .Nil)?)
+            }
+            bloonk.data.table(out)
+        },
+        .List(xs) => {
+            if xs[0] is .Sym(word) && find(names, word) is .None {
+                if word == "if" {
+                    if bloonk.data.is_true(eval(names, xs[1])?) { return eval(names, xs[2])? }
+                    return if xs.len() == 4 { eval(names, xs[3])? } else { .Nil }
+                }
+                let last: bloonk.data.Val = .Nil
+                for i in 1..xs.len() { last = eval(names, xs[i])? }
+                return last
+            }
+            let f = eval(names, xs[0])?
+            bloonk.data.call(f, [eval(names, xs[i])? for i in 1..xs.len()])?
+        },
+        _ => v.clone(),
+    }
+}
+
 pub fn show_failure(message: str, data: bloonk.data.Val) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(if data is .Nil { "failed: ${message}" } else { "failed: ${message} ${bloonk.data.edn(data)}" })
 }
@@ -66,7 +159,11 @@ namespace host.main
 
 extern service Load {
     fn start(path: std.ffi.CStr) -> u64 = "host_start";
-    fn step(path: std.ffi.CStr) -> i32 = "host_step";
+    fn step(path: std.ffi.CStr, has_table: i32) -> i32 = "host_step";
+    fn take(path: std.ffi.CStr) -> i32 = "host_take";
+    fn has_table() -> i32 = "host_has_table";
+    fn run(text: [u8]) -> i32 = "host_run";
+    fn forget() = "host_forget";
     fn line(prompt: std.ffi.CStr, mut out: [u8]) -> i64 = "host_line";
 }
 
@@ -80,20 +177,39 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
         std.sys.Fs.write_atomic("${work}/bloonk_raw.blood", "namespace bloonk.session\npub const RAW: u64 = ${raw}\n")?
         let count: u64 = 0
         let input = ""
+        let root = std.sys.Fs.read_text("${work}/about")?.split("\n")[0].clone()
+        let seen: u64 = 0
+        // With a table from the start, the first simple line is fast too.
+        if args[3] == "first" { let _ = run(args[0], work, root, "nil", "table", mut count, mut seen)? }
         loop {
             let is_first = input.is_empty()
             let .Some(line) = next_line(if is_first { "${args[2]}=> " } else { "${std.text.repeat(" ", args[2].len())}.. " })? else {
                 // At the end, an open bracket is a mistake.
-                if !is_first { let _ = run(args[0], work, input, "last", mut count)? }
+                if !is_first { let _ = run(args[0], work, root, input, "last", mut count, mut seen)? }
                 return 0
             }
             if is_first && line.trim() == ":quit" { return 0 }
             if is_first && line.trim() == ":reload" {
-                let _ = run(args[0], work, "", "reload", mut count)?
+                let _ = run(args[0], work, root, "", "reload", mut count, mut seen)?
+                Load.forget()
                 continue
             }
             input.push("${line}\n")
-            if input.trim().is_empty() || !run(args[0], work, input, "line", mut count)? { input = "" }
+            if input.trim().is_empty() {
+                input = ""
+                continue
+            }
+            // After a change in the package, the functions of the table are old.
+            if stamp(root, 0)? != seen { Load.forget() }
+            match Load.run(std.bytes.of_str(input)) {
+                0 | 1 => input = "",
+                3 => {
+                    let session = std.sys.Fs.read_text("${work}/session")?
+                    std.sys.Fs.write_atomic("${work}/session", "${session.trim_end()}\n${input}")?
+                    input = ""
+                },
+                _ => if !run(args[0], work, root, input, "line", mut count, mut seen)? { input = "" },
+            }
         }
     }
     0
@@ -109,8 +225,25 @@ priv fn next_line(prompt: str) -> Option<str> needs { Load } fails { std.Malform
     }
 }
 
-/// Runs the parts of `input` one after another. True when it needs more text.
-priv fn run(bloonk: str, work: str, input: str, verb: str, mut count: u64) -> bool
+/// Changes when a file with code in the package changes.
+priv fn stamp(folder: str, start: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = start
+    for e in std.sys.Fs.list(folder)? {
+        let path = "${folder}/${e.name}"
+        if e.name.starts_with(".") { continue }
+        if e.kind is .Dir {
+            out = stamp(path, out)?
+        } else if e.name.ends_with(".bloonk") || e.name.ends_with(".blood") {
+            let s = std.sys.Fs.stat(path)?
+            out = std.hash.xxh64(std.bytes.of_str("${path} ${s.len} ${s.modified.ns}"), out)
+        }
+    }
+    out
+}
+
+/// Compiles and runs the parts of `input` one after another. True when it needs more text.
+/// The new library brings a table when there is none. `seen` is how the package was before the code ran.
+priv fn run(bloonk: str, work: str, root: str, input: str, verb: str, mut count: u64, mut seen: u64) -> bool
     needs { std.sys.Host, Load }
     fails { std.sys.IoError, std.Malformed }
 {
@@ -118,21 +251,32 @@ priv fn run(bloonk: str, work: str, input: str, verb: str, mut count: u64) -> bo
     loop (part: u64 = 0) {
         count += 1
         let library = "${work}/line${std.sys.Process.pid()}-${count}${std.os.DLL_SUFFIX}"
+        let needs_table = Load.has_table() == 0
         let c = std.sys.command(bloonk)
-        c.args = ["repl", "--${verb}", work.clone(), "${part}", library.clone()]
+        c.args = ["repl", "--${verb}", work.clone(), "${part}", library.clone(), if needs_table { "table" } else { "" }]
         c.stdout = .Inherit
         c.stderr = .Inherit
-        match std.sys.Process.run_status(c)?.status {
-            .Code(0) => (),
-            .Code(10) => {
-                let is_ok = provide { std.mem.Arena } { Load.step(std.ffi.CStr.from_str(library)?) == 0 }
+        let code: u8 = match std.sys.Process.run_status(c)?.status { .Code(n) => n, _ => 1 }
+        let is_ok = true
+        match code {
+            0 => Load.forget(),
+            11 => return true,
+            10 | 13 | 20 | 23 => {
+                // The code itself can change a file.
+                seen = stamp(root, 0)?
+                let has_table: i32 = if code >= 20 { 1 } else { 0 }
+                is_ok = provide { std.mem.Arena } {
+                    let path = std.ffi.CStr.from_str(library)?
+                    if verb == "table" { has_table == 0 || Load.take(path) == 0 } else { Load.step(path, has_table) == 0 }
+                }
                 let _ = try std.sys.Fs.remove(library)
-                if !is_ok { return false }
-                std.sys.Fs.rename("${work}/next", "${work}/session")?
+                if is_ok { std.sys.Fs.rename("${work}/next", "${work}/session")? }
+                // The functions of this line do not count after a failure, and an old table does not have them.
+                if code == 23 && !is_ok || code == 13 { Load.forget() }
             },
-            .Code(11) => return true,
             _ => return false,
         }
+        if !is_ok { return false }
         continue(part + 1)
     }
     false
@@ -168,16 +312,38 @@ static volatile sig_atomic_t is_stopped;
 
 static void stop(int number) { (void)number; is_stopped = 1; }
 
+// A library runs its line when it gets no text. With a table of functions, it can run a text too.
+typedef int32_t (*step)(const uint8_t *text, size_t size);
+static step table;
+
 // Ctrl-C does nothing while the REPL waits. While Bloonk compiles a line, that line does not run any more.
 // While the code runs, it ends the program, and `bloonk repl` starts it again.
-int32_t host_step(const char *path) {
-    int32_t (*f)(void) = (int32_t (*)(void))find(path, "bloonk_step");
-    if (!f || is_stopped) return 1;
+static int32_t run(step f, const uint8_t *text, size_t size) {
     signal(SIGINT, SIG_DFL);
-    int32_t result = f();
+    int32_t result = f(text, size);
     signal(SIGINT, stop);
     return result;
 }
+
+int32_t host_step(const char *path, int32_t has_table) {
+    step f = (step)find(path, "bloonk_step");
+    if (!f || is_stopped) return 1;
+    if (has_table) table = f;
+    return run(f, 0, 0);
+}
+
+// Takes only the table of a library.
+int32_t host_take(const char *path) {
+    table = (step)find(path, "bloonk_step");
+    return table ? 0 : 1;
+}
+
+int32_t host_has_table(void) { return table ? 1 : 0; }
+
+// Runs a line with no compiler, or gives 2 when it needs one.
+int32_t host_run(const uint8_t *text, size_t size) { return table ? run(table, text, size) : 2; }
+
+void host_forget(void) { table = 0; }
 
 static int64_t read_line(const char *prompt, uint8_t *out, size_t size);
 

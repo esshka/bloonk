@@ -1,5 +1,6 @@
 ;; A random REPL session must give the same answers in Bloonk and in real Clojure.
 ;; It makes values and functions, changes them, fails, and crashes: after a crash, all of them must still be there.
+;; After that come many lines that need no compiler, with each function that Clojure and Bloonk both have.
 ;; Usage: clojure -M test/repl.clj BLOONK SEED COUNT
 (require '[clojure.java.io :as io]
          '[clojure.java.shell :refer [sh]]
@@ -20,29 +21,60 @@
   [names d]
   (let [of (fn [kind] (seq (keep (fn [[n k]] (when (= k kind) n)) names)))
         n #(number names (dec d))]
-    (case (if (zero? d) (below 2) (below 8))
+    ;; Most of these run with no compiler. A `let` always needs it.
+    (case (if (zero? d) (below 2) (below 12))
       0 (- (below 20) 9)
       1 (if-let [xs (of :int)] (pick (vec xs)) (below 9))
       (2 3) (list (pick '[+ - *]) (n) (n))
       4 (list 'if (list '< (n) (n)) (n) (n))
       5 (if-let [fs (of :fn)] (list (pick (vec fs)) (n)) (n))
       6 (if-let [vs (of :vec)] (list 'reduce '+ (n) (pick (vec vs))) (n))
-      7 (list 'let ['a (n)] (number (assoc names 'a :int) (dec d))))))
+      7 (list 'let ['a (n)] (number (assoc names 'a :int) (dec d)))
+      8 (list 'do (n) (n))
+      9 (list (pick [:p :q]) {:p (n)} (n))
+      10 (if-let [fs (of :fn)] (list 'reduce '+ 0 (list 'map (pick (vec fs)) [(n) (n)])) (n))
+      11 (list 'get [(n) (n)] (below 3) (n)))))
 
 (defn step
-  "The next line, and the names after it."
+  "The next lines, and the names after them."
   [names]
-  (case (below 9)
-    (0 1) (let [n (pick '[a b c])] [(list 'def n (number names 2)) (assoc names n :int)])
-    2 (let [n (pick '[v w])] [(list 'def n (vec (repeatedly (below 4) #(number names 1)))) (assoc names n :vec)])
+  (case (below 12)
+    (0 1) (let [n (pick '[a b c])] [[(list 'def n (number names 2))] (assoc names n :int)])
+    2 (let [n (pick '[v w])] [[(list 'def n (vec (repeatedly (below 4) #(number names 1))))] (assoc names n :vec)])
     ;; A function calls only the functions before it, so that no change makes an endless circle.
+    ;; The first call needs the compiler, and the second one does not.
     (3 4) (let [i (below 3) n (nth '[f g h] i) earlier (apply dissoc names (drop i '[f g h]))]
-            [(list 'defn n '[x] (number (assoc earlier 'x :int) 3)) (assoc names n :fn)])
-    5 [(list '+ (number names 1) (pick ["a" nil :k])) names]
-    6 [(if (zero? (below 3)) crash {:n (number names 2) :s "é\"$x"}) names]
-    (7 8) [(number names 3) names]))
+            [[(list 'defn n '[x] (number (assoc earlier 'x :int) 3)) (list n 3) (list n -2)] (assoc names n :fn)])
+    5 [[(list '+ (number names 1) (pick ["a" nil :k]))] names]
+    ;; After a crash, all values and functions must still be there.
+    6 [[crash (vec (for [[n kind] names] (if (= kind :fn) (list n 1) n)))] names]
+    (7 8 9 10) [[(number names 3)] names]
+    11 [[(pick [[] {} nil true "a b" :k -5 1.5 '(count [1 2]) '(= 1 1) '(vec (map inc [1 2])) '((partial + 1) 2) '(if nil 1) '([4 5] 1) '({:a 1} :a) '(inc 1 2)])] names]))
 
-(def lines (loop [out [] names {}] (if (= (count out) total) out (let [[line names] (step names)] (recur (conj out line) names)))))
+(def lines (loop [out [] names {}] (if (>= (count out) total) (into out ['(def a 41) '(defn f [x] (+ x a)) crash '[a (f 1)]]) (let [[more names] (step names)] (recur (into out more) names)))))
+
+(defn value [d]
+  (case (if (zero? d) (below 5) (below 9))
+    (0 1) (- (below 20) 9)
+    2 (pick ["" "ab" "é x"])
+    3 (pick [:a :b nil true false])
+    4 (pick [0.5 -2.0])
+    5 (vec (repeatedly (below 4) #(value (dec d))))
+    6 (into {} (map (fn [k] [k (value (dec d))]) (pick [[] [:a] [:a :b] ["k" 1]])))
+    8 (list 'if (value (dec d)) (value (dec d)) (value (dec d)))
+    7 (let [[f n] (pick '[[+ 2] [- 2] [* 2] [- 1] [quot 2] [rem 2] [mod 2] [inc 1] [dec 1] [= 2] [not= 2] [< 2] [> 2] [<= 2] [>= 2] [not 1]
+                          [str 2] [pr-str 1] [count 1] [get 2] [get 3] [assoc 3] [dissoc 2] [nil? 1]
+                          [empty? 1] [vector? 1] [map? 1] [keyword? 1] [string? 1] [do 2]])]
+        (if (zero? (below 9))
+          (pick [(list 'contains? [1 2] (value 0)) (list 'first [(value 0) 1]) (list 'second [1 (value 0)]) (list 'contains? {:a 1} (value 1))])
+          (cons f (repeatedly n #(value (dec d))))))))
+
+(defn has-character?
+  "Bloonk has no characters, so `(get \"ab\" 0)` is another thing there."
+  [line]
+  (some #(and (seq? %) (string? (second %)) ('#{get contains? first second} (first %))) (tree-seq coll? seq line)))
+
+(def direct (vec (remove has-character? (repeatedly (* 10 total) #(value 3)))))
 
 (defn answer
   "What Clojure prints for a line. A failure prints nothing here, because its text goes to the other output."
@@ -54,17 +86,17 @@
 
 (spit (io/file folder "package.blood") "Package { name: \"t\" }")
 (let [start "(defn crash [n :- i64] :- i64 (* n 9223372036854775807))\n"
-      {:keys [exit out err]} (sh bloonk "repl" :in (str start (str/join "\n" (map pr-str lines)) "\n") :dir folder)
-      want (binding [*ns* (create-ns 'user)] (refer-clojure) (into ["#'user/crash"] (keep answer lines)))
+      {:keys [exit out err]} (sh bloonk "repl" :in (str start (str/join "\n" (map pr-str (concat lines direct))) "\n") :dir folder)
+      want (binding [*ns* (create-ns 'user)] (refer-clojure) (into ["#'user/crash"] (keep answer (concat lines direct))))
       got (str/split-lines out)
       crashes (count (filter #{crash} lines))
       stops (count (re-seq #"The program stopped" err))
       [i] (keep-indexed (fn [i [w g]] (when (not= w g) i)) (map vector (concat want [:end]) (concat got [:end])))]
   (when (or i (not= crashes stops))
-    (println "answer" i "Clojure:" (get want i :end) " Bloonk:" (get got i :end))
-    (println (str/join "\n" (map pr-str lines)))
+    (println "line" (pr-str (nth (filterv answer (concat lines direct)) (dec i) :end)) "\n  Clojure:" (get want i :end) " Bloonk:" (get got i :end))
+    (println (str/join "\n" (map pr-str (concat lines direct))))
     (println err))
-  (println total "lines," (count want) "answers," crashes "crashes, exit" exit (if i "DIFFERENT" "all the same"))
+  (println (count (concat lines direct)) "lines," (count want) "answers," crashes "crashes, exit" exit (if i "DIFFERENT" "all the same"))
   (when-not i (sh "rm" "-r" (str folder)))
   (shutdown-agents)
   (System/exit (if (and (nil? i) (= crashes stops) (zero? exit)) 0 1)))

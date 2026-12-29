@@ -405,10 +405,14 @@ pub fn div(a: Val, b: Val) -> Val fails { Bad } {
     match p { .Whole { a: x, b: y } => .Int(x / y), .Real { a: x, b: y } => .Float(x / y) }
 }
 
+/// `(- x)`. `0 - x` would lose the sign of `0.0`.
+pub fn neg(a: Val) -> Val fails { Bad } { if a is .Float(x) { .Float(-x) } else { sub(.Int(0), a)? } }
+
 pub fn quot(a: Val, b: Val) -> Val fails { Bad } {
     let p = pair(a, b)?
     check_divide(p, false)?
-    match p { .Whole { a: x, b: y } => .Int(x / y), .Real { a: x, b: y } => .Float(std.f64.trunc(x / y)) }
+    // As in Clojure, the result is never `-0.0`.
+    match p { .Whole { a: x, b: y } => .Int(x / y), .Real { a: x, b: y } => .Float(std.f64.trunc(x / y) + 0.0) }
 }
 
 pub fn rem(a: Val, b: Val) -> Val fails { Bad } {

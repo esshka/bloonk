@@ -1,0 +1,39 @@
+/// Tests for the table of a REPL. `test/repl.clj` runs lines with it.
+namespace bloonk
+
+priv const START: str = "(defstruct User [name :- str] {:derive [Eq Data]}) (defstruct Low [n :- i64] {:derive [Eq]}) (deftype Age :- u64 (<= % 9) {:derive [Data]}) "
+
+/// True when the last form of `text` can run directly.
+priv fn callable(text: str) -> bool fails { Error } {
+    let forms = read("${START}${text}")?
+    is_callable(forms[forms.len() - 1], forms)
+}
+
+test "a function on plain data runs directly" {
+    for text in ["(defn f [a b] a)", "(defn f \"text\" [{:keys [a]} & more] a)", "(defn f [a :- i64 xs :- (Vec (Option User))] :- (Map str Age) {:pre [(> a 1)]} xs)", "(defn f [] {:a 1})"] {
+        assert callable(text)?
+    }
+}
+
+test "all else needs the compiler" {
+    for text in [
+        "(defn f [] {:needs [std.sys.Fs]} 1)", "(defn f [] {:fails [Low]} 1)", "(defn f [a :- T] {:types [T]} a)", "(defn f [(mut a) :- i64] a)",
+        "(defn f [a :- Low] 1)", "(defn f [] :- (Vec Low) [])", "(defn f [a :- std.sys.Stat] 1)", "(defn main [] 1)", "(defmacro f [a] a)", "(defstruct Box [a :- i64])",
+    ] {
+        assert !callable(text)?
+    }
+}
+
+test "the table has each name" {
+    let forms = read("(ns a.b (:require [std.text :as t :refer [trim]])) (defn f [a] a) (defn g [] {:needs [N]} 1) (defmacro m [a] a) (bloonk-value x) (bloonk-value y :- i64)")?
+    assert form_text(names_function(forms[0].at, "a.b", forms)?) == "(defn bloonk-names [] {\"\" \"a.b\" \"trim\" nil \"f\" f \"g\" nil \"m\" nil \"y\" true})"
+}
+
+/// `old` is the session, and `new` the next line.
+priv fn changes(old: str, new: str) -> bool fails { Error } { changes_names(read(new)?, read(old)?) }
+
+test "a new value keeps the table, and a new function does not" {
+    let old = "(ns a) (defn f [] 1) (def x 1) (def t :- i64 1) (deftest y (is 1))"
+    for new in ["(def z 1)", "(def x 2)", "(def y 1)"] { assert !changes(old, new)? }
+    for new in ["(defn z [] 1)", "(require '[std.text :refer [trim]])", "(def f 1)", "(def t 2)", "(def x :- i64 2)", "(def z (fn [a] a))", "(defmacro z [a] a)"] { assert changes(old, new)? }
+}

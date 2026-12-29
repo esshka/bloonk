@@ -26,16 +26,38 @@ static volatile sig_atomic_t is_stopped;
 
 static void stop(int number) { (void)number; is_stopped = 1; }
 
+// A library runs its line when it gets no text. With a table of functions, it can run a text too.
+typedef int32_t (*step)(const uint8_t *text, size_t size);
+static step table;
+
 // Ctrl-C does nothing while the REPL waits. While Bloonk compiles a line, that line does not run any more.
 // While the code runs, it ends the program, and `bloonk repl` starts it again.
-int32_t host_step(const char *path) {
-    int32_t (*f)(void) = (int32_t (*)(void))find(path, "bloonk_step");
-    if (!f || is_stopped) return 1;
+static int32_t run(step f, const uint8_t *text, size_t size) {
     signal(SIGINT, SIG_DFL);
-    int32_t result = f();
+    int32_t result = f(text, size);
     signal(SIGINT, stop);
     return result;
 }
+
+int32_t host_step(const char *path, int32_t has_table) {
+    step f = (step)find(path, "bloonk_step");
+    if (!f || is_stopped) return 1;
+    if (has_table) table = f;
+    return run(f, 0, 0);
+}
+
+// Takes only the table of a library.
+int32_t host_take(const char *path) {
+    table = (step)find(path, "bloonk_step");
+    return table ? 0 : 1;
+}
+
+int32_t host_has_table(void) { return table ? 1 : 0; }
+
+// Runs a line with no compiler, or gives 2 when it needs one.
+int32_t host_run(const uint8_t *text, size_t size) { return table ? run(table, text, size) : 2; }
+
+void host_forget(void) { table = 0; }
 
 static int64_t read_line(const char *prompt, uint8_t *out, size_t size);
 

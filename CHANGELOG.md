@@ -7,6 +7,14 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Changed
+
+- In a REPL, a simple line such as `(f 1 2)` runs at once, with no compiler. Before, each line took about half a second. The [guide](GUIDE.md#the-repl) says which lines are simple.
+
+### Fixed
+
+- `(quot -2.0 4)` on plain data gives `0.0`, and `(- 0.0)` gives `-0.0`, as in Clojure.
+
 ## [0.13.0] - 2026-12-29
 
 ### Added

@@ -49,7 +49,11 @@ pub fn emit(m: Module, source_name: str) -> Emitted {
     line(mut w)
     for item in m.items {
         line(mut w)
-        emit_item(mut w, item)
+        if item is .Fn(d) && d.name == LINE_OUT {
+            emit_library(mut w, d, m.items.any({ x => x is .Fn(f) && f.name == NAMES_OUT }))
+        } else {
+            emit_item(mut w, item)
+        }
         line(mut w)
     }
     Emitted { text: w.text.clone(), marks: w.marks.clone() }
@@ -105,10 +109,6 @@ priv fn emit_item(mut w: Writer, item: Item) {
         .Fn(Defn { at, name, doc, types, params, returns, needs, fails: failures, pre, post, body }) => {
             enter(mut w, at)
             emit_doc(mut w, doc)
-            if name == LINE_OUT {
-                put(mut w, "@export(\"bloonk_step\")")
-                line(mut w)
-            }
             // Bloonk copies values where it must, also those of a type parameter.
             let copied: Vec<TypeParam> = []
             for t in types {

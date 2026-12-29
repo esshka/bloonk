@@ -3,7 +3,11 @@ namespace host.main
 
 extern service Load {
     fn start(path: std.ffi.CStr) -> u64 = "host_start";
-    fn step(path: std.ffi.CStr) -> i32 = "host_step";
+    fn step(path: std.ffi.CStr, has_table: i32) -> i32 = "host_step";
+    fn take(path: std.ffi.CStr) -> i32 = "host_take";
+    fn has_table() -> i32 = "host_has_table";
+    fn run(text: [u8]) -> i32 = "host_run";
+    fn forget() = "host_forget";
     fn line(prompt: std.ffi.CStr, mut out: [u8]) -> i64 = "host_line";
 }
 
@@ -17,20 +21,39 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
         std.sys.Fs.write_atomic("${work}/bloonk_raw.blood", "namespace bloonk.session\npub const RAW: u64 = ${raw}\n")?
         let count: u64 = 0
         let input = ""
+        let root = std.sys.Fs.read_text("${work}/about")?.split("\n")[0].clone()
+        let seen: u64 = 0
+        // With a table from the start, the first simple line is fast too.
+        if args[3] == "first" { let _ = run(args[0], work, root, "nil", "table", mut count, mut seen)? }
         loop {
             let is_first = input.is_empty()
             let .Some(line) = next_line(if is_first { "${args[2]}=> " } else { "${std.text.repeat(" ", args[2].len())}.. " })? else {
                 // At the end, an open bracket is a mistake.
-                if !is_first { let _ = run(args[0], work, input, "last", mut count)? }
+                if !is_first { let _ = run(args[0], work, root, input, "last", mut count, mut seen)? }
                 return 0
             }
             if is_first && line.trim() == ":quit" { return 0 }
             if is_first && line.trim() == ":reload" {
-                let _ = run(args[0], work, "", "reload", mut count)?
+                let _ = run(args[0], work, root, "", "reload", mut count, mut seen)?
+                Load.forget()
                 continue
             }
             input.push("${line}\n")
-            if input.trim().is_empty() || !run(args[0], work, input, "line", mut count)? { input = "" }
+            if input.trim().is_empty() {
+                input = ""
+                continue
+            }
+            // After a change in the package, the functions of the table are old.
+            if stamp(root, 0)? != seen { Load.forget() }
+            match Load.run(std.bytes.of_str(input)) {
+                0 | 1 => input = "",
+                3 => {
+                    let session = std.sys.Fs.read_text("${work}/session")?
+                    std.sys.Fs.write_atomic("${work}/session", "${session.trim_end()}\n${input}")?
+                    input = ""
+                },
+                _ => if !run(args[0], work, root, input, "line", mut count, mut seen)? { input = "" },
+            }
         }
     }
     0
@@ -46,8 +69,25 @@ priv fn next_line(prompt: str) -> Option<str> needs { Load } fails { std.Malform
     }
 }
 
-/// Runs the parts of `input` one after another. True when it needs more text.
-priv fn run(bloonk: str, work: str, input: str, verb: str, mut count: u64) -> bool
+/// Changes when a file with code in the package changes.
+priv fn stamp(folder: str, start: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = start
+    for e in std.sys.Fs.list(folder)? {
+        let path = "${folder}/${e.name}"
+        if e.name.starts_with(".") { continue }
+        if e.kind is .Dir {
+            out = stamp(path, out)?
+        } else if e.name.ends_with(".bloonk") || e.name.ends_with(".blood") {
+            let s = std.sys.Fs.stat(path)?
+            out = std.hash.xxh64(std.bytes.of_str("${path} ${s.len} ${s.modified.ns}"), out)
+        }
+    }
+    out
+}
+
+/// Compiles and runs the parts of `input` one after another. True when it needs more text.
+/// The new library brings a table when there is none. `seen` is how the package was before the code ran.
+priv fn run(bloonk: str, work: str, root: str, input: str, verb: str, mut count: u64, mut seen: u64) -> bool
     needs { std.sys.Host, Load }
     fails { std.sys.IoError, std.Malformed }
 {
@@ -55,21 +95,32 @@ priv fn run(bloonk: str, work: str, input: str, verb: str, mut count: u64) -> bo
     loop (part: u64 = 0) {
         count += 1
         let library = "${work}/line${std.sys.Process.pid()}-${count}${std.os.DLL_SUFFIX}"
+        let needs_table = Load.has_table() == 0
         let c = std.sys.command(bloonk)
-        c.args = ["repl", "--${verb}", work.clone(), "${part}", library.clone()]
+        c.args = ["repl", "--${verb}", work.clone(), "${part}", library.clone(), if needs_table { "table" } else { "" }]
         c.stdout = .Inherit
         c.stderr = .Inherit
-        match std.sys.Process.run_status(c)?.status {
-            .Code(0) => (),
-            .Code(10) => {
-                let is_ok = provide { std.mem.Arena } { Load.step(std.ffi.CStr.from_str(library)?) == 0 }
+        let code: u8 = match std.sys.Process.run_status(c)?.status { .Code(n) => n, _ => 1 }
+        let is_ok = true
+        match code {
+            0 => Load.forget(),
+            11 => return true,
+            10 | 13 | 20 | 23 => {
+                // The code itself can change a file.
+                seen = stamp(root, 0)?
+                let has_table: i32 = if code >= 20 { 1 } else { 0 }
+                is_ok = provide { std.mem.Arena } {
+                    let path = std.ffi.CStr.from_str(library)?
+                    if verb == "table" { has_table == 0 || Load.take(path) == 0 } else { Load.step(path, has_table) == 0 }
+                }
                 let _ = try std.sys.Fs.remove(library)
-                if !is_ok { return false }
-                std.sys.Fs.rename("${work}/next", "${work}/session")?
+                if is_ok { std.sys.Fs.rename("${work}/next", "${work}/session")? }
+                // The functions of this line do not count after a failure, and an old table does not have them.
+                if code == 23 && !is_ok || code == 13 { Load.forget() }
             },
-            .Code(11) => return true,
             _ => return false,
         }
+        if !is_ok { return false }
         continue(part + 1)
     }
     false

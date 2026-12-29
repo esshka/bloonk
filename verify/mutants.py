@@ -35,6 +35,8 @@ MUTANTS = [
 ('the values of pvalues change places','compiler/task.blood','let values = [if tasks[i].returns == tasks[i].ty { name_node(at, names[i]) } else { back(at, tasks[i].ty, names[i]) } for i in 0..count]','let values = [if tasks[count - 1 - i].returns == tasks[count - 1 - i].ty { name_node(at, names[count - 1 - i]) } else { back(at, tasks[count - 1 - i].ty, names[count - 1 - i]) } for i in 0..count]',PROGRAMS+'3'),
 ('a REPL uses the first definition of a name','compiler/session.blood','for j in i + 1..forms.len() { is_old','for j in 0..i { is_old',SESSION+'1'),
 ('a REPL forgets the values after a crash','runtime/repl/session.blood.in','    std.sys.Fs.write_atomic(SAVED, bloonk.data.edn(bloonk.data.table(all)))?\n','',SESSION+'1'),
+('a REPL calls the old function after a new defn','runtime/repl/host.blood.in','            0 => Load.forget(),\n','            0 => (),\n',SESSION+'1'),
+('an if with no compiler takes the wrong branch','runtime/repl/session.blood.in','if bloonk.data.is_true(eval(names, xs[1])?) { return','if !bloonk.data.is_true(eval(names, xs[1])?) { return',SESSION+'1'),
 ]
 
 

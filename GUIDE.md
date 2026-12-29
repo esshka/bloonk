@@ -42,7 +42,11 @@ main.bloonk is loaded
 
 **When the program stops**, such as with a number that is too big, the REPL starts again by itself. Your functions and values are still there, because each `def` is saved.
 
-How it works: each line becomes a small library. Blood checks and compiles it, and a running program loads it. That takes about half a second, and a few seconds for the first start.
+How it works: a simple line, such as `(older ann)` or `(map six [1 2])`, runs at once, with functions that are loaded already. Each other line becomes a small library: Blood checks and compiles it, and a running program loads it. That takes about half a second. The start takes a few seconds.
+
+- A line is simple when it has only values, `if`, `do`, functions of Clojure such as `+` and `count`, and your own functions on plain data.
+- These need the compiler: `let`, `fn`, macros, names such as `t/trim`, functions with `:needs`, `:fails` or `:types`, a new name for `def`, and the first line after a change of your code.
+- A simple line works on plain data, so wrong data is a failure when it runs. A compiled line with types can be refused before it runs.
 
 Limits:
 

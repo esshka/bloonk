@@ -219,7 +219,8 @@ priv fn group_text(input: str, forms: Vec<Form>, group: Vec<Form>) -> str {
 /// Compiles part `part` of `input`, after all code in `text`. With no input, it only checks `text`.
 ///
 /// The new text of the session goes to `next`, and the host makes it `session` when the code ran well.
-priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library: str) -> u8
+/// With `with_names`, the library also has the table for lines that run directly.
+priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library: str, with_names: bool) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
@@ -259,7 +260,10 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
         } else if is_after { steps.push(f.clone()) }
     }
     top = latest(top)
+    let has_names = with_names && !steps.is_empty()
+    let names_form = names_function(top[0].at, ns, top)?
     if !steps.is_empty() { top.push(line_function(steps[0].at, [inline_main(f, top) for f in steps])) }
+    if has_names { top.push(names_form) }
     let module = analyze(top)?
     let made = made_path(source)
     let (emitted, is_complete) = generate_with(source.folder, made, "a REPL", module, mut known)?
@@ -273,6 +277,8 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     } else {
         let entry = "${module.name}.${LINE_OUT}"
         if !build_line(work, entry, library)? {
+            // A line must not fail because of the table.
+            if has_names { return compile(work, s, text, input, part, library, false)? }
             // `blood check` gives the places of all errors.
             if blood([origin.clone()], work, ["check", made.clone()], .Errors)? == 0 { let _ = blood([origin.clone()], work, line_command(entry, library), .Errors)? }
             return 1
@@ -281,7 +287,10 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     let stays = !names.is_empty() || group.any({ f => head_name(f) == "def" || head_name(f) == "require" })
     let next = if stays { "${text.trim_end()}\n${group_text(input, mine, group)}" } else { text.clone() }
     std.sys.Fs.write_atomic(std.path.join(work, if steps.is_empty() { "session" } else { "next" }), next)?
-    if !steps.is_empty() { return RUN }
+    if !steps.is_empty() {
+        let code = if stays && changes_names(group, old) { RUN_NEW } else { RUN }
+        return if has_names { code + HAS_TABLE } else { code }
+    }
     for name in names { std.sys.Stdio.write_out("#'${ns}/${name}\n")? }
     DONE
 }
