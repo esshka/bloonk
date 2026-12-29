@@ -6,7 +6,7 @@ priv fn template(f: Form, at: Pos) -> Form fails { Error } {
     match f.kind {
         .Nil | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) => f.clone(),
         // Two templates can both have an `x#`, so the place is part of the name.
-        .Sym(name) => quote_form(f.at, sym(f.at, if is_fresh(name) { "${name[..name.len() - 1]}__${at.line}_${at.col}__auto__" } else { name.clone() })),
+        .Sym(name) => quote_form(f.at, sym(f.at, if is_fresh(name) { "${name[..name.len() - 1]}__${at.line}_${at.col}__auto__" } else { name.clone() }), "bloonk-quote"),
         .List(items) => {
             let head = head_name(f)
             if head == "unquote" { return items[1].clone() }
@@ -22,7 +22,13 @@ priv fn template(f: Form, at: Pos) -> Form fails { Error } {
 
 priv fn is_fresh(name: str) -> bool { name.len() > 1 && name.ends_with("#") }
 
-priv fn quote_form(at: Pos, move f: Form) -> Form { list(at, [sym(at, "quote"), move f]) }
+/// A name from a template has its own word, because `macro.blood` can give it a namespace. `~'x` stays `x`.
+priv fn quote_form(at: Pos, move f: Form, word: str) -> Form { list(at, [sym(at, word), move f]) }
+
+priv fn is_quoted(f: Form) -> bool {
+    let head = head_name(f)
+    head == "quote" || head == "bloonk-quote"
+}
 
 /// `(bloonk.data/list_of [[a b] c [d]])` for `(a b ~@c d)`.
 priv fn joined_parts(name: str, items: Vec<Form>, at: Pos) -> Form fails { Error } {

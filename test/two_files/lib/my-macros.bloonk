@@ -1,0 +1,20 @@
+(ns two.my-macros
+  (:require [two.words :as w]))
+
+; A file of macros for other files. Its templates use its own function, type and macro.
+
+(defstruct Point [x :- i64, y :- i64] {:derive [Eq Show Data]})
+
+(defn twice [n] (* 2 n))
+
+(defn many [n form] (if (= n 0) nil (cons form (many (- n 1) form))))
+
+(defmacro unless [test & body] `(if ~test nil (do ~@body)))
+
+(defmacro double-unless [test x] `(unless ~test (twice ~x)))
+
+(defmacro point [x y] `(Point {:x ~x :y ~y}))
+
+(defmacro shout [x] `(w/loud ~x))
+
+(defmacro repeated [n x] `[~@(many n x)])

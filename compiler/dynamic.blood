@@ -150,6 +150,7 @@ priv fn recur_types(mut a: Adapter, n: Node, mut out: Vec<Vec<Option<str>>>) {
             for b in bindings { push_binding(mut a, b) }
             recur_types(mut a, body, mut out)
         },
+        .IfSome { .. } => recur_types(mut a, opened_if(mut a, n), mut out),
         .Match { value, arms } => {
             let whole = type_of(mut a, value)
             for arm in arms {
@@ -169,7 +170,7 @@ priv fn is_empty_literal(n: Node) -> bool { n.expr is .Vector(xs) && xs.is_empty
 /// True for a form that can be a `Val` because its parts differ.
 priv fn has_parts(n: Node) -> bool {
     match n.expr {
-        .Key(_) | .Vector(_) | .Table(_) | .If { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } => true,
+        .Key(_) | .Vector(_) | .Table(_) | .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } => true,
         _ => false,
     }
 }
@@ -177,7 +178,7 @@ priv fn has_parts(n: Node) -> bool {
 /// `n` made to fit a place of type `slot`. `.None` when it fits already, or when only its last values must fit.
 priv fn fitted(mut a: Adapter, n: Node, slot: str) -> Option<Node> {
     let at = n.at
-    if n.expr is .If { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Recur(_) | .Assert(_) { return .None }
+    if n.expr is .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Recur(_) | .Assert(_) { return .None }
     if bare(slot) != VAL {
         let is_whole = n.expr is .Vector(_) && type_head(slot) == "Vec" || n.expr is .Table(_) && type_head(slot) == "Map"
         if is_whole || slot == UNIT || slot.contains("?") { return .None }

@@ -7,6 +7,19 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Take values apart in parameters, `let`, `fn` and `doseq`: `{:keys [a b]}`, `[a b]` and `[a & more]`.
+- Use `& more` in `defn`, also with a type: `[& xs :- (Vec i64)]`. `(defn main [& args] ..)` gets the arguments of the program.
+- Use `if-let`, `when-let`, `case` and `doseq`.
+- Use macros from another file, with `(t/unless ..)` or with `:refer`.
+- Use `:refer [a b]` in `:require`, for functions, types and macros.
+
+### Changed
+
+- Translate and check all `.bloonk` files that a file needs, with one command. Before, you had to run `bloonk check` on each one.
+- `if-let`, `when-let`, `case` and `doseq` are built-in names now. Rename a function or a value of yours that has one of these names.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added

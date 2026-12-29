@@ -18,9 +18,12 @@ priv fn call_value(at: Pos, f: Node, args: Vec<Node>) -> Node {
 priv fn named_function(mut a: Adapter, at: Pos, path: str) -> Option<Node> {
     if is_type_path(path) || path.starts_with("bloonk_") || path == "_" || path == "self" { return .None }
     let .Some(f) = find_function(mut a, path, a.ns) else { return .None }
-    let params = [Param { at, name: "bloonk_a${i}", ty: VAL, mode: .Borrow } for i in 0..f.types.len()]
+    let named = if f.has_rest { f.types.len() - 1 } else { f.types.len() }
+    let params = [Param { at, name: "bloonk_a${i}", ty: VAL, mode: .Borrow } for i in 0..named]
     let args = [name_node(at, p.name) for p in params]
-    .Some(Node { at, expr: .Lambda { name: f.path.clone(), params: move params, rest: "", returns: VAL, body: call(at, path, move args) } })
+    let rest: str = if f.has_rest { "bloonk_more" } else { "" }
+    if f.has_rest { args.push(Node { at, expr: .Spread(name_node(at, rest)) }) }
+    .Some(Node { at, expr: .Lambda { name: f.path.clone(), params: move params, rest: move rest, returns: VAL, body: call(at, path, move args) } })
 }
 
 /// Adds the function to the file, and gives the value that stands for it.

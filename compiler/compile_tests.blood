@@ -155,7 +155,10 @@ priv fn is_refused(source: str) -> bool { (try compiled(source)) is .Err(_) }
 
 test "a wrong ns form is refused" {
     assert is_refused("(ns t.a (:use b))")
-    assert is_refused("(ns t.a (:require [b :refer [c]]))")
+    assert is_refused("(ns t.a (:require [b :refer c]))")
+    assert is_refused("(ns t.a (:require [b :refer [when]]))")
+    assert is_refused("(ns t.a (:require [b :refer [c]]))\n(defn c [] 1)")
+    assert !is_refused("(ns t.a (:require [b :as x :refer [c d]]))")
     assert is_refused("(ns t.a (:require [b :as x] [c :as x]))")
     assert !is_refused("(ns t.a (:require [b] [c :as x]))")
 }

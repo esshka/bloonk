@@ -6,10 +6,10 @@ priv fn reading(source: str) -> str { try { as_text(source)? } catch { Error { a
 
 test "the signs for quoted code" {
     assert as_text("'a '(b 1)")? == "(quote a) (quote (b 1))"
-    assert as_text("`(a ~b ~@c d)")? == "(bloonk.data/list_of [[(quote a) b] c [(quote d)]])"
+    assert as_text("`(a ~b ~@c d)")? == "(bloonk.data/list_of [[(bloonk-quote a) b] c [(bloonk-quote d)]])"
     assert as_text("`[~@xs]")? == "(bloonk.data/vector_of [xs])"
     assert as_text("`{:k ~v}")? == "(bloonk.data/map_of [[:k v]])"
-    assert as_text("`(let [x# 1] x#)")?.contains("(quote x__1_1__auto__)")
+    assert as_text("`(let [x# 1] x#)")?.contains("(bloonk-quote x__1_1__auto__)")
     assert as_text("`:k `1 `~a")? == ":k 1 a"
 }
 
@@ -50,10 +50,10 @@ test "parts of a call keep their places" {
 
 test "the program of the macros has only what they use" {
     let source = "(ns a)\n(defn used [x] (deep x))\n(defn deep [x] x)\n(defn other [] 1)\n(defmacro m \"doc\" [x] `(other ~(used x)))"
-    let out = macro_file(read(source)?)?
+    let out = macro_file(read(source)?, [MacroKey { key: "m", name: "m" }])?
     assert [form_text(f) for f in out] == [
         "(ns a)", "(defn used [x] (deep x))", "(defn deep [x] x)",
-        "(defn bloonk-table [] {\"m\" (fn [x] (bloonk.data/list_of [[(quote other) (used x)]]))})",
+        "(defn bloonk-table [] {\"m\" (fn [x] (bloonk.data/list_of [[(bloonk-quote other) (used x)]]))})",
     ]
 }
 
@@ -64,4 +64,13 @@ test "code is the same after a trip through a macro" (seed: u64, mut random: std
     let back = read(bloonk.data.edn(sent))?
     assert back.len() == 1
     assert bloonk.data.read_edn(form_text(back[0]))? == sent
+}
+
+test "a macro from another file has a name for each way to call it" {
+    let forms = read("(ns my.lib-a (:require [z.y :as w]))\n(defn help [x] x)\n(defmacro m [x] `(help ~x ~'help w/f other))")?
+    let other = Source { shown: "", folder: "", stem: "", text: "", head: read_head(forms)?, forms: forms.clone() }
+    let user = read_head(read("(ns a (:require [my.lib-a :as l :refer [m]]))")?)?
+    assert [k.key.clone() for k in keys_for(user, other)?] == ["my.lib_a/m", "my.lib-a/m", "l/m", "m"]
+    let text = form_text(with_namespace(forms[2], other.head, top_names(forms)))
+    assert text.contains("(bloonk-quote my.lib_a/help) x (quote help) (bloonk-quote z.y/f) (bloonk-quote other)")
 }

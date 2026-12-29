@@ -25,6 +25,10 @@ pub enum Expr {
     /// `no` is `Unit` when the form has no else part.
     If { cond: Node, yes: Node, no: Node },
     Do(Vec<Node>),
+    /// `(if-let [name value] yes no)`. `adapt` turns it into a `Match` or an `If`.
+    IfSome { name: str, value: Node, yes: Node, no: Node },
+    /// The last argument of a call that already has all of its `& more` in one list.
+    Spread(Node),
     Let { bindings: Vec<Binding>, body: Node },
     Loop { bindings: Vec<Binding>, body: Node },
     Recur(Vec<Node>),
@@ -207,7 +211,8 @@ priv fn free(n: Node) -> Vec<str> {
             out
         },
         .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) => free(x),
-        .As { value, .. } => free(value),
+        .As { value, .. } | .Spread(value) => free(value),
+        .IfSome { name, value, yes, no } => join_names(free(value), join_names(without_all(free(yes), [name.clone()]), free(no))),
         .Lambda { params, rest, body, .. } => without_all(without_all(free(body), [p.name.clone() for p in params]), [rest.clone()]),
         .Function { held, .. } => free_all(held),
         .Field { base, .. } => free(base),

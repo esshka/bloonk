@@ -1,0 +1,61 @@
+(ns demo.daily)
+
+; Small forms for daily work. The tests also run on real Clojure.
+
+(defn area [{:keys [w h]}]
+  (* w h))
+
+(defn distance [[x1 y1] [x2 y2]]
+  (+ (- x2 x1) (- y2 y1)))
+
+(defn total [start & more]
+  (reduce + start more))
+
+(defn greet [user]
+  (if-let [nick (:nick user)]
+    (str "Hi, " nick)
+    "Hi, you"))
+
+(defn first-age [users]
+  (when-let [[user] users]
+    (:age user)))
+
+(defn word [x]
+  (case x
+    0 "zero"
+    (1 2 3) "few"
+    :all "all"
+    "a" "letter"
+    nil "nothing"
+    "many"))
+
+(deftest patterns
+  (is (= (area {:w 2 :h 3}) 6))
+  (is (= (distance [0 0] [3 4]) 7))
+  (let [[a [b] & more] [1 [2] 3 4]]
+    (is (= [a b more] [1 2 [3 4]])))
+  (is (= (map (fn [[k v]] [v k]) {:a 1}) [[1 :a]])))
+
+(deftest rest-arguments
+  (is (= (total 1) 1))
+  (is (= (total 1 2 3) 6))
+  (is (= (apply total [1 2]) 3)))
+
+(deftest values-that-can-be-nil
+  (is (= (greet {:nick "Bo"}) "Hi, Bo"))
+  (is (= (greet {}) "Hi, you"))
+  (is (= (first-age [{:age 4} {:age 5}]) 4))
+  (is (= (first-age nil) nil)))
+
+(deftest cases
+  (is (= (map word [0 2 :all "a" nil 9]) ["zero" "few" "all" "letter" "nothing" "many"])))
+
+(deftest loops
+  (doseq [x [1 2 3] y [4 5] :when (not= x 2) :let [z (+ x y)]]
+    (is (> z 4))))
+
+(defn main [& names]
+  (doseq [[fruit n] [["apple" 3] ["pear" 5]]]
+    (println fruit n))
+  (doseq [name names]
+    (println "Hi," name)))

@@ -71,6 +71,14 @@ pub fn apply(xs: Vec<Val>) -> Val fails { Bad } {
     call(xs[0], args)?
 }
 
+/// Item `i` of `v`, or `nil` when there is none.
+pub fn item(v: Val, i: u64) -> Val fails { Bad } {
+    match v { .List(xs) | .Vector(xs) => xs.get_cloned(i) ?? .Nil, _ => items(v)?.get_cloned(i) ?? .Nil }
+}
+
+/// What is in `v` from item `i` on, or `nil` when there is nothing.
+pub fn after(v: Val, i: u64) -> Val fails { Bad } { rest_from(items(v)?, i) }
+
 /// Clojure's functions that can be a value, such as `+` in `(partial + 1)`.
 pub const CORE: [str; 50] = [
     "+", "-", "*", "/", "quot", "rem", "mod", "inc", "dec", "=", "not=", "<", ">", "<=", ">=", "not", "str", "pr-str",
@@ -136,10 +144,10 @@ pub fn run(name: str, args: Vec<Val>) -> Val fails { Bad } {
         "comp" if n > 0 => comp(args.clone()),
         "apply" if n > 1 => apply(args)?,
         "list" => .List(args.clone()),
-        "first" if n == 1 => items(args[0])?.get_cloned(0) ?? .Nil,
-        "second" if n == 1 => items(args[0])?.get_cloned(1) ?? .Nil,
+        "first" if n == 1 => item(args[0], 0)?,
+        "second" if n == 1 => item(args[0], 1)?,
         "rest" if n == 1 => if rest_from(items(args[0])?, 1) is .List(xs) { .List(xs.clone()) } else { .List([]) },
-        "next" if n == 1 => rest_from(items(args[0])?, 1),
+        "next" if n == 1 => after(args[0], 1)?,
         "cons" if n == 2 => list_of([.Vector([args[0].clone()]), args[1].clone()])?,
         "concat" => list_of(args)?,
         "empty?" if n == 1 => .Bool(count(args[0])? == 0),

@@ -11,32 +11,26 @@ priv struct Bound {
 priv struct Scope {
     top: Vec<Bound>
     /// `:as` names of the file and their full paths.
-    aliases: Vec<Bound>
+    aliases: Vec<Alias>
     locals: Vec<Bound>
     target: Option<u64>
     in_loop: bool
     recurs_to_fn: bool
     in_test: bool
     macros: Vec<str>
+    /// Makes the names of taken-apart values unique.
+    parts: u64
 }
 
 priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.clone() } }
 
 pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
-    let start = Pos { line: 1, col: 1 }
-    if forms.is_empty() { fail problem(start, "the file is empty: start it with `(ns your.name)`") }
-    let ns = forms[0]
-    let .List(head) = ns.kind else { fail problem(ns.at, "start the file with `(ns your.name)`") }
-    if head.is_empty() || !is_sym(head[0], "ns") { fail problem(ns.at, "start the file with `(ns your.name)`") }
-    if head.len() < 2 { fail problem(ns.at, "`ns` needs a name") }
-    let .Sym(ns_name) = head[1].kind else { fail problem(head[1].at, "`ns` needs a name") }
-    let aliases: Vec<Bound> = []
-    for i in 2..head.len() { read_require(mut aliases, head[i])? }
-
+    let head = read_head(forms)?
     let top: Vec<Bound> = []
     for i in 1..forms.len() {
         let bound = top_name(forms[i])?
         check_free(top, bound, forms[i].at, "this file")?
+        if referred(head.aliases, bound.name) is .Some(_) { fail problem(forms[i].at, "`${bound.name}` is in the `:refer` of this file already") }
         top.push(move bound)
     }
     let macros = macro_names(forms)?
@@ -46,8 +40,8 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
         let form = expand(forms[i])?
         let .List(parts) = form.kind else { continue }
         let s = Scope {
-            top: top.clone(), aliases: aliases.clone(), locals: [],
-            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(),
+            top: top.clone(), aliases: head.aliases.clone(), locals: [],
+            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), parts: 0,
         }
         let .Sym(kind) = parts[0].kind else { continue }
         match kind {
@@ -58,30 +52,67 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
             _ => items.push(.Type(analyze_type(mut s, form.at, kind, parts)?)),
         }
     }
-    Module { at: ns.at, name: path(ns_name, head[1].at)?, items: move items }
+    Module { at: forms[0].at, name: head.path.clone(), items: move items }
 }
 
-/// Reads `(:require [std.text :as t])`. Blood needs no import, so only the short names matter.
-priv fn read_require(mut aliases: Vec<Bound>, f: Form) fails { Error } {
+/// What the `ns` form says.
+pub struct Head {
+    pub name: str
+    /// `name` in Blood.
+    pub path: str
+    pub aliases: Vec<Alias>
+    /// The full names in `:require`.
+    pub needed: Vec<str>
+}
+
+priv fn read_head(forms: Vec<Form>) -> Head fails { Error } {
+    if forms.is_empty() { fail problem(Pos { line: 1, col: 1 }, "the file is empty: start it with `(ns your.name)`") }
+    let ns = forms[0]
+    if head_name(ns) != "ns" { fail problem(ns.at, "start the file with `(ns your.name)`") }
+    let .List(parts) = ns.kind else { fail problem(ns.at, "start the file with `(ns your.name)`") }
+    if parts.len() < 2 { fail problem(ns.at, "`ns` needs a name") }
+    let .Sym(name) = parts[1].kind else { fail problem(parts[1].at, "`ns` needs a name") }
+    let out = Head { name: name.clone(), path: path(name, parts[1].at)?, aliases: [], needed: [] }
+    for i in 2..parts.len() { read_require(mut out, parts[i])? }
+    out
+}
+
+/// Reads `(:require [std.text :as t :refer [trim]])`.
+priv fn read_require(mut head: Head, f: Form) fails { Error } {
     let .List(parts) = f.kind else { fail problem(f.at, "expected `(:require ..)` here") }
     if parts.is_empty() || !(parts[0].kind is .Key(k) && k == "require") {
         fail problem(f.at, "`ns` takes only `(:require ..)` for now")
     }
     for i in 1..parts.len() {
         let at = parts[i].at
-        let .Vector(xs) = parts[i].kind else { fail problem(at, "write this as `[some.name :as short]`") }
-        if xs.is_empty() { fail problem(at, "write this as `[some.name :as short]`") }
-        let .Sym(full) = xs[0].kind else { fail problem(at, "write this as `[some.name :as short]`") }
-        if xs.len() == 1 { continue }
-        if xs.len() != 3 || !(xs[1].kind is .Key(k) && k == "as") {
-            fail problem(at, "only `:as` is supported here: `[${full} :as short]`")
+        let shape = "write this as `[some.name :as short]` or `[some.name :refer [a b]]`"
+        let .Vector(xs) = parts[i].kind else { fail problem(at, shape) }
+        if xs.len() % 2 != 1 { fail problem(at, shape) }
+        let .Sym(full) = xs[0].kind else { fail problem(at, shape) }
+        let out = path(full, xs[0].at)?
+        head.needed.push(full.clone())
+        for j in 0..xs.len() / 2 {
+            let value = xs[j * 2 + 2]
+            if xs[j * 2 + 1].kind is .Key(k) && k == "as" && value.kind is .Sym(short) {
+                add_alias(mut head, value.at, short, out, false)?
+            } else if xs[j * 2 + 1].kind is .Key(k) && k == "refer" && value.kind is .Vector(names) {
+                for n in names {
+                    let .Sym(name) = n.kind else { fail problem(n.at, "this must be a name") }
+                    add_alias(mut head, n.at, name, "${out}.${munge(name, n.at)?}", true)?
+                }
+            } else {
+                fail problem(at, shape)
+            }
         }
-        let .Sym(short) = xs[2].kind else { fail problem(xs[2].at, "the short name must be a name") }
-        for a in aliases {
-            if a.name == short { fail problem(xs[2].at, "the short name `${short}` is here twice") }
-        }
-        aliases.push(Bound { name: short.clone(), out: path(full, xs[0].at)? })
     }
+}
+
+priv fn add_alias(mut head: Head, at: Pos, name: str, out: str, is_name: bool) fails { Error } {
+    if is_name && is_form(name) { fail problem(at, "`${name}` is a built-in form: use it with a short name, `:as`") }
+    for a in head.aliases {
+        if a.name == name && a.is_name == is_name { fail problem(at, "the short name `${name}` is here twice") }
+    }
+    head.aliases.push(Alias { name: name.clone(), out: out.clone(), is_name })
 }
 
 priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
@@ -134,7 +165,17 @@ priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Erro
     let .Vector(param_forms) = parts[i].kind else {
         fail problem(parts[i].at, "expected the parameters in `[ ]` here")
     }
-    let params = analyze_params(mut s, param_forms)?
+    let opened = open_params(mut s, param_forms)?
+    let plain = opened.params.clone()
+    if name == "main" {
+        // The program's arguments come from outside, and not from a caller.
+        if !plain.is_empty() { fail problem(parts[i].at, "`main` takes no parameters, or only `& args`") }
+        if opened.has_rest { opened.lets[opened.lets.len() - 1] = list(at, [sym(at, "std.os.args")]) }
+    } else if opened.has_rest {
+        plain.push(sym(at, REST))
+        for x in opened.rest_type { plain.push(x.clone()) }
+    }
+    let params = analyze_params(mut s, plain)?
     i += 1
     // As for a parameter, no type means `Val`. Blood's `main` cannot return one.
     let returns: str = if name == "main" { UNIT } else { VAL }
@@ -174,7 +215,7 @@ priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Erro
     }
 
     s.target = .Some(params.len())
-    let body = sequence(mut s, at, parts, i, true)?
+    let body = sequence(mut s, at, open_body(at, opened.lets, parts, i), 0, true)?
     if s.recurs_to_fn {
         // Clojure checks the contracts again on each `recur` to the function, Blood would not.
         if pre.len() + post.len() > 0 {
@@ -206,11 +247,10 @@ priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { 
     if items.len() < 2 { fail problem(at, "`fn` needs its parameters in `[ ]`") }
     let .Vector(forms) = items[1].kind else { fail problem(items[1].at, "expected the parameters in `[ ]` here, such as `(fn [x] ..)`") }
     let outer = s.clone()
-    let count = forms.len()
-    let has_rest = count > 1 && is_sym(forms[count - 2], "&") && forms[count - 1].kind is .Sym(_)
-    let params = analyze_params(mut s, if has_rest { [forms[i].clone() for i in 0..count - 2] } else { forms.clone() })?
-    let rest: str = ""
-    if has_rest && forms[count - 1].kind is .Sym(name) { rest = bind(mut s, name, forms[count - 1].at)? }
+    let opened = open_params(mut s, forms)?
+    let has_rest = opened.has_rest
+    let params = analyze_params(mut s, opened.params)?
+    let rest: str = if has_rest { bind(mut s, REST, at)? } else { "" }
     for p in params {
         if !(p.mode is .Borrow) { fail problem(p.at, "a function value cannot have a `(mut ..)` or `(move ..)` parameter: use `defn`") }
     }
@@ -226,7 +266,7 @@ priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { 
     s.in_loop = false
     s.recurs_to_fn = false
     s.in_test = false
-    let body = sequence(mut s, at, items, from, true)?
+    let body = sequence(mut s, at, open_body(at, opened.lets, items, from), 0, true)?
     if s.recurs_to_fn { body = loop_over(at, all, body) }
     s = move outer
     .Lambda { name: "fn:${at.line}:${at.col}", params: move params, rest: move rest, returns: move returns, body: move body }
@@ -259,7 +299,6 @@ priv fn analyze_params(mut s: Scope, forms: Vec<Form>) -> Vec<Param> fails { Err
 
 /// `x`, `(move x)` when the function takes the value for good, or `(mut x)` when it changes it.
 priv fn param_name(f: Form) -> (str, Mode) fails { Error } {
-    if is_sym(f, "&") { fail problem(f.at, "`& more` works only in `fn` and `defmacro` for now, as the last parameter") }
     if f.kind is .Sym(name) { return (name.clone(), .Borrow) }
     if f.kind is .List(parts) && parts.len() == 2 && parts[1].kind is .Sym(name) {
         if is_sym(parts[0], "move") { return (name.clone(), .Take) }
@@ -283,7 +322,7 @@ priv fn bind(mut s: Scope, name: str, at: Pos) -> str fails { Error } {
 /// The Blood spelling of a name that the user makes.
 priv fn binder(name: str, at: Pos) -> str fails { Error } {
     if is_form(name) { fail problem(at, "`${name}` is a built-in form: use a different name") }
-    if name == TABLE { return munge(name, at)? }
+    if name == TABLE || name == REST || name.starts_with("bloonk-part") { return munge(name, at)? }
     if name.starts_with("bloonk_") || name.starts_with("bloonk-") {
         fail problem(at, "names that start with `bloonk-` are kept for the compiler")
     }
@@ -316,10 +355,14 @@ priv fn resolve(s: Scope, name: str, at: Pos) -> str fails { Error } {
         }
         return full
     }
+    if referred(s.aliases, name) is .Some(full) { return full }
     let out = munge(name, at)?
     check_free(s.locals, Bound { name: name.clone(), out: out.clone() }, at, "this function")?
     out
 }
+
+/// True for a name that this file defines or refers to. It wins over a built-in function.
+priv fn is_known(s: Scope, name: str) -> bool { is_top(s, name) || referred(s.aliases, name) is .Some(_) }
 
 /// Analyzes `forms[from..]` as one body.
 priv fn sequence(mut s: Scope, at: Pos, forms: Vec<Form>, from: u64, tail: bool) -> Node fails { Error } {
@@ -342,7 +385,7 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
         .Sym(name) => {
             if is_form(name) { fail problem(at, "`${name}` is a form, not a value") }
             if s.macros.contains(name) { fail problem(at, "`${name}` is a macro, not a value") }
-            if find_local(s, name) is .None && !is_top(s, name) {
+            if find_local(s, name) is .None && !is_known(s, name) {
                 if name == "and" || name == "or" { fail problem(at, "`${name}` is a form, not a value") }
                 if name == "println" { fail problem(at, "`println` needs the outside world, so it cannot be a value: call it") }
                 if is_core(name) { return call(at, "bloonk.data.core", [Node { at, expr: .Text(name.clone()) }]) }
@@ -406,6 +449,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
             let body = sequence(mut s, at, items, 1, tail)?
             return .Do([move body])
         },
+        "if-let" => return analyze_if_let(mut s, at, items, tail)?,
         "let" | "loop" => return analyze_let(mut s, at, head == "loop", items, tail)?,
         "recur" => {
             let .Some(want) = s.target else { fail problem(at, "`recur` has no `loop` or function to go to") }
@@ -431,14 +475,14 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         },
         "match" => return analyze_match(mut s, at, items, tail)?,
         "fn" => return analyze_lambda(mut s, at, items)?,
-        "quote" => {
+        "quote" | "bloonk-quote" => {
             if n != 1 { fail problem(at, "`quote` takes one form") }
             return quoted_node(items[1]).expr
         },
         "unquote" | "unquote-splicing" => fail problem(at, "`~` works only inside a `` ` ``"),
         "ns" | "defn" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" => fail problem(at, "`${head}` can only be at the top level"),
         "&" => fail problem(at, "`&` is not a function"),
-        "when" | "cond" | "->" | "->>" => fail problem(at, "`${head}` is a macro, not a value"),
+        "when" | "cond" | "->" | "->>" | "when-let" | "case" | "doseq" => fail problem(at, "`${head}` is a macro, not a value"),
         _ if s.macros.contains(head) => fail problem(at, "`${head}` is a macro, not a value"),
         _ => (),
     }
@@ -454,7 +498,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
     if n == 1 && is_type_path(head) && items[1].kind is .Map(entries) {
         return .Build { path: resolve(s, head, items[0].at)?, fields: field_inits(mut s, entries, 0)?, base: [] }
     }
-    if find_local(s, head) is .None && !is_top(s, head) {
+    if find_local(s, head) is .None && !is_known(s, head) {
         if collection(mut s, at, head, items)? is .Some(expr) { return expr }
         if operator(mut s, at, head, items)? is .Some(expr) { return expr }
         if head == "throw" { return analyze_throw(mut s, at, items)? }
@@ -489,18 +533,20 @@ priv fn binding_keys(f: Form) -> Vec<str> fails { Error } {
         }
         if !out.is_empty() { return out }
     }
-    fail problem(f.at, "a binding starts with a name or with `{:keys [field ..]}`")
+    fail problem(f.at, "a binding starts with a name, `[a b]` or `{:keys [field ..]}`")
 }
 
 priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail: bool) -> Expr fails { Error } {
     let form: str = if is_loop { "loop" } else { "let" }
     if items.len() < 2 { fail problem(at, "`${form}` needs bindings in `[ ]`") }
-    let .Vector(xs) = items[1].kind else { fail problem(items[1].at, "`${form}` needs bindings in `[ ]`") }
+    let .Vector(all) = items[1].kind else { fail problem(items[1].at, "`${form}` needs bindings in `[ ]`") }
+    let xs = if is_loop { all.clone() } else { open_bindings(mut s, all)? }
     let kept = s.locals.len()
     let bindings: Vec<Binding> = []
     let i: u64 = 0
     while i < xs.len() {
         let name_at = xs[i].at
+        if is_loop && xs[i].kind is .Vector(_) { fail problem(name_at, "`[a b]` works only in `let` and in parameters") }
         let keys = binding_keys(xs[i])?
         if is_loop && !keys.is_empty() { fail problem(name_at, "`{:keys ..}` works only in `let`") }
         let name: str = if xs[i].kind is .Sym(n) { n.clone() } else { "" }

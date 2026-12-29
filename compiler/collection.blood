@@ -77,7 +77,9 @@ priv fn inline_fn(mut s: Scope, f: Form, want: u64, user: str) -> (Vec<str>, Nod
     let body: Node = if f.kind is .List(parts) && !parts.is_empty() && is_sym(parts[0], "fn") {
         let count = "`${user}` needs a function that takes ${want} ${if want == 1 { "value" } else { "values" }}"
         if parts.len() < 2 { fail problem(f.at, count) }
-        let .Vector(params) = parts[1].kind else { fail problem(parts[1].at, "expected the names in `[ ]` here, such as `(fn [x] ..)`") }
+        let .Vector(forms) = parts[1].kind else { fail problem(parts[1].at, "expected the names in `[ ]` here, such as `(fn [x] ..)`") }
+        let opened = open_params(mut s, forms)?
+        let params = opened.params
         if params.len() != want { fail problem(f.at, count) }
         for i in 0..params.len() {
             let .Sym(name) = params[i].kind else { fail problem(params[i].at, "this must be a name") }
@@ -85,7 +87,7 @@ priv fn inline_fn(mut s: Scope, f: Form, want: u64, user: str) -> (Vec<str>, Nod
             if names.contains(out) { fail problem(params[i].at, "the name `${name}` is here twice") }
             names.push(if out == "_" { "bloonk_unused${i}" } else { move out })
         }
-        sequence(mut s, f.at, parts, 2, false)?
+        sequence(mut s, f.at, open_body(f.at, opened.lets, parts, 2), 0, false)?
     } else if f.kind is .Sym(_) | .Key(_) {
         let call: Vec<Form> = [f.clone()]
         for i in 0..want {

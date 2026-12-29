@@ -1,0 +1,20 @@
+(ns two.main
+  (:require [two.my-macros :as m :refer [unless twice]]
+            [std.text :refer [trim]]))
+
+(defmacro own [x] `(m/unless false ~x))
+
+(defn twice-twice [n] (twice (twice n)))
+
+(deftest from-another-file
+  (is (= (unless false 1) 1))
+  (is (= (m/double-unless false 4) 8))
+  (is (= (two.my-macros/unless true 1) nil))
+  (is (= (own 3) 3))
+  (is (= (twice-twice 1) 4))
+  (is (= (:x (m/point 1 2)) 1))
+  (is (= (m/shout (trim " a ")) "a!"))
+  (is (= (m/repeated 3 :a) [:a :a :a])))
+
+(defn main [& names]
+  (doseq [n names] (println (m/shout n))))

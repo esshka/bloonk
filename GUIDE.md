@@ -20,9 +20,38 @@ Your folder needs a `package.blood`. One line is enough: `Package { name: "app" 
 ## What works now
 
 - `ns`, `defn`, `deftest`, `is`, `println`. A type is written `n :- i64`. With no type, a value is [plain data](#plain-data-with-no-types).
-- `let`, `if`, `do`, `loop`, `recur`, `when`, `cond`, `->`, `->>`
+- `let`, `if`, `do`, `loop`, `recur`, `when`, `cond`, `case`, `if-let`, `when-let`, `doseq`, `->`, `->>`
 - `+ - * / quot rem mod inc dec`, `= not= < > <= >=`, `and or not`, `str`
 - `:pre`, `:post`, `:needs`, `:fails`
+
+## Parameters and patterns
+
+```clojure
+(defn area [{:keys [w h]}] (* w h))            ; (area {:w 2 :h 3})
+(defn dist [[x1 y1] [x2 y2]] ..)               ; (dist [0 0] [3 4])
+(defn total [start & more] ..)                 ; (total 1 2 3)
+(defn main [& args] ..)                        ; bloonk run FILE -- a b
+```
+
+- The same patterns work in `let`, `fn`, `defmacro` and `doseq`. A part that is not there is `nil`.
+- With types: `[{:keys [age]} :- User]`, and `[& xs :- (Vec i64)]`. The names in `[a b]` are plain data, or `[a :- i64 b]`.
+- `more` is `nil` when there are no more arguments. With a type such as `(Vec i64)`, it is an empty vector.
+- `(if-let [x v] a b)` and `(when-let [x v] ..)` take plain data, or an `Option`, and then `x` keeps its type.
+- `(case x 1 "one" (2 3) "few" :key "k" "else")` compares with fixed values. With no last value, all else is a failure.
+- `(doseq [x xs :when (> x 1) y ys :let [z (+ x y)]] ..)` walks through all of them.
+- There is no `:as`, no `:or` and no `{a :a}` yet.
+
+## More than one file
+
+```clojure
+(ns app.main
+  (:require [app.tools :as t :refer [unless]]
+            [std.text :refer [trim]]))
+```
+
+- `:as` gives a short name, and `:refer` gives the name itself. Both work for functions, types and macros, from Bloonk and from Blood.
+- A command on one file also translates and checks all `.bloonk` files that it needs. They can be in each folder of the package.
+- `bloonk test` runs only the tests of the file that you name.
 
 ## Data and types
 
@@ -116,7 +145,7 @@ A macro gets code as plain data, and gives new code. It runs while Bloonk compil
 - A macro can make functions, types and tests. To make more than one, give a `(do ..)`.
 - A macro can use the functions of its file. It cannot run another macro of its file, but the code that it makes can use all of them.
 - A macro cannot use the outside world, and must end in 10 seconds.
-- A macro works only in its own file for now.
+- A macro works in other files too: `(t/unless ..)`, or `(unless ..)` after `:refer`. Its templates keep the names of their own file.
 - Bloonk builds the macros of a file as a small program in `.blood/bloonk/`, and builds it again only after a change.
 
 ## Proofs
@@ -159,7 +188,7 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 - `move`, `.clone()` and `?` come by themselves. A value moves at its last use, and is copied before that.
 - Only a change is visible: `(.push (mut xs) 1)`. It works on a local from `let`, or on a parameter written as `(mut xs)`.
 - `main` gets its `:needs` and `:fails` from its calls. Other functions must say them. If you forget, the error shows the exact text to add.
-- `.bloonk` and `.blood` files in one package can call each other.
+- `.bloonk` and `.blood` files in one package can call each other. A Blood function gets `& more` as one last list.
 
 ## Different from Clojure
 
@@ -170,8 +199,8 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 - Very big and very small floats print as `1e21`, not `1.0E21`.
 - A typed whole number that is too big stops the program. In plain data it is a failure.
 - `map` and `filter` work at once, on vectors and plain data, and give a vector. There are no lazy sequences.
-- `& more` works in `fn` and `defmacro`, but not in `defn` yet. `fn` cannot have a name, and no parameter can be `{:keys [a]}`.
-- `` ` `` does not add a namespace to names. Another `` ` `` inside it needs a `~` between the two.
+- `fn` cannot have a name yet.
+- `` ` `` gives a namespace only to the names that its file defines. Another `` ` `` inside it needs a `~` between the two.
 - Two function values are equal when they come from the same place in the code and hold equal values.
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.
 - `assoc` on a vector fails with `std.NotFound` if the place is not there.
@@ -187,5 +216,4 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 - A changed copy of a big collection is a full copy. Clojure shares the old parts.
 - The text for wrong data does not say which line of your code asked for it.
 - A test cannot call a function that needs the outside world, such as `println`.
-- `bloonk` compiles one file for each command. If you change two `.bloonk` files, run `bloonk check` on both.
 - A stop at run time in `bloonk run` shows the line of the `.blood` file.

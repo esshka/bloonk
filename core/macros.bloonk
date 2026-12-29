@@ -21,3 +21,31 @@
 
 (defmacro ->> [x & steps]
   (reduce (fn [acc step] (if (seq? step) `(~@step ~acc) (list step acc))) x steps))
+
+(defmacro when-let [binding & body]
+  `(if-let ~binding (do ~@body)))
+
+; `(1 "a" (2 3) "b" "else")` as the cases of a `match`.
+(defn case-arms [clauses]
+  (cond
+    (nil? clauses) '(:else (throw (ex-info "no case fits this value" {})))
+    (nil? (next clauses)) (list :else (first clauses))
+    :else (concat [(case-pattern (first clauses)) (second clauses)] (case-arms (next (next clauses))))))
+
+(defn case-pattern [x]
+  (cond
+    (seq? x) (cons 'or (map case-pattern x))
+    (symbol? x) (list 'quote x)
+    :else x))
+
+(defmacro case [x & clauses]
+  `(match ~x ~@(case-arms clauses)))
+
+(defmacro doseq [bindings & body]
+  (let [[name value & more] bindings]
+    (cond
+      (empty? bindings) `(do ~@body nil)
+      (= name :when) `(when ~value (doseq ~more ~@body))
+      (= name :let) `(let ~value (doseq ~more ~@body))
+      (keyword? name) (throw (ex-info "`doseq` knows only `:when` and `:let`" {}))
+      :else `(do (reduce (fn [done# ~name] (doseq ~more ~@body) true) true ~value) nil))))

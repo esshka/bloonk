@@ -1,0 +1,50 @@
+namespace bloonk
+
+test "patterns become plain bindings" {
+    assert body_of("(let [[a _ b] x] b)")? == "let bloonk_part1 = x.clone(); let a = item(bloonk_part1, 0)?; let b = item(bloonk_part1, 2)?; b"
+    assert body_of("(let [[a & more] x] more)")?.contains("let more = after(bloonk_part1, 1)?;")
+    assert body_of("(let [[[a]] x] a)")?.contains("let bloonk_part2 = item(bloonk_part1, 0)?; let a = item(bloonk_part2, 0)?;")
+    assert body_of("(let [{:keys [a-b]} x] a-b)")?.contains("let a_b: Val = get(")
+}
+
+test "patterns in parameters" {
+    let out = dynamic("(defstruct P [x :- i64])\n(defn f [{:keys [x]} :- P, [a]] :- i64 x)")?
+    assert out.starts_with("pub fn f(bloonk_part1: P, bloonk_part2: Val) -> i64")
+    assert out.contains("let P { x, .. } = bloonk_part1.clone();")
+}
+
+test "the last arguments become one list" {
+    let source = "(defn g [] (f 1) (f 1 2 3) (sum 1 2))\n(defn f [a & more] more)\n(defn sum [& xs :- (Vec i64)] :- i64 1)"
+    let out = dynamic(source)?
+    assert out.contains("f(Val.Int(1), Val.Nil);")
+    assert out.contains("f(Val.Int(1), Val.List([Val.Int(2), Val.Int(3)]));")
+    assert out.contains("sum([1, 2])")
+    assert out.contains("pub fn f(a: Val, bloonk_rest: Val) -> Val {")
+}
+
+test "main gets the arguments of the program" {
+    let out = dynamic("(defn main [& args] (f args))\n(defn f [x] x)")?
+    assert out.starts_with("pub fn main()") && out.contains("let args = std.os.args();")
+    assert refused("(defn main [x] x)") == "2:12 `main` takes no parameters, or only `& args`"
+}
+
+test "if-let keeps the type of an Option" {
+    let out = dynamic("(defn f [o :- (Option i64)] :- i64 (if-let [n o] n 0))")?
+    assert out.contains("match o {") && out.contains("Option.Some(n) => {") && out.contains("Option.None => {")
+    assert body_of("(if-let [n x] n 2)")?.contains("if is_true(bloonk_v0) {")
+    assert refused("(defn f [n :- i64] (if-let [a n] a 1))").contains("this one always has the type `i64`")
+}
+
+test "the macros for daily work" {
+    assert form_text(expand(read("(when-let [a b] c d)")?[0])?) == "(if-let [a b] (do c d))"
+    assert form_text(expand(read("(case x 1 a (2 b) c d)")?[0])?) == "(match x 1 a (or 2 (quote b)) c :else d)"
+    assert form_text(expand(read("(doseq [x xs :when a] b)")?[0])?).contains("(if a (do (do b nil)))")
+}
+
+test "patterns that are refused" {
+    assert refused("(defn f [a & b c] a)").contains("`&` needs one name after it")
+    assert refused("(defn f [a &] a)").contains("`&` needs one name after it")
+    assert refused("(defn f [x] (let [[a & b c] x] a))").contains("`&` needs one name after it")
+    assert refused("(defn f [x] (loop [[a] x] a))").contains("`[a b]` works only in `let`")
+    assert refused("(defn f [x] (if-let [a] 1 2))").contains("write this as `(if-let")
+}

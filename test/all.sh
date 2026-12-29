@@ -88,6 +88,18 @@ changed_macro() {
     [ "$(./bloonk run "$folder/macros.bloonk")" = 'changed' ]
 }
 
+# One command works on a file and all files that it needs.
+two_files() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    cp -R test/two_files/. "$folder/"
+    ./bloonk test "$folder/main.bloonk" && [ "$(./bloonk run "$folder/main.bloonk" -- Ann Bo)" = 'Ann!
+Bo!' ] || return 1
+    # A mistake in the other file shows the line there.
+    sed 's/(\* 2 n)/(when)/' test/two_files/lib/my-macros.bloonk >"$folder/lib/my-macros.bloonk"
+    if got=$(./bloonk check "$folder/main.bloonk" 2>&1); then echo "this was accepted"; return 1; fi
+    case $got in *'my-macros.bloonk:8:17'*) ;; *) echo "$got"; return 1 ;; esac
+}
+
 # `main` shows what is wrong with the data.
 bad_data() {
     folder=$(own_folder examples/users.bloonk)
@@ -99,7 +111,7 @@ job embedded embedded
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
-for name in sum numbers collections edn functions macros; do
+for name in sum numbers collections edn functions macros daily; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
 finish
@@ -117,6 +129,9 @@ job edn example edn 'Hi, Ann!
 job core-macros core_macros
 job changed-macro changed_macro
 job macros example macros 'a macro made this'
+job two-files two_files
+job daily example daily 'apple 3
+pear 5'
 job functions example functions '[11 12 13]'
 job users example users
 job bad-data bad_data

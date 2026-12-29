@@ -228,6 +228,7 @@ priv fn needs_type(n: Node) -> bool {
         .If { yes, no, .. } => needs_type(yes) || needs_type(no),
         .Match { arms, .. } => arms.any { arm => needs_type(arm.body) },
         .Do(xs) => needs_type(xs[xs.len() - 1]),
+        .IfSome { yes, no, .. } => needs_type(yes) || needs_type(no),
         .Let { body, .. } => needs_type(body),
         _ => false,
     }
@@ -270,7 +271,8 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
             if ty == "?" { .None } else { .Some(move ty) }
         },
         .Do(xs) => type_of(mut a, xs[xs.len() - 1]),
-        .Pass(x) => type_of(mut a, x),
+        .Pass(x) | .Spread(x) => type_of(mut a, x),
+        .IfSome { .. } => type_of(mut a, opened_if(mut a, n)),
         .Let { bindings, body } | .Loop { bindings, body } => {
             for b in bindings { push_binding(mut a, b) }
             let ty = type_of(mut a, body)

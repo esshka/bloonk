@@ -20,6 +20,8 @@ pub struct Signature {
     pub returns: str
     pub needs: Vec<str>
     pub fails: Vec<str>
+    /// The last parameter is a `& more`.
+    pub has_rest: bool
 }
 
 /// `.None` when `text` is not a function, for example a type.
@@ -40,6 +42,7 @@ pub fn read_signature(path: str, text: str) -> Option<Signature> {
     let params = split_top(text[i + 1..end])
     let modes = [if p.starts_with("mut ") { Mode.Change } else if p.starts_with("move ") { Mode.Take } else { Mode.Borrow } for p in params]
     let types = [parameter_type(p) for p in params]
+    let has_rest = params.any { p => p.starts_with("${REST_OUT}:") }
     let rest = text[end + 1..].trim()
     let returns = UNIT
     if rest.starts_with("->") {
@@ -49,7 +52,7 @@ pub fn read_signature(path: str, text: str) -> Option<Signature> {
     }
     .Some(Signature {
         path: path.clone(), generics: move generics, modes: move modes, types: move types, returns: move returns,
-        needs: read_row(rest, "needs"), fails: read_row(rest, "fails"),
+        needs: read_row(rest, "needs"), fails: read_row(rest, "fails"), has_rest,
     })
 }
 

@@ -98,9 +98,10 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 
 | Today | Not yet |
 |---|---|
-| functions, `loop`, `cond`, `->`, `->>` | macros from another file |
-| functions as values, `partial`, `comp`, `apply` | lazy sequences |
-| your own macros | a REPL |
+| functions, `& more`, `{:keys [a]}`, `[a b]` | lazy sequences |
+| `loop`, `cond`, `case`, `if-let`, `doseq`, `->`, `->>` | a REPL |
+| functions as values, `partial`, `comp`, `apply` | `clojure.string` and other libraries |
+| your own macros, also from another file | |
 | structs, enums, `match`, types with rules | |
 | vectors, maps, keywords, EDN, `map`, `filter`, `reduce` | |
 | `deftest`, contracts, models, properties | |
@@ -118,6 +119,7 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [collections](examples/collections.bloonk) | vectors and maps |
 | [shapes](examples/shapes.bloonk) | structs, enums, types with rules, JSON |
 | [functions](examples/functions.bloonk) | functions that you store, pass and return |
+| [daily](examples/daily.bloonk) | `{:keys [a]}`, `& more`, `if-let`, `case`, `doseq` |
 | [macros](examples/macros.bloonk) | your own macros |
 | [edn](examples/edn.bloonk) | code with no types: maps, keywords and EDN |
 | [users](examples/users.bloonk) | a struct that goes to EDN and back |
@@ -129,11 +131,11 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 Bloonk is written in Blood.
 
 - `compiler/`: the steps are `read`, `analyze`, `adapt` and `emit`, and each one is a file. Tests sit next to the code.
-- `core/`: `when`, `cond`, `->` and `->>`, written in Bloonk. After a change there, run `./bloonk macros core/macros.bloonk`.
+- `core/`: `when`, `cond`, `case`, `->` and others, written in Bloonk. After a change there, run `./bloonk macros core/macros.bloonk`.
 - `runtime/`: the code behind plain data. After a change there, run `runtime/embed.sh`.
 - `examples/`, `test/`, and `docs/` for the website.
 
-`test/all.sh` runs every check. It also runs six of the examples on real Clojure, which must agree, so it needs `clojure`.
+`test/all.sh` runs every check. It also runs seven of the examples on real Clojure, which must agree, so it needs `clojure`.
 
 ## License
 

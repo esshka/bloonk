@@ -446,8 +446,8 @@ priv fn emit_expr(mut w: Writer, n: Node) {
         .Key(s) => put(mut w, "${VAL}.Key(${quoted(s)})"),
         .Name(s) => put(mut w, s),
         .Shown(x) => emit_expr(mut w, x),
-        // `adapt` replaces it.
-        .Lambda { .. } => put(mut w, "()"),
+        // `adapt` replaces these.
+        .Lambda { .. } | .IfSome { .. } | .Spread(_) => put(mut w, "()"),
         .Function { name, takes, has_rest, code, held } => {
             put(mut w, "bloonk.data.function(${quoted(name)}, ${takes}, ${has_rest}, { held, args => try ${code}(held, args) }, [")
             commas(mut w, held)

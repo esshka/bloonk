@@ -72,6 +72,7 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
             .Fn(d) => own.push(Signature {
                 path: "${m.name}.${d.name}", generics: [t.name.clone() for t in d.types], modes: [p.mode for p in d.params],
                 types: [p.ty.clone() for p in d.params], returns: d.returns.clone(), needs: d.needs.clone(), fails: d.fails.clone(),
+                has_rest: d.params.any({ p => p.name == REST_OUT }),
             }),
             .Type(t) => types.push(t.clone()),
             .Test { .. } | .Model(_) | .Property(_) => (),
@@ -310,6 +311,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         },
         .Call { target, args } => {
             let f = find_function(mut a, target, a.ns)
+            if f is .Some(found) && found.has_rest { return own_call(mut a, at, target, packed(found, at, args), f, want, live) }
             return own_call(mut a, at, target, args, f, want, live)
         },
         .Method { name, args } => return own_method(mut a, n, name, args, want, live),
@@ -336,6 +338,8 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             yes: own_slot(mut a, yes, ty, end, live),
             no: own_slot(mut a, no, ty, end, live),
         },
+        .IfSome { .. } => return own_slot(mut a, opened_if(mut a, n), ty, want, live),
+        .Spread(x) => return own_slot(mut a, x, ty, want, live),
         .Do(xs) => {
             let out: Vec<Node> = []
             for i in 0..xs.len() {
