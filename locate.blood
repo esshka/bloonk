@@ -16,7 +16,11 @@ pub fn locate(origin: Origin, output: str) -> str {
     let out = ""
     // The place whose code line comes next in the output.
     let shown_at: Option<Pos> = .None
+    // Blood can print more lines of its own code after the first one.
+    let skips = false
     for l in output.lines() {
+        if skips && (is_code_line(l) || l.trim() == "...") { continue }
+        skips = false
         if shown_at is .Some(at) && l.trim() == "|" {
             out.push("   |\n")
             continue
@@ -26,6 +30,7 @@ pub fn locate(origin: Origin, output: str) -> str {
             let code: str = if i < source_lines.len() { source_lines[i].clone() } else { "" }
             out.push("${at.line} | ${code}\n")
             shown_at = .None
+            skips = true
             continue
         }
         let (text, at) = locate_line(origin, l)

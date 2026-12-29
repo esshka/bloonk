@@ -118,6 +118,10 @@ priv fn read_form(text: str, mut c: Cursor, depth: u64) -> Form fails { Error } 
         },
         ')' | ']' | '}' => fail Error { at, message: "this closing bracket has no opening bracket" },
         '"' => .Text(read_text(text, mut c)?),
+        '#' if next == '(' => {
+            step(text, mut c)
+            short_fn(at, read_items(text, mut c, ')', depth)?)?
+        },
         '\'' | '`' | '~' | '@' | '^' | '#' | '\\' =>
             fail Error { at, message: "`${text[c.i..c.i + 1]}` is not supported yet" },
         ':' => {
@@ -138,6 +142,43 @@ priv fn read_form(text: str, mut c: Cursor, depth: u64) -> Form fails { Error } 
         },
     }
     Form { at, kind: move kind }
+}
+
+/// `#(+ % 1)` is `(fn [%1] (+ %1 1))`.
+priv fn short_fn(at: Pos, items: Vec<Form>) -> Kind fails { Error } {
+    let count: u32 = 0
+    let body: Vec<Form> = []
+    for x in items { body.push(name_holes(x, mut count)?) }
+    let params = [Form { at, kind: .Sym("%${i + 1}") } for i in 0..count]
+    .List([Form { at, kind: .Sym("fn") }, Form { at, kind: .Vector(move params) }, Form { at, kind: .List(move body) }])
+}
+
+/// Gives `%` its full name `%1`, and finds the highest number.
+priv fn name_holes(f: Form, mut count: u32) -> Form fails { Error } {
+    match f.kind {
+        .Sym(name) => {
+            if !name.starts_with("%") { return f.clone() }
+            let n = if name == "%" { 1 } else { hex_value(if name.len() == 2 { name.byte(1) } else { ' ' }) ?? 0 }
+            if n < 1 || n > 9 { fail Error { at: f.at, message: "`${name}` is not a value of `#( )`: use `%`, `%1` or `%2`" } }
+            count = std.num.max(count, n)
+            Form { at: f.at, kind: .Sym("%${n}") }
+        },
+        .List(xs) => {
+            if xs.len() > 1 && xs[1].kind is .Vector(ps) && !ps.is_empty() && ps[0].kind is .Sym(p) && p == "%1" {
+                fail Error { at: f.at, message: "`#( )` cannot be inside another `#( )`: use `fn`" }
+            }
+            Form { at: f.at, kind: .List(all_holes(xs, mut count)?) }
+        },
+        .Vector(xs) => Form { at: f.at, kind: .Vector(all_holes(xs, mut count)?) },
+        .Map(xs) => Form { at: f.at, kind: .Map(all_holes(xs, mut count)?) },
+        _ => f.clone(),
+    }
+}
+
+priv fn all_holes(xs: Vec<Form>, mut count: u32) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    for x in xs { out.push(name_holes(x, mut count)?) }
+    out
 }
 
 priv fn read_items(text: str, mut c: Cursor, close: u8, depth: u64) -> Vec<Form> fails { Error } {

@@ -82,12 +82,13 @@ priv fn run(args: Vec<str>, source: str) -> u8
     }
     if stem == "package" || stem == "workspace" { fail NotOurs { path: move made } }
     if std.sys.Fs.exists(made)? && !std.sys.Fs.read_text(made)?.starts_with(HEADER) { fail NotOurs { path: move made } }
-    let emitted = emit(adapt_to(folder, made, source_name, module)?, source_name)
+    let (emitted, is_complete) = generate(folder, made, source_name, module)?
     std.sys.Fs.write_atomic(made, emitted.text)?
 
     let origin = Origin { shown: file.clone(), source: source.clone(), made: move made, marks: emitted.marks.clone() }
     // `blood test` and `blood build` leave out the place of some errors, `blood check` gives them all.
-    let code = blood(origin, folder, ["check", made_name.clone()], verb == "check")?
+    let code = blood(origin, folder, ["check", made_name.clone()], verb == "check" && is_complete)?
+    if code == 0 && !is_complete { fail problem(module.at, "Blood did not give the signatures that this file needs") }
     if code != 0 || verb == "check" { return code }
     let entry = "${module.name}.main"
     match verb {
@@ -118,24 +119,25 @@ priv fn has_main(m: Module) -> bool {
     false
 }
 
-/// Adapts `m`, and asks Blood for each signature that this needs.
-priv fn adapt_to(folder: str, made: str, source_name: str, m: Module) -> Module
+/// Makes the Blood file, and asks Blood for each signature that this needs.
+/// Gives `false` and only the outline when the package does not load: `blood check` then tells why.
+priv fn generate(folder: str, made: str, source_name: str, m: Module) -> (Emitted, bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Error, std.sys.IoError }
 {
     let known: Map<str, str> = Map.new()
     let adapted = adapt(m, known)
+    let start = emit(outline(m), source_name)
     // Blood answers only when all names in the package exist, and an old file here can have a wrong one.
-    if !adapted.asks.is_empty() { std.sys.Fs.write_atomic(made, emit(m, source_name).text)? }
+    if !adapted.asks.is_empty() { std.sys.Fs.write_atomic(made, start.text)? }
     while !adapted.asks.is_empty() {
-        // The package does not load: `blood check` tells why.
-        let .Some(answers) = look_up(folder, adapted.asks)? else { return m.clone() }
+        let .Some(answers) = look_up(folder, adapted.asks)? else { return (move start, false) }
         for name in adapted.asks { known.insert(name.clone(), "") }
         for a in answers { known.insert(a.name.clone(), a.text.clone()) }
         adapted = adapt(m, known)
     }
     if adapted.problem is .Some(e) { fail e.clone() }
-    adapted.module.clone()
+    (emit(adapted.module, source_name), true)
 }
 
 /// A name that Blood has, and its signature.

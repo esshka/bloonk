@@ -12,7 +12,10 @@ pub enum Mode {
 pub struct Signature {
     /// Full path of the function. Names in the other fields are relative to it.
     pub path: str
+    pub generics: Vec<str>
     pub modes: Vec<Mode>
+    /// The type of each parameter.
+    pub types: Vec<str>
     /// `()` when there is none.
     pub returns: str
     pub needs: Vec<str>
@@ -34,23 +37,28 @@ pub fn read_signature(path: str, text: str) -> Option<Signature> {
     }
     if i >= text.len() || text.byte(i) != '(' { return .None }
     let end = closing(text, i)
-    let modes = [
-        if p.starts_with("mut ") { Mode.Change } else if p.starts_with("move ") { Mode.Take } else { Mode.Borrow }
-        for p in split_top(text[i + 1..end])
-    ]
+    let params = split_top(text[i + 1..end])
+    let modes = [if p.starts_with("mut ") { Mode.Change } else if p.starts_with("move ") { Mode.Take } else { Mode.Borrow } for p in params]
+    let types = [parameter_type(p) for p in params]
     let rest = text[end + 1..].trim()
     let returns = UNIT
     if rest.starts_with("->") {
         let stop = rest.len()
         for word in ["needs", "fails", "requires", "ensures", "from", "="] { stop = std.num.min(stop, find_word(rest, word)) }
         returns = rest[2..stop].trim()
-        // `T` says nothing about the real type.
-        if generics.contains(returns) { returns = "" }
     }
     .Some(Signature {
-        path: path.clone(), modes: move modes, returns: move returns,
+        path: path.clone(), generics: move generics, modes: move modes, types: move types, returns: move returns,
         needs: read_row(rest, "needs"), fails: read_row(rest, "fails"),
     })
+}
+
+/// `u64` in `cap: u64 = 8`.
+priv fn parameter_type(p: str) -> str {
+    let at = p.find(":") ?? p.len()
+    if at == p.len() { return "?" }
+    let rest = p[at + 1..].trim()
+    rest[..find_word(rest, "=")].trim()
 }
 
 /// The names in `needs { .. }`. A row with no braces (`fails E`) only passes on what a closure does.
@@ -140,7 +148,7 @@ priv fn method_path(ty: str, name: str) -> str {
     "${t[..t.find("<") ?? t.len()]}.${name}"
 }
 
-priv fn is_plain(ty: str) -> bool {
+priv fn is_scalar(ty: str) -> bool {
     match ty {
         "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" | "f64" | "f32" | "f16" | "bool" => true,
         _ => false,

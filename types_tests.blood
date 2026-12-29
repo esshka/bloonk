@@ -1,0 +1,80 @@
+namespace bloonk
+
+test "a struct, an enum and a type with a rule" {
+    let source = """
+        (defstruct Pair "Two." [a :- T, b-c :- (Vec T)] {:types [T] :derive [Eq std.Json]})
+        (defenum Shape Empty (Circle [r :- i64]) {:derive [Eq]})
+        (deftype Percent :- u64 (<= % 100))
+        (defstruct Ticket [id :- i64] {:linear true})
+        """
+    let expected = """
+        /// Two.
+        @derive(Eq, std.Json)
+        pub struct Pair<T> {
+            pub a: T,
+            pub b_c: Vec<T>,
+        }
+
+        @derive(Eq)
+        pub enum Shape {
+            Empty,
+            Circle { r: i64 },
+        }
+
+        pub type Percent = u64 where (self <= 100)
+
+        pub linear struct Ticket {
+            pub id: i64,
+        }
+        """
+    assert made(source)? == expected.trim()
+}
+
+test "a type parameter of a function can always be copied" {
+    assert made("(defn f [a :- T] :- T {:types [(T std.Ord)]} a)")?.contains("pub fn f<T: std.Ord + std.Clone>(a: T) -> T")
+    assert made("(defn f [a :- T] :- T {:types [(T std.Copy)]} a)")?.contains("<T: std.Copy>")
+}
+
+test "patterns" {
+    let out = made("(defn f [m :- M] :- i64 (match m M/A 1 (M/B x) x (M/C {:p 1 :q _}) 2 (M/C {:keys [p]}) p (or 1 \"$\") 3 _ 4))")?
+    for text in ["M.A => {", "M.B(x) => {", "M.C { p: 1, q: _, .. } => {", "M.C { p: p, .. } => {", "1 | \"$$$$\" => {", "_ => {"] {
+        assert out.contains(text)
+    }
+}
+
+test "structs are made, changed and taken apart" {
+    let user = "(defstruct User [name :- str, age :- i64])\n"
+    let made_user = adapted("${user}(defn f [n :- str] :- User (User {:name n :age 1}))")?
+    assert made_user.contains("User { name: n.clone(), age: 1 }")
+    let older = adapted("${user}(defn f [u :- User] :- User (assoc u :age (inc (:age u))))")?
+    assert older.contains("User { age: (u.age + 1), ..u.clone() }")
+    let parts = adapted("${user}(defn f [u :- User] :- str (let [{:keys [name]} u] name))")?
+    assert parts.contains("let User { name, .. } = u.clone();")
+}
+
+test "a name in a pattern looks into the value, so it is copied when it stays" {
+    let source = "(defn f [o :- (Option str), n :- (Option i64)] :- str (match o (Option/Some s) s Option/None \"\"))"
+    assert adapted(source)?.contains("s.clone()")
+    assert !adapted("(defn f [n :- (Option i64)] :- i64 (match n (Option/Some i) i Option/None 0))")?.contains("clone")
+}
+
+test "a parameter with move belongs to the function" {
+    assert adapted("(defn f [(move s) :- str] :- str s)")?.starts_with("pub fn f(move s: str) -> str {\n    s\n}")
+    let both = adapted("(defn g [(move s) :- str] :- str s)\n(defn f [] :- str (let [a (str 1)] (g a)))")?
+    assert both.contains("g(move a)")
+}
+
+test "what the type forms refuse" {
+    assert refusal("(defstruct user [a :- i64])").contains("starts with a capital letter")
+    assert refusal("(defn F [] :- i64 1)").contains("only a type name starts with a capital letter")
+    assert refusal("(defstruct U [a])") == "2:15 `a` needs a type, such as `a :- i64`"
+    assert refusal("(defstruct U [a :- i64 a :- i64])").contains("is here twice")
+    assert refusal("(defstruct U [a :- i64] {:nope 1})").contains("the options here are")
+    assert refusal("(defenum E)").contains("at least one variant")
+    assert refusal("(defenum E (a [x :- i64]))").contains("with a capital letter first")
+    assert refusal("(deftype P :- u64)").contains("write this as `(deftype P :- u64")
+    assert refusal("(defn f [x :- i64] :- i64 (match x 1))").contains("a pattern and a result")
+    assert refusal("(defn f [x :- i64] :- i64 (match x A 1))").contains("write the full variant")
+    assert refusal("(defn f [x :- i64] :- i64 (match x (or a b) 1))").contains("cannot have names in it")
+    assert refusal("(defn f [x :- i64] :- i64 (let [{:nope [a]} x] a))").contains("a binding starts with a name or with")
+}

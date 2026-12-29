@@ -18,9 +18,21 @@ test "modes, type parameters and a missing return type" {
     assert s.returns == UNIT
 }
 
-test "a return type that is only a type parameter is not known" {
-    assert sig("pub fn std.Vec.pop<T: ?Discard>(mut v: std.Vec<T>) -> T fails { std.NotFound }")?.returns == ""
-    assert sig("pub fn std.Vec.new<T: ?Discard>() -> std.Vec<T>")?.returns == "std.Vec<T>"
+test "type parameters and the types of the parameters" {
+    let s = sig("pub fn std.Vec.pop<T: ?Discard, K>(mut v: std.Vec<T>, n: u64 = 1) -> T fails { std.NotFound }")?
+    assert s.generics == ["T", "K"]
+    assert s.types == ["std.Vec<T>", "u64"]
+    assert s.returns == "T"
+}
+
+test "type parameters get their types from the values" {
+    let values: Vec<str> = ["?", "?"]
+    unify("std.Map<K, Vec<V>>", "Map<str, Vec<i64>>", ["K", "V"], mut values)
+    assert values == ["str", "i64"]
+    assert fill("Option<(K, V)>", ["K", "V"], values) == "Option<(str, i64)>"
+    let item: Vec<str> = ["?"]
+    unify("[T]", "Vec<view str>", ["T"], mut item)
+    assert item == ["str"]
 }
 
 test "rows, and the parts that end a return type" {

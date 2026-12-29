@@ -1,0 +1,51 @@
+(ns demo.collections)
+
+; Vectors and maps. The tests here also run on real Clojure.
+
+(defn squares-of-odd [xs :- (Vec i64)] :- (Vec i64)
+  (->> xs (filter #(= (mod % 2) 1)) (map (fn [x] (* x x)))))
+
+(defn total [xs :- (Vec i64)] :- i64
+  (reduce + 0 xs))
+
+(defn upto [n :- i64] :- (Vec i64)
+  (loop [i 0, acc :- (Vec i64) []]
+    (if (= i n) acc (recur (inc i) (conj acc i)))))
+
+(defn doubled [xs :- (Vec i64)] :- (Vec i64)
+  (reduce (fn [acc x] (conj acc (* 2 x))) [] xs))
+
+(defn stock [] :- (Map str i64)
+  (assoc {"apple" 3} "pear" 4 "apple" 5))
+
+(deftest vectors
+  (is (= (squares-of-odd [1 2 3 4 5]) [1 9 25]))
+  (is (= (total [1 2 3]) 6))
+  (is (= (total []) 0))
+  (is (= (upto 4) [0 1 2 3]))
+  (is (= (doubled [1 2]) [2 4]))
+  (is (= (map inc [1 2]) [2 3]))
+  (is (= (count (upto 3)) 3)))
+
+(deftest values-never-change
+  (let [a [1 2]
+        b (conj a 3 4)
+        c (assoc a 0 9)]
+    (is (= a [1 2]))
+    (is (= b [1 2 3 4]))
+    (is (= c [9 2]))))
+
+(deftest lookups
+  (is (= (get [7 8] 1 0) 8))
+  (is (= (get [7 8] 5 0) 0))
+  (is (= (get [7 8] (- 0 1) 0) 0))
+  (is (= (get (stock) "apple" 0) 5))
+  (is (= (get (stock) "plum" 0) 0))
+  (is (= (count (stock)) 2))
+  (is (= (count "é→") 2)))
+
+(deftest nested
+  (let [rows [[1 2] [3] []]]
+    (is (= (map count rows) [2 1 0]))
+    (is (= (map total rows) [3 3 0]))
+    (is (= (reduce (fn [acc row] (+ acc (total row))) 0 rows) 6))))

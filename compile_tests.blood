@@ -87,10 +87,10 @@ test "a local can have the name of an operator" {
 test "refusals name the place" {
     assert refusal("(defn f [n] :- i64 n)") == "2:10 `n` needs a type, such as `n :- i64`"
     assert refusal("(defn f [] 1)") == "2:1 `f` needs a return type after the parameters, such as `:- i64` or `:- unit`"
-    assert refusal("(def x 1)") == "2:1 only `defn` and `deftest` can be at the top level for now"
+    assert refusal("(def x 1)") == "2:1 only `defn`, `deftest`, `defstruct`, `defenum` and `deftype` can be at the top level for now"
     assert refusal("(defn f [] :- i64 1)\n(defn f [] :- i64 2)") == "3:1 `f` is defined twice"
     assert refusal("(defn f [] :- i64 :a)") == "2:19 keywords as values come in step 5"
-    assert refusal("(defn f [] :- i64 {:nope [a]} 1)") == "2:20 the options here are `:pre`, `:post`, `:needs` and `:fails`"
+    assert refusal("(defn f [] :- i64 {:nope [a]} 1)") == "2:20 the options here are `:pre`, `:post`, `:needs`, `:fails` and `:types`"
     assert refusal("(defn f [] :- i64 (is true))") == "2:19 `is` can only be in a `deftest`"
     assert refusal("(defn f [] :- i64 (= 1 2 3))") == "2:19 `=` cannot take 3 values here"
     assert refusal("(defn f [] :- i64 (cond true 1 false))") == "2:32 this `cond` test has no value after it"
@@ -123,7 +123,7 @@ test "Blood's messages move to the source file" {
     let origin = Origin { shown: "x/a.bloonk", source: source.clone(), made: "/p q/x/a.blood", marks: emitted.marks.clone() }
     let line_of_call: u32 = 5
     assert emitted.text.lines()[4] == "    g(\"é\", nope)"
-    let output = "bad (x/a.blood) at p q/x/a.blood:5:12\n --> x/a.blood:5:12\n  |\n5 |     g(..)\nin a.blood:${line_of_call}, not za.blood:5:12 or y/a.blood:5"
+    let output = "bad (x/a.blood) at p q/x/a.blood:5:12\n --> x/a.blood:5:12\n  |\n5 |     g(..)\n6 |     more\n    ...\nin a.blood:${line_of_call}, not za.blood:5:12 or y/a.blood:5"
     let expected = "bad (x/a.bloonk) at x/a.bloonk:3:10\n --> x/a.bloonk:3:10\n   |\n3 |   (g \"é\" nope))\nin x/a.bloonk:3:3, not za.blood:5:12 or y/a.blood:5\n"
     assert locate(origin, output) == expected
 }

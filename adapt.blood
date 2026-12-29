@@ -23,16 +23,12 @@ priv enum Want {
     Drop
 }
 
-/// A type name, and the path that it is relative to.
-priv struct Typed {
-    name: str
-    home: str
-}
-
 priv struct Local {
     name: str
-    is_param: bool
-    ty: Option<Typed>
+    /// Somebody else owns the value, so it is copied when it must stay.
+    is_borrowed: bool
+    can_change: bool
+    ty: Option<str>
 }
 
 priv struct Adapter {
@@ -40,25 +36,45 @@ priv struct Adapter {
     known: Map<str, str>
     ns: str
     own: Vec<Signature>
+    types: Vec<TypeDef>
     asks: Vec<str>
     problem: Option<Error>
     locals: Vec<Local>
     needs: Vec<str>
     fails: Vec<str>
+    /// Makes the names of new locals unique.
+    made: u64
+}
+
+/// The module with empty function bodies. Blood can load it when the bodies are still wrong.
+pub fn outline(m: Module) -> Module {
+    let items: Vec<Item> = []
+    for item in m.items {
+        match item {
+            .Fn(d) => items.push(.Fn(Defn { pre: [], post: [], body: Node { at: d.at, expr: .Unit }, ..d.clone() })),
+            .Type(_) => items.push(item.clone()),
+            .Test { .. } => (),
+        }
+    }
+    Module { at: m.at, name: m.name.clone(), items: move items }
 }
 
 pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
     let own: Vec<Signature> = []
+    let types: Vec<TypeDef> = []
     for item in m.items {
-        if item is .Fn(d) {
-            own.push(Signature {
-                path: "${m.name}.${d.name}", modes: [Mode.Borrow for _ in d.params], returns: d.returns.clone(),
-                needs: d.needs.clone(), fails: d.fails.clone(),
-            })
+        match item {
+            .Fn(d) => own.push(Signature {
+                path: "${m.name}.${d.name}", generics: [t.name.clone() for t in d.types], modes: [p.mode for p in d.params],
+                types: [p.ty.clone() for p in d.params], returns: d.returns.clone(), needs: d.needs.clone(), fails: d.fails.clone(),
+            }),
+            .Type(t) => types.push(t.clone()),
+            .Test { .. } => (),
         }
     }
     let a = Adapter {
-        known: known.clone(), ns: m.name.clone(), own: move own, asks: [], problem: .None, locals: [], needs: [], fails: [],
+        known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
+        locals: [], needs: [], fails: [], made: 0,
     }
     let items = [adapt_item(mut a, item) for item in m.items]
     Adapted {
@@ -72,12 +88,15 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
     a.needs = []
     a.fails = []
     match item {
+        .Type(_) => item.clone(),
         .Test { at, title, body } => .Test { at, title: title.clone(), body: own(mut a, body, .Drop, []) },
         .Fn(d) => {
             for p in d.params {
-                a.locals.push(Local { name: p.name.clone(), is_param: true, ty: .Some(Typed { name: p.ty.clone(), home: a.ns.clone() }) })
+                a.locals.push(Local {
+                    name: p.name.clone(), is_borrowed: !(p.mode is .Take), can_change: !(p.mode is .Borrow), ty: .Some(p.ty.clone()),
+                })
             }
-            let body = own(mut a, d.body, if d.returns == UNIT { .Drop } else { .Keep }, [])
+            let body = own_slot(mut a, d.body, .Some(d.returns.clone()), if d.returns == UNIT { .Drop } else { .Keep }, [])
             let needs = d.needs.clone()
             let failures = d.fails.clone()
             if d.name == "main" {
@@ -128,12 +147,16 @@ priv fn full_name(mut a: Adapter, name: str, home: str) -> str {
     find_path(mut a, candidates(name, home)) ?? name.clone()
 }
 
+priv fn is_own_function(a: Adapter, f: Signature) -> bool {
+    for o in a.own {
+        if o.path == f.path { return true }
+    }
+    false
+}
+
 /// Notes what a call of `f` asks from the function around it.
 priv fn note_effects(mut a: Adapter, f: Signature) {
-    let is_own = false
-    for o in a.own {
-        if o.path == f.path { is_own = true }
-    }
+    let is_own = is_own_function(a, f)
     for n in f.needs {
         let name = if is_own { n.clone() } else { full_name(mut a, n, f.path) }
         a.needs = join_names(a.needs, [move name])
@@ -152,6 +175,15 @@ priv fn note_effects(mut a: Adapter, f: Signature) {
     }
 }
 
+/// Like `own`, for a place whose type is `ty`. A map literal needs that type.
+priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec<str>) -> Node {
+    if n.expr is .Table(xs) {
+        let calls = table(mut a, n.at, xs, ty)
+        return own(mut a, calls, want, live)
+    }
+    own(mut a, n, want, live)
+}
+
 /// `live` has the names that later code still uses.
 priv fn own(mut a: Adapter, n: Node, want: Want, live: Vec<str>) -> Node {
     let at = n.at
@@ -160,14 +192,30 @@ priv fn own(mut a: Adapter, n: Node, want: Want, live: Vec<str>) -> Node {
     let expr: Expr = match n.expr {
         .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) => n.expr.clone(),
         .Name(x) => own_name(a, at, x, want, live),
+        .Vector(xs) => .Vector(own_all(mut a, xs, .Keep, live)),
+        .Table(_) => return own_slot(mut a, n, .None, want, live),
+        .Core { name, args } => {
+            let .Some(calls) = core_call(mut a, at, name, args) else { return n.clone() }
+            return own(mut a, calls, want, live)
+        },
+        .Each { item, source, keep, body } => own_each(mut a, item, source, keep, body, live),
+        .Fold { acc, item, source, body } => own_fold(mut a, acc, item, source, body, live),
+        .Build { path, fields, base } => own_build(mut a, at, path, fields, base, live),
+        .Match { value, arms } => own_match(mut a, value, arms, end, live),
+        // A variant such as `Option.Some`, or a type with a rule: it keeps its values.
+        .Call { target, args } if is_type_path(target) => .Call { target: target.clone(), args: own_all(mut a, args, .Keep, live) },
         .Call { target, args } => {
             let f = find_function(mut a, target, a.ns)
             return own_call(mut a, at, target, args, f, want, live)
         },
         .Method { name, args } => return own_method(mut a, n, name, args, want, live),
-        .Infix { op, args } => .Infix { op: op.clone(), args: own_all(mut a, args, .Read, live) },
+        .Infix { op, args } => {
+            let parts = own_all(mut a, args, .Read, live)
+            if literal_type(args[0]) is .None && args.len() == 2 && is_loose(args[0]) && is_loose(args[1]) { parts[0] = pin(a, parts[0]) }
+            .Infix { op: op.clone(), args: move parts }
+        },
         .Prefix { op, arg } => .Prefix { op: op.clone(), arg: own(mut a, arg, .Read, live) },
-        .Join(xs) => .Join(own_all(mut a, xs, .Read, live)),
+        .Join(xs) => .Join([with_type(mut a, x) for x in own_all(mut a, xs, .Read, live)]),
         .Recur(xs) => .Recur(own_all(mut a, xs, .Keep, live)),
         .If { cond, yes, no } => .If {
             cond: own(mut a, cond, .Read, join_names(live, join_names(free(yes), free(no)))),
@@ -205,7 +253,7 @@ priv fn own(mut a: Adapter, n: Node, want: Want, live: Vec<str>) -> Node {
     Node { at, expr: move expr }
 }
 
-priv fn find_binding(a: Adapter, name: str) -> Option<Local> {
+priv fn find_local_type(a: Adapter, name: str) -> Option<Local> {
     let found: Option<Local> = .None
     for l in a.locals {
         if l.name == name { found = .Some(l.clone()) }
@@ -217,37 +265,114 @@ priv fn own_name(a: Adapter, at: Pos, x: str, want: Want, live: Vec<str>) -> Exp
     let same = Expr.Name(x.clone())
     if want is .Read | .Drop { return same }
     // Not a local: a function or a constant.
-    let .Some(local) = find_binding(a, x) else { return same }
-    if local.ty is .Some(t) && is_plain(t.name) { return same }
-    if local.is_param || live.contains(x) { return .Clone(Node { at, expr: move same }) }
+    let .Some(local) = find_local_type(a, x) else { return same }
+    if local.ty is .Some(t) && is_plain(a, t) { return same }
+    if local.is_borrowed || live.contains(x) { return .Clone(Node { at, expr: move same }) }
     if want is .Give { .Give(x.clone()) } else { same }
 }
 
 /// The parts of one expression. Blood can hold an earlier part while it works on a later one,
 /// so a name in two parts counts as still in use in both.
 priv fn own_all(mut a: Adapter, xs: Vec<Node>, want: Want, live: Vec<str>) -> Vec<Node> {
-    let wants = [want for _ in xs]
-    own_parts(mut a, xs, wants, live)
+    let types: Vec<Option<str>> = [.None for _ in xs]
+    own_parts(mut a, xs, [want for _ in xs], types, live)
 }
 
-priv fn own_parts(mut a: Adapter, xs: Vec<Node>, wants: Vec<Want>, live: Vec<str>) -> Vec<Node> {
+priv fn own_parts(mut a: Adapter, xs: Vec<Node>, wants: Vec<Want>, types: Vec<Option<str>>, live: Vec<str>) -> Vec<Node> {
     let out: Vec<Node> = []
     for i in 0..xs.len() {
         let others = live.clone()
         for j in 0..xs.len() {
             if j != i { others = join_names(others, free(xs[j])) }
         }
-        out.push(if xs[i].expr is .Mut(_) { xs[i].clone() } else { own(mut a, xs[i], wants[i], others) })
+        out.push(if xs[i].expr is .Mut(_) { xs[i].clone() } else { own_slot(mut a, xs[i], types[i], wants[i], others) })
     }
     out
 }
 
+/// True for a value that Blood copies by itself.
+priv fn is_plain(a: Adapter, ty: str) -> bool {
+    if is_scalar(ty) { return true }
+    let .Some(def) = find_type(a, ty) else { return false }
+    if def.shape is .Rule { base, .. } { return is_scalar(base) }
+    def.derive.contains("Copy") || def.derive.contains("std.Copy")
+}
+
+priv fn push_local(mut a: Adapter, name: str, is_borrowed: bool, move ty: Option<str>) {
+    a.locals.push(Local { name: name.clone(), is_borrowed, can_change: !is_borrowed, ty: move ty })
+}
+
 priv fn push_binding(mut a: Adapter, b: Binding) {
-    let ty: Option<Typed> = match b.ty {
-        .Some(t) => .Some(Typed { name: t.clone(), home: a.ns.clone() }),
-        .None => type_of(mut a, b.init),
+    let ty: Option<str> = if b.ty is .Some(t) { .Some(t.clone()) } else { type_of(mut a, b.init) }
+    if b.keys.is_empty() { return push_local(mut a, b.name, false, move ty) }
+    for k in b.keys {
+        let field: Option<str> = if ty is .Some(t) { field_type(a, t, k) } else { .None }
+        push_local(mut a, k, false, move field)
     }
-    a.locals.push(Local { name: b.name.clone(), is_param: false, ty: move ty })
+}
+
+priv fn push_pattern(mut a: Adapter, whole: Option<str>, arm: Arm) {
+    for n in arm.names {
+        let ty = pattern_type(a, whole, n)
+        push_local(mut a, n.name, true, move ty)
+    }
+}
+
+/// The binding with its new value, and with a type where Blood cannot find one.
+priv fn own_binding(mut a: Adapter, b: Binding, live: Vec<str>) -> Binding {
+    let init = own_slot(mut a, b.init, b.ty, .Keep, live)
+    let ty = b.ty.clone()
+    if ty is .None && !b.keys.is_empty() {
+        ty = type_of(mut a, b.init)
+        if ty is .None { fault(mut a, b.at, "Bloonk does not know the type here: write it after the fields, `{:keys [..]} :- User`") }
+    }
+    if ty is .None && needs_type(b.init) { ty = complete(type_of(mut a, b.init)) }
+    if ty is .None { init = pin(a, init) }
+    Binding { ty: move ty, init: move init, ..b.clone() }
+}
+
+/// `n` for a place that gives no type. Blood reads `[1 2]` as a fixed array there.
+priv fn with_type(mut a: Adapter, n: Node) -> Node {
+    if needs_type(n) && complete(type_of(mut a, n)) is .Some(ty) { return changed(mut a, n.at, n, .Some(ty)) { _ => [] } }
+    pin(a, n)
+}
+
+priv fn own_build(mut a: Adapter, at: Pos, path: str, fields: Vec<FieldInit>, base: Vec<Node>, live: Vec<str>) -> Expr {
+    let owner: str = path.clone()
+    if base.len() > 0 {
+        if type_of(mut a, base[0]) is .Some(ty) {
+            owner = type_head(ty)
+        } else {
+            fault(mut a, at, "Bloonk does not know the type here: bind the struct with `let [x :- the-type ..]`")
+        }
+    }
+    let parts = base.clone()
+    let types: Vec<Option<str>> = [.None for _ in base]
+    for f in fields {
+        parts.push(f.value.clone())
+        types.push(field_type(a, owner, f.name))
+    }
+    let wants: Vec<Want> = [Want.Keep for _ in parts]
+    let values = own_parts(mut a, parts, wants, types, live)
+    let out: Vec<FieldInit> = []
+    for i in 0..fields.len() { out.push(FieldInit { value: values[base.len() + i].clone(), ..fields[i].clone() }) }
+    .Build { path: move owner, fields: move out, base: [values[i].clone() for i in 0..base.len()] }
+}
+
+priv fn own_match(mut a: Adapter, value: Node, arms: Vec<Arm>, end: Want, live: Vec<str>) -> Expr {
+    let kept = a.locals.len()
+    let whole = type_of(mut a, value)
+    let new_value = own(mut a, value, .Read, join_names(live, free_arms(arms)))
+    // The names in a pattern look into the value, so the value stays in use.
+    let held = join_names(live, free(value))
+    let out: Vec<Arm> = []
+    for arm in arms {
+        push_pattern(mut a, whole, arm)
+        let body = own(mut a, arm.body, end, without_all(held, [n.name.clone() for n in arm.names]))
+        a.locals.truncate(kept)
+        out.push(Arm { body: move body, ..arm.clone() })
+    }
+    .Match { value: move new_value, arms: move out }
 }
 
 priv fn own_let(mut a: Adapter, bindings: Vec<Binding>, body: Node, end: Want, live: Vec<str>) -> Expr {
@@ -258,17 +383,17 @@ priv fn own_let(mut a: Adapter, bindings: Vec<Binding>, body: Node, end: Want, l
     let body_live = live.clone()
     for i in 0..bindings.len() {
         let b = bindings[bindings.len() - 1 - i]
-        used = without(used, b.name)
-        body_live = without(body_live, b.name)
+        used = without_all(used, bound_names(b))
+        body_live = without_all(body_live, bound_names(b))
         after.push(used.clone())
         used = join_names(used, free(b.init))
     }
     let out: Vec<Binding> = []
     for i in 0..bindings.len() {
         let b = bindings[i]
-        let init = own(mut a, b.init, .Keep, join_names(live, after[bindings.len() - 1 - i]))
+        let new = own_binding(mut a, b, join_names(live, after[bindings.len() - 1 - i]))
         push_binding(mut a, b)
-        out.push(Binding { init: move init, ..b.clone() })
+        out.push(move new)
     }
     let new_body = own(mut a, body, end, body_live)
     a.locals.truncate(kept)
@@ -281,13 +406,20 @@ priv fn own_loop(mut a: Adapter, bindings: Vec<Binding>, body: Node, live: Vec<s
     let outer = free(body)
     let body_live = live.clone()
     for b in bindings {
-        outer = without(outer, b.name)
-        body_live = without(body_live, b.name)
+        outer = without_all(outer, bound_names(b))
+        body_live = without_all(body_live, bound_names(b))
     }
-    let inits = own_all(mut a, [b.init.clone() for b in bindings], .Keep, join_names(live, outer))
-    for b in bindings { push_binding(mut a, b) }
     let out: Vec<Binding> = []
-    for i in 0..bindings.len() { out.push(Binding { init: inits[i].clone(), ..bindings[i].clone() }) }
+    for i in 0..bindings.len() {
+        let others = join_names(live, outer)
+        for j in 0..bindings.len() {
+            if j != i { others = join_names(others, free(bindings[j].init)) }
+        }
+        out.push(own_binding(mut a, bindings[i], others))
+    }
+    // Every start value belongs to the code before the loop, so its type comes first.
+    let types = [if b.ty is .Some(t) { Option.Some(t.clone()) } else { type_of(mut a, b.init) } for b in bindings]
+    for i in 0..bindings.len() { push_local(mut a, bindings[i].name, false, types[i].clone()) }
     let new_body = own(mut a, body, .Keep, join_names(body_live, outer))
     a.locals.truncate(kept)
     .Loop { bindings: move out, body: move new_body }
@@ -307,21 +439,29 @@ priv fn own_call(
         return Node { at, expr: .Call { target: target.clone(), args: own_all(mut a, args, .Read, live) } }
     }
     let wants: Vec<Want> = []
+    let types: Vec<Option<str>> = []
     for i in 0..args.len() {
         let mode = f.modes.get_cloned(i) ?? .Borrow
+        let ty = f.types.get_cloned(i) ?? "?"
+        types.push(if is_own_function(a, f) && f.generics.is_empty() { .Some(move ty) } else { .None })
         wants.push(if mode is .Take { .Give } else { .Read })
         if args[i].expr is .Mut(x) {
             if !(mode is .Change) {
                 fault(mut a, args[i].at, "`${target}` does not change this value: write `${x}` without `mut`")
-            } else if find_binding(a, x) is .Some(l) && l.is_param {
-                fault(mut a, args[i].at, "`${x}` is a parameter, so it cannot change: make a copy with `let` first")
+            } else if find_local_type(a, x) is .Some(l) && !l.can_change {
+                fault(mut a, args[i].at, "`${x}` cannot change here: make a copy with `let` first, or write the parameter as `(mut ${x})`")
             }
         } else if mode is .Change {
             fault(mut a, args[i].at, "`${target}` changes this value: give it a local name and write `(mut name)`")
         }
     }
     note_effects(mut a, f)
-    let node = Node { at, expr: .Call { target: target.clone(), args: own_parts(mut a, args, wants, live) } }
+    let given = own_parts(mut a, args, wants, types, live)
+    let values = type_values(mut a, f, [x.clone() for x in args if !is_loose(x)], [f.types[i].clone() for i in 0..std.num.min(args.len(), f.types.len()) if !is_loose(args[i])])
+    for i in 0..std.num.min(given.len(), f.types.len()) {
+        if fill(f.types[i], f.generics, values).contains("?") { given[i] = with_type(mut a, given[i]) }
+    }
+    let node = Node { at, expr: .Call { target: target.clone(), args: move given } }
     if f.fails.len() > 0 { node = Node { at, expr: .Pass(move node) } }
     if f.returns.starts_with("view ") && want is .Keep | .Give { node = Node { at, expr: .Owned(move node) } }
     node
@@ -330,55 +470,16 @@ priv fn own_call(
 /// The function that a method call means. `.None` when it is not known, or not known yet.
 priv fn find_method(mut a: Adapter, name: str, receiver: Node) -> Option<Signature> {
     let .Some(ty) = type_of(mut a, receiver) else { return .None }
-    find_function(mut a, method_path(ty.name, name), ty.home)
+    find_function(mut a, method_path(ty, name), a.ns)
 }
 
 priv fn own_method(mut a: Adapter, n: Node, name: str, args: Vec<Node>, want: Want, live: Vec<str>) -> Node {
     let f = find_method(mut a, name, args[0])
     if f is .Some(found) { return own_call(mut a, n.at, found.path, args, f, want, live) }
     if type_of(mut a, args[0]) is .Some(ty) {
-        fault(mut a, n.at, "the type `${ty.name}` has no function `${name}`")
+        fault(mut a, n.at, "the type `${ty}` has no function `${name}`")
     } else {
         fault(mut a, n.at, "Bloonk does not know the type here: bind the value with `let [x :- the-type ..]`, or call `.${name}` by its full path")
     }
     n.clone()
-}
-
-/// The type of a node when Bloonk can see it without Blood's checker.
-priv fn type_of(mut a: Adapter, n: Node) -> Option<Typed> {
-    let simple = match n.expr {
-        .Int(_) => "i64",
-        .Float(_) => "f64",
-        .Bool(_) => "bool",
-        .Text(_) | .Join(_) => "str",
-        .Prefix { op, arg } => if op == "!" { "bool" } else { return type_of(mut a, arg) },
-        .Infix { op, args } => {
-            if !(op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "|") {
-                "bool"
-            } else {
-                for x in args {
-                    if literal_type(x) is .None { return type_of(mut a, x) }
-                }
-                return type_of(mut a, args[0])
-            }
-        },
-        .Name(x) | .Mut(x) => return match find_binding(a, x) {
-            .Some(l) => l.ty.clone(),
-            .None => .None,
-        },
-        .Call { target, .. } => return result_type(find_function(mut a, target, a.ns), a.ns),
-        .Method { name, args } => return result_type(find_method(mut a, name, args[0]), a.ns),
-        .If { yes, .. } => return type_of(mut a, yes),
-        .Do(xs) => return type_of(mut a, xs[xs.len() - 1]),
-        .Pass(x) => return type_of(mut a, x),
-        _ => return .None,
-    }
-    .Some(Typed { name: move simple, home: "std" })
-}
-
-priv fn result_type(f: Option<Signature>, ns: str) -> Option<Typed> {
-    let .Some(f) = f else { return .None }
-    if f.returns.is_empty() { return .None }
-    // The types of the user's own functions are relative to the file.
-    .Some(Typed { name: f.returns.clone(), home: if f.path.starts_with("${ns}.") { ns.clone() } else { f.path.clone() } })
 }

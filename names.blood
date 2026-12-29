@@ -3,7 +3,8 @@ namespace bloonk
 
 priv fn is_form(name: str) -> bool {
     match name {
-        "ns" | "defn" | "deftest" | "if" | "do" | "let" | "loop" | "recur" | "?" | "is" | "when" | "cond" | "->" | "&" | "mut" => true,
+        "ns" | "defn" | "deftest" | "if" | "do" | "let" | "loop" | "recur" | "?" | "is" | "when" | "cond" | "->" | "->>" | "&" => true,
+        "mut" | "match" | "fn" | "defstruct" | "defenum" | "deftype" => true,
         _ => false,
     }
 }
@@ -88,4 +89,24 @@ priv fn unalias(aliases: Vec<Bound>, name: str) -> str {
         if a.name == name[..slash] && slash < name.len() { return "${a.out}.${name[slash + 1..]}" }
     }
     name.replace("/", ".")
+}
+
+/// Types and variants start with a capital letter, functions and values do not.
+priv fn is_upper(name: str) -> bool { !name.is_empty() && name.byte(0) >= 'A' && name.byte(0) <= 'Z' }
+
+/// `User`, `host.User` and `Shape/Circle`, but not `std.text.trim`.
+priv fn is_type_path(name: str) -> bool {
+    let parts = name.replace("/", ".").split(".")
+    is_upper(parts[parts.len() - 1])
+}
+
+/// `T`, or `(T std.Ord)`.
+priv fn type_param(aliases: Vec<Bound>, f: Form) -> TypeParam fails { Error } {
+    if f.kind is .Sym(name) && is_upper(name) { return TypeParam { name: type_name(aliases, f)?, bounds: [] } }
+    if f.kind is .List(parts) && parts.len() > 1 && parts[0].kind is .Sym(name) && is_upper(name) {
+        let bounds: Vec<str> = []
+        for i in 1..parts.len() { bounds.push(type_name(aliases, parts[i])?) }
+        return TypeParam { name: type_name(aliases, parts[0])?, bounds: move bounds }
+    }
+    fail problem(f.at, "write a type parameter as `T` or `(T std.Ord)`")
 }

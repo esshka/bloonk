@@ -91,18 +91,22 @@ priv fn emit_item(mut w: Writer, item: Item) {
             block(mut w, body, .Drop)
             leave(mut w)
         },
-        .Fn(Defn { at, name, doc, params, returns, needs, fails: failures, pre, post, body }) => {
+        .Type(t) => emit_type(mut w, t),
+        .Fn(Defn { at, name, doc, types, params, returns, needs, fails: failures, pre, post, body }) => {
             enter(mut w, at)
-            if !doc.is_empty() {
-                for l in doc.lines() {
-                    put(mut w, "/// ${l.trim()}")
-                    line(mut w)
-                }
+            emit_doc(mut w, doc)
+            // Bloonk copies values where it must, also those of a type parameter.
+            let copied: Vec<TypeParam> = []
+            for t in types {
+                let bounds = t.bounds.clone()
+                if !bounds.any({ b => last_part(b) == "Clone" || last_part(b) == "Copy" }) { bounds.push("std.Clone") }
+                copied.push(TypeParam { name: t.name.clone(), bounds: move bounds })
             }
-            put(mut w, "pub fn ${name}(")
+            put(mut w, "pub fn ${name}${type_params(copied)}(")
             for i in 0..params.len() {
                 if i > 0 { put(mut w, ", ") }
                 enter(mut w, params[i].at)
+                put(mut w, match params[i].mode { .Borrow => "", .Change => "mut ", .Take => "move " })
                 put(mut w, "${params[i].name}: ${params[i].ty}")
                 leave(mut w)
             }
@@ -130,6 +134,70 @@ priv fn emit_item(mut w: Writer, item: Item) {
             leave(mut w)
         },
     }
+}
+
+priv fn emit_doc(mut w: Writer, doc: str) {
+    if doc.is_empty() { return }
+    for l in doc.lines() {
+        put(mut w, "/// ${l.trim()}")
+        line(mut w)
+    }
+}
+
+priv fn type_params(types: Vec<TypeParam>) -> str {
+    if types.is_empty() { return "" }
+    let parts = [if t.bounds.is_empty() { t.name.clone() } else { "${t.name}: ${std.text.join(t.bounds, " + ")}" } for t in types]
+    "<${std.text.join(parts, ", ")}>"
+}
+
+priv fn emit_type(mut w: Writer, t: TypeDef) {
+    enter(mut w, t.at)
+    emit_doc(mut w, t.doc)
+    if t.derive.len() > 0 {
+        put(mut w, "@derive(${std.text.join(t.derive, ", ")})")
+        line(mut w)
+    }
+    let kind = if t.is_linear { "pub linear" } else { "pub" }
+    match t.shape {
+        .Struct(fields) => {
+            put(mut w, "${kind} struct ${t.name}${type_params(t.types)} {")
+            w.indent += 1
+            for f in fields {
+                start_line(mut w)
+                enter(mut w, f.at)
+                put(mut w, "pub ${f.name}: ${f.ty},")
+                leave(mut w)
+            }
+            w.indent -= 1
+            start_line(mut w)
+            put(mut w, "}")
+        },
+        .Enum(variants) => {
+            put(mut w, "${kind} enum ${t.name}${type_params(t.types)} {")
+            w.indent += 1
+            for v in variants {
+                start_line(mut w)
+                enter(mut w, v.at)
+                put(mut w, v.name)
+                for i in 0..v.fields.len() {
+                    put(mut w, if i == 0 { " { " } else { ", " })
+                    enter(mut w, v.fields[i].at)
+                    put(mut w, "${v.fields[i].name}: ${v.fields[i].ty}")
+                    leave(mut w)
+                }
+                put(mut w, if v.fields.is_empty() { "," } else { " }," })
+                leave(mut w)
+            }
+            w.indent -= 1
+            start_line(mut w)
+            put(mut w, "}")
+        },
+        .Rule { base, rule } => {
+            put(mut w, "pub type ${t.name} = ${base} where ")
+            in_parens(mut w, rule)
+        },
+    }
+    leave(mut w)
 }
 
 priv fn clause(mut w: Writer, s: str) {
@@ -163,6 +231,12 @@ priv fn finish(mut w: Writer, n: Node, end: End) {
             start_line(mut w)
             enter(mut w, n.at)
             emit_if(mut w, cond, yes, no, end)
+            leave(mut w)
+        },
+        .Match { value, arms } => {
+            start_line(mut w)
+            enter(mut w, n.at)
+            emit_match(mut w, value, arms, end)
             leave(mut w)
         },
         .Recur(_) => {
@@ -202,6 +276,11 @@ priv fn statement(mut w: Writer, n: Node) {
             emit_if(mut w, cond, yes, no, .Drop)
             leave(mut w)
         },
+        .Match { value, arms } => {
+            enter(mut w, n.at)
+            emit_match(mut w, value, arms, .Drop)
+            leave(mut w)
+        },
         .Do(_) | .Let { .. } => block(mut w, n, .Drop),
         _ => typed(mut w, n),
     }
@@ -227,12 +306,36 @@ priv fn emit_if(mut w: Writer, cond: Node, yes: Node, no: Node, end: End) {
     }
 }
 
+priv fn emit_match(mut w: Writer, value: Node, arms: Vec<Arm>, end: End) {
+    let suffix = std.mem.replace(mut w.suffix, "")
+    put(mut w, "match ")
+    if literal_type(value) is .Some(_) { typed(mut w, value) } else { atom(mut w, value) }
+    w.suffix = move suffix
+    put(mut w, " {")
+    w.indent += 1
+    for arm in arms {
+        start_line(mut w)
+        enter(mut w, arm.at)
+        put(mut w, "${arm.pattern} => ")
+        block(mut w, arm.body, end)
+        put(mut w, ",")
+        leave(mut w)
+    }
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+}
+
 priv fn emit_bindings(mut w: Writer, bindings: Vec<Binding>) {
     for b in bindings {
         start_line(mut w)
         enter(mut w, b.at)
-        put(mut w, "let ${b.name}")
-        if b.ty is .Some(ty) { put(mut w, ": ${ty}") }
+        if b.keys.is_empty() {
+            put(mut w, "let ${b.name}")
+            if b.ty is .Some(ty) { put(mut w, ": ${ty}") }
+        } else {
+            put(mut w, "let ${type_head(b.ty ?? "")} { ${std.text.join(b.keys, ", ")}, .. }")
+        }
         put(mut w, " = ")
         emit_expr(mut w, b.init)
         put(mut w, ";")
@@ -256,12 +359,12 @@ priv fn typed(mut w: Writer, n: Node) {
 
 /// Writes `n` so that Blood reads it as one operand.
 priv fn atom(mut w: Writer, n: Node) {
-    if needs_block(n) { in_parens(mut w, n) } else { emit_expr(mut w, n) }
+    if needs_block(n) || n.expr is .Build { .. } { in_parens(mut w, n) } else { emit_expr(mut w, n) }
 }
 
 priv fn needs_block(n: Node) -> bool {
     match n.expr {
-        .If { .. } | .Do(_) | .Let { .. } | .Loop { .. } => true,
+        .If { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Fold { .. } => true,
         _ => false,
     }
 }
@@ -278,7 +381,7 @@ priv fn emit_expr(mut w: Writer, n: Node) {
     match n.expr {
         .Unit => put(mut w, "()"),
         .Bool(b) => put(mut w, "${b}"),
-        .Int(s) | .Float(s) => put(mut w, "${s}${w.suffix}"),
+        .Int(s) | .Float(s) => put(mut w, if s.ends_with("i64") || s.ends_with("f64") && !s.starts_with("0x") { s.clone() } else { "${s}${w.suffix}" }),
         .Text(s) => put(mut w, quoted(s)),
         .Name(s) => put(mut w, s),
         .Call { target, args } => {
@@ -328,13 +431,62 @@ priv fn emit_expr(mut w: Writer, n: Node) {
             atom(mut w, base)
             put(mut w, ".${name}")
         },
-        // Only seen while Bloonk still looks for the full path of the method.
-        .Method { name, args } => {
-            if args[0].expr is .Mut(x) { put(mut w, x) } else { atom(mut w, args[0]) }
-            put(mut w, ".${name}(")
-            commas(mut w, [args[i].clone() for i in 1..args.len()])
-            put(mut w, ")")
+        .Vector(xs) => {
+            put(mut w, "[")
+            commas(mut w, xs)
+            put(mut w, "]")
         },
+        .Build { path, fields, base } => {
+            put(mut w, "${path} { ")
+            for i in 0..fields.len() {
+                if i > 0 { put(mut w, ", ") }
+                enter(mut w, fields[i].at)
+                put(mut w, "${fields[i].name}: ")
+                emit_expr(mut w, fields[i].value)
+                leave(mut w)
+            }
+            for b in base {
+                put(mut w, ", ..")
+                atom(mut w, b)
+            }
+            put(mut w, " }")
+        },
+        .Match { value, arms } => emit_match(mut w, value, arms, .Value),
+        .Each { item, source, keep, body } => {
+            put(mut w, "[")
+            emit_expr(mut w, body)
+            put(mut w, " for ${item} in ")
+            atom(mut w, source)
+            if !(keep.expr is .Bool(true)) {
+                put(mut w, " if ")
+                atom(mut w, keep)
+            }
+            put(mut w, "]")
+        },
+        .Fold { acc, item, source, body } => {
+            put(mut w, "{")
+            w.indent += 1
+            emit_bindings(mut w, [acc.clone()])
+            start_line(mut w)
+            put(mut w, "for ${item} in ")
+            atom(mut w, source)
+            put(mut w, " {")
+            w.indent += 1
+            start_line(mut w)
+            put(mut w, "${acc.name} = ")
+            emit_expr(mut w, body)
+            put(mut w, ";")
+            w.indent -= 1
+            start_line(mut w)
+            put(mut w, "};")
+            start_line(mut w)
+            put(mut w, acc.name)
+            w.indent -= 1
+            start_line(mut w)
+            put(mut w, "}")
+        },
+        // `adapt` replaces these, or stops with a problem.
+        .Method { .. } | .Table(_) | .Core { .. } => put(mut w, "()"),
         .Mut(x) => put(mut w, "mut ${x}"),
         .Give(x) => put(mut w, "move ${x}"),
         .Clone(x) => {
@@ -350,6 +502,7 @@ priv fn emit_expr(mut w: Writer, n: Node) {
 }
 
 priv fn infix(mut w: Writer, op: str, args: Vec<Node>) {
+    // `adapt` does the same for literals with parts.
     let compares = args.len() == 2 && literal_type(args[0]) is .Some(_) && literal_type(args[1]) is .Some(_)
         && (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=")
     if args.len() == 1 { return atom(mut w, args[0]) }
@@ -416,6 +569,9 @@ priv fn has_block(n: Node) -> bool {
         .Prefix { arg, .. } => has_block(arg),
         .Pass(x) | .Clone(x) | .Owned(x) => has_block(x),
         .Field { base, .. } => has_block(base),
+        .Vector(xs) => xs.any { x => has_block(x) },
+        .Build { fields, base, .. } => fields.any({ f => has_block(f.value) }) || base.any({ b => has_block(b) }),
+        .Each { source, keep, body, .. } => has_block(source) || has_block(keep) || has_block(body),
         .Join(xs) => xs.any { x => has_block(x) },
         _ => false,
     }

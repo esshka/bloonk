@@ -1,0 +1,249 @@
+/// The tree between the source forms and the Blood text.
+namespace bloonk
+
+pub struct Node {
+    pub at: Pos
+    pub expr: Expr
+}
+
+pub enum Expr {
+    Unit,
+    Bool(bool),
+    Int(str),
+    Float(str),
+    Text(str),
+    /// A local, a function or a full path, as Blood spells it.
+    Name(str),
+    Call { target: str, args: Vec<Node> },
+    /// `args` joined by one Blood operator.
+    Infix { op: str, args: Vec<Node> },
+    Prefix { op: str, arg: Node },
+    /// `(str ..)`
+    Join(Vec<Node>),
+    /// `no` is `Unit` when the form has no else part.
+    If { cond: Node, yes: Node, no: Node },
+    Do(Vec<Node>),
+    Let { bindings: Vec<Binding>, body: Node },
+    Loop { bindings: Vec<Binding>, body: Node },
+    Recur(Vec<Node>),
+    /// `(? ..)`
+    Pass(Node),
+    /// `(is ..)`
+    Assert(Node),
+    /// `(.-name x)`
+    Field { base: Node, name: str },
+    /// `(.name x ..)`; `args` starts with `x`. `adapt` turns it into a `Call`.
+    Method { name: str, args: Vec<Node> },
+    /// `(mut x)`: the callee may change the local `x`.
+    Mut(str),
+    /// `[a b]`
+    Vector(Vec<Node>),
+    /// `{k v}`: keys and values in turn. `adapt` turns it into calls.
+    Table(Vec<Node>),
+    /// `(User {:name n})`, and `(assoc user :name n)` with `user` as the only item of `base`.
+    Build { path: str, fields: Vec<FieldInit>, base: Vec<Node> },
+    Match { value: Node, arms: Vec<Arm> },
+    /// `conj`, `assoc`, `get` and `count`: what they mean depends on a type. `adapt` turns them into calls.
+    Core { name: str, args: Vec<Node> },
+    /// `map` and `filter`: a new vector of `body` for each `item` of `source` that passes `keep`.
+    Each { item: str, source: Node, keep: Node, body: Node },
+    /// `reduce`: `body` gives the next `acc`.
+    Fold { acc: Binding, item: str, source: Node, body: Node },
+    // Only `adapt` makes the last three.
+    /// The callee gets the local for good.
+    Give(str),
+    Clone(Node),
+    /// A view made into a value of its own.
+    Owned(Node),
+}
+
+pub struct FieldInit {
+    pub at: Pos
+    pub name: str
+    pub value: Node
+}
+
+/// `pattern` is Blood text already, because a pattern is never adapted.
+pub struct Arm {
+    pub at: Pos
+    pub pattern: str
+    pub names: Vec<PatternName>
+    pub body: Node
+}
+
+/// `name` stands for `field` of `path`; `field` is empty for a value that is there by position.
+pub struct PatternName {
+    pub name: str
+    pub path: str
+    pub field: str
+}
+
+/// `ty` is `.None` when Blood must find the type.
+/// With `keys`, the binding takes these fields out of a struct of type `ty`, and `name` is empty.
+pub struct Binding {
+    pub at: Pos
+    pub name: str
+    pub keys: Vec<str>
+    pub ty: Option<str>
+    pub init: Node
+}
+
+pub struct Param {
+    pub at: Pos
+    pub name: str
+    pub ty: str
+    pub mode: Mode
+}
+
+/// `T` in `:types [T]`, or `(T std.Ord)` with a rule for the type.
+pub struct TypeParam {
+    pub name: str
+    pub bounds: Vec<str>
+}
+
+pub struct Field {
+    pub at: Pos
+    pub name: str
+    pub ty: str
+}
+
+pub struct Variant {
+    pub at: Pos
+    pub name: str
+    pub fields: Vec<Field>
+}
+
+pub enum Shape {
+    Struct(Vec<Field>),
+    Enum(Vec<Variant>),
+    /// A type with a rule, such as a number up to 100.
+    Rule { base: str, rule: Node },
+}
+
+pub struct TypeDef {
+    pub at: Pos
+    pub name: str
+    pub doc: str
+    pub types: Vec<TypeParam>
+    pub derive: Vec<str>
+    pub is_linear: bool
+    pub shape: Shape
+}
+
+pub struct Defn {
+    pub at: Pos
+    pub name: str
+    pub doc: str
+    pub types: Vec<TypeParam>
+    pub params: Vec<Param>
+    pub returns: str
+    pub needs: Vec<str>
+    pub fails: Vec<str>
+    pub pre: Vec<Node>
+    pub post: Vec<Node>
+    pub body: Node
+}
+
+pub enum Item {
+    Fn(Defn),
+    Type(TypeDef),
+    Test { at: Pos, title: str, body: Node },
+}
+
+/// One `.bloonk` file.
+pub struct Module {
+    pub at: Pos
+    pub name: str
+    pub items: Vec<Item>
+}
+
+/// The Blood type of a form that gives no value.
+pub const UNIT: str = "()"
+
+/// The names that `n` takes from outside.
+// ponytail: collected again at each level, one shared pass if big functions get slow
+priv fn free(n: Node) -> Vec<str> {
+    match n.expr {
+        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) => [],
+        .Name(x) | .Mut(x) | .Give(x) => [x.clone()],
+        .Call { target, args } => join_names([target.clone()], free_all(args)),
+        .Infix { args, .. } | .Method { args, .. } | .Core { args, .. } => free_all(args),
+        .Prefix { arg, .. } => free(arg),
+        .Join(xs) | .Do(xs) | .Recur(xs) | .Vector(xs) | .Table(xs) => free_all(xs),
+        .If { cond, yes, no } => join_names(free(cond), join_names(free(yes), free(no))),
+        .Let { bindings, body } => {
+            let out = free(body)
+            for i in 0..bindings.len() {
+                let b = bindings[bindings.len() - 1 - i]
+                out = join_names(without_all(out, bound_names(b)), free(b.init))
+            }
+            out
+        },
+        .Loop { bindings, body } => {
+            let out = free(body)
+            for b in bindings { out = without_all(out, bound_names(b)) }
+            for b in bindings { out = join_names(out, free(b.init)) }
+            out
+        },
+        .Pass(x) | .Assert(x) | .Clone(x) | .Owned(x) => free(x),
+        .Field { base, .. } => free(base),
+        .Build { fields, base, .. } => {
+            let out = free_all(base)
+            for f in fields { out = join_names(out, free(f.value)) }
+            out
+        },
+        .Match { value, arms } => join_names(free(value), free_arms(arms)),
+        .Each { item, source, keep, body } =>
+            join_names(free(source), without_all(join_names(free(keep), free(body)), [item.clone()])),
+        .Fold { acc, item, source, body } =>
+            join_names(free(acc.init), join_names(free(source), without_all(free(body), [acc.name.clone(), item.clone()]))),
+    }
+}
+
+priv fn free_all(xs: Vec<Node>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs { out = join_names(out, free(x)) }
+    out
+}
+
+priv fn join_names(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out = a.clone()
+    for x in b {
+        if !out.contains(x) { out.push(x.clone()) }
+    }
+    out
+}
+
+priv fn free_arms(arms: Vec<Arm>) -> Vec<str> {
+    let out: Vec<str> = []
+    for arm in arms { out = join_names(out, without_all(free(arm.body), [n.name.clone() for n in arm.names])) }
+    out
+}
+
+/// The names that a binding makes.
+priv fn bound_names(b: Binding) -> Vec<str> { if b.keys.is_empty() { [b.name.clone()] } else { b.keys.clone() } }
+
+priv fn without_all(names: Vec<str>, gone: Vec<str>) -> Vec<str> { [x.clone() for x in names if !gone.contains(x)] }
+
+/// Clojure's default for a number that has no other type: `i64` or `f64`.
+priv fn literal_type(n: Node) -> Option<str> {
+    match n.expr {
+        .Int(_) => .Some("i64"),
+        .Float(_) => .Some("f64"),
+        .Infix { op, args } => {
+            if !(op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "|") { return .None }
+            let first = literal_type(args[0])
+            for a in args {
+                if literal_type(a) != first { return .None }
+            }
+            first
+        },
+        .Prefix { op, arg } => if op == "-" { literal_type(arg) } else { .None },
+        .If { yes, no, .. } => {
+            let first = literal_type(yes)
+            if literal_type(no) == first { first } else { .None }
+        },
+        .Do(xs) => literal_type(xs[xs.len() - 1]),
+        _ => .None,
+    }
+}

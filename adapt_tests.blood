@@ -113,7 +113,7 @@ test "what Bloonk refuses here" {
     assert refusal_of("(defn f [] :- unit (println 1))")
         == "2:1 this function must say what it uses: add `{:needs [std.sys.Stdio] :fails [std.sys.IoError]}` after its return type"
     assert refusal_of("(defn f [s :- str] :- unit (std.text.push s \"a\"))").contains("2:43 `std.text.push` changes this value")
-    assert refusal_of("(defn f [s :- str] :- unit (std.text.push (mut s) \"a\"))").contains("is a parameter, so it cannot change")
+    assert refusal_of("(defn f [s :- str] :- unit (std.text.push (mut s) \"a\"))").contains("2:43 `s` cannot change here")
     assert refusal_of("(defn f [] :- unit (let [s \"\"] (std.text.trim (mut s))))").contains("does not change this value")
     assert refusal_of("(defn f [s :- str] :- unit (.nope s))") == "2:28 the type `str` has no function `nope`"
     assert refusal_of("(defn f [s :- str] :- unit (.trim (.-x s)))").contains("does not know the type here")

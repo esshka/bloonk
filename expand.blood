@@ -2,7 +2,7 @@
 // ponytail: fixed list in Blood, moves to `.bloonk` code when `defmacro` exists (step 6)
 namespace bloonk
 
-/// Rewrites `when`, `cond` and `->` everywhere in `f`.
+/// Rewrites `when`, `cond`, `->` and `->>` everywhere in `f`.
 pub fn expand(f: Form) -> Form fails { Error } {
     match f.kind {
         .List(items) => {
@@ -10,7 +10,8 @@ pub fn expand(f: Form) -> Form fails { Error } {
                 match name {
                     "when" => return expand(expand_when(f.at, items)?)?,
                     "cond" => return expand(expand_cond(f.at, items, 1)?)?,
-                    "->" => return expand(expand_thread(f.at, items)?)?,
+                    "->" => return expand(expand_thread(f.at, items, true)?)?,
+                    "->>" => return expand(expand_thread(f.at, items, false)?)?,
                     _ => (),
                 }
             }
@@ -50,8 +51,9 @@ priv fn expand_cond(at: Pos, items: Vec<Form>, from: u64) -> Form fails { Error 
     list(check.at, [sym(check.at, "if"), check.clone(), items[from + 1].clone(), expand_cond(at, items, from + 2)?])
 }
 
-priv fn expand_thread(at: Pos, items: Vec<Form>) -> Form fails { Error } {
-    if items.len() < 2 { fail Error { at, message: "`->` needs a value" } }
+/// Puts the value so far first in the next call, or last for `->>`.
+priv fn expand_thread(at: Pos, items: Vec<Form>, is_first: bool) -> Form fails { Error } {
+    if items.len() < 2 { fail Error { at, message: "this needs a value to start with" } }
     let acc = items[1].clone()
     for i in 2..items.len() {
         let next: Vec<Form> = []
@@ -59,12 +61,13 @@ priv fn expand_thread(at: Pos, items: Vec<Form>) -> Form fails { Error } {
             .List(parts) => {
                 if parts.is_empty() { fail Error { at: items[i].at, message: "an empty list cannot be called" } }
                 next.push(parts[0].clone())
-                next.push(move acc)
+                if is_first { next.push(acc.clone()) }
                 for j in 1..parts.len() { next.push(parts[j].clone()) }
+                if !is_first { next.push(acc.clone()) }
             },
             _ => {
                 next.push(items[i].clone())
-                next.push(move acc)
+                next.push(acc.clone())
             },
         }
         acc = list(items[i].at, move next)

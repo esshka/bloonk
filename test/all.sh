@@ -22,28 +22,54 @@ finish() {
     fi
 }
 
-prints() {
-    want=$1
-    shift
-    got=$("$@")
+# own_folder FILE: makes a package with only this file, and prints its folder.
+own_folder() {
+    folder="$logs/$(basename "$1" .bloonk).d"
+    mkdir "$folder"
+    cp examples/package.blood "$1" "$folder/"
+    echo "$folder"
+}
+
+# example NAME [WANT [ARGS...]]: its tests pass, and `run` prints WANT.
+example() {
+    folder=$(own_folder "examples/$1.bloonk")
+    if grep -q '(deftest' "examples/$1.bloonk"; then ./bloonk test "$folder/$1.bloonk" || return 1; fi
+    [ $# -gt 1 ] || return 0
+    file="$folder/$1.bloonk"
+    want=$2
+    shift 2
+    got=$(./bloonk run "$file" "$@")
     [ "$got" = "$want" ] || { echo "want: $want"; echo "got: $got"; return 1; }
+}
+
+# refused FILE: Blood refuses the file, at the place and with the words of its first line.
+refused() {
+    folder=$(own_folder "$1")
+    want=$(sed -n '1s/^; wants: //p' "$1")
+    if got=$(./bloonk check "$folder/$(basename "$1")" 2>&1); then echo "this file was accepted"; return 1; fi
+    place=${want%%: *}
+    words=${want#*: }
+    case $got in *"$words"*"$place"*) ;; *) echo "want: $want"; echo "got: $got"; return 1 ;; esac
 }
 
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
-# These two have no Blood calls in their tests, so real Clojure must agree.
-job clojure-sum clojure -M test/clojure.clj examples/sum.bloonk
-job clojure-numbers clojure -M test/clojure.clj examples/numbers.bloonk
+# The tests in these files have no Blood calls, so real Clojure must agree.
+for name in sum numbers collections; do
+    job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
+done
 finish
 
-# One after the other: they write into one package.
-blood check
-./bloonk test examples/sum.bloonk
-./bloonk test examples/numbers.bloonk
-./bloonk test examples/lines.bloonk
-prints 55 ./bloonk run examples/sum.bloonk
-prints 'Hello, world!' ./bloonk run examples/hello.bloonk
 printf ' x \n\n y\n' >"$logs/note"
-prints 'x
-y' ./bloonk run examples/lines.bloonk -- "$logs/note"
+job check blood check
+job sum example sum 55
+job hello example hello 'Hello, world!'
+job numbers example numbers
+job collections example collections
+job shapes example shapes 'Ann is 42 next year
+area: 12'
+job lines example lines 'x
+y' -- "$logs/note"
+for file in test/refused/*.bloonk; do job "$(basename "$file" .bloonk)" refused "$file"; done
+finish
 echo "all good"

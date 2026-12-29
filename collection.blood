@@ -1,0 +1,188 @@
+/// `map`, `filter`, `reduce`, `conj`, `assoc`, `get` and `count`.
+namespace bloonk
+
+/// `.None` when `head` is not one of these functions.
+priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
+    let n = items.len() - 1
+    let is_ok = match head {
+        "count" => n == 1,
+        "get" => n == 2 || n == 3,
+        "conj" => n >= 2,
+        "assoc" => n >= 3 && n % 2 == 1,
+        "map" | "filter" => n == 2,
+        "reduce" => n == 3,
+        _ => return .None,
+    }
+    if !is_ok {
+        let hint = if head == "reduce" { ": it needs a function, a start value and a vector" } else { "" }
+        fail problem(at, "`${head}` cannot take ${n} values here${hint}")
+    }
+    .Some(match head {
+        "map" | "filter" => {
+            let source = node(mut s, items[2], false)?
+            let (names, body) = inline_fn(mut s, items[1], 1, head)?
+            let item = names[0].clone()
+            if head == "map" {
+                .Each { item: move item, source: move source, keep: Node { at, expr: .Bool(true) }, body: move body }
+            } else {
+                .Each { item: item.clone(), source: move source, keep: move body, body: Node { at, expr: .Name(item) } }
+            }
+        },
+        "reduce" => {
+            let init = node(mut s, items[2], false)?
+            let source = node(mut s, items[3], false)?
+            let (names, body) = inline_fn(mut s, items[1], 2, head)?
+            let acc = Binding { at: init.at, name: names[0].clone(), keys: [], ty: literal_type(init), init: move init }
+            .Fold { acc: move acc, item: names[1].clone(), source: move source, body: move body }
+        },
+        "assoc" if items[2].kind is .Key(_) => {
+            let base = node(mut s, items[1], false)?
+            .Build { path: "", fields: field_inits(mut s, items, 2)?, base: [move base] }
+        },
+        _ => .Core { name: head.clone(), args: arguments(mut s, items)? },
+    })
+}
+
+/// The names of the values of `f`, and its body. Blood cannot store a function with local values in it,
+/// so the body goes straight into the loop.
+priv fn inline_fn(mut s: Scope, f: Form, want: u64, user: str) -> (Vec<str>, Node) fails { Error } {
+    let kept = s.locals.len()
+    let target = s.target
+    s.target = .None
+    let names: Vec<str> = []
+    let body: Node = if f.kind is .List(parts) && !parts.is_empty() && is_sym(parts[0], "fn") {
+        let count = "`${user}` needs a function that takes ${want} ${if want == 1 { "value" } else { "values" }}"
+        if parts.len() < 2 { fail problem(f.at, count) }
+        let .Vector(params) = parts[1].kind else { fail problem(parts[1].at, "expected the names in `[ ]` here, such as `(fn [x] ..)`") }
+        if params.len() != want { fail problem(f.at, count) }
+        for i in 0..params.len() {
+            let .Sym(name) = params[i].kind else { fail problem(params[i].at, "this must be a name") }
+            let out = bind(mut s, name, params[i].at)?
+            if names.contains(out) { fail problem(params[i].at, "the name `${name}` is here twice") }
+            names.push(if out == "_" { "bloonk_unused${i}" } else { move out })
+        }
+        sequence(mut s, f.at, parts, 2, false)?
+    } else if f.kind is .Sym(_) | .Key(_) {
+        let call: Vec<Form> = [f.clone()]
+        for i in 0..want {
+            names.push("bloonk_item${i}")
+            // No user name starts with a blank.
+            s.locals.push(Bound { name: " ${i}", out: "bloonk_item${i}" })
+            call.push(sym(f.at, " ${i}"))
+        }
+        node(mut s, list(f.at, move call), false)?
+    } else {
+        fail problem(f.at, "the first value of `${user}` must be a function")
+    }
+    s.locals.truncate(kept)
+    s.target = target
+    (move names, move body)
+}
+
+priv fn call(at: Pos, target: str, move args: Vec<Node>) -> Node { Node { at, expr: .Call { target: target.clone(), args: move args } } }
+
+priv fn name_node(at: Pos, name: str) -> Node { Node { at, expr: .Name(name.clone()) } }
+
+/// `init` in a new local of type `ty`, then `steps` that may change it, then its value.
+priv fn changed(mut a: Adapter, at: Pos, init: Node, ty: Option<str>, steps: (str) -> Vec<Node>) -> Node {
+    let name = "bloonk_v${a.made}"
+    a.made += 1
+    let body = steps(name)
+    body.push(name_node(at, name))
+    let binding = Binding { at, name: move name, keys: [], ty: ty.clone(), init: init.clone() }
+    Node { at, expr: .Let { bindings: [move binding], body: Node { at, expr: .Do(move body) } } }
+}
+
+/// A map literal as calls. `ty` is the type that the place around it wants.
+priv fn table(mut a: Adapter, at: Pos, xs: Vec<Node>, ty: Option<str>) -> Node {
+    let found: Option<str> = if complete(ty) is .Some(_) { ty.clone() } else { complete(type_of(mut a, Node { at, expr: .Table(xs.clone()) })) }
+    changed(mut a, at, call(at, "std.Map.new", []), found) { name =>
+        [
+            call(at, "std.Map.insert", [Node { at, expr: .Mut(name.clone()) }, xs[i * 2].clone(), xs[i * 2 + 1].clone()])
+            for i in 0..xs.len() / 2
+        ]
+    }
+}
+
+/// The calls that `name` means for the type of its first value. `.None` after a problem.
+priv fn core_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
+    let .Some(ty) = type_of(mut a, args[0]) else {
+        fault(mut a, at, "Bloonk does not know the type of the first value of `${name}`: bind it with `let [x :- the-type ..]`")
+        return .None
+    }
+    let kind = last_part(type_head(ty))
+    match name {
+        "count" => {
+            let len = if ty == "str" { "std.text.char_count" } else { method_path(ty, "len") }
+            .Some(call(at, "std.u64.to_i64", [call(at, len, [args[0].clone()])]))
+        },
+        "conj" => {
+            if kind != "Vec" && kind != "Set" { return no_fit(mut a, at, name, ty) }
+            let add: str = if kind == "Vec" { "std.Vec.push" } else { "std.Set.insert" }
+            .Some(changed(mut a, at, args[0], .None) { v =>
+                [call(at, add, [Node { at, expr: .Mut(v.clone()) }, args[i].clone()]) for i in 1..args.len()]
+            })
+        },
+        "assoc" => {
+            if kind != "Vec" && kind != "Map" { return no_fit(mut a, at, name, ty) }
+            let put_in: str = if kind == "Vec" { "std.Vec.set" } else { "std.Map.insert" }
+            let keys: Vec<Node> = []
+            for i in 0..args.len() / 2 { keys.push(if kind == "Vec" { index(mut a, args[i * 2 + 1]) } else { args[i * 2 + 1].clone() }) }
+            .Some(changed(mut a, at, args[0], .None) { v =>
+                [call(at, put_in, [Node { at, expr: .Mut(v.clone()) }, keys[i].clone(), args[i * 2 + 2].clone()]) for i in 0..keys.len()]
+            })
+        },
+        _ => {
+            if kind != "Vec" && kind != "Map" { return no_fit(mut a, at, name, ty) }
+            let found = if kind == "Vec" {
+                let i = index(mut a, args[1])
+                call(at, "std.Vec.get_cloned", [args[0].clone(), move i])
+            } else {
+                call(at, "std.Map.lookup", [args[0].clone(), args[1].clone()])
+            }
+            .Some(if args.len() == 2 { move found } else { call(at, "std.Option.unwrap_or", [move found, args[2].clone()]) })
+        },
+    }
+}
+
+priv fn no_fit(mut a: Adapter, at: Pos, name: str, ty: str) -> Option<Node> {
+    fault(mut a, at, "`${name}` does not work on the type `${ty}`")
+    .None
+}
+
+/// Whole numbers in Bloonk are `i64`, and Blood counts places with `u64`. A negative place becomes a very
+/// big one, so nothing is there.
+priv fn index(mut a: Adapter, n: Node) -> Node {
+    if n.expr is .Int(_) || !(type_of(mut a, n) is .Some(ty) && ty == "i64") { return n.clone() }
+    call(n.at, "std.i64.to_u64", [n.clone()])
+}
+
+priv fn own_each(mut a: Adapter, item: str, source: Node, keep: Node, body: Node, live: Vec<str>) -> Expr {
+    let kept = a.locals.len()
+    let outer = join_names(live, without_all(join_names(free(keep), free(body)), [item.clone()]))
+    let new_source = pin(a, own(mut a, source, .Read, outer))
+    let ty = item_type(mut a, source)
+    push_local(mut a, item, true, move ty)
+    // The body runs again for the next item, so an outer name in it is always still in use.
+    let new_test = own(mut a, keep, .Read, outer)
+    let new_body = own(mut a, body, .Keep, outer)
+    a.locals.truncate(kept)
+    .Each { item: item.clone(), source: move new_source, keep: move new_test, body: move new_body }
+}
+
+priv fn own_fold(mut a: Adapter, acc: Binding, item: str, source: Node, body: Node, live: Vec<str>) -> Expr {
+    let kept = a.locals.len()
+    let names: Vec<str> = [acc.name.clone(), item.clone()]
+    let outer = join_names(without_all(live, names), without_all(free(body), names))
+    let ty = fold_type(mut a, acc, item, source, body)
+    let new_init = own_slot(mut a, acc.init, ty, .Keep, join_names(join_names(live, outer), free(source)))
+    let new_source = pin(a, own(mut a, source, .Read, join_names(live, outer)))
+    let item_ty = item_type(mut a, source)
+    push_local(mut a, acc.name, false, ty.clone())
+    push_local(mut a, item, true, move item_ty)
+    let new_body = own(mut a, body, .Keep, outer)
+    a.locals.truncate(kept)
+    let shown: Option<str> = if acc.ty is .Some(_) || needs_type(acc.init) { complete(ty) } else { .None }
+    let new_acc = Binding { ty: move shown, init: move new_init, ..acc.clone() }
+    .Fold { acc: move new_acc, item: item.clone(), source: move new_source, body: move new_body }
+}

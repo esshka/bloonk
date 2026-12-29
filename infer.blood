@@ -1,0 +1,335 @@
+/// The types that Bloonk can see without Blood's checker. It uses them to find methods and to choose
+/// between copy and move. A type here is text that is right inside the user's file, with `?` for each
+/// part that is not known.
+namespace bloonk
+
+/// `Vec` in `Vec<i64>`.
+priv fn type_head(ty: str) -> str {
+    let t = bare(ty)
+    if t.starts_with("[") { return "Vec" }
+    t[..t.find("<") ?? t.len()].clone()
+}
+
+/// `i64` in `Vec<i64>`, or both types of a map.
+priv fn type_args(ty: str) -> Vec<str> {
+    let t = bare(ty)
+    if t.starts_with("[") { return [t[1..closing(t, 0)].trim()] }
+    let at = t.find("<") ?? t.len()
+    if at == t.len() { [] } else { split_top(t[at + 1..closing(t, at)]) }
+}
+
+priv fn bare(ty: str) -> str {
+    let t = ty.trim()
+    if t.starts_with("view ") { t[5..].trim() } else { t }
+}
+
+priv fn last_part(path: str) -> str {
+    let parts = path.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+/// The type, if every part of it is known.
+priv fn complete(ty: Option<str>) -> Option<str> { if ty is .Some(t) && !t.contains("?") { .Some(t.clone()) } else { .None } }
+
+/// Puts types in place of the names of type parameters.
+priv fn fill(ty: str, params: Vec<str>, values: Vec<str>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < ty.len() {
+        let end = i
+        while end < ty.len() && (is_word(ty.byte(end)) || ty.byte(end) == '.' || ty.byte(end) == '#') { end += 1 }
+        if end == i { end = i + 1 }
+        let word = ty[i..end]
+        let at = params.len()
+        for p in 0..params.len() {
+            if params[p] == word { at = p }
+        }
+        out.push(if at < values.len() { values[at].clone() } else { word })
+        i = end
+    }
+    out
+}
+
+/// Finds the type parameters in `param` by a look at the type of the value.
+priv fn unify(param: str, value: str, params: Vec<str>, mut values: Vec<str>) {
+    let p = bare(param)
+    for i in 0..params.len() {
+        if params[i] == p {
+            if values[i] == "?" { values[i] = bare(value) }
+            return
+        }
+    }
+    let from = type_args(p)
+    let to = type_args(value)
+    if from.len() != to.len() { return }
+    for i in 0..from.len() { unify(from[i], to[i], params, mut values) }
+}
+
+/// Full paths for the names in a type that comes from `home`, but not for its type parameters.
+priv fn absolute(mut a: Adapter, ty: str, home: str, params: Vec<str>) -> str {
+    let words: Vec<str> = []
+    let i: u64 = 0
+    while i < ty.len() {
+        let end = i
+        while end < ty.len() && (is_word(ty.byte(end)) || ty.byte(end) == '.') { end += 1 }
+        let word = ty[i..end]
+        let is_known = word == "str" || word == "view" || is_scalar(word) || params.contains(word)
+        if end > i && !is_known && !words.contains(word) { words.push(word.clone()) }
+        i = end + 1
+    }
+    let paths: Vec<str> = []
+    for w in words { paths.push(full_name(mut a, w, home)) }
+    fill(ty, words, paths)
+}
+
+/// What each type parameter of `f` stands for, when `args` go to parameters of the types `types`.
+priv fn type_values(mut a: Adapter, f: Signature, args: Vec<Node>, types: Vec<str>) -> Vec<str> {
+    let values: Vec<str> = ["?" for _ in f.generics]
+    if values.is_empty() { return values }
+    for i in 0..std.num.min(args.len(), types.len()) {
+        if type_of(mut a, args[i]) is .Some(ty) { unify(types[i], ty, f.generics, mut values) }
+    }
+    values
+}
+
+priv fn result_type(mut a: Adapter, f: Option<Signature>, args: Vec<Node>) -> Option<str> {
+    let .Some(sig) = f else { return .None }
+    let values = type_values(mut a, sig, args, sig.types)
+    let ty: str = if is_own_function(a, sig) { sig.returns.clone() } else { absolute(mut a, sig.returns, sig.path, sig.generics) }
+    let filled = fill(ty, sig.generics, values)
+    if filled == "?" { .None } else { .Some(move filled) }
+}
+
+priv fn find_type(a: Adapter, ty: str) -> Option<TypeDef> {
+    let head = type_head(ty)
+    for t in a.types {
+        if t.name == head || "${a.ns}.${t.name}" == head { return .Some(t.clone()) }
+    }
+    .None
+}
+
+priv fn field_type(a: Adapter, ty: str, field: str) -> Option<str> {
+    let .Some(def) = find_type(a, ty) else { return .None }
+    let .Struct(fields) = def.shape else { return .None }
+    for f in fields {
+        if f.name == field { return .Some(fill(f.ty, [t.name.clone() for t in def.types], type_args(ty))) }
+    }
+    .None
+}
+
+/// The type of a name in a pattern, when the matched value has the type `ty`.
+priv fn pattern_type(a: Adapter, ty: Option<str>, name: PatternName) -> Option<str> {
+    let .Some(whole) = ty else { return .None }
+    if name.path.is_empty() { return ty.clone() }
+    let variant = last_part(name.path)
+    if last_part(type_head(whole)) == "Option" && variant == "Some" {
+        let args = type_args(whole)
+        return if args.len() == 1 && args[0] != "?" { .Some(bare(args[0])) } else { .None }
+    }
+    let .Some(def) = find_type(a, whole) else { return .None }
+    let .Enum(variants) = def.shape else { return .None }
+    for v in variants {
+        if v.name != variant { continue }
+        for f in v.fields {
+            if f.name == name.field || (name.field.is_empty() && v.fields.len() == 1) {
+                return .Some(fill(f.ty, [t.name.clone() for t in def.types], type_args(whole)))
+            }
+        }
+    }
+    .None
+}
+
+/// The type that `path` makes: `Shape` for `Shape.Circle`, and `User` for `User`.
+priv fn built_type(mut a: Adapter, path: str, args: Vec<Node>) -> Option<str> {
+    let parts = path.split(".")
+    let n = parts.len()
+    let owner = if n > 1 && is_upper(parts[n - 2]) { std.text.join([parts[i].clone() for i in 0..n - 1], ".") } else { path.clone() }
+    if last_part(owner) == "Option" {
+        let item: Option<str> = if args.len() == 1 { type_of(mut a, args[0]) } else { .None }
+        return .Some("${owner}<${item ?? "?"}>")
+    }
+    if find_type(a, owner) is .Some(def) {
+        return .Some(if def.types.is_empty() { move owner } else { "${owner}<${std.text.join(["?" for _ in def.types], ", ")}>" })
+    }
+    let .Some(found) = find_path(mut a, candidates(owner, a.ns)) else { return .None }
+    let text = a.known.lookup(found) ?? ""
+    let at = text.find("<") ?? text.len()
+    if at == text.len() { return .Some(move owner) }
+    .Some("${owner}<${std.text.join(["?" for _ in split_top(text[at + 1..closing(text, at)])], ", ")}>")
+}
+
+/// The type of the items of a vector.
+priv fn item_type(mut a: Adapter, source: Node) -> Option<str> {
+    let .Some(ty) = type_of(mut a, source) else { return .None }
+    let args = type_args(ty)
+    if last_part(type_head(ty)) == "Vec" && args.len() == 1 && args[0] != "?" { .Some(args[0].clone()) } else { .None }
+}
+
+/// One type for values that must have the same type: a number without a type of its own comes last.
+priv fn common_type(mut a: Adapter, xs: Vec<Node>) -> str {
+    let best = "?"
+    for x in xs {
+        if type_of(mut a, x) is .Some(ty) && (best == "?" || best.contains("?")) && literal_type(x) is .None { best = ty.clone() }
+    }
+    if best == "?" && xs.len() > 0 { type_of(mut a, xs[0]) ?? "?" } else { best }
+}
+
+priv fn fold_type(mut a: Adapter, acc: Binding, item: str, source: Node, body: Node) -> Option<str> {
+    let start: Option<str> = if acc.ty is .Some(t) { .Some(t.clone()) } else { type_of(mut a, acc.init) }
+    if complete(start) is .Some(_) { return start }
+    // `(reduce conj [] xs)`: only the body tells what is in the vector.
+    let kept = a.locals.len()
+    let item_ty = item_type(mut a, source)
+    push_local(mut a, acc.name, false, start.clone())
+    push_local(mut a, item, true, move item_ty)
+    let ty = type_of(mut a, body)
+    a.locals.truncate(kept)
+    if ty is .Some(_) { ty } else { start }
+}
+
+/// True when the value of `n` is a literal that has no type of its own in Blood.
+priv fn needs_type(n: Node) -> bool {
+    match n.expr {
+        .Vector(_) => true,
+        .Each { body, .. } => literal_type(body) is .Some(_) || needs_type(body),
+        .If { yes, no, .. } => needs_type(yes) || needs_type(no),
+        .Match { arms, .. } => arms.any { arm => needs_type(arm.body) },
+        .Do(xs) => needs_type(xs[xs.len() - 1]),
+        .Let { body, .. } => needs_type(body),
+        _ => false,
+    }
+}
+
+priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
+    let kept = a.locals.len()
+    match n.expr {
+        .Int(_) => .Some("i64"),
+        .Float(_) => .Some("f64"),
+        .Bool(_) => .Some("bool"),
+        .Text(_) | .Join(_) => .Some("str"),
+        .Prefix { op, arg } => if op == "!" { .Some("bool") } else { type_of(mut a, arg) },
+        .Infix { op, args } => {
+            if !(op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "|") { return .Some("bool") }
+            let ty = common_type(mut a, args)
+            if ty == "?" { .None } else { .Some(move ty) }
+        },
+        .Name(x) | .Mut(x) => match find_local_type(a, x) {
+            .Some(l) => l.ty.clone(),
+            .None => if is_type_path(x) { built_type(mut a, x, []) } else { .None },
+        },
+        .Call { target, args } => {
+            if is_type_path(target) { return built_type(mut a, target, args) }
+            let f = find_function(mut a, target, a.ns)
+            result_type(mut a, f, args)
+        },
+        .Method { name, args } => {
+            let f = find_method(mut a, name, args[0])
+            result_type(mut a, f, args)
+        },
+        .If { yes, no, .. } => {
+            let ty = common_type(mut a, [yes.clone(), no.clone()])
+            if ty == "?" { .None } else { .Some(move ty) }
+        },
+        .Do(xs) => type_of(mut a, xs[xs.len() - 1]),
+        .Pass(x) => type_of(mut a, x),
+        .Let { bindings, body } | .Loop { bindings, body } => {
+            for b in bindings { push_binding(mut a, b) }
+            let ty = type_of(mut a, body)
+            a.locals.truncate(kept)
+            ty
+        },
+        .Field { base, name } => match type_of(mut a, base) {
+            .Some(ty) => field_type(a, ty, name),
+            .None => .None,
+        },
+        .Vector(xs) => .Some("Vec<${common_type(mut a, xs)}>"),
+        .Table(xs) => {
+            let keys = [xs[i * 2].clone() for i in 0..xs.len() / 2]
+            let values = [xs[i * 2 + 1].clone() for i in 0..xs.len() / 2]
+            .Some("Map<${common_type(mut a, keys)}, ${common_type(mut a, values)}>")
+        },
+        .Build { path, base, .. } => if base.is_empty() { built_type(mut a, path, []) } else { type_of(mut a, base[0]) },
+        .Match { value, arms } => {
+            let whole = type_of(mut a, value)
+            for arm in arms {
+                push_pattern(mut a, whole, arm)
+                let ty = type_of(mut a, arm.body)
+                a.locals.truncate(kept)
+                if ty is .Some(_) { return ty }
+            }
+            .None
+        },
+        .Core { name, args } => core_type(mut a, name, args),
+        .Each { item, source, body, .. } => {
+            let item_ty = item_type(mut a, source)
+            push_local(mut a, item, true, move item_ty)
+            let ty = type_of(mut a, body)
+            a.locals.truncate(kept)
+            .Some("Vec<${ty ?? "?"}>")
+        },
+        .Fold { acc, item, source, body } => fold_type(mut a, acc, item, source, body),
+        .Unit | .Recur(_) | .Assert(_) | .Give(_) | .Clone(_) | .Owned(_) => .None,
+    }
+}
+
+priv fn core_type(mut a: Adapter, name: str, args: Vec<Node>) -> Option<str> {
+    if name == "count" { return .Some("i64") }
+    let .Some(ty) = type_of(mut a, args[0]) else { return .None }
+    let parts = type_args(ty)
+    match name {
+        "conj" => {
+            if !ty.contains("?") { return .Some(move ty) }
+            let item = type_of(mut a, args[1]) ?? "?"
+            .Some("${type_head(ty)}<${item}>")
+        },
+        "assoc" => {
+            if !ty.contains("?") { return .Some(move ty) }
+            let value = type_of(mut a, args[2]) ?? "?"
+            if parts.len() != 2 { return .Some("${type_head(ty)}<${value}>") }
+            .Some("${type_head(ty)}<${type_of(mut a, args[1]) ?? "?"}, ${value}>")
+        },
+        _ => {
+            if parts.is_empty() { return .None }
+            let item = parts[parts.len() - 1]
+            if args.len() == 2 { return .Some("Option<${item}>") }
+            if item == "?" { type_of(mut a, args[2]) } else { .Some(item.clone()) }
+        },
+    }
+}
+
+/// Writes the type on each number in `n` that has no type of its own, for a place that gives it none.
+priv fn pin(a: Adapter, n: Node) -> Node {
+    let expr: Expr = match n.expr {
+        .Int(s) => .Int(if s.ends_with("i64") { s.clone() } else { "${s}i64" }),
+        .Float(s) => .Float(if s.ends_with("f64") { s.clone() } else { "${s}f64" }),
+        .Prefix { op, arg } if op == "-" => .Prefix { op: op.clone(), arg: pin(a, arg) },
+        .Infix { op, args } if literal_type(n) is .Some(_) => .Infix { op: op.clone(), args: [pin(a, x) for x in args] },
+        .Vector(xs) => .Vector([pin(a, x) for x in xs]),
+        .If { cond, yes, no } => .If { cond: cond.clone(), yes: pin(a, yes), no: pin(a, no) },
+        .Call { target, args } if last_part(target) == "Some" => .Call { target: target.clone(), args: [pin(a, x) for x in args] },
+        .Build { path, fields, base } if base.is_empty() => {
+            let out: Vec<FieldInit> = []
+            for f in fields { out.push(if is_open_field(a, path, f.name) { FieldInit { value: pin(a, f.value), ..f.clone() } } else { f.clone() }) }
+            .Build { path: path.clone(), fields: move out, base: [] }
+        },
+        _ => return n.clone(),
+    }
+    Node { at: n.at, expr: move expr }
+}
+
+/// True for a field whose type is a type parameter.
+priv fn is_open_field(a: Adapter, path: str, field: str) -> bool {
+    let .Some(def) = find_type(a, path) else { return false }
+    let .Struct(fields) = def.shape else { return false }
+    fields.any { f => f.name == field && def.types.any({ t => t.name == f.ty }) }
+}
+
+/// True when all numbers in `n` still wait for a type.
+priv fn is_loose(n: Node) -> bool {
+    match n.expr {
+        .Vector(xs) => xs.any { x => is_loose(x) },
+        .Build { fields, .. } => fields.any { f => is_loose(f.value) },
+        .Call { target, args } if last_part(target) == "Some" => args.any { x => is_loose(x) },
+        _ => literal_type(n) is .Some(_),
+    }
+}

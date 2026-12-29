@@ -1,0 +1,50 @@
+namespace bloonk
+
+test "map, filter and reduce become loops with the body inside" {
+    let out = adapted("(defn f [xs :- (Vec i64)] :- i64 (->> xs (filter #(> % 1)) (map (fn [x] (* x 2))) (reduce + 0)))")?
+    assert out.contains("for bloonk_item1 in [(x * 2) for x in [_PERCENT_1 for _PERCENT_1 in xs if (_PERCENT_1 > 1)]] {")
+    assert out.contains("bloonk_item0 = (bloonk_item0 + bloonk_item1);")
+}
+
+test "an item is borrowed, so it is copied when it stays" {
+    assert adapted("(defn f [xs :- (Vec str)] :- (Vec str) (filter #(= % \"a\") xs))")?.contains("[_PERCENT_1.clone() for")
+}
+
+test "conj changes a value in place at its last use, and a copy before that" {
+    let last = adapted("(defn f [(move xs) :- (Vec i64)] :- (Vec i64) (conj xs 1))")?
+    assert last.contains("let bloonk_v0 = xs;")
+    let kept = adapted("(defn f [(move xs) :- (Vec i64)] :- i64 (+ (count (conj xs 1)) (count xs)))")?
+    assert kept.contains("let bloonk_v0 = xs.clone();") || kept.contains("= xs.clone();")
+}
+
+test "the start value of reduce gets its type from the body" {
+    assert adapted("(defn f [xs :- (Vec i64)] :- i64 (count (reduce conj [] xs)))")?.contains("let bloonk_item0: Vec<i64> = [];")
+    let counts = "(defn f [xs :- (Vec str)] :- i64 (count (reduce (fn [m w] (assoc m w (inc (get m w 0)))) {} xs)))"
+    assert adapted(counts)?.contains(": Map<str, i64> = std.Map.new();")
+}
+
+test "a map literal takes the type of its place" {
+    assert adapted("(defn f [] :- (Map str u64) {\"a\" 1})")?.contains(": Map<str, u64> = std.Map.new();")
+    assert adapted("(defn f [] :- i64 (count {\"a\" 1}))")?.contains(": Map<str, i64> = std.Map.new();")
+}
+
+test "a place in a vector is a u64 in Blood" {
+    let out = adapted("(defn f [xs :- (Vec i64), i :- i64, u :- u64] :- i64 (+ (get xs i 0) (get xs u 0) (get xs 1 0)))")?
+    assert out.contains("(xs, std.i64.to_u64(i))") && out.contains("(xs, u)") && out.contains("(xs, 1)")
+}
+
+test "a literal gets a type only where its place gives none" {
+    assert adapted("(defn f [] :- (Vec u64) [1 2])")?.contains("    [1, 2]")
+    assert adapted("(defn f [] :- i64 (let [xs [1 2]] 1))")?.contains("let xs: Vec<i64> = [1, 2];")
+    assert adapted("(defn f [] :- (Vec i64) (map inc [1 2]))")?.contains("in [1i64, 2i64]]")
+}
+
+test "what the collection functions refuse" {
+    assert refusal_of("(defn f [s :- str] :- str (conj s s))") == "2:27 `conj` does not work on the type `str`"
+    assert refusal_of("(defn f [s :- str] :- str (conj (.-x s) s))").contains("does not know the type of the first value")
+    assert refusal_of("(defn f [] :- i64 (reduce + [1]))").contains("it needs a function, a start value and a vector")
+    assert refusal_of("(defn f [] :- (Vec i64) (map (fn [a b] a) [1]))").contains("`map` needs a function that takes 1 value")
+    assert refusal_of("(defn f [] :- (Vec i64) (map #(inc 1) [1]))").contains("`map` needs a function that takes 1 value")
+    assert refusal_of("(defn f [] :- (Vec i64) (map #(map #(inc %) %) [1]))").contains("cannot be inside another")
+    assert refusal_of("(defn f [] :- i64 (fn [x] x))").contains("`fn` can only be the first value of")
+}
