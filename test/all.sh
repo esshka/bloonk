@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs every check. Checks that do not depend on each other run at the same time.
+# Runs every check. Checks that do not depend on each other run at the same time, 8 at most.
 # `SEEDS="11 12 13 14" test/all.sh` tries other random programs.
 set -eu
 cd "$(dirname "$0")/.."
@@ -11,6 +11,7 @@ trap 'rm -rf "$logs"' EXIT
 job() {
     name=$1
     shift
+    while [ "$(pgrep -P $$ | wc -l)" -ge 8 ]; do sleep 0.2; done
     { if "$@" >"$logs/$name" 2>&1; then :; else echo "$name" >>"$logs/failed"; fi; } &
 }
 
@@ -144,6 +145,29 @@ core_model() {
 # An editor gets the same answers as from the real nREPL server of Clojure.
 editor() { clojure -J-Djdk.attach.allowAttachSelf -Sdeps '{:deps {nrepl/nrepl {:mvn/version "1.3.1"}}}' -M test/nrepl.clj ./bloonk; }
 
+# The program behind the REPL of the web page is the one that `docs/build.sh` makes from this code.
+page_program() { docs/build.sh "$logs/play.wasm" && cmp "$logs/play.wasm" docs/play.wasm; }
+
+# Programs give the same output as WebAssembly, and what cannot work there is refused.
+as_wasm() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    echo 'Package { name: "examples" }' >"$folder/package.blood"
+    for name in daily failures services tasks lines; do cp "examples/$name.bloonk" "$folder/"; done
+    for name in daily failures services; do
+        ./bloonk build "$folder/$name.bloonk" --target wasm -o "$folder/$name.wasm" || return 1
+        got=$(node test/wasm.mjs "$folder/$name.wasm" </dev/null 2>&1)
+        [ "$got" = "$(./bloonk run "$folder/$name.bloonk" 2>/dev/null </dev/null)" ] || { echo "$name: $got"; return 1; }
+    done
+    if got=$(./bloonk build "$folder/tasks.bloonk" --target wasm 2>&1); then echo "race was accepted"; return 1; fi
+    case $got in *'`race` needs more than one thread'*'tasks.bloonk:38:12'*) ;; *) echo "$got"; return 1 ;; esac
+    if got=$(./bloonk build "$folder/lines.bloonk" --target wasm -o "$folder/lines.wasm" 2>&1); then echo "files were accepted"; return 1; fi
+    case $got in *'undefined symbol'*'in WebAssembly, a program has text in and out'*) ;; *) echo "$got"; return 1 ;; esac
+}
+
+# The REPL of the web page means the same as real Clojure too.
+page_session() { clojure -M test/repl.clj test/play.mjs "$1" 40; }
+page_expressions() { clojure -M test/random.clj test/play.mjs "$1" 300; }
+
 # Random programs mean the same in Bloonk and in real Clojure. Each seed is a new set of programs.
 random_expressions() { clojure -M test/random.clj ./bloonk "$1" 80; }
 random_programs() { clojure -M test/programs.clj ./bloonk "$1" 12; }
@@ -209,10 +233,14 @@ job model-of-the-editors core_model stop-line stop-line 1
 job found found
 job editor editor
 job repl repl_session
+job page-program page_program
+job as-wasm as_wasm
 for seed in ${SEEDS:-1 2 3}; do
     job "expressions-$seed" random_expressions "$seed"
     job "programs-$seed" random_programs "$seed"
     job "session-$seed" random_session "$seed"
+    job "page-session-$seed" page_session "$seed"
+    job "page-expressions-$seed" page_expressions "$seed"
 done
 job proved proved
 job wrong-model wrong_model

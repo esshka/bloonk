@@ -1,7 +1,7 @@
 ;; A random REPL session must give the same answers in Bloonk and in real Clojure.
 ;; It makes values and functions, changes them, fails, and crashes: after a crash, all of them must still be there.
 ;; After that come many lines that need no compiler, with each function that Clojure and Bloonk both have.
-;; Usage: clojure -M test/repl.clj BLOONK SEED COUNT
+;; Usage: clojure -M test/repl.clj BLOONK SEED COUNT, or test/play.mjs in place of BLOONK for the REPL of the web page
 (require '[clojure.java.io :as io]
          '[clojure.java.shell :refer [sh]]
          '[clojure.string :as str])
@@ -14,6 +14,8 @@
 (defn below [n] (.nextInt random n))
 (defn pick [xs] (nth xs (below (count xs))))
 
+(def page? "The page has no types, and there a call that goes too deep is only a failure." (str/ends-with? bloonk "play.mjs"))
+(def start (if page? "(defn crash [n] (crash (+ n 1)))\n" "(defn crash [n :- i64] :- i64 (* n 9223372036854775807))\n"))
 (def crash "A typed number that is too big stops the program, and nothing can catch it." '(crash 5))
 
 (defn number
@@ -85,12 +87,11 @@
 (def folder (.toFile (java.nio.file.Files/createTempDirectory "bloonk-repl" (make-array java.nio.file.attribute.FileAttribute 0))))
 
 (spit (io/file folder "package.blood") "Package { name: \"t\" }")
-(let [start "(defn crash [n :- i64] :- i64 (* n 9223372036854775807))\n"
-      {:keys [exit out err]} (sh bloonk "repl" :in (str start (str/join "\n" (map pr-str (concat lines direct))) "\n") :dir folder)
+(let [{:keys [exit out err]} (sh bloonk "repl" :in (str start (str/join "\n" (map pr-str (concat lines direct))) "\n") :dir folder)
       want (binding [*ns* (create-ns 'user)] (refer-clojure) (into ["#'user/crash"] (keep answer (concat lines direct))))
       got (str/split-lines out)
       crashes (count (filter #{crash} lines))
-      stops (count (re-seq #"The program stopped" err))
+      stops (count (re-seq (if page? #"go too deep" #"The program stopped") err))
       [i] (keep-indexed (fn [i [w g]] (when (not= w g) i)) (map vector (concat want [:end]) (concat got [:end])))]
   (when (or i (not= crashes stops))
     (println "line" (pr-str (nth (filterv answer (concat lines direct)) (dec i) :end)) "\n  Clojure:" (get want i :end) " Bloonk:" (get got i :end))

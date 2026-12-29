@@ -13,6 +13,7 @@ To install it, see the [README](README.md).
 | `bloonk build FILE.bloonk [-o OUT]` | makes a program |
 | `bloonk repl [FILE.bloonk]` | runs code line by line |
 | `bloonk nrepl` | runs code from your [editor](#editors) |
+| `bloonk build FILE.bloonk --target wasm` | makes a program for [WebAssembly](#webassembly) |
 
 Each command writes `FILE.blood` next to your file, then runs `blood` on it.
 It never overwrites a Blood file that it did not make. Errors show the line of the `.bloonk` file.
@@ -83,6 +84,23 @@ All code for the [REPL](#the-repl) works here too. These things are special:
 - A program that reads its input finds nothing there.
 - Only programs on your computer can connect. Each of them can run code with your rights, as with all nREPL servers.
 - The server does not complete names and does not show documentation yet.
+
+## WebAssembly
+
+`bloonk build hello.bloonk --target wasm` makes `hello.wasm`, which runs in a web page or in Node. The file [`wasm.js`](docs/wasm.js) of the website runs it:
+
+```js
+import { run } from "./wasm.js"
+
+const program = await WebAssembly.compileStreaming(fetch("hello.wasm"))
+const { out, err, code } = await run(program, "text for the program")
+```
+
+- The program has text in and out. It has no files, no network, no other programs, no random numbers and no arguments.
+- There is only one thread. `pmap` and `pvalues` run their steps one after another. `race` and `with-timeout` are refused.
+- It needs `wasm-ld`: `brew install lld`, or a new Rust, which has one too.
+
+The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like this. It has no compiler, so it runs plain data only: `defn`, `let`, `loop`, `fn`, `try`, macros and patterns, but no types and no Blood code. A line can take 5 seconds, and the depth of calls depends on the browser.
 
 ## What works now
 

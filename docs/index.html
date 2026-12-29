@@ -18,6 +18,7 @@
 <link rel="stylesheet" href="style.css">
 <script>document.documentElement.className = "js"</script>
 <script src="site.js" defer></script>
+<script src="repl.js" type="module"></script>
 </head>
 <body>
 <svg class="defs" width="0" height="0" aria-hidden="true">
@@ -532,10 +533,32 @@ only 9 seats</pre>
   </div>
   <div class="stage">
     <div class="tabs" role="tablist" aria-label="REPL">
-      <button role="tab">change a function</button><button role="tab">after a crash</button>
+      <button role="tab">run it here</button><button role="tab">change a function</button><button role="tab">after a crash</button>
     </div>
     <div class="panels">
-      <div class="panel on">
+      <div class="panel live on">
+        <p>this REPL runs in your browser. it has the reader, the macros and the checks of Bloonk, but no compiler. so it runs plain data, and no types.</p>
+        <div class="console">
+          <pre id="log" class="says" role="log" aria-label="answers of the REPL" tabindex="0">write code, and press Enter.
+your functions and values stay until you close this page.
+</pre>
+          <form id="ask">
+            <label for="line">user=&gt;</label>
+            <textarea id="line" rows="1" placeholder="(+ 1 2)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go"></textarea>
+            <button>run</button>
+          </form>
+        </div>
+        <p class="lines">or click a line:
+          <button type="button">(map inc [1 2 3])</button>
+          <button type="button">(defn fib [n] (if (&lt; n 2) n (+ (fib (- n 1)) (fib (- n 2)))))</button>
+          <button type="button">(fib 20)</button>
+          <button type="button">(defmacro twice [x] `(do ~x ~x))</button>
+          <button type="button">(twice (println "hi"))</button>
+          <button type="button">(-&gt; {:name "Ann" :age 41} (assoc :age 42))</button>
+          <button type="button">(older 1)</button>
+        </p>
+      </div>
+      <div class="panel">
         <p>a new <code>defn</code> takes the place of the old one, and all other code uses it at once.</p>
 <pre class="says">user=&gt; (defn price [n] (* n 10))
 #'user/price
@@ -665,6 +688,7 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
       <ul>
         <li>a REPL, also with the code of a file</li>
         <li>a server for editors: <code>bloonk nrepl</code></li>
+        <li>WebAssembly: <code>bloonk build --target wasm</code></li>
         <li>functions, <code>loop</code>, <code>cond</code>, <code>case</code>, <code>doseq</code>, <code>-&gt;</code></li>
         <li><code>{:keys [a]}</code>, <code>[a b]</code>, <code>&amp; more</code>, <code>if-let</code></li>
         <li>functions as values, <code>partial</code>, <code>comp</code></li>

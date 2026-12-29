@@ -5,7 +5,7 @@ const USAGE: str = """
     usage: bloonk check FILE.bloonk
            bloonk test  FILE.bloonk
            bloonk run   FILE.bloonk [-- ARGS...]
-           bloonk build FILE.bloonk [-o OUT]
+           bloonk build FILE.bloonk [--target wasm] [-o OUT]
            bloonk repl  [FILE.bloonk]
            bloonk nrepl
 
@@ -62,9 +62,19 @@ priv fn is_usage_ok(args: Vec<str>) -> bool {
         // `macros` is only for work on Bloonk itself, see `core/macros.bloonk`.
         "check" | "test" | "macros" | "repl" => args.len() == 2,
         "run" => args.len() == 2 || args[2] == "--",
-        "build" => args.len() == 2 || (args.len() == 4 && args[2] == "-o"),
+        "build" => {
+            let options = [args[i].clone() for i in 2..args.len() if i % 2 == 0]
+            args.len() % 2 == 0 && options.len() < 3 && !(options.len() == 2 && options[0] == options[1])
+                && options.all({ o => o == "-o" || o == "--target" }) && (option(args, "--target") ?? "wasm") == "wasm"
+        },
         _ => false,
     }
+}
+
+/// What stands after `name` in the command.
+priv fn option(args: Vec<str>, name: str) -> Option<str> {
+    for i in 2..args.len() { if i % 2 == 0 && args[i] == name { return args.get_cloned(i + 1) } }
+    .None
 }
 
 /// An error with its source line, in the same form as Blood's own.
@@ -150,6 +160,8 @@ priv fn work(args: Vec<str>, source: str, program: str) -> u8
     if (verb == "run" || verb == "build") && !this.forms.any({ f => head_name(f) == "defn" && f.kind is .List(xs) && xs.len() > 1 && is_sym(xs[1], "main") }) {
         fail problem(this.forms[0].at, "this file has no `main` function, so it cannot run: add one, or use `bloonk test`")
     }
+    let is_wasm = verb == "build" && option(args, "--target") is .Some(_)
+    if is_wasm { for s in sources { for f in s.forms { refuse_threads(s, f)? } } }
     let (all, is_complete) = translate(sources)?
     let module = all[all.len() - 1].module.clone()
     let origins = [origin_of(t) for t in all]
@@ -167,11 +179,26 @@ priv fn work(args: Vec<str>, source: str, program: str) -> u8
             blood(origins, folder, ["test", made_name], .All)?
         },
         "build" => {
-            let out: str = if args.len() == 4 { args[3].clone() } else { stem.clone() }
-            blood(origins, folder, ["build", entry, "-o", std.path.join(std.path.resolve(".")?, out)], .All)?
+            let out: str = option(args, "-o") ?? if is_wasm { "${stem}.wasm" } else { stem.clone() }
+            let command: Vec<str> = ["build", entry, "-o", std.path.join(std.path.resolve(".")?, out)]
+            if is_wasm { command.append_move(["--target".clone(), WASM.clone()].to_vec()) }
+            let code = blood(origins, folder, move command, .All)?
+            if code != 0 && is_wasm { std.sys.Stdio.eprintln("bloonk: in WebAssembly, a program has text in and out, but no files, network, other programs or random numbers. When a name such as `open` is missing above, this program needs one of them") }
+            code
         },
         _ => blood(origins, folder, ["build", entry, "--dev", "-o", program.clone()], .Errors)?,
     }
+}
+
+/// Blood's name for WebAssembly with text in and out.
+priv const WASM: str = "wasm32-wasip1"
+
+/// WebAssembly has one thread, so these two would give a wrong answer and say nothing.
+priv fn refuse_threads(s: Source, f: Form) needs { std.sys.Stdio } fails { Shown } {
+    if is_quoted(f) { return }
+    let head = head_name(f)
+    if head == "race" || head == "with-timeout" { fail show_error(s, f.at, "`${head}` needs more than one thread, and WebAssembly has only one") }
+    if f.kind is .List(items) | .Vector(items) | .Map(items) { for x in items { refuse_threads(s, x)? } }
 }
 
 /// Makes `core/macros.blood` from `core/macros.bloonk`.
@@ -329,6 +356,11 @@ priv fn blood(origins: Vec<Origin>, folder: str, move args: Vec<str>, shows: Sho
     let c = std.sys.command(find_blood()?)
     c.args = move args
     c.cwd = folder.clone()
+    if c.args.contains(WASM) && find_wasm_ld()? is .Some(linker) {
+        c.args.insert(0, c.program.clone()) ?? ()
+        c.args.insert(0, "BLOOD_WASM_LD=${linker}") ?? ()
+        c.program = "env"
+    }
     let o = std.sys.Process.run_status(c)?
     let code = exit_code(o.status)
     if code == 0 && shows is .Proofs {
@@ -344,6 +376,25 @@ priv fn blood(origins: Vec<Origin>, folder: str, move args: Vec<str>, shows: Sho
         if !messages.is_empty() { std.sys.Stdio.eprintln(messages.trim_end()) }
     }
     code
+}
+
+/// Blood finds `wasm-ld` only on `PATH`. The one that comes with Rust is not there.
+priv fn find_wasm_ld() -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Env.var("BLOOD_WASM_LD") is .Some(_) { return .None }
+    for folder in (std.sys.Env.var("PATH") ?? "").split(":") { if std.sys.Fs.exists(std.path.join(folder, "wasm-ld"))? { return .None } }
+    let home = std.path.join(std.sys.Env.var("HOME") ?? "/", ".rustup/toolchains")
+    if !std.sys.Fs.exists(home)? { return .None }
+    // An old Rust has an old `wasm-ld`. The name `stable` comes after the numbers.
+    let last = ""
+    for e in std.sys.Fs.list(home)? {
+        let targets = std.path.join(home, "${e.name}/lib/rustlib")
+        if !std.sys.Fs.exists(targets)? { continue }
+        for t in std.sys.Fs.list(targets)? {
+            let linker = std.path.join(targets, "${t.name}/bin/gcc-ld/wasm-ld")
+            if std.sys.Fs.exists(linker)? && linker > last { last = move linker }
+        }
+    }
+    if last.is_empty() { .None } else { .Some(last) }
 }
 
 /// Blood's installer does not change `PATH`, so look in its folder first.

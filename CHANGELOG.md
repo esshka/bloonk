@@ -7,6 +7,11 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Build a program for WebAssembly with `bloonk build FILE.bloonk --target wasm`. The [guide](GUIDE.md#webassembly) shows how to run it in a web page.
+- Try Bloonk in your browser: the [website](https://esshka.github.io/bloonk/#repl) has a REPL for plain data.
+
 ## [0.15.0] - 2026-12-29
 
 ### Added

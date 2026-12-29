@@ -1,6 +1,6 @@
 ;; Random programs must mean the same in Bloonk and in real Clojure.
 ;; Makes COUNT expressions from the number SEED, runs each one in both, and compares the results.
-;; Usage: clojure -M test/random.clj BLOONK SEED COUNT
+;; Usage: clojure -M test/random.clj BLOONK SEED COUNT, or test/play.mjs in place of BLOONK for the REPL of the web page
 (require '[clojure.edn :as edn]
          '[clojure.java.io :as io]
          '[clojure.java.shell :refer [sh]]
@@ -126,7 +126,11 @@
     (spit file (str "(ns random.main)\n(defn same [x] x)\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
     (sh bloonk "run" (.getPath file))))
 
-(let [{:keys [exit out err]} (in-bloonk exprs)
+(defn on-the-page [xs]
+  (let [line (fn [x] (pr-str (list 'try x '(catch Exception _ :failed))))]
+    (update (sh bloonk "repl" :in (str/join "\n" (cons "(defn same [x] x)" (map line xs)))) :out str/replace-first "#'user/same\n" "")))
+
+(let [{:keys [exit out err]} ((if (str/ends-with? bloonk "play.mjs") on-the-page in-bloonk) exprs)
       want (mapv in-clojure exprs)
       got (if (zero? exit) (mapv edn/read-string (str/split-lines out)) [])
       wrong (when (zero? exit) (remove (fn [i] (= (want i) (get got i ::nothing))) (range total)))]

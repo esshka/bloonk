@@ -77,6 +77,8 @@ END
 
 ## Try code line by line
 
+The quickest way is the [REPL on the website](https://esshka.github.io/bloonk/#repl). It runs in your browser, on plain data. The real one also has types and Blood code:
+
 ```text
 $ ./bloonk repl
 Write code, or `:quit`.
@@ -120,6 +122,7 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | `loop`, `cond`, `case`, `if-let`, `doseq`, `->`, `->>` | `clojure.string` and other libraries |
 | a REPL: `bloonk repl FILE.bloonk` | names and documentation in the editor |
 | a server for editors: `bloonk nrepl` | |
+| WebAssembly: `bloonk build FILE.bloonk --target wasm` | |
 | functions as values, `partial`, `comp`, `apply` | |
 | your own macros, also from another file | |
 | `try`, `catch`, `finally`, and failures with types | |
@@ -161,11 +164,12 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | Commands at the same time on one package never build wrong files, also when one crashes | [a model](verify/at-once.bloonk) with three commands, in Bloonk itself | **proved**, for all states of the model |
 | An editor stops only its own line, also when others send lines at the same time | [a model](verify/stop-line.bloonk) with three editors, in Bloonk itself | **proved**, for all states of the model |
 | A REPL session gives the same answers as in Clojure, also after a crash | [random sessions](test/repl.clj) run in both | tested |
+| The REPL of the website gives the same answers as Clojure | [random sessions](test/repl.clj) and [expressions](test/random.clj) run in both | tested |
 | An editor gets the same answers as from the nREPL server of Clojure | [the same messages](test/nrepl.clj) go to both | tested |
 | A program means the same in Bloonk and in Clojure | random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [twenty-one breaks on purpose](verify/mutants.py), and all are found | tested |
+| These checks can find mistakes | [twenty-four breaks on purpose](verify/mutants.blood), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 
@@ -176,10 +180,10 @@ Bloonk is written in Blood.
 - `compiler/`: the steps are `read`, `analyze`, `adapt` and `emit`, and each one is a file. Tests sit next to the code.
 - `core/`: `when`, `cond`, `case`, `->` and others, written in Bloonk. After a change there, run `./bloonk macros core/macros.bloonk`.
 - `runtime/`: the code behind plain data. After a change there, run `runtime/embed.sh`.
-- `verify/`: the proofs, and the breaks on purpose.
-- `examples/`, `test/`, and `docs/` for the website.
+- `verify/`: the proofs, and the breaks on purpose. After a change in the core, run `blood run verify/mutants.blood`.
+- `examples/`, `test/`, and `docs/` for the website. Its REPL is `docs/play.wasm`: after a change in `compiler/` or `runtime/`, run `docs/build.sh`.
 
-`test/all.sh` runs every check. It also runs nine of the examples on real Clojure, which must agree, so it needs `clojure`.
+`test/all.sh` runs every check. It also runs nine of the examples on real Clojure, which must agree, so it needs `clojure`. For the website and WebAssembly it needs `node` and `wasm-ld`.
 
 ## License
 

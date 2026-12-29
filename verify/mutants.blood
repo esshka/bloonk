@@ -1,0 +1,237 @@
+/// Breaks copies of Bloonk on purpose, one place at a time. The checks must find each break: a check that never failed proves nothing.
+///
+/// Run it from the folder of Bloonk: `blood run verify/mutants.blood`. It takes some minutes.
+namespace verified.mutants
+
+/// What must find a break.
+enum Check {
+    /// The tests of one file.
+    Laws(str),
+    /// Random whole programs. This seed has one that shows the break.
+    Programs(u64),
+    /// The same for random REPL sessions.
+    Session(u64),
+    /// The editor server against the real one of Clojure.
+    Editor,
+}
+
+struct Break {
+    what: str
+    file: str
+    check: Check
+    /// This text is there once.
+    right: str
+    broken: str
+}
+
+const AT_ONCE: u64 = 3
+const LAWS_TIME: u64 = 120_000_000_000
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if !(std.sys.Fs.exists("compiler/main.blood") ?? false) {
+        std.sys.Stdio.eprintln("start this in the folder of Bloonk: `blood run verify/mutants.blood`")
+        return 2
+    }
+    let blood = std.path.join(std.sys.Env.var("HOME") ?? "/", ".blood/bin/blood")
+    let temp = std.path.join(std.sys.temp_dir(), "bloonk-mutants-${std.sys.Process.pid()}")
+    let all = breaks()
+    let answers = provide { std.tasks.PoolTasks } {
+        std.tasks.for_n_bounded(all.len(), AT_ONCE) { i =>
+            let copy = "${temp}-${i}"
+            let answer = try { find(all[i], blood, copy)? } catch { std.sys.IoError { path, kind } => "NOT FOUND, `${path}`: ${kind}", std.Malformed { .. } => "NOT FOUND, a file is not UTF-8 text" }
+            let _ = try std.sys.Fs.remove_tree(copy)
+            answer
+        }
+    }
+    let is_ok = true
+    for i in 0..all.len() {
+        std.sys.Stdio.eprintln("${answers[i]}: ${all[i].what}")
+        is_ok = is_ok && answers[i].starts_with("found")
+    }
+    if is_ok { 0 } else { 1 }
+}
+
+/// Runs a command in `folder`, and gives its status and all that it says.
+fn run(folder: str, words: Vec<str>, time: u64) -> (bool, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(words[0])
+    for i in 1..words.len() { c.args.push(words[i].clone()) }
+    c.cwd = folder.clone()
+    c.timeout_ns = time
+    let o = std.sys.Process.run_status(c)?
+    (o.status is .Code(0), "${o.stdout}${o.stderr}")
+}
+
+fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.Malformed, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(copy)?
+    let _ = run(".", ["cp", "-R", "compiler", "core", "runtime", "test", "package.blood", copy.clone()], 0)?
+    let path = std.path.join(copy, b.file)
+    let code = std.sys.Fs.read_text(path)?
+    if code.split(b.right).len() != 2 { return "NOT FOUND, the code for this break changed" }
+    std.sys.Fs.write_atomic(path, code.replace(b.right, b.broken))?
+    if b.file.starts_with("runtime") { let _ = run(copy, ["sh", "runtime/embed.sh"], 0)? }
+    if b.check is .Laws(laws) {
+        let (is_ok, said) = try { run(copy, [blood.clone(), "test", laws.clone()], LAWS_TIME)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return "found, it never ends",
+            _ => ?,
+        }
+        // A copy that does not compile says nothing about the laws.
+        return if !is_ok && !said.contains("failed=0") && said.contains("refused=0") { "found" } else { "NOT FOUND" }
+    }
+    let (is_built, _) = run(copy, [blood.clone(), "build", "bloonk.main", "-o", "bloonk"], 0)?
+    if !is_built { return "NOT FOUND, this copy does not compile" }
+    let words: Vec<str> = match b.check {
+        .Programs(seed) => ["clojure", "-M", "test/programs.clj", "./bloonk", "${seed}", "12"],
+        .Session(seed) => ["clojure", "-M", "test/repl.clj", "./bloonk", "${seed}", "25"],
+        _ => ["clojure", "-J-Djdk.attach.allowAttachSelf", "-Sdeps", "{:deps {nrepl/nrepl {:mvn/version \"1.3.1\"}}}", "-M", "test/nrepl.clj", "./bloonk"],
+    }
+    let (_, said) = run(copy, words, 0)?
+    if said.contains("DIFFERENT") { "found" } else { "NOT FOUND" }
+}
+
+fn breaks() -> Vec<Break> { [
+    Break {
+        what: "mod keeps the sign of the first number", file: "runtime/data.blood", check: .Laws("runtime/laws_tests.blood"),
+        right: r#".Int(std.i64.rem_floor(x, y))"#,
+        broken: r#".Int(x % y)"#,
+    },
+    Break {
+        what: "a sum that is too big turns around", file: "runtime/data.blood", check: .Laws("runtime/laws_tests.blood"),
+        right: r#".Int((try std.i64.checked_add(x, y)).ok() ?? fail bad(TOO_BIG))"#,
+        broken: r#".Int(std.i64.wrapping_add(x, y))"#,
+    },
+    Break {
+        what: "dissoc does nothing", file: "runtime/data.blood", check: .Laws("runtime/laws_tests.blood"),
+        right: r#"            let _ = entries.shift_remove(k)
+"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "the hash of a map depends on the order", file: "runtime/data.blood", check: .Laws("runtime/laws_tests.blood"),
+        right: r#"h = std.u64.wrapping_add(h, mix(std.Hash.hash(ks[i]), std.Hash.hash(xs[i])))"#,
+        broken: r#"h = mix(h, mix(std.Hash.hash(ks[i]), std.Hash.hash(xs[i])))"#,
+    },
+    Break {
+        what: "a keyword becomes text on its way to a task", file: "runtime/atom.blood", check: .Laws("runtime/laws_tests.blood"),
+        right: r#"        .Key(s) => .Key(s.clone()),
+        .Sym(s) => .Sym(s.clone()),
+        .List(xs) => .List([keep"#,
+        broken: r#"        .Key(s) => .Text(s.clone()),
+        .Sym(s) => .Sym(s.clone()),
+        .List(xs) => .List([keep"#,
+    },
+    Break {
+        what: "swap! reads the atom before it takes the lock", file: "runtime/atom.blood", check: .Laws("runtime/laws_tests.blood"),
+        right: r#"    a.with { k =>
+        let all: Vec<Val> = [kept(k)]"#,
+        broken: r#"    let old = deref(a)
+    a.with { k =>
+        let all: Vec<Val> = [old.clone()]"#,
+    },
+    Break {
+        what: "the EDN reader forgets the end of the text", file: "runtime/edn.blood", check: .Laws("runtime/laws_tests.blood"),
+        right: r#"        if r.i >= r.text.len() { fail bad_at(r, at, "this bracket is never closed") }
+"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "an empty list in a template", file: "compiler/quote.blood", check: .Laws("compiler/laws_tests.blood"),
+        right: r#"    if items.is_empty() { return }
+"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "a bracket is missing in the Blood text", file: "compiler/emit.blood", check: .Laws("compiler/laws_tests.blood"),
+        right: r#"            put(mut w, "continue(")
+            commas(mut w, xs)
+            put(mut w, ")")"#,
+        broken: r#"            put(mut w, "continue(")
+            commas(mut w, xs)"#,
+    },
+    Break {
+        what: "a pattern with no end is not refused", file: "compiler/pattern.blood", check: .Laws("compiler/laws_tests.blood"),
+        right: r#"        if i >= items.len() { fail problem(at, "`&` needs one name after it, at the end of the pattern") }
+"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "assoc makes the new values before the old struct", file: "compiler/adapt.blood", check: .Programs(4),
+        right: r#"if base.is_empty() || base[0].expr is .Name(_) || fields.all({ f => is_still(f.value) }) {"#,
+        broken: r#"if fields.len() > 0 || is_still(n) {"#,
+    },
+    Break {
+        what: "errdefer runs without a failure too", file: "compiler/analyze.blood", check: .Programs(3),
+        right: r#"expr: .Defer { word, step:"#,
+        broken: r#"expr: .Defer { word: "defer", step:"#,
+    },
+    Break {
+        what: "the values of pvalues change places", file: "compiler/task.blood", check: .Programs(3),
+        right: r#"let values = [if tasks[i].returns == tasks[i].ty { name_node(at, names[i]) } else { back(at, tasks[i].ty, names[i]) } for i in 0..count]"#,
+        broken: r#"let values = [if tasks[count - 1 - i].returns == tasks[count - 1 - i].ty { name_node(at, names[count - 1 - i]) } else { back(at, tasks[count - 1 - i].ty, names[count - 1 - i]) } for i in 0..count]"#,
+    },
+    Break {
+        what: "a REPL uses the first definition of a name", file: "compiler/session.blood", check: .Session(1),
+        right: r#"for j in i + 1..forms.len() { is_old"#,
+        broken: r#"for j in 0..i { is_old"#,
+    },
+    Break {
+        what: "a REPL forgets the values after a crash", file: "runtime/repl/session.blood.in", check: .Session(1),
+        right: r#"    std.sys.Fs.write_atomic(SAVED, bloonk.data.edn(bloonk.data.table(all)))?
+"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "a REPL calls the old function after a new defn", file: "runtime/repl/host.blood.in", check: .Session(1),
+        right: r#"            0 => Load.forget(),
+"#,
+        broken: r#"            0 => (),
+"#,
+    },
+    Break {
+        what: "an if with no compiler takes the wrong branch", file: "runtime/repl/session.blood.in", check: .Session(1),
+        right: r#"if bloonk.data.is_true(eval(names, xs[1])?) { return"#,
+        broken: r#"if !bloonk.data.is_true(eval(names, xs[1])?) { return"#,
+    },
+    Break {
+        what: "a mark that comes in two parts is lost", file: "compiler/wire.blood", check: .Laws("compiler/wire_tests.blood"),
+        right: r#"            bytes.consume(whole_letters(bytes, at))
+"#,
+        broken: r#"            bytes.consume(bytes.len())
+"#,
+    },
+    Break {
+        what: "a letter is cut in two", file: "compiler/wire.blood", check: .Laws("compiler/wire_tests.blood"),
+        right: r#"return if size > back { end - back } else { end }"#,
+        broken: r#"return end"#,
+    },
+    Break {
+        what: "a loop on the page gives all names the first value", file: "compiler/evaluate.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"bind_local(mut l, xs[i * 2], next[i])"#,
+        broken: r#"bind_local(mut l, xs[i * 2], next[0])"#,
+    },
+    Break {
+        what: "a function on the page sees the names of its caller", file: "compiler/evaluate.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"    let kept = l.names.len()
+    let given"#,
+        broken: r#"    let kept: u64 = 0
+    let given"#,
+    },
+    Break {
+        what: "the page counts the calls of a failure for ever", file: "compiler/evaluate.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"    forget(mut l, kept)
+    m.depth = depth
+    for i in end"#,
+        broken: r#"    forget(mut l, kept)
+    for i in end"#,
+    },
+    Break {
+        what: "a mistake is one line too low in the editor", file: "compiler/nrepl.blood", check: .Editor,
+        right: r#"std.text.repeat("\n", job.line - 1)"#,
+        broken: r#"std.text.repeat("\n", job.line)"#,
+    },
+    Break {
+        what: "an editor stops the wrong line", file: "compiler/nrepl.blood", check: .Editor,
+        right: r#"        if id is .Some(x) && d.turns[i].to.id != x { continue }
+"#,
+        broken: r#""#,
+    },
+] }

@@ -1,0 +1,90 @@
+/// Tests for the REPL of the web page. `test/repl.clj` and `test/random.clj` run random code in it and in real Clojure.
+namespace bloonk
+
+/// All that the page shows for `lines`, one after another.
+priv fn on_page(lines: Vec<str>) -> str {
+    let session = ""
+    let values = ""
+    let out = ""
+    for line in lines {
+        let said = answer_line(Asked { session: session.clone(), values: values.clone(), line: line.clone() })
+        session = said.session.clone()
+        values = said.values.clone()
+        out.push(said.out)
+    }
+    out
+}
+
+test "functions and values stay, and a new function takes the place of the old one" {
+    assert on_page(["(def years [41 7])", "(defn older [n] (+ n 1))", "(map older years)", "(defn older [n] (+ n 100))", "(map older years)"])
+        == "#'user/years\n#'user/older\n[42 8]\n#'user/older\n[141 107]\n"
+}
+
+test "patterns on the page" {
+    assert on_page(["(defn f [{:keys [a b]} & [c]] [a b c]) (f {:a 1 :b 2} 3) (f {} )"]) == "#'user/f\n[1 2 3]\n[nil nil nil]\n"
+    assert on_page(["(let [[a & more] [1 2 3] {:keys [x]} {:x 5} [_ [y]] [1 [2]]] [a more x y])"]) == "[1 (2 3) 5 2]\n"
+    assert on_page(["(if-let [[a b] [1 2]] (+ a b) 0)", "(if-let [x nil] x :none)", "(when-let [{:keys [a]} {:a 1}] a)"]) == "3\n:none\n1\n"
+}
+
+test "macros of the page" {
+    assert on_page(["(defmacro unless [t & body] `(if ~t nil (do ~@body)))", "(unless false 6 7)", "(unless true 6 7)"]) == "#'user/unless\n7\nnil\n"
+    assert on_page(["(defmacro twice [x] `(let [v# ~x] (+ v# v#)))", "(twice (do (println :once) 4))"]) == "#'user/twice\n:once\n8\n"
+    assert on_page(["(defn plus-one [x] (list '+ x 1))", "(defmacro next-one [x] (plus-one x))", "(next-one 5)"]) == "#'user/plus-one\n#'user/next-one\n6\n"
+    assert on_page(["(defmacro no [] (throw (ex-info \"never\" {})))", "(no)"]).contains("never")
+    assert on_page(["(defmacro again [] '(again))", "(again)"]).contains("never ends")
+}
+
+test "a failure, and what comes after it" {
+    assert on_page(["(try (+ 1 (try (throw (ex-info \"a\" {:b 1})) (finally (println 1)))) (catch Exception e (println (ex-message e) (ex-data e)) 5) (finally (println 2)))"]) == "1\na {:b 1}\n2\n5\n"
+    assert on_page(["(try 1 (catch Exception _ 2) (finally (throw (ex-info \"last\" {}))))"]) == "failed: last {}\n"
+    assert on_page(["(throw (ex-info \"no\" {:a 1})) 5", "(+ 1 2)"]) == "failed: no {:a 1}\n3\n"
+    assert on_page(["(def x 1) (throw (ex-info \"no\" {}))", "x"]) == "#'user/x\nfailed: no {}\n1\n"
+    assert on_page(["(throw {:a 1})"]).contains("takes one failure")
+    assert on_page(["(try (try (/ 1 0) (catch ExceptionInfo e (throw e))) (catch Throwable e (ex-message e)))"]) == "\"a number cannot be divided by zero\"\n"
+    // A call inside a `try` that went too deep does not make the next one fail.
+    assert on_page(["(defn deep [n] (deep (+ n 1)))", "(defn try-deep [] (try (deep 0) (catch Exception _ :deep)))", "[(try-deep) (try-deep)]"]) == "#'user/deep\n#'user/try-deep\n[:deep :deep]\n"
+}
+
+test "functions as values" {
+    assert on_page(["(let [n 10 add (fn [x] (+ x n))] [(map add [1 2]) ((comp inc (partial * 2)) 4) (apply + 1 [2 3]) (reduce (fn [a x] (+ a (add x))) 0 [1 2])])"]) == "[[11 12] 9 6 23]\n"
+    assert on_page(["(def f inc)"]).contains("cannot keep a function")
+    assert on_page(["((fn [x] x))"]) == "failed: `fn` cannot take 0 values\n"
+}
+
+test "loops on the page" {
+    assert on_page(["(loop [i 0 acc []] (if (= i 3) acc (recur (inc i) (conj acc i))))", "(defn sum [x & xs] (if xs (recur (+ x (first xs)) (next xs)) x)) (sum 1 2 3)", "(doseq [x [1 2 3] :when (> x 1)] (println x))"])
+        == "[0 1 2]\n#'user/sum\n6\n2\n3\nnil\n"
+    assert on_page(["(case 3 1 :a (2 3) :b :c)", "(case 9 1 :a)"]) == ":b\nfailed: no case fits this value {}\n"
+}
+
+test "a mistake shows its place" {
+    assert on_page(["(defn f [n]\n  (nope n))"]) == "[bloonk] `nope` is not defined\n  --> repl:2:4\n   |\n2 |   (nope n))\n"
+    // An earlier line can lose a function that it needs.
+    assert on_page(["(defn a [] 1)", "(defn b [] (a))", "(recur 1)"]).contains("`recur` must be the last step")
+}
+
+test "what needs the compiler says so" {
+    for line in ["(defn f [n :- i64] n)", "(std.text/trim \" a \")", "(defstruct A [b :- i64])", "(pmap inc [1])", "(.push xs 1)", "(defn main [] 1)", "(defn f [x] {:needs [a]} x)", "(ns b)", "(atom 1)", "(try 1 (catch Low e 2))"] {
+        assert on_page([line.clone()]).contains("needs the compiler")
+    }
+    // Quoted code is only data, and a map at the end is the value.
+    assert on_page(["'(a :- b/c)", "(defn f [x] {:needs x}) (f 1)"]) == "(a :- b/c)\n#'user/f\n{:needs 1}\n"
+}
+
+test "an open line waits for more" {
+    let said = answer_line(Asked { session: "", values: "", line: "(+ 1" })
+    assert said.is_open && said.out.is_empty()
+    assert !answer_line(Asked { session: "", values: "", line: "(+ 1))" }).is_open
+    assert answer_line(Asked { session: "", values: "", line: "" }).out.is_empty()
+}
+
+test "law: no text can break the page" {
+    let parts = ["(", ")", "[", "]", "{", "}", "let", "fn", "if", "loop", "recur", "x", "1", "\"", "`", "~", "~@", "'", ":a", "&", "def", "defn", "defmacro", "case", "try", "catch", "Exception", "nil", "map", "->", "{:keys [x]}", "\n", ";", "#", "(inc x)", "[x 1]"]
+    for round in 0..3000 {
+        let random = std.tape.fresh(round)
+        let line = std.text.join([parts[random.pick(parts.len())].clone() for _ in 0..1 + random.pick(9)], " ")
+        let said = answer_line(Asked { session: "(ns user)\n(defn f [x] x)\n", values: "{\"x\" 1}", line })
+        // The next line works in each case.
+        assert answer_line(Asked { session: said.session, values: said.values, line: "[1 (count [1 2])]" }).out == "[1 2]\n"
+    }
+}
