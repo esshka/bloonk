@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-30
+
 ### Added
 
 - Build a program for WebAssembly with `bloonk build FILE.bloonk --target wasm`. The [guide](GUIDE.md#webassembly) shows how to run it in a web page.
@@ -221,7 +223,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/esshka/bloonk/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/esshka/bloonk/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/esshka/bloonk/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/esshka/bloonk/compare/v0.12.0...v0.13.0
