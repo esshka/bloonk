@@ -42,7 +42,11 @@ priv fn analyze_type(mut s: Scope, at: Pos, kind: str, parts: Vec<Form>) -> Type
         "defenum" => {
             if end == from { fail problem(at, "`${name}` needs at least one variant") }
             let variants: Vec<Variant> = []
-            for i in from..end { variants.push(read_variant(s, parts[i])?) }
+            for i in from..end {
+                let new = read_variant(s, parts[i])?
+                if variants.any({ v => v.name == new.name }) { fail problem(new.at, "the variant `${new.name}` is here twice") }
+                variants.push(move new)
+            }
             .Enum(move variants)
         },
         _ => {

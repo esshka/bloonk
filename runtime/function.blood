@@ -186,11 +186,14 @@ priv fn joined(parts: Vec<Val>) -> Vec<Val> fails { Bad } {
 }
 
 /// `(ex-info "text" {:a 1})`
-pub fn ex_info(message: Val, data: Val) -> Bad { Bad { message: "${message}", data: data.clone() } }
+pub fn ex_info(message: Val, data: Val) -> Bad {
+    // A function in the data becomes text: a failure must be able to leave its task.
+    Bad { message: "${message}", data: (try keep(data)).ok() ?? Kept.Text(edn(data)) }
+}
 
 pub fn ex_message(e: Bad) -> str { e.message.clone() }
 
-pub fn ex_data(e: Bad) -> Val { e.data.clone() }
+pub fn ex_data(e: Bad) -> Val { kept(e.data) }
 
 /// Runs a macro for each of `calls`. The answer for a call is `[true form]`, or `[false "what is wrong"]`.
 pub fn expand_calls(macros: Val, calls: Val) -> Val fails { Bad } {

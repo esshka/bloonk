@@ -37,6 +37,9 @@ test "a literal gets a type only where its place gives none" {
     assert adapted("(defn f [] :- (Vec u64) [1 2])")?.contains("    [1, 2]")
     assert adapted("(defn f [] :- i64 (let [xs [1 2]] 1))")?.contains("let xs: Vec<i64> = [1, 2];")
     assert adapted("(defn f [] :- (Vec i64) (map inc [1 2]))")?.contains("in [1i64, 2i64]]")
+    // A literal in a block takes the type of its neighbor, and a plain one needs nothing.
+    assert adapted("(defn f [u :- u64] :- u64 (+ u (do 1)))")?.contains(": u64 = 1;")
+    assert adapted("(defn f [u :- (Vec u64)] :- bool (= u [1 2]))")?.contains("(u == [1, 2])")
 }
 
 test "what the collection functions refuse" {

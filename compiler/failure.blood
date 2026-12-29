@@ -49,6 +49,7 @@ priv fn read_catch(mut s: Scope, at: Pos, parts: Vec<Form>) -> Catch fails { Err
     }
     let kept = s.locals.len()
     let labels = binding_keys(parts[2])?
+    if !labels.is_empty() && path == BAD { fail problem(parts[2].at, "`${kind}` has no fields: write a name here, and use `(ex-message e)` and `(ex-data e)`") }
     if !labels.is_empty() && path.is_empty() { fail problem(parts[2].at, "`Exception` is each failure, so it has no fields: write a name here") }
     let keys = [bind(mut s, k, parts[2].at)? for k in labels]
     let name: str = if parts[2].kind is .Sym(n) { bind(mut s, n, parts[2].at)? } else { "_" }
@@ -83,7 +84,7 @@ priv fn failure_name(mut a: Adapter, path: str) -> (str, str) {
 
 /// The fields of a type, also when it comes from another file.
 priv fn definition(mut a: Adapter, name: str) -> Option<TypeDef> {
-    if name == BAD { return read_definition(name, "pub struct Bad { message: str, data: Val }") }
+    if name == BAD { return read_definition(name, "pub struct Bad { message: str, data: Kept }") }
     if find_type(a, name) is .Some(def) { return .Some(def.clone()) }
     let key = "${DEFINITION}${name}"
     if a.known.get_view(key) is .Some(text) { return read_definition(name, text) }

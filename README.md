@@ -102,9 +102,10 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | functions, `& more`, `{:keys [a]}`, `[a b]` | lazy sequences |
 | `loop`, `cond`, `case`, `if-let`, `doseq`, `->`, `->>` | a REPL |
 | functions as values, `partial`, `comp`, `apply` | `clojure.string` and other libraries |
-| your own macros, also from another file | tasks |
+| your own macros, also from another file | |
 | `try`, `catch`, `finally`, and failures with types | |
 | services, layers, `provide`, `defer` | |
+| tasks: `pmap`, `pvalues`, `race`, `with-timeout` | |
 | structs, enums, `match`, types with rules | |
 | vectors, maps, keywords, EDN, `map`, `filter`, `reduce` | |
 | `deftest`, contracts, models, properties | |
@@ -128,8 +129,23 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [users](examples/users.bloonk) | a struct that goes to EDN and back |
 | [failures](examples/failures.bloonk) | `throw`, `try`, `catch`, `finally` |
 | [services](examples/services.bloonk) | one program with files, and with memory in its tests |
+| [tasks](examples/tasks.bloonk) | work that runs at the same time |
 | [lines](examples/lines.bloonk) | files, and calls to Blood code |
 | [airlock](examples/airlock.bloonk) | a model and its proof |
+
+## How Bloonk itself is checked
+
+Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break the memory safety of your program. The core of Bloonk has its own checks too:
+
+| What must be true | How it is checked | Kind |
+|---|---|---|
+| Commands at the same time on one package never build wrong files, also when one crashes | [a model](verify/at-once.bloonk) with three commands, in Bloonk itself | **proved**, for all states of the model |
+| A program means the same in Bloonk and in Clojure | [random programs](test/random.clj) run in both | tested |
+| The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
+| Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
+| These checks can find mistakes | [ten breaks on purpose](verify/mutants.py), and all are found | tested |
+
+A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 
 ## Work on Bloonk
 
@@ -138,9 +154,10 @@ Bloonk is written in Blood.
 - `compiler/`: the steps are `read`, `analyze`, `adapt` and `emit`, and each one is a file. Tests sit next to the code.
 - `core/`: `when`, `cond`, `case`, `->` and others, written in Bloonk. After a change there, run `./bloonk macros core/macros.bloonk`.
 - `runtime/`: the code behind plain data. After a change there, run `runtime/embed.sh`.
+- `verify/`: the proof, and the breaks on purpose.
 - `examples/`, `test/`, and `docs/` for the website.
 
-`test/all.sh` runs every check. It also runs eight of the examples on real Clojure, which must agree, so it needs `clojure`.
+`test/all.sh` runs every check. It also runs nine of the examples on real Clojure, which must agree, so it needs `clojure`.
 
 ## License
 

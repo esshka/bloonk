@@ -4,6 +4,7 @@ namespace bloonk
 pub const RUNTIME_ATOM: str = r###"
 
 /// A `Val` with no functions in it. Blood shares only data like this, because a function can hold anything.
+@derive(std.Eq, std.Show)
 pub enum Kept {
     Nil,
     Bool(bool),
@@ -19,7 +20,7 @@ pub enum Kept {
     Map(Vec<Kept>),
 }
 
-priv fn keep(v: Val) -> Kept fails { Bad } {
+pub fn keep(v: Val) -> Kept fails { Bad } {
     match v {
         .Nil => .Nil,
         .Bool(b) => .Bool(b),
@@ -39,11 +40,11 @@ priv fn keep(v: Val) -> Kept fails { Bad } {
             }
             .Map(move out)
         },
-        .Fn(_) => fail wrong("data for an atom, which cannot hold a function", v),
+        .Fn(_) => fail wrong("data with no function in it, because this goes into an atom or to another task", v),
     }
 }
 
-priv fn kept(k: Kept) -> Val {
+pub fn kept(k: Kept) -> Val {
     match k {
         .Nil => .Nil,
         .Bool(b) => .Bool(b),
@@ -85,5 +86,10 @@ pub fn swap(a: std.sync.Mutex<Kept>, f: Val, args: Vec<Val>) -> Val fails { Bad 
         k = keep(new)?
         new
     }
+}
+
+/// `(Thread/sleep ms)`. It stops with a failure when nobody waits for its task any more.
+pub fn sleep(ms: i64) needs { std.tasks.Tasks } fails { Bad } {
+    try { std.tasks.sleep(std.time.millis(ms))? } catch { std.tasks.Cancelled {} => fail bad("this task was stopped") }
 }
 "###;

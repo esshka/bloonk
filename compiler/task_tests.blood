@@ -1,0 +1,48 @@
+namespace bloonk
+
+const NEEDS: str = "{:needs [std.tasks.Tasks]}"
+
+test "each task becomes a function" {
+    let out = dynamic("(defn f [xs :- (Vec i64) k :- i64] :- (Vec i64) ${NEEDS} (pmap (fn [x] (+ x k)) xs))")?
+    assert out.contains("let bloonk_v_2 = bloonk_each_1(xs, k);")
+    assert out.contains("pub fn bloonk_task_0(x: i64, k: i64) -> i64 {\n    (x + k)\n}")
+    assert out.contains("pub fn bloonk_each_1(bloonk_xs: [i64], k: i64) -> Vec<i64>\n    needs { std.tasks.Tasks }\n{")
+    assert out.contains("bloonk_tasks.push(fork { bloonk_task_0(bloonk_xs[bloonk_n], k) })") && out.contains("Task.join_ok(move t)")
+}
+
+test "plain data goes to a task as a copy" {
+    let out = dynamic("(defn f [xs m] ${NEEDS} (pmap (fn [x] [x (:k m)]) xs))")?
+    assert out.contains("let bloonk_v_1 = keep(m)?;")
+    assert out.contains("(x: Val") == false && out.contains("let m: Val = kept(bloonk_v_1);")
+    assert out.contains("-> Kept\n    fails { Bad }")
+    assert out.contains("for bloonk_i in bloonk_v_")
+}
+
+test "a task can fail in more than one way" {
+    let start = "(defstruct A [n :- i64])\n(defstruct B [n :- i64])\n(defn w [x :- i64] :- i64 {:fails [A B]} (cond (= x 1) (throw (A {:n 1})) (= x 2) (throw (B {:n 1})) :else x))\n"
+    let out = dynamic("${start}(defn f [xs :- (Vec i64)] :- (Vec i64) {:needs [std.tasks.Tasks] :fails [A B]} (pmap w xs))")?
+    assert out.contains("Why0 { why: A },\n    Why1 { why: B },")
+    assert out.contains("fail BloonkStop_0.Why0(") && out.contains(".Err(.Why0(e)) => fail e.clone(), .Err(.Why1(e)) => fail e.clone()")
+}
+
+test "pvalues, race and with-timeout" {
+    let out = dynamic("(defn f [a :- i64 b :- str] ${NEEDS} (pvalues (inc a) (str b \"!\")))")?
+    assert out.contains("-> (i64, str)\n    needs { std.tasks.Tasks }\n{\n    all { bloonk_task_0(a), bloonk_task_1(b) }\n}")
+    assert dynamic("(defn f [a :- i64] :- i64 ${NEEDS} (race a (inc a)))")?.contains("    race { bloonk_task_0(a), bloonk_task_1(a) }\n")
+    let late = dynamic("(defn f [a :- i64] :- i64 ${NEEDS} (try (with-timeout 5 a) (catch Exception _ 0)))")?
+    assert late.contains("with_timeout(std.time.millis(bloonk_ms)) { bloonk_task_0(a) }") && late.contains("pub fn f(a: i64) -> i64\n    needs { std.tasks.Tasks }\n{")
+}
+
+test "main and tests get the threads by themselves" {
+    assert dynamic("(defn main [] (pmap inc [1]))")?.starts_with("pub fn main() {\n    provide { std.tasks.PoolTasks } {")
+}
+
+test "what is refused in tasks" {
+    assert refused("(defn f [xs] (pmap inc xs))").contains("add `{:needs [std.tasks.Tasks]}`")
+    assert refused("(defn f [xs] (pmap inc))").contains("write this as `(pmap f xs)`")
+    assert refused("(defn f [xs] (race 1))").contains("`race` needs two steps or more")
+    assert refused("(defn f [xs] (with-timeout 1))").contains("write this as `(with-timeout 100 body ..)`")
+    assert refused("(defn f [] (loop [i 0] (race (recur 1) 2)))").contains("`recur` has no `loop`")
+    assert refused("(defn f [xs] (let [g (fn [y] (pmap inc y))] (g xs)))").contains("a function value cannot use the outside world")
+    assert refused("(defn f [xs :- (Vec T)] :- (Vec T) {:types [T] :needs [std.tasks.Tasks]} (pmap (fn [x] x) xs))").contains("a type from `:types`")
+}

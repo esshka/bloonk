@@ -1,5 +1,6 @@
 #!/bin/sh
 # Runs every check. Checks that do not depend on each other run at the same time.
+# `SEEDS="11 12 13 14" test/all.sh` tries other random programs.
 set -eu
 cd "$(dirname "$0")/.."
 PATH="$HOME/.blood/bin:$PATH"
@@ -100,6 +101,38 @@ Bo!' ] || return 1
     case $got in *'my-macros.bloonk:8:17'*) ;; *) echo "$got"; return 1 ;; esac
 }
 
+# Four commands at the same time on one package, and one more that dies on the way: each of them does its own job right.
+at_once() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    echo 'Package { name: "m" }' >"$folder/package.blood"
+    echo '(ns m.a (:require [m.b :as b])) (defmacro twice [x] `(+ ~x ~x)) (defn f [n] (if (= n 0) 5 (b/g n))) (defn main [] (println "a" (f 3) (twice 4)))' >"$folder/a.bloonk"
+    echo '(ns m.b (:require [m.a :as a])) (defn g [n] (a/f (- n 1))) (defn main [] (println "b" (g 2)))' >"$folder/b.bloonk"
+    ./bloonk run "$folder/a.bloonk" >/dev/null 2>&1 &
+    victim=$!
+    for i in 1 2; do
+        ./bloonk run "$folder/a.bloonk" >"$folder/a$i" 2>/dev/null &
+        ./bloonk run "$folder/b.bloonk" >"$folder/b$i" 2>/dev/null &
+    done
+    sleep 0.4
+    kill -9 $victim 2>/dev/null || true
+    wait
+    [ "$(cat "$folder/a1" "$folder/a2" "$folder/b1" "$folder/b2")" = 'a 5 8
+a 5 8
+b 5
+b 5' ]
+}
+
+# The model behind this is proved for all of its states.
+model_of_the_lock() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    cp verify/* "$folder/"
+    got=$(./bloonk test "$folder/at-once.bloonk") || { echo "$got"; return 1; }
+    case $got in *'commands-at-once: Proved for all '*'2 broken twin(s) Violated'*) ;; *) echo "$got"; return 1 ;; esac
+}
+
+# Random programs mean the same in Bloonk and in real Clojure. Each seed is a new set of programs.
+random_programs() { clojure -M test/random.clj ./bloonk "$1" 80; }
+
 # `main` shows what is wrong with the data.
 bad_data() {
     folder=$(own_folder examples/users.bloonk)
@@ -111,7 +144,7 @@ job embedded embedded
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
-for name in sum numbers collections edn functions macros daily failures; do
+for name in sum numbers collections edn functions macros daily failures tasks; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
 finish
@@ -132,6 +165,9 @@ job failures example failures '41
 checked 41
 no: an age cannot be negative
 checked -1'
+job tasks example tasks '[1 4 9 16]
+:fast
+:too-late'
 job core-macros core_macros
 job changed-macro changed_macro
 job macros example macros 'a macro made this'
@@ -141,6 +177,9 @@ pear 5'
 job functions example functions '[11 12 13]'
 job users example users
 job bad-data bad_data
+job at-once at_once
+job model-of-the-lock model_of_the_lock
+for seed in ${SEEDS:-1 2 3}; do job "random-$seed" random_programs "$seed"; done
 job proved proved
 job wrong-model wrong_model
 job lines example lines 'x

@@ -220,21 +220,6 @@ priv fn fold_type(mut a: Adapter, acc: Binding, item: str, source: Node, body: N
     if complete(start) is .None && ty is .Some(_) { ty } else { widen(start, ty) }
 }
 
-/// True when the value of `n` is a literal that has no type of its own in Blood.
-priv fn needs_type(n: Node) -> bool {
-    match n.expr {
-        .Vector(_) => true,
-        .Each { body, .. } | .Provide { body, .. } => literal_type(body) is .Some(_) || needs_type(body),
-        .If { yes, no, .. } => needs_type(yes) || needs_type(no),
-        .Match { arms, .. } => arms.any { arm => needs_type(arm.body) },
-        .Try { body, .. } => literal_type(body) is .Some(_) || needs_type(body),
-        .Do(xs) => needs_type(xs[xs.len() - 1]),
-        .IfSome { yes, no, .. } => needs_type(yes) || needs_type(no),
-        .Let { body, .. } => needs_type(body),
-        _ => false,
-    }
-}
-
 priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
     let kept = a.locals.len()
     match n.expr {
@@ -331,7 +316,8 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
             }
             if ty == "?" { .None } else { .Some(move ty) }
         },
-        .Recur(_) | .Fail(_) | .Handled { .. } | .Assert(_) | .Defer { .. } | .Give(_) | .Clone(_) | .Owned(_) => .None,
+        .Tasks { word, item, from, arms } => tasks_type(mut a, word, item, from, arms),
+        .Recur(_) | .Fail(_) | .Handled { .. } | .Concurrent { .. } | .Assert(_) | .Defer { .. } | .Give(_) | .Clone(_) | .Owned(_) => .None,
     }
 }
 
@@ -364,44 +350,8 @@ priv fn core_type(mut a: Adapter, name: str, args: Vec<Node>) -> Option<str> {
             if parts.is_empty() { return .None }
             let item = parts[parts.len() - 1]
             if args.len() == 2 { return .Some("Option<${item}>") }
+            if has_other_default(mut a, args) { return .Some(VAL) }
             if item == "?" { type_of(mut a, args[2]) } else { .Some(item.clone()) }
         },
-    }
-}
-
-/// Writes the type on each number in `n` that has no type of its own, for a place that gives it none.
-priv fn pin(a: Adapter, n: Node) -> Node {
-    let expr: Expr = match n.expr {
-        .Int(s) => .Int(if s.ends_with("i64") { s.clone() } else { "${s}i64" }),
-        .Float(s) => .Float(if s.ends_with("f64") { s.clone() } else { "${s}f64" }),
-        .Prefix { op, arg } if op == "-" => .Prefix { op: op.clone(), arg: pin(a, arg) },
-        .Infix { op, args } if literal_type(n) is .Some(_) => .Infix { op: op.clone(), args: [pin(a, x) for x in args] },
-        .Vector(xs) => .Vector([pin(a, x) for x in xs]),
-        .If { cond, yes, no } => .If { cond: cond.clone(), yes: pin(a, yes), no: pin(a, no) },
-        .Call { target, args } if last_part(target) == "Some" => .Call { target: target.clone(), args: [pin(a, x) for x in args] },
-        .Build { path, fields, base } if base.is_empty() => {
-            let out: Vec<FieldInit> = []
-            for f in fields { out.push(if is_open_field(a, path, f.name) { FieldInit { value: pin(a, f.value), ..f.clone() } } else { f.clone() }) }
-            .Build { path: path.clone(), fields: move out, base: [] }
-        },
-        _ => return n.clone(),
-    }
-    Node { at: n.at, expr: move expr }
-}
-
-/// True for a field whose type is a type parameter.
-priv fn is_open_field(a: Adapter, path: str, field: str) -> bool {
-    let .Some(def) = find_type(a, path) else { return false }
-    let .Struct(fields) = def.shape else { return false }
-    fields.any { f => f.name == field && def.types.any({ t => t.name == f.ty }) }
-}
-
-/// True when all numbers in `n` still wait for a type.
-priv fn is_loose(n: Node) -> bool {
-    match n.expr {
-        .Vector(xs) => xs.any { x => is_loose(x) },
-        .Build { fields, .. } => fields.any { f => is_loose(f.value) },
-        .Call { target, args } if last_part(target) == "Some" => args.any { x => is_loose(x) },
-        _ => literal_type(n) is .Some(_),
     }
 }

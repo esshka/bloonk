@@ -1,0 +1,41 @@
+(ns examples.tasks)
+
+; `pmap` gives the same as `map`, but its calls run at the same time.
+(defn slow-square [x]
+  {:needs [std.tasks.Tasks]}
+  (Thread/sleep 20)
+  (* x x))
+
+(defn squares [xs]
+  {:needs [std.tasks.Tasks]}
+  (pmap slow-square xs))
+
+(deftest the-order-stays
+  (is (= (squares [1 2 3]) [1 4 9]))
+  (is (= (squares []) [])))
+
+; `pvalues` runs each of its steps at the same time.
+(defn summary [xs]
+  {:needs [std.tasks.Tasks]}
+  (let [[total most] (pvalues (reduce + 0 xs)
+                              (reduce (fn [a b] (if (> a b) a b)) 0 xs))]
+    {:total total :most most}))
+
+(deftest two-results
+  (is (= (summary [3 9 4]) {:total 16 :most 9})))
+
+(deftest a-failure-comes-back
+  (is (thrown? Exception (count (pmap (fn [x] (+ x 1)) [1 "a"])))))
+
+(defn answer [ms x]
+  {:needs [std.tasks.Tasks]}
+  (Thread/sleep ms)
+  x)
+
+; The first answer wins, and all other work stops.
+(defn main []
+  (println (squares [1 2 3 4]))
+  (println (race (answer 5000 :slow) (answer 5 :fast)))
+  (println (try
+             (with-timeout 20 (answer 5000 :done))
+             (catch std.tasks.Timeout _ :too-late))))

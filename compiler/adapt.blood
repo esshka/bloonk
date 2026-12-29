@@ -49,6 +49,8 @@ priv struct Adapter {
     lifted: Vec<Lifted>
     /// Functions for the values of layers, complete already.
     done: Vec<Item>
+    /// The type parameters of the function that `adapt` works on.
+    open_types: Vec<str>
     /// The services of this file with a `:default`.
     with_default: Vec<str>
     /// Names of values that the function around has only as copies.
@@ -63,7 +65,7 @@ pub fn outline(m: Module) -> Module {
             .Fn(d) => items.push(.Fn(Defn { pre: [], post: [], body: Node { at: d.at, expr: .Unit }, ..d.clone() })),
             .Type(_) | .Service(_) => items.push(item.clone()),
             .Layer(l) => items.push(.Layer(Layer { lets: [], ends: [], ops: [], ..l.clone() })),
-            .Test { .. } | .Model(_) | .Property(_) => (),
+            .Test { .. } | .Model(_) | .Property(_) | .Split(_) => (),
         }
     }
     Module { at: m.at, name: m.name.clone(), items: move items }
@@ -86,12 +88,12 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
                 if !v.usual.is_empty() { with_default.push(v.name.clone()) }
             },
             .Layer(l) => own.push(layer_signature(m.name, l)),
-            .Test { .. } | .Model(_) | .Property(_) => (),
+            .Test { .. } | .Model(_) | .Property(_) | .Split(_) => (),
         }
     }
     let a = Adapter {
         known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
-        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], with_default: move with_default, held: [],
+        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [],
     }
     let items = adapt_items(mut a, m.items)
     // Work with a `Val` can fail, and then each function that calls this one can fail too.
@@ -110,6 +112,7 @@ priv fn adapt_items(mut a: Adapter, items: Vec<Item>) -> Vec<Item> {
     a.made = 0
     a.lifted = []
     a.done = []
+    a.types = [t.clone() for t in a.types if !t.name.starts_with("BloonkStop")]
     a.held = []
     let out = [adapt_item(mut a, item) for item in items]
     let i: u64 = 0
@@ -159,14 +162,16 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
     a.needs = []
     a.fails = []
     a.next_types = []
+    a.open_types = if item is .Fn(d) { [t.name.clone() for t in d.types] } else { [] }
     match item {
-        .Type(_) => item.clone(),
+        .Type(_) | .Split(_) => item.clone(),
         .Model(m) => .Model(adapt_model(mut a, m)),
         .Property(p) => .Property(adapt_property(mut a, p)),
         .Service(v) => .Service(adapt_service(a, v)),
         .Layer(l) => .Layer(adapt_layer(mut a, l)),
         .Test { at, title, body } => {
-            let new_body = own(mut a, body, .Drop, [])
+            let code = own(mut a, body, .Drop, [])
+            let new_body = with_threads(mut a, code)
             check_test(mut a, at)
             .Test { at, title: title.clone(), fails: a.fails.clone(), body: move new_body }
         },
@@ -192,6 +197,8 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
             }
             let stated = without_all(failures, [BAD])
             if d.name == "main" {
+                body = with_threads(mut a, body)
+                needs = without_all(needs, [TASKS])
                 check_main(mut a, d.at)
                 needs = join_names(needs, a.needs)
                 failures = join_names(failures, a.fails)
@@ -293,7 +300,9 @@ priv fn own(mut a: Adapter, n: Node, want: Want, live: Vec<str>) -> Node { own_s
 priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec<str>) -> Node {
     let at = n.at
     let ty = ty.clone()
-    if ty is .None && !(want is .Drop) && has_parts(n) && is_val(type_of(mut a, n)) { ty = .Some(VAL) }
+    // A literal needs its type also when nobody uses it.
+    let is_literal = n.expr is .Key(_) | .Vector(_) | .Table(_)
+    if ty is .None && (is_literal || !(want is .Drop)) && has_parts(n) && is_val(type_of(mut a, n)) { ty = .Some(VAL) }
     if val_form(mut a, n) is .Some(new) { return own_slot(mut a, new, ty, want, live) }
     if ty is .Some(slot) && fitted(mut a, n, slot) is .Some(new) { return own_slot(mut a, new, if new.expr is .Do(_) { .Some(slot.clone()) } else { .None }, want, live) }
     // A block gives its value away, also when the place around it only reads.
@@ -345,12 +354,27 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             let is_nil = (op == "==" || op == "!=") && left != right && (left == UNIT || right == UNIT)
             let slot: Option<str> = if is_nil || has_val(mut a, args) || mixes(a, left, right) { .Some(VAL) } else { .None }
             let parts = own_parts(mut a, args, [Want.Read for _ in args], [slot.clone() for _ in args], live)
-            if literal_type(args[0]) is .None && args.len() == 2 && is_loose(args[0]) && is_loose(args[1]) { parts[0] = pin(a, parts[0]) }
+            if slot is .None && args.any({ x => is_block_number(x) }) {
+                // Blood does not look into a block for the type of a literal, so the block gets the type of its neighbor.
+                let given: Option<str> = .None
+                for x in args { if given is .None && !lacks_type(x) && !is_block_number(x) { given = complete(type_of(mut a, x)) } }
+                for i in 0..args.len() {
+                    if !is_block_number(args[i]) || given is .Some(_) && args[i].expr is .Vector(_) { continue }
+                    let ty = if given is .Some(_) { given.clone() } else { complete(type_of(mut a, args[i])) }
+                    if ty is .Some(_) { parts[i] = changed(mut a, args[i].at, parts[i], ty) { _ => [] } }
+                }
+            } else if literal_type(args[0]) is .None && args.len() == 2 && is_loose(args[0]) && is_loose(args[1]) { parts[0] = with_type(mut a, args[0], parts[0]) }
             .Infix { op: op.clone(), args: move parts }
         },
         .Prefix { op, .. } if op == "!" => return own_test(mut a, n, live),
-        .Prefix { op, arg } => .Prefix { op: op.clone(), arg: own(mut a, arg, .Read, live) },
-        .Join(xs) => .Join([with_type(mut a, x) for x in own_all(mut a, xs, .Read, live)]),
+        .Prefix { op, arg } => {
+            let new = own(mut a, arg, .Read, live)
+            .Prefix { op: op.clone(), arg: if is_block_number(arg) { with_type(mut a, arg, new) } else { new } }
+        },
+        .Join(xs) => {
+            let parts = own_all(mut a, xs, .Read, live)
+            .Join([with_type(mut a, xs[i], parts[i]) for i in 0..xs.len()])
+        },
         .Recur(xs) => {
             let types = [a.next_types.get_cloned(i) ?? .None for i in 0..xs.len()]
             .Recur(own_parts(mut a, xs, [Want.Keep for _ in xs], types, live))
@@ -384,6 +408,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         .Loop { bindings, body } => own_loop(mut a, bindings, body, ty, live),
         .Provide { layers, body } => own_provide(mut a, layers, body, ty, end, live),
         .Fail(x) => own_fail(mut a, at, x, live),
+        .Tasks { word, item, from, arms } => return own_tasks(mut a, at, word, item, from, arms, ty, end, live),
         .Try { body, catches } => own_try(mut a, body, catches, ty, end, live),
         .Pass(x) => {
             let inner = own(mut a, x, want, live)
@@ -400,9 +425,10 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             fault(mut a, at, "`(mut ${x})` can only be an argument of a call")
             n.expr.clone()
         },
-        .Give(_) | .Clone(_) | .Owned(_) | .Defer { .. } | .Handled { .. } => n.expr.clone(),
+        .Give(_) | .Clone(_) | .Owned(_) | .Defer { .. } | .Handled { .. } | .Concurrent { .. } => n.expr.clone(),
     }
-    Node { at, expr: move expr }
+    let new = Node { at, expr: move expr }
+    if want is .Drop && ty is .None && n.expr is .Vector(_) | .Each { .. } { with_type(mut a, n, new) } else { new }
 }
 
 priv fn find_local_type(a: Adapter, name: str) -> Option<Local> {
@@ -431,6 +457,12 @@ priv fn own_all(mut a: Adapter, xs: Vec<Node>, want: Want, live: Vec<str>) -> Ve
 }
 
 priv fn own_parts(mut a: Adapter, xs: Vec<Node>, wants: Vec<Want>, types: Vec<Option<str>>, live: Vec<str>) -> Vec<Node> {
+    for x in xs { if x.expr is .Mut(name) { fault(mut a, x.at, "`(mut ${name})` can only be an argument of a call") } }
+    own_args(mut a, xs, wants, types, live)
+}
+
+/// Like `own_parts`, for a call, where an argument can be `(mut x)`.
+priv fn own_args(mut a: Adapter, xs: Vec<Node>, wants: Vec<Want>, types: Vec<Option<str>>, live: Vec<str>) -> Vec<Node> {
     let out: Vec<Node> = []
     for i in 0..xs.len() {
         let others = live.clone()
@@ -491,12 +523,6 @@ priv fn own_binding(mut a: Adapter, b: Binding, slot: Option<str>, live: Vec<str
     if ty is .None && needs_type(b.init) { ty = complete(type_of(mut a, b.init)) }
     if ty is .None { init = pin(a, init) }
     Binding { ty: move ty, init: move init, ..b.clone() }
-}
-
-/// `n` for a place that gives no type. Blood reads `[1 2]` as a fixed array there.
-priv fn with_type(mut a: Adapter, n: Node) -> Node {
-    if needs_type(n) && complete(type_of(mut a, n)) is .Some(ty) { return changed(mut a, n.at, n, .Some(ty)) { _ => [] } }
-    pin(a, n)
 }
 
 /// The types of the values in a variant or in a type with a rule.
@@ -580,32 +606,6 @@ priv fn own_let(mut a: Adapter, bindings: Vec<Binding>, body: Node, ty: Option<s
     .Let { bindings: move out, body: move new_body }
 }
 
-priv fn own_loop(mut a: Adapter, bindings: Vec<Binding>, body: Node, ty: Option<str>, live: Vec<str>) -> Expr {
-    let kept = a.locals.len()
-    let types = loop_types(mut a, bindings, body)
-    // The body can run again, so an outer name in it is always still in use.
-    let outer = free(body)
-    let body_live = live.clone()
-    for b in bindings {
-        outer = without_all(outer, bound_names(b))
-        body_live = without_all(body_live, bound_names(b))
-    }
-    let out: Vec<Binding> = []
-    for i in 0..bindings.len() {
-        let others = join_names(live, outer)
-        for j in 0..bindings.len() {
-            if j != i { others = join_names(others, free(bindings[j].init)) }
-        }
-        out.push(own_binding(mut a, bindings[i], types[i], others))
-    }
-    for i in 0..bindings.len() { push_local(mut a, bindings[i].name, false, types[i].clone()) }
-    let outer_recur = std.mem.replace(mut a.next_types, types.clone())
-    let new_body = own_slot(mut a, body, ty, .Keep, join_names(body_live, outer))
-    a.next_types = move outer_recur
-    a.locals.truncate(kept)
-    .Loop { bindings: move out, body: move new_body }
-}
-
 priv fn own_call(
     mut a: Adapter,
     at: Pos,
@@ -617,7 +617,8 @@ priv fn own_call(
 ) -> Node {
     let .Some(f) = f else {
         // Blood explains what is wrong with a name that it does not have.
-        return Node { at, expr: .Call { target: target.clone(), args: own_all(mut a, args, .Read, live) } }
+        let none: Vec<Option<str>> = [.None for _ in args]
+        return Node { at, expr: .Call { target: target.clone(), args: own_args(mut a, args, [Want.Read for _ in args], none, live) } }
     }
     let wants: Vec<Want> = []
     let types: Vec<Option<str>> = []
@@ -639,9 +640,13 @@ priv fn own_call(
         }
     }
     note_effects(mut a, f)
-    let given = own_parts(mut a, args, wants, types, live)
+    let given = own_args(mut a, args, wants, types, live)
     for i in 0..std.num.min(given.len(), f.types.len()) {
-        if fill(f.types[i], f.generics, values).contains("?") { given[i] = with_type(mut a, given[i]) }
+        // `T` tells Blood nothing about the items of a literal such as `["a"]`.
+        let is_free = !f.generics.is_empty() && needs_type(args[i])
+        // A `Val` has its type already.
+        if types[i] is .Some(_) { continue }
+        if is_free || fill(f.types[i], f.generics, values).contains("?") { given[i] = with_type(mut a, args[i], given[i]) }
     }
     let node = Node { at, expr: .Call { target: target.clone(), args: move given } }
     if f.fails.len() > 0 { node = Node { at, expr: .Pass(move node) } }

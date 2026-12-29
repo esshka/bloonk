@@ -7,6 +7,28 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Run work at the same time with `pmap`, `pvalues`, `race` and `with-timeout`, and wait with `Thread/sleep`. `main` and tests get the threads by themselves.
+- Check the core of Bloonk: a proved model for commands at the same time, random programs against real Clojure, and laws for the compiler and the runtime. The README has the list.
+
+### Changed
+
+- `str` and `println` show typed vectors, maps and options as Clojure does: `(println [1 2])` prints `[1 2]`. Before, it was `[1, 2]`.
+- A file with no `package.blood` next to it or above it gets a clear message, and nothing is written.
+- `(catch ExceptionInfo {:keys [..]} ..)` is refused. Write a name, and use `ex-message` and `ex-data`.
+- For your own Blood code: the field `data` of `bloonk.data.Bad` is `bloonk.data.Kept` now. `bloonk.data.kept` gives the value.
+
+### Fixed
+
+- Commands at the same time on one package wait for each other. Before, they could show false errors, or run a program that did nothing.
+- Files that need each other can use functions without types.
+- `(get xs 0 x)` keeps `x` as it is. Before, it failed when `x` was plain data of another kind, also when nobody needed it.
+- Accept many literals that were refused before, such as `(do [1 2] 3)`, `(inc (let [a 1] 10))`, `(- -3)`, a `loop` as an argument, and `[1 2]` for a type parameter.
+- An empty list in a template, `` `() ``, does not stop the compiler any more.
+- Refuse a variant that is there twice, a wrong type name such as `.push`, and `(mut x)` inside a vector, with a clear message.
+- Use the types and functions of a namespace with a `-` or a word of Blood in its name, such as `my-app.test`.
+
 ## [0.10.0] - 2026-12-29
 
 ### Added

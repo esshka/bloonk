@@ -1,0 +1,92 @@
+(ns verified.at-once)
+
+; Three `bloonk` commands at the same time on one package. Each can stop at every step (a crash, or Ctrl-C), and
+; start again. All of them write the same files: the macro program with its key (`build_macros`), and the Blood
+; files, first with only the signatures and then with the code (`translate`).
+
+; The text of the user's files when the command started.
+(defenum Version Old New {:derive [Copy Eq Hash Show]})
+
+; What a command does next.
+(defenum At
+  Start Look DropKey PutProgram PutKey RunMacros PutSignatures PutCode Build Leave
+  {:derive [Copy Eq Hash Show]})
+
+(defstruct Command [at :- At version :- Version] {:derive [Copy Eq Hash Show]})
+
+(defenum Files
+  Nothing
+  (Signatures [of :- Version])
+  (Code [of :- Version])
+  {:derive [Copy Eq Hash Show]})
+
+; `lock` is the number of the command that has it, or -1.
+(defstruct State
+  [files :- Files
+   program :- (Option Version)
+   key :- (Option Version)
+   lock :- i64
+   commands :- (Vec Command)]
+  {:derive [Eq Hash Show]})
+
+(defenum Action
+  (Step [n :- i64])
+  (Crash [n :- i64])
+  {:derive [Show]})
+
+(defn command [s :- State n :- i64] :- Command
+  (get (:commands s) n (Command {:at At/Start :version Version/Old})))
+
+(defn go-to [s :- State n :- i64 at :- At] :- State
+  (let [c (assoc (command s n) :at at)]
+    (assoc s :commands (try (assoc (:commands s) n c) (catch std.NotFound _ (:commands s))))))
+
+(defn unlocked [s :- State n :- i64] :- State
+  (if (= (:lock s) n) (assoc s :lock -1) s))
+
+(defn start-of [third :- Version] :- State
+  (State {:files Files/Nothing
+          :program Option/None
+          :key Option/None
+          :lock -1
+          :commands [(Command {:at At/Start :version Version/Old})
+                     (Command {:at At/Start :version Version/New})
+                     (Command {:at At/Start :version third})]}))
+
+(defn do-step [s :- State n :- i64 locks :- bool drops-key :- bool] :- (Option State)
+  (let [v :- Version (:version (command s n))
+        at :- At (:at (command s n))
+        has-program (= (:key s) (Option/Some v))]
+    (match at
+      At/Start (cond
+                 (not locks) (Option/Some (go-to s n At/Look))
+                 (= (:lock s) -1) (Option/Some (go-to (assoc s :lock n) n At/Look))
+                 :else Option/None)
+      At/Look (Option/Some (go-to s n (if has-program At/RunMacros At/DropKey)))
+      At/DropKey (Option/Some (go-to (if drops-key (assoc s :key Option/None) s) n At/PutProgram))
+      At/PutProgram (Option/Some (go-to (assoc s :program (Option/Some v)) n At/PutKey))
+      At/PutKey (Option/Some (go-to (assoc s :key (Option/Some v)) n At/RunMacros))
+      At/RunMacros (Option/Some (go-to s n At/PutSignatures))
+      At/PutSignatures (Option/Some (go-to (assoc s :files (Files/Signatures v)) n At/PutCode))
+      At/PutCode (Option/Some (go-to (assoc s :files (Files/Code v)) n At/Build))
+      At/Build (Option/Some (go-to s n At/Leave))
+      At/Leave (Option/Some (go-to (unlocked s n) n At/Start)))))
+
+; `locks`: a command holds the lock of the package from its first look until Blood is ready.
+; `drops-key`: the old key goes away before the new program comes.
+(defmodel commands-at-once [locks drops-key]
+  (start (start-of Version/Old) (start-of Version/New))
+  (actions (Action/Step 0) (Action/Step 1) (Action/Step 2)
+           (Action/Crash 0) (Action/Crash 1) (Action/Crash 2))
+  (step [s :- State a :- Action]
+    (match a
+      (Action/Step n) (do-step s n locks drops-key)
+      ; The system gives back the lock of a command that stops.
+      (Action/Crash n) (Option/Some (go-to (unlocked s n) n At/Start))))
+  (never "a command runs the macros of another version" [s]
+    (reduce (fn [bad c] (or bad (and (= (:at c) At/RunMacros) (not= (:program s) (Option/Some (:version c))))))
+            false (:commands s)))
+  (never "a command builds files that are not its own" [s]
+    (reduce (fn [bad c] (or bad (and (= (:at c) At/Build) (not= (:files s) (Files/Code (:version c))))))
+            false (:commands s)))
+  {:deadlock true :max-states 1000000})

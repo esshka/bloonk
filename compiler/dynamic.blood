@@ -70,6 +70,18 @@ priv fn is_data_type(a: Adapter, ty: str) -> bool {
     ty == "()" || ty == "str" || is_scalar(ty) || find_type(a, ty) is .Some(_) || head == "Vec" || head == "Map" || head == "Option" || head == "Set"
 }
 
+/// True for a collection of plain data. Blood would show it as `[1, 2]` or `Option.Some(1)`.
+priv fn shows_as_data(a: Adapter, ty: str) -> bool {
+    if bare(ty) == VAL { return false }
+    let head = last_part(type_head(ty))
+    let args = type_args(ty)
+    // These have `Data` in the runtime.
+    let plain: Vec<str> = [VAL, "()", "bool", "str", "f64", "i64", "i32", "u8", "u32", "u64"]
+    !args.is_empty() && (head == "Vec" || head == "Map" || head == "Option") && args.all { x =>
+        plain.contains(x) || shows_as_data(a, x) || find_type(a, x) is .Some(def) && def.derive.contains(DATA)
+    }
+}
+
 /// One type for two values that can stand in one place, such as the branches of an `if`.
 /// It is `Val` when the two are different kinds of data.
 priv fn join_types(a: Adapter, x: str, y: str) -> str {
@@ -170,7 +182,7 @@ priv fn is_empty_literal(n: Node) -> bool { n.expr is .Vector(xs) && xs.is_empty
 /// True for a form that can be a `Val` because its parts differ.
 priv fn has_parts(n: Node) -> bool {
     match n.expr {
-        .Key(_) | .Vector(_) | .Table(_) | .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Provide { .. } | .Try { .. } => true,
+        .Key(_) | .Vector(_) | .Table(_) | .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Provide { .. } | .Try { .. } | .Tasks { .. } => true,
         _ => false,
     }
 }
@@ -178,7 +190,7 @@ priv fn has_parts(n: Node) -> bool {
 /// `n` made to fit a place of type `slot`. `.None` when it fits already, or when only its last values must fit.
 priv fn fitted(mut a: Adapter, n: Node, slot: str) -> Option<Node> {
     let at = n.at
-    if n.expr is .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Recur(_) | .Assert(_) | .Provide { .. } | .Try { .. } | .Fail(_) { return .None }
+    if n.expr is .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Recur(_) | .Assert(_) | .Provide { .. } | .Try { .. } | .Fail(_) | .Tasks { .. } { return .None }
     if bare(slot) != VAL {
         let is_whole = n.expr is .Vector(_) && type_head(slot) == "Vec" || n.expr is .Table(_) && type_head(slot) == "Map"
         if is_whole || slot == UNIT || slot.contains("?") { return .None }
@@ -279,12 +291,12 @@ priv fn val_operator(mut a: Adapter, at: Pos, op: str, args: Vec<Node>) -> Optio
 priv fn val_form(mut a: Adapter, n: Node) -> Option<Node> {
     let at = n.at
     match n.expr {
-        // A typed collection of `Val`s shows itself as plain data too.
-        .Shown(x) => if type_of(mut a, x) is .Some(ty) && ty.contains(VAL) { .Some(call(at, "bloonk.data.print", [x.clone()])) } else { .None },
+        // A typed collection shows itself as plain data too.
+        .Shown(x) => if type_of(mut a, x) is .Some(ty) && (ty.contains(VAL) || shows_as_data(a, ty)) { .Some(call(at, "bloonk.data.print", [x.clone()])) } else { .None },
         .Join(xs) => {
             let types = [type_of(mut a, x) ?? "" for x in xs]
-            if !types.any({ ty => ty.contains(VAL) && bare(ty) != VAL }) { return .None }
-            .Some(Node { at, expr: .Join([if types[i].contains(VAL) && bare(types[i]) != VAL { call(at, "bloonk.data.val", [xs[i].clone()]) } else { xs[i].clone() } for i in 0..xs.len()]) })
+            if !types.any({ ty => shows_as_data(a, ty) }) { return .None }
+            .Some(Node { at, expr: .Join([if shows_as_data(a, types[i]) { call(at, "bloonk.data.val", [xs[i].clone()]) } else { xs[i].clone() } for i in 0..xs.len()]) })
         },
         .Infix { op, args } => {
             if op != "&&" && op != "||" { return val_operator(mut a, at, op, args) }

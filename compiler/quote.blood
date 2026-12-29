@@ -9,6 +9,7 @@ priv fn template(f: Form, at: Pos) -> Form fails { Error } {
         .Sym(name) => quote_form(f.at, sym(f.at, if is_fresh(name) { "${name[..name.len() - 1]}__${at.line}_${at.col}__auto__" } else { name.clone() }), "bloonk-quote"),
         .List(items) => {
             let head = head_name(f)
+            if head.starts_with("unquote") && items.len() != 2 { fail problem(f.at, "`${head}` takes one form") }
             if head == "unquote" { return items[1].clone() }
             if head == "unquote-splicing" { fail problem(f.at, "`~@` works only inside a list, a vector or a map") }
             if head == "bloonk.data/list_of" { fail problem(f.at, "a `` ` `` inside another one is not supported") }
@@ -48,6 +49,7 @@ priv fn joined_parts(name: str, items: Vec<Form>, at: Pos) -> Form fails { Error
 
 /// Refuses `` `(let [x 1] ..) ``: this `x` could hide an `x` of the user, and nobody would see it.
 priv fn check_names(items: Vec<Form>) fails { Error } {
+    if items.is_empty() { return }
     let .Sym(head) = items[0].kind else { return }
     let is_let = head == "let" || head == "loop"
     if !is_let && head != "fn" && head != "defn" { return }

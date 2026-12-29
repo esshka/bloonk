@@ -637,10 +637,17 @@ priv fn operator(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
         "quot" => .Infix { op: "|", args: [Node { at, expr: .Infix { op: move op, args: move args } }, Node { at, expr: .Int("0") }] },
         // `* 1.0` has no effect on floats, and Blood refuses it on whole numbers, where Clojure makes a ratio.
         "/" => .Infix { op: "*", args: [Node { at, expr: .Infix { op: move op, args: move args } }, Node { at, expr: .Float("1.0") }] },
-        "-" if n == 1 => .Prefix { op: move op, arg: args[0].clone() },
+        // Blood finds no type for `--3`.
+        "-" if n == 1 => match args[0].expr {
+            .Int(x) => .Int(negated(x)),
+            .Float(x) => .Float(negated(x)),
+            _ => .Prefix { op: move op, arg: args[0].clone() },
+        },
         _ => .Infix { op: move op, args: move args },
     })
 }
+
+priv fn negated(number: str) -> str { if number.starts_with("-") { number[1..].clone() } else { "-${number}" } }
 
 priv const PRINT: str = "std.sys.Stdio.write_out"
 

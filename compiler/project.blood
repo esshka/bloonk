@@ -120,17 +120,37 @@ pub fn translate(sources: Vec<Source>) -> (Vec<Translated>, bool)
         if s.stem == "package" || s.stem == "workspace" { fail NotOurs { path: move made } }
         if std.sys.Fs.exists(made)? && !std.sys.Fs.read_text(made)?.starts_with(HEADER) { fail NotOurs { path: move made } }
     }
-    let (done, is_complete) = generate_all(sources, modules)?
-    if is_complete || sources.len() == 1 { return (move done, is_complete) }
+    let is_circle = has_circle(sources)
+    if !is_circle {
+        let (done, is_complete) = generate_all(sources, modules)?
+        if is_complete || sources.len() == 1 { return (move done, is_complete) }
+    }
     // An old Blood file can call a name that another file does not have any more. With only the new
     // signatures in all of them, the package loads.
     let outlines = [outline_of(sources[i], modules[i]) for i in 0..sources.len()]
     if outlines.any({ t => t.emitted.text.contains("bloonk.data.") }) { write_runtime(sources[0].folder)? }
     for t in outlines { std.sys.Fs.write_atomic(t.made, t.emitted.text)? }
-    let (again, is_ok) = generate_all(sources, modules)?
-    if is_ok { return (move again, true) }
+    let (done, is_ok) = generate_all(sources, modules)?
+    // In a circle, a function can fail because one in a later file can. Each round adds at least one such
+    // function, or it changes nothing, and then all files agree.
+    while is_ok && is_circle {
+        let (again, is_still_ok) = generate_all(sources, modules)?
+        is_ok = is_still_ok
+        let is_same = is_ok && [t.emitted.text.clone() for t in done] == [t.emitted.text.clone() for t in again]
+        done = move again
+        if is_same { break }
+    }
+    if is_ok { return (move done, true) }
     for t in outlines { std.sys.Fs.write_atomic(t.made, t.emitted.text)? }
     (move outlines, false)
+}
+
+/// True when a file needs one that comes after it, because that one needs this file too.
+priv fn has_circle(sources: Vec<Source>) -> bool {
+    for i in 0..sources.len() {
+        for j in i + 1..sources.len() { if sources[i].head.needed.contains(sources[j].head.name) { return true } }
+    }
+    false
 }
 
 priv fn outline_of(s: Source, m: Module) -> Translated {

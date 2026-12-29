@@ -466,6 +466,60 @@ only 9 seats</pre>
   </div>
 </section>
 
+<section id="tasks">
+  <div class="rail">
+    <h2>Many things at the same time</h2>
+    <p><code>pmap</code> and <code>pvalues</code> work as in Clojure. <code>race</code> and <code>with-timeout</code> stop the work that nobody needs any more.</p>
+    <p>plain data goes to a task as a copy, so two tasks never change the same value.</p>
+  </div>
+  <div class="stage">
+    <div class="tabs" role="tablist" aria-label="Tasks">
+      <button role="tab">pmap</button><button role="tab">race and a time limit</button><button role="tab">not said</button>
+    </div>
+    <div class="panels">
+      <div class="panel on">
+        <p>eight naps of 100 ms take about 100 ms together. the results keep their order.</p>
+<pre data-lang="clj">(ns demo.naps)
+
+(defn nap [x]
+  {:needs [std.tasks.Tasks]}
+  (Thread/sleep 100)
+  (* x x))
+
+(defn main []
+  (println (pmap nap [1 2 3 4 5 6 7 8])))</pre>
+<pre class="says">[1 4 9 16 25 36 49 64]</pre>
+      </div>
+      <div class="panel">
+        <p>the slow answers stop at once. this program ends after about 25 ms.</p>
+<pre data-lang="clj">(ns demo.first)
+
+(defn answer [ms x]
+  {:needs [std.tasks.Tasks]}
+  (Thread/sleep ms)
+  x)
+
+(defn main []
+  (println (race (answer 5000 :slow) (answer 5 :fast)))
+  (println (try
+             (with-timeout 20 (answer 5000 :done))
+             (catch std.tasks.Timeout _ :too-late))))</pre>
+<pre class="says">:fast
+:too-late</pre>
+      </div>
+      <div class="panel">
+        <p>a function that starts tasks says so. nothing runs in secret.</p>
+<pre data-lang="clj">(ns demo.secret)
+
+<b>(defn squares</b> [xs]
+  (pmap (fn [x] (* x x)) xs))</pre>
+<pre class="says"><i>this function must say what it uses: add `{:needs [std.tasks.Tasks]}` before its body</i>
+  --&gt; secret.bloonk:3:1</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="proofs">
   <div class="rail">
     <h2>Model checking</h2>
@@ -557,7 +611,8 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
 <section id="status">
   <div class="rail">
     <h2>What works now</h2>
-    <p>the tests with no Blood calls also run on real Clojure, and must give the same results.</p>
+    <p>the tests with no Blood calls also run on real Clojure, and must give the same results. so must thousands of random programs.</p>
+    <p><a class="more" href="https://github.com/esshka/bloonk#how-bloonk-itself-is-checked">how Bloonk itself is checked</a></p>
     <p><a class="more" href="https://github.com/esshka/bloonk/blob/main/GUIDE.md">read the guide</a></p>
   </div>
   <div class="stage lists">
@@ -570,6 +625,7 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
         <li>your own macros, also from another file</li>
         <li><code>try</code>, <code>catch</code>, failures with types</li>
         <li>services, layers, <code>provide</code>, <code>defer</code></li>
+        <li>tasks: <code>pmap</code>, <code>pvalues</code>, <code>race</code></li>
         <li>structs, enums, <code>match</code>, types with rules</li>
         <li>vectors and maps, <code>map</code>, <code>filter</code>, <code>reduce</code></li>
         <li>keywords, EDN, and values with no type</li>
@@ -582,7 +638,6 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
       <ul>
         <li>lazy sequences</li>
         <li><code>clojure.string</code> and other libraries</li>
-        <li>tasks</li>
         <li>a REPL</li>
       </ul>
     </div>

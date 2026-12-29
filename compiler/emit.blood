@@ -100,6 +100,7 @@ priv fn emit_item(mut w: Writer, item: Item) {
         .Property(p) => emit_property(mut w, p),
         .Service(v) => emit_service(mut w, v),
         .Layer(l) => emit_layer(mut w, l),
+        .Split(f) => emit_split(mut w, f),
         .Fn(d) if d.name == "main" && d.fails.contains(BAD) => emit_main(mut w, d),
         .Fn(Defn { at, name, doc, types, params, returns, needs, fails: failures, pre, post, body }) => {
             enter(mut w, at)
@@ -404,7 +405,8 @@ priv fn emit_expr(mut w: Writer, n: Node) {
         // `adapt` replaces these.
         .Lambda { .. } | .IfSome { .. } | .Spread(_) => put(mut w, "()"),
         // This is always a step, see `statement`.
-        .Defer { .. } | .Try { .. } => put(mut w, "()"),
+        .Defer { .. } | .Try { .. } | .Tasks { .. } => put(mut w, "()"),
+        .Concurrent { head, limit, calls } => emit_concurrent(mut w, head, limit, calls),
         .Handled { body, arms, passes_on } => emit_try(mut w, body, arms, passes_on, .Value),
         .Fail(x) => {
             put(mut w, "fail ")

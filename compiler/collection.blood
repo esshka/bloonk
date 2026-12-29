@@ -3,6 +3,7 @@ namespace bloonk
 
 /// `.None` when `head` is not one of these functions.
 priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
+    if concurrent(mut s, at, head, items)? is .Some(expr) { return .Some(expr) }
     let n = items.len() - 1
     let is_ok = match head {
         "count" => n == 1,
@@ -210,9 +211,17 @@ priv fn core_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option
             } else {
                 call(at, "std.Map.lookup", [args[0].clone(), args[1].clone()])
             }
-            .Some(if args.len() == 2 { move found } else { call(at, "std.Option.unwrap_or", [move found, args[2].clone()]) })
+            if args.len() == 2 { return .Some(move found) }
+            .Some(call(at, if has_other_default(mut a, args) { "bloonk.data.found_or" } else { "std.Option.unwrap_or" }, [move found, args[2].clone()]))
         },
     }
+}
+
+/// True for `(get xs 0 x)` when `x` can be of another kind than the items. It must not fail when nobody needs it.
+priv fn has_other_default(mut a: Adapter, args: Vec<Node>) -> bool {
+    let ty = type_of(mut a, args[0]) ?? "?"
+    let parts = type_args(ty)
+    !parts.is_empty() && type_of(mut a, args[2]) is .Some(other) && join_types(a, parts[parts.len() - 1], other) == VAL && parts[parts.len() - 1] != VAL
 }
 
 priv fn no_fit(mut a: Adapter, at: Pos, name: str, ty: str) -> Option<Node> {
@@ -232,11 +241,17 @@ priv fn walked(mut a: Adapter, source: Node) -> Node {
     if is_val(type_of(mut a, source)) { call(source.at, "bloonk.data.items", [source.clone()]) } else { source.clone() }
 }
 
+/// A loop can walk through a fixed array, so a plain `[1 2]` needs no type for the whole.
+priv fn walk_type(mut a: Adapter, source: Node, new: Node) -> Node {
+    if source.expr is .Vector(xs) && !xs.any({ x => is_block_number(x) }) { pin(a, new) } else { with_type(mut a, source, new) }
+}
+
 priv fn own_each(mut a: Adapter, item: str, source: Node, keep: Node, body: Node, live: Vec<str>) -> Expr {
     let kept = a.locals.len()
     let source = walked(mut a, source)
     let outer = join_names(live, without_all(join_names(free(keep), free(body)), [item.clone()]))
-    let new_source = pin(a, own(mut a, source, .Read, outer))
+    let own_source = own(mut a, source, .Read, outer)
+    let new_source = walk_type(mut a, source, own_source)
     let ty = item_type(mut a, source)
     push_local(mut a, item, true, move ty)
     // The body runs again for the next item, so an outer name in it is always still in use.
@@ -253,7 +268,8 @@ priv fn own_fold(mut a: Adapter, acc: Binding, item: str, source: Node, body: No
     let source = walked(mut a, source)
     let ty = fold_type(mut a, acc, item, source, body)
     let new_init = own_slot(mut a, acc.init, ty, .Keep, join_names(join_names(live, outer), free(source)))
-    let new_source = pin(a, own(mut a, source, .Read, join_names(live, outer)))
+    let own_source = own(mut a, source, .Read, join_names(live, outer))
+    let new_source = walk_type(mut a, source, own_source)
     let item_ty = item_type(mut a, source)
     push_local(mut a, acc.name, false, ty.clone())
     push_local(mut a, item, true, move item_ty)
@@ -262,4 +278,50 @@ priv fn own_fold(mut a: Adapter, acc: Binding, item: str, source: Node, body: No
     let shown: Option<str> = if acc.ty is .Some(_) || needs_type(acc.init) { complete(ty) } else { .None }
     let new_acc = Binding { ty: move shown, init: move new_init, ..acc.clone() }
     .Fold { acc: move new_acc, item: item.clone(), source: move new_source, body: move new_body }
+}
+
+priv fn own_loop(mut a: Adapter, bindings: Vec<Binding>, body: Node, ty: Option<str>, live: Vec<str>) -> Expr {
+    let kept = a.locals.len()
+    let types = loop_types(mut a, bindings, body)
+    // The body can run again, so an outer name in it is always still in use.
+    let outer = free(body)
+    let body_live = live.clone()
+    for b in bindings {
+        outer = without_all(outer, bound_names(b))
+        body_live = without_all(body_live, bound_names(b))
+    }
+    let out: Vec<Binding> = []
+    for i in 0..bindings.len() {
+        let others = join_names(live, outer)
+        for j in 0..bindings.len() {
+            if j != i { others = join_names(others, free(bindings[j].init)) }
+        }
+        out.push(own_binding(mut a, bindings[i], types[i], others))
+    }
+    for i in 0..bindings.len() { push_local(mut a, bindings[i].name, false, types[i].clone()) }
+    let outer_recur = std.mem.replace(mut a.next_types, types.clone())
+    let new_body = own_slot(mut a, body, ty, .Keep, join_names(body_live, outer))
+    let last = given_away(a, new_body, live)
+    a.next_types = move outer_recur
+    a.locals.truncate(kept)
+    .Loop { bindings: move out, body: move last }
+}
+
+/// The body of a loop that gives its result with `move`. Without it, Blood sees only a view of the local.
+priv fn given_away(a: Adapter, n: Node, live: Vec<str>) -> Node {
+    let expr: Expr = match n.expr {
+        .Name(x) => own_name(a, n.at, x, .Give, live),
+        .If { cond, yes, no } => .If { cond: cond.clone(), yes: given_away(a, yes, live), no: given_away(a, no, live) },
+        .Do(xs) => .Do([if i + 1 == xs.len() { given_away(a, xs[i], live) } else { xs[i].clone() } for i in 0..xs.len()]),
+        .Let { bindings, body } => {
+            // A new local with the same name is another value.
+            for b in bindings { for x in bound_names(b) { if find_local_type(a, x) is .Some(_) { return n.clone() } } }
+            .Let { bindings: bindings.clone(), body: given_away(a, body, live) }
+        },
+        .Match { value, arms } => .Match {
+            value: value.clone(), arms: [if arm.names.is_empty() { Arm { body: given_away(a, arm.body, live), ..arm.clone() } } else { arm.clone() } for arm in arms],
+        },
+        _ => return n.clone(),
+    }
+    Node { at: n.at, expr: move expr }
 }

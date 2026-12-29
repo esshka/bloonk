@@ -65,10 +65,15 @@ pub enum Expr {
     /// `(throw ..)`
     Fail(Node),
     Try { body: Node, catches: Vec<Catch> },
+    /// `(pmap f xs)`, `(pvalues a b)`, `(race a b)` and `(with-timeout ms ..)`, by `word`. `from` is the list or the time,
+    /// and `item` is the name for one item of the list.
+    Tasks { word: str, item: str, from: Vec<Node>, arms: Vec<Node> },
     /// `(defer ..)` and `(errdefer ..)`, by `word`: a step for the end of the block. It is never the last step.
     /// With `is_safe`, it drops its own failure.
     Defer { word: str, step: Node, is_safe: bool },
-    // Only `adapt` makes the last six.
+    // Only `adapt` makes the last seven.
+    /// `all { a(), b() }`, and `with_timeout(limit) { a() }`
+    Concurrent { head: str, limit: Vec<Node>, calls: Vec<Node> },
     /// A `Try` with patterns. With `passes_on`, all other failures go up.
     Handled { body: Node, arms: Vec<Arm>, passes_on: bool },
     /// The function `code` of this file as a value, with the values that it holds.
@@ -183,6 +188,8 @@ pub enum Item {
     Property(Property),
     Service(Service),
     Layer(Layer),
+    /// Only `adapt` makes it.
+    Split(Split),
     /// `fails` comes from `adapt`.
     Test { at: Pos, title: str, fails: Vec<str>, body: Node },
 }
@@ -222,6 +229,8 @@ priv fn free(n: Node) -> Vec<str> {
             for b in bindings { out = join_names(out, free(b.init)) }
             out
         },
+        .Tasks { item, from, arms, .. } => join_names(free_all(from), without_all(free_all(arms), [item.clone()])),
+        .Concurrent { limit, calls, .. } => join_names(free_all(limit), free_all(calls)),
         .Try { body, catches } => {
             let out = free(body)
             for c in catches { out = join_names(out, free_catch(c)) }

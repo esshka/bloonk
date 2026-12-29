@@ -15,6 +15,8 @@ To install it, see the [README](README.md).
 Each command writes `FILE.blood` next to your file, then runs `blood` on it.
 It never overwrites a Blood file that it did not make. Errors show the line of the `.bloonk` file.
 
+Commands on the same package wait for each other, so an editor and a terminal can both use it.
+
 Your folder needs a `package.blood`. One line is enough: `Package { name: "app" }`.
 
 ## What works now
@@ -25,6 +27,7 @@ Your folder needs a `package.blood`. One line is enough: `Package { name: "app" 
 - `:pre`, `:post`, `:needs`, `:fails`
 - `try`, `catch`, `finally`, `throw`, `ex-info`, `ex-message`, `ex-data`
 - `defservice`, `deflayer`, `provide`, `defer`, `errdefer`
+- `pmap`, `pvalues`, `race`, `with-timeout`, `Thread/sleep`
 
 ## Parameters and patterns
 
@@ -224,6 +227,31 @@ The same code then works with files in the program, and with memory in a test.
 
 The full example is `examples/services.bloonk`.
 
+## Tasks
+
+Work that runs at the same time:
+
+```clojure
+(defn sizes [paths :- (Vec str)] :- (Vec i64)
+  {:needs [std.sys.Fs std.tasks.Tasks] :fails [std.sys.IoError std.Malformed]}
+  (pmap (fn [p] (count (std.sys.Fs/read_text p))) paths))
+
+(let [[a b] (pvalues (f 1) (g 2))] ..)         ; both at the same time, then both results
+(race (ask server-1) (ask server-2))           ; the first answer wins, and the other work stops
+(try (with-timeout 100 (ask server-1))         ; 100 milliseconds
+  (catch std.tasks.Timeout _ :too-late))
+```
+
+- `pmap` works as `map`: the results have the order of the list. If calls fail, the failure of the first one in the list comes back.
+- In `pvalues`, `race` and `with-timeout`, a failure stops the other tasks.
+- No task outlives its form, so nothing runs on in secret.
+- A function that starts tasks says `{:needs [std.tasks.Tasks]}`. `main` and tests get the threads by themselves.
+- Plain data goes into a task and comes out as a copy. So two tasks never change the same value. For a shared value, use an atom in a layer.
+- A function that is a value cannot go into a task: `(pmap (fn [x] ..) xs)` is fine, but `(let [f (adder 1)] (pmap f xs))` fails. Write `(pmap (adder 1) xs)`.
+- A layer that tasks use can have typed parameters and atoms, but no parameters of plain data.
+- Only `Thread/sleep` and waiting for files or the network can stop early. A pure calculation runs to its end.
+- `(Thread/sleep 100)` works everywhere, not only in tasks.
+
 ## Clean up with defer
 
 ```clojure
@@ -286,13 +314,12 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 - With types, `and`, `or` and tests in `if` take only `true` and `false`.
 - Very big and very small floats print as `1e21`, not `1.0E21`.
 - A typed whole number that is too big stops the program. In plain data it is a failure.
-- `map` and `filter` work at once, on vectors and plain data, and give a vector. There are no lazy sequences.
+- `map` and `filter` work at once, on vectors and plain data, and give a vector. So `conj` puts a new item at the end. There are no lazy sequences.
 - `fn` cannot have a name yet.
 - `` ` `` gives a namespace only to the names that its file defines. Another `` ` `` inside it needs a `~` between the two.
 - Two function values are equal when they come from the same place in the code and hold equal values.
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.
 - `assoc` on a vector fails with `std.NotFound` if the place is not there.
-- `(println [1 2])` prints `[1, 2]`, because this vector has a type.
 - EDN has no characters, tags or big numbers here. `#{ }` works only in EDN, not in code.
 - A `loop` binding cannot use an earlier binding of the same `loop`.
 - `a-b` and `a_b` cannot be used together: they have the same name in Blood.

@@ -20,7 +20,7 @@ pub enum Val {
 
 /// The data does not fit what the program does with it.
 @derive(std.Eq, std.Show)
-pub struct Bad { pub message: str, pub data: Val }
+pub struct Bad { pub message: str, pub data: Kept }
 
 /// A failure with only a text.
 pub fn bad(message: str) -> Bad { Bad { message: message.clone(), data: .Nil } }
@@ -115,6 +115,11 @@ pub trait Data {
 }
 
 pub fn val<T: Data>(x: T) -> Val { Data.to_val(x) }
+
+/// `(get xs 0 other)`, where `other` can be of another kind than the items.
+pub fn found_or<T: Data>(found: Option<T>, other: Val) -> Val {
+    match found { .Some(x) => val(x), .None => other.clone() }
+}
 
 pub fn to<T: Data>(v: Val) -> T fails { Bad } { Data.from_val<T>(v)? }
 

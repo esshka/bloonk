@@ -12,6 +12,9 @@ const USAGE: str = """
 /// The generated file belongs to somebody else.
 pub struct NotOurs { pub path: str }
 
+/// There is no `package.blood` for the file.
+priv struct NoPackage {}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 2 || !is_usage_ok(args) {
@@ -19,15 +22,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         return 2
     }
     let file = args[1]
-    let source = try { std.sys.Fs.read_text(file)? } catch {
-        std.sys.IoError { .. } | std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("bloonk: cannot read `${file}` as text")
-            return 1
-        },
+    let text: Option<str> = try std.sys.Fs.read_text(file)
+    if text is .None {
+        std.sys.Stdio.eprintln("bloonk: cannot read `${file}` as text")
+        return 1
     }
-    try { run(args, source)? } catch {
-        Error { at, message } => {
-            std.sys.Stdio.eprintln(report(file, source, at, message))
+    try { run(args)? } catch {
+        NoPackage {} => {
+            std.sys.Stdio.eprintln("bloonk: there is no `package.blood` next to `${file}` or above it: make one with the line `Package { name: \"app\" }`")
             1
         },
         NotOurs { path } => {
@@ -65,7 +67,64 @@ priv fn report(file: str, source: str, at: Pos, message: str) -> str {
     "[bloonk] ${message}\n  --> ${file}:${at.line}:${at.col}\n   |\n${at.line} | ${code}"
 }
 
-priv fn run(args: Vec<str>, source: str) -> u8
+priv fn run(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { NoPackage, NotOurs, Shown, std.Malformed, std.sys.IoError }
+{
+    let program = std.path.join(std.sys.temp_dir(), "bloonk-${std.sys.Process.pid()}")
+    defer remove_quiet(program)
+    let code = locked(args, program)?
+    if code != 0 || args[0] != "run" { return code }
+    let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(program))]
+    for i in 3..args.len() { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(args[i]))) }
+    let options = std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }
+    exit_code(std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)?)
+}
+
+/// All work on the files of the package. The user's program starts after it, because it can run for days.
+priv fn locked(args: Vec<str>, program: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { NoPackage, NotOurs, Shown, std.Malformed, std.sys.IoError }
+{
+    let lock = lock_package(args[1])?
+    defer std.sys.Fs.close_quiet(move lock)
+    // The wait can be long, so only now is the time to read.
+    let source = std.sys.Fs.read_text(args[1])?
+    try { work(args, source, program)? } catch {
+        Error { at, message } => {
+            std.sys.Stdio.eprintln(report(args[1], source, at, message))
+            1
+        },
+        _ => ?,
+    }
+}
+
+/// Waits until no other command works on the package. The system takes the lock back when a command ends in any way.
+/// `verify/at-once.bloonk` proves that one lock is enough, also when commands crash.
+priv fn lock_package(file: str) -> std.os.Fd
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { NoPackage, std.sys.IoError }
+{
+    let root = package_root(std.path.parent(std.path.resolve(file)?) ?? "/")?
+    if !std.sys.Fs.exists(std.path.join(root, "package.blood"))? { fail NoPackage {} }
+    let home = std.path.join(root, ".blood/bloonk")
+    std.sys.Fs.make_dir_all(home)?
+    let lock = std.sys.Fs.open(std.path.join(home, "lock"), std.sys.OpenHow.ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    let is_free = try { std.sys.Fs.lock(lock, std.os.FlockMode.ExclusiveNonBlocking)?; true } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => false,
+        _ => ?,
+    }
+    if !is_free {
+        std.sys.Stdio.eprintln("bloonk: another command works on this package, so this one waits")
+        std.sys.Fs.lock(lock, std.os.FlockMode.Exclusive)?
+    }
+    lock
+}
+
+priv fn work(args: Vec<str>, source: str, program: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
@@ -100,18 +159,7 @@ priv fn run(args: Vec<str>, source: str) -> u8
             let out: str = if args.len() == 4 { args[3].clone() } else { stem.clone() }
             blood(origins, folder, ["build", entry, "-o", std.path.join(std.path.resolve(".")?, out)], .All)?
         },
-        _ => {
-            let program = std.path.join(std.sys.temp_dir(), "bloonk-${std.sys.Process.pid()}-${stem}")
-            defer remove_quiet(program)
-            let built = blood(origins, folder, ["build", entry, "--dev", "-o", program.clone()], .Errors)?
-            if built != 0 { return built }
-            let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(program))]
-            for i in 3..args.len() { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(args[i]))) }
-            let options = std.sys.SpawnOptions {
-                stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
-            }
-            exit_code(std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)?)
-        },
+        _ => blood(origins, folder, ["build", entry, "--dev", "-o", program.clone()], .Errors)?,
     }
 }
 

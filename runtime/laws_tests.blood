@@ -1,0 +1,140 @@
+namespace bloonk.data
+
+// Laws of plain data, tried with random values. Each round has its own random numbers, always the same ones.
+const ROUNDS: u64 = 5000
+
+/// Small values, so that equal ones come often.
+priv fn small(mut random: std.Tape) -> Val {
+    match random.pick(8) {
+        0 => .Nil,
+        1 => .Bool(random.bool()),
+        2 => .Float(random.int_span(-2, 2).to_f64() / 2.0),
+        3 => .Text(["", "a", "b"][random.pick(3)].clone()),
+        4 => .Key(["a", "b"][random.pick(2)].clone()),
+        5 => .Vector([.Int(random.int_span(0, 1)) for _ in 0..random.pick(3)]),
+        _ => .Int(random.int_span(-3, 3)),
+    }
+}
+
+/// Numbers at the edge come often, because there they do not fit any more.
+priv fn number(mut random: std.Tape) -> i64 {
+    match random.pick(6) {
+        0 => std.i64.MAX - random.int_span(0, 2),
+        1 => std.i64.MIN + random.int_span(0, 2),
+        2 => random.draw<i64>(),
+        3 => random.int_span(-4_000_000_000, 4_000_000_000),
+        _ => random.int_span(-9, 9),
+    }
+}
+
+priv fn int_of(r: Result<Val, Bad>) -> Option<i64> { if r is .Ok(.Int(n)) { .Some(n) } else { .None } }
+
+test "law: a map does what a simple list of pairs does" {
+    for round in 0..ROUNDS {
+        let random = std.tape.fresh(round)
+        let map: Val = table([])
+        let pairs: Vec<(Val, Val)> = []
+        for _ in 0..random.pick(30) {
+            let k = small(mut random)
+            let v = small(mut random)
+            if random.pick(3) == 0 {
+                dissoc(mut map, k)?
+                pairs = [(p.0.clone(), p.1.clone()) for p in pairs if p.0 != k]
+            } else {
+                assoc(mut map, k.clone(), v.clone())?
+                let is_old = false
+                for i in 0..pairs.len() {
+                    if pairs[i].0 == k {
+                        pairs[i] = (k.clone(), v.clone())
+                        is_old = true
+                    }
+                }
+                if !is_old { pairs.push((move k, move v)) }
+            }
+        }
+        assert count(map)? == pairs.len().to_i64()
+        for p in pairs { assert get(map, p.0) == p.1 && contains(map, p.0)? }
+        let probe = small(mut random)
+        assert contains(map, probe)? == pairs.any({ p => p.0 == probe })
+        // The order of the keys does not count.
+        let back: Val = table([])
+        for i in 0..pairs.len() { assoc(mut back, pairs[pairs.len() - 1 - i].0.clone(), pairs[pairs.len() - 1 - i].1.clone())? }
+        assert back == map && std.Hash.hash(back) == std.Hash.hash(map)
+    }
+}
+
+test "law: equal values have equal hashes, and equal is the same from both sides" {
+    let equal: u64 = 0
+    for round in 0..ROUNDS * 4 {
+        let random = std.tape.fresh(round)
+        let a = small(mut random)
+        let b = small(mut random)
+        assert a == a.clone() && (a == b) == (b == a)
+        if a == b {
+            equal += 1
+            assert std.Hash.hash(a) == std.Hash.hash(b)
+        }
+    }
+    assert equal > ROUNDS / 10
+}
+
+test "law: whole numbers are exact, or they fail" {
+    for round in 0..ROUNDS * 4 {
+        let random = std.tape.fresh(round)
+        let x = number(mut random)
+        let y = number(mut random)
+        let a = Val.Int(x)
+        let b = Val.Int(y)
+        // Floats are far too big for a wrong answer by a round trip, so they find each overflow.
+        let far = 9.3e18
+        let sum = int_of(try add(a, b))
+        let product = int_of(try mul(a, b))
+        assert sum is .Some(_) || std.f64.abs(x.to_f64() + y.to_f64()) > 9.2e18
+        assert product is .Some(_) || std.f64.abs(x.to_f64() * y.to_f64()) > 9.2e18
+        if sum is .Some(s) { assert std.f64.abs(x.to_f64() + y.to_f64()) < far && int_of(try sub(.Int(s), b)) == Option.Some(x) }
+        if product is .Some(p) { assert std.f64.abs(x.to_f64() * y.to_f64()) < far && (y == 0 || p % y == 0) }
+        if y != 0 && !(x == std.i64.MIN && y == -1) {
+            let q = int_of(try quot(a, b)) ?? 0
+            let r = int_of(try rem(a, b)) ?? 0
+            let m = int_of(try mod(a, b)) ?? 0
+            assert q * y + r == x
+            // `mod` has the sign of the second number, and `rem` the sign of the first.
+            assert m == 0 || (m > 0) == (y > 0)
+            assert r == 0 || (r > 0) == (x > 0)
+            assert m == r || m == r + y
+        }
+        assert is_true(.Bool(less(a, b)?)) == (x < y) && at_most(a, b)? == (x <= y) && more(a, b)? == (x > y) && at_least(a, b)? == (x >= y)
+    }
+}
+
+test "law: a copy for another task is the same value" {
+    for round in 0..ROUNDS {
+        let random = std.tape.fresh(round)
+        let v = random.draw<Val>()
+        assert kept(keep(v)?) == v
+    }
+}
+
+test "law: the EDN reader takes any text and never crashes" {
+    let bits = ["(", ")", "[", "]", "{", "}", "#{", "\"", "\\", ";", "#", "#_", "'", ":", "-", "+", "1", "0", "1e", ".", "/", "a", "é", "\n", " ", ",", "nil", "true", "N", "M", "\\u00"]
+    for round in 0..ROUNDS * 6 {
+        let random = std.tape.fresh(round)
+        let text = ""
+        for _ in 0..random.pick(20) { text.push(bits[random.pick(bits.len())]) }
+        try {
+            let v = read_edn(text)?
+            assert read_edn(edn(v))? == v
+        } catch { Bad { message, .. } => { assert !message.is_empty() } }
+    }
+}
+
+test "law: no change of an atom gets lost" {
+    provide { std.tasks.PoolTasks } {
+        let a = atom(.Int(0))?
+        defer { let _ = std.sync.Mutex.into_inner(move a) }
+        std.tasks.par_for([i for i in 0..64], { _ =>
+            for _ in 0..100 { let _ = try swap(a, core("+"), [Val.Int(1)]) }
+        })
+        assert deref(a) == Val.Int(6400)
+    }
+}
