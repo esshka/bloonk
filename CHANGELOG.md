@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
 ### Added
 
 - Write your own macros with `defmacro`, `` ` ``, `~`, `~@`, `'` and names such as `x#`. A macro can use the functions of its file, and can make functions, types and tests.
@@ -94,7 +96,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/esshka/bloonk/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/esshka/bloonk/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/esshka/bloonk/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/esshka/bloonk/compare/v0.3.0...v0.4.0
