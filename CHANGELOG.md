@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-29
+
 ### Added
 
 - Run work at the same time with `pmap`, `pvalues`, `race` and `with-timeout`, and wait with `Thread/sleep`. `main` and tests get the threads by themselves.
@@ -171,7 +173,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/esshka/bloonk/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/esshka/bloonk/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/esshka/bloonk/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/esshka/bloonk/compare/v0.7.0...v0.8.0
