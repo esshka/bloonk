@@ -1,0 +1,16 @@
+(ns demo.sum)
+
+(defn sum-to
+  "The sum of 0, 1, 2 .. n."
+  [n :- i64] :- i64
+  {:pre [(>= n 0)] :post [(>= % n)]}
+  (loop [i :- i64 0, acc :- i64 0]
+    (if (> i n) acc (recur (+ i 1) (+ acc i)))))
+
+(deftest sums
+  (is (= (sum-to 0) 0))
+  (is (= (sum-to 10) 55)))
+
+(defn main [] :- unit
+  {:needs [std.sys.Stdio] :fails [std.sys.IoError]}
+  (? (std.sys.Stdio.write_out (str (sum-to 10) "\n"))))

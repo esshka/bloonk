@@ -1,0 +1,153 @@
+/// The `bloonk` command: makes a `.blood` file next to the `.bloonk` file, then runs `blood` on it.
+namespace bloonk
+
+const USAGE: str = """
+    usage: bloonk check FILE.bloonk
+           bloonk test  FILE.bloonk
+           bloonk run   FILE.bloonk [-- ARGS...]
+           bloonk build FILE.bloonk [-o OUT]
+
+    """
+
+/// Compiles the text of one `.bloonk` file. `source_name` is used only in the first comment line.
+pub fn compile(source: str, source_name: str) -> (Module, Emitted) fails { Error } {
+    let module = analyze(read(source)?)?
+    let emitted = emit(module, source_name)
+    (move module, move emitted)
+}
+
+/// The generated file belongs to somebody else.
+pub struct NotOurs { pub path: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 || !is_usage_ok(args) {
+        std.sys.Stdio.eprintln(USAGE.trim())
+        return 2
+    }
+    let file = args[1]
+    let source = try { std.sys.Fs.read_text(file)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bloonk: cannot read `${file}` as text")
+            return 1
+        },
+    }
+    try { run(args, source)? } catch {
+        Error { at, message } => {
+            std.sys.Stdio.eprintln(report(file, source, at, message))
+            1
+        },
+        NotOurs { path } => {
+            std.sys.Stdio.eprintln("bloonk: `${path}` was not made by Bloonk, so it stays as it is: rename one of the files")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bloonk: a file is not UTF-8 text")
+            1
+        },
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("bloonk: `${path}`: ${kind}")
+            1
+        },
+    }
+}
+
+priv fn is_usage_ok(args: Vec<str>) -> bool {
+    if !args[1].ends_with(".bloonk") { return false }
+    match args[0] {
+        "check" | "test" => args.len() == 2,
+        "run" => args.len() == 2 || args[2] == "--",
+        "build" => args.len() == 2 || (args.len() == 4 && args[2] == "-o"),
+        _ => false,
+    }
+}
+
+/// An error with its source line, in the same form as Blood's own.
+priv fn report(file: str, source: str, at: Pos, message: str) -> str {
+    let lines = source.lines()
+    let i = at.line.to_u64() - 1
+    let code: str = if i < lines.len() { lines[i].clone() } else { "" }
+    "[bloonk] ${message}\n  --> ${file}:${at.line}:${at.col}\n   |\n${at.line} | ${code}"
+}
+
+priv fn run(args: Vec<str>, source: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Error, NotOurs, std.Malformed, std.sys.IoError }
+{
+    let verb = args[0]
+    let file = args[1]
+    let full = std.path.resolve(file)?
+    let folder = std.path.parent(full) ?? "/"
+    let source_name = std.path.file_name(full) ?? file.clone()
+    let stem = source_name[..source_name.len() - ".bloonk".len()]
+    let made_name = "${stem}.blood"
+    let made = std.path.join(folder, made_name)
+
+    let (module, emitted) = compile(source, source_name)?
+    if stem == "package" || stem == "workspace" { fail NotOurs { path: move made } }
+    if std.sys.Fs.exists(made)? && !std.sys.Fs.read_text(made)?.starts_with(HEADER) { fail NotOurs { path: move made } }
+    std.sys.Fs.write_atomic(made, emitted.text)?
+
+    let origin = Origin { shown: file.clone(), source: source.clone(), made: move made, marks: emitted.marks.clone() }
+    // `blood test` and `blood build` leave out the place of some errors, `blood check` gives them all.
+    let code = blood(origin, folder, ["check", made_name.clone()], verb == "check")?
+    if code != 0 || verb == "check" { return code }
+    let entry = "${module.name}.main"
+    match verb {
+        "test" => blood(origin, folder, ["test", made_name], true)?,
+        "build" => {
+            let out: str = if args.len() == 4 { args[3].clone() } else { stem.clone() }
+            blood(origin, folder, ["build", entry, "-o", std.path.join(std.path.resolve(".")?, out)], true)?
+        },
+        _ => {
+            let program = std.path.join(std.sys.temp_dir(), "bloonk-${std.sys.Process.pid()}-${stem}")
+            defer remove_quiet(program)
+            let built = blood(origin, folder, ["build", entry, "--dev", "-o", program.clone()], false)?
+            if built != 0 { return built }
+            let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(program))]
+            for i in 3..args.len() { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(args[i]))) }
+            let options = std.sys.SpawnOptions {
+                stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+            }
+            exit_code(std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)?)
+        },
+    }
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    // The program is only in the temp folder, so a failure here does no harm.
+    let _ = try std.sys.Fs.remove(path)
+}
+
+priv fn exit_code(e: std.sys.Exit) -> u8 {
+    match e {
+        .Code(code) => code,
+        .Signal(number) => 128 + (number & 127),
+        .Unknown => 1,
+    }
+}
+
+/// Runs `blood ARGS` in `folder`, shows its messages with `.bloonk` places, and gives its exit code.
+/// With `show_ok` false, a good result prints nothing.
+priv fn blood(origin: Origin, folder: str, move args: Vec<str>, show_ok: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let c = std.sys.command(find_blood()?)
+    c.args = move args
+    c.cwd = folder.clone()
+    let o = std.sys.Process.run_status(c)?
+    let code = exit_code(o.status)
+    if code != 0 || show_ok {
+        std.sys.Stdio.write_out(locate(origin, o.stdout))?
+        let messages = locate(origin, o.stderr)
+        if !messages.is_empty() { std.sys.Stdio.eprintln(messages.trim_end()) }
+    }
+    code
+}
+
+/// Blood's installer does not change `PATH`, so look in its folder first.
+priv fn find_blood() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let installed = std.path.join(std.sys.Env.var("HOME") ?? "/", ".blood/bin/blood")
+    if std.sys.Fs.exists(installed)? { installed } else { "blood" }
+}

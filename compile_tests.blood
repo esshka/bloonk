@@ -1,0 +1,142 @@
+namespace bloonk
+
+priv fn made(source: str) -> str fails { Error } {
+    let (_, emitted) = compile("(ns t.a)\n${source}", "a.bloonk")?
+    let start = "// Made by Bloonk from a.bloonk. Change that file, not this one.\nnamespace t.a\n\n"
+    assert emitted.text.starts_with(start)
+    emitted.text[start.len()..].trim()
+}
+
+/// The error for `source`, as `line:col message`. The first line of the file is `(ns t.a)`.
+priv fn refusal(source: str) -> str {
+    try {
+        let _ = compile("(ns t.a)\n${source}", "a.bloonk")?
+        "no error"
+    } catch {
+        Error { at, message } => "${at.line}:${at.col} ${message}",
+    }
+}
+
+test "a function with contracts and a loop" {
+    let source = """
+        (defn sum-to "Adds." [n :- i64] :- i64
+          {:pre [(>= n 0)] :post [(>= % n)] :needs [a.B] :fails [c.D e.F]}
+          (loop [i 0, acc :- i64 0]
+            (if (> i n) acc (recur (+ i 1) (+ acc i)))))
+        """
+    let expected = """
+        /// Adds.
+        pub fn sum_to(n: i64) -> i64
+            needs { a.B }
+            fails { c.D, e.F }
+            requires (n >= 0)
+            ensures { _PERCENT_ => (_PERCENT_ >= n) }
+        {
+            loop (i: i64 = 0, acc: i64 = 0) {
+                if (i > n) {
+                    break acc
+                } else {
+                    continue((i + 1), (acc + i))
+                }
+            }
+        }
+        """
+    assert made(source)? == expected.trim()
+}
+
+test "a unit function drops the last value" {
+    assert made("(defn f [] :- unit (g 1) (? (h)))")? == "pub fn f() {\n    g(1);\n    h()?;\n    ()\n}"
+}
+
+test "types with parts" {
+    assert made("(defn f [m :- (Map str (Vec i64))] :- i64 1)")?.contains("m: Map<str, Vec<i64>>")
+}
+
+test "names keep Clojure's spelling rules, and Blood words are escaped" {
+    let out = made("(defn ok? [type :- i64, a-b! :- i64] :- i64 (my.ns/go-on type a-b!))")?
+    assert out.contains("fn ok_QMARK_(r#type: i64, a_b_BANG_: i64)")
+    assert out.contains("my.ns.go_on(r#type, a_b_BANG_)")
+}
+
+test "a dollar sign in text stays text" {
+    assert made("(defn f [x :- i64] :- str (str \"$$x \" x))")?.contains("\"$$$$x $${x}\"")
+}
+
+test "parts of str that do work run from left to right" {
+    let out = made("(defn f [] :- str (str (g) (if (h) 1 2) (k)))")?
+    assert out.find("= g()")? < out.find("if h()")?
+    assert out.find("if h()")? < out.find("= k()")?
+}
+
+priv fn expanded(text: str) -> str fails { Error } { print(expand(read(text)?[0])?) }
+
+test "macros become simple forms" {
+    assert expanded("(when a b c)")? == "(if a (do b c))"
+    assert expanded("(cond a 1 b 2 :else 3)")? == "(if a 1 (if b 2 3))"
+    assert expanded("(cond a 1)")? == "(if a 1 nil)"
+    assert expanded("(-> x f (g 1) (when y))")? == "(if (g (f x) 1) (do y))"
+}
+
+test "a local can have the name of an operator" {
+    let out = made("(defn f [str :- i64] :- i64 (let [inc str] (+ inc 1)))")?
+    assert out.contains("(inc + 1)")
+}
+
+test "refusals name the place" {
+    assert refusal("(defn f [n] :- i64 n)") == "2:10 `n` needs a type, such as `n :- i64`"
+    assert refusal("(defn f [] 1)") == "2:1 `f` needs a return type after the parameters, such as `:- i64` or `:- unit`"
+    assert refusal("(def x 1)") == "2:1 only `defn` and `deftest` can be at the top level for now"
+    assert refusal("(defn f [] :- i64 1)\n(defn f [] :- i64 2)") == "3:1 `f` is defined twice"
+    assert refusal("(defn f [] :- i64 :a)") == "2:19 keywords as values come in step 5"
+    assert refusal("(defn f [] :- i64 {:nope [a]} 1)") == "2:20 the options here are `:pre`, `:post`, `:needs` and `:fails`"
+    assert refusal("(defn f [] :- i64 (is true))") == "2:19 `is` can only be in a `deftest`"
+    assert refusal("(defn f [] :- i64 (= 1 2 3))") == "2:19 `=` cannot take 3 values here"
+    assert refusal("(defn f [] :- i64 (cond true 1 false))") == "2:32 this `cond` test has no value after it"
+    assert refusal("(defn f [when :- i64] :- i64 1)") == "2:10 `when` is a built-in form: use a different name"
+    assert refusal("(defn f [] :- i64 01)") == "2:19 `01` is not a number that Bloonk can read"
+}
+
+test "recur is refused where it cannot jump" {
+    assert refusal("(defn f [a :- i64] :- i64 (+ 1 (recur a)))").contains("must be the last step")
+    assert refusal("(defn f [a :- i64] :- i64 (recur 1 2))").contains("needs 1 values here, not 2")
+    assert refusal("(deftest t (recur))").contains("no `loop` or function")
+    assert refusal("(defn f [a :- i64] :- i64 {:pre [(> a 0)]} (recur a))").contains("use `loop`")
+}
+
+test "two names with one Blood spelling are refused" {
+    let hidden = "become the same Blood name"
+    assert refusal("(defn a-b [] :- i64 1)\n(defn a_b [] :- i64 2)").contains(hidden)
+    assert refusal("(defn f [a-b :- i64] :- i64 (let [a_b 1] a-b))").contains(hidden)
+    assert refusal("(defn a_b [] :- i64 1)\n(defn f [a-b :- i64] :- i64 (a_b))").contains(hidden)
+}
+
+test "a loop binding cannot silently use an outer name" {
+    assert refusal("(defn f [i :- i64] :- i64 (loop [i 5, j (+ i 1)] j))").contains("cannot use an earlier one")
+    assert refusal("(defn f [i :- i64] :- i64 (loop [j (+ i 1), k 1] j))") == "no error"
+}
+
+test "Blood's messages move to the source file" {
+    let source = "(ns t.a)\n(defn f [n :- i64] :- i64\n  (g \"é\" nope))"
+    let (_, emitted) = compile(source, "a.bloonk")?
+    let origin = Origin { shown: "x/a.bloonk", source: source.clone(), made: "/p q/x/a.blood", marks: emitted.marks.clone() }
+    let line_of_call: u32 = 5
+    assert emitted.text.lines()[4] == "    g(\"é\", nope)"
+    let output = "bad (x/a.blood) at p q/x/a.blood:5:12\n --> x/a.blood:5:12\n  |\n5 |     g(..)\nin a.blood:${line_of_call}, not za.blood:5:12 or y/a.blood:5"
+    let expected = "bad (x/a.bloonk) at x/a.bloonk:3:10\n --> x/a.bloonk:3:10\n   |\n3 |   (g \"é\" nope))\nin x/a.bloonk:3:3, not za.blood:5:12 or y/a.blood:5\n"
+    assert locate(origin, output) == expected
+}
+
+test "the command keeps a Blood file that it did not make" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("check")
+        std.sys.Env.Test.push_arg("/a.bloonk")
+        assert main() == 1
+        std.sys.write_text("/a.bloonk", "(ns t.a)")?
+        assert main() == 0
+        assert std.sys.Fs.read_text("/a.blood")?.starts_with(HEADER)
+        assert main() == 0
+        std.sys.write_text("/a.blood", "namespace own")?
+        assert main() == 1
+        assert std.sys.Fs.read_text("/a.blood")? == "namespace own"
+    }
+}

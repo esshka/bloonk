@@ -1,0 +1,94 @@
+namespace bloonk
+
+priv fn draw_name(mut t: std.Tape) -> str {
+    let chars = "abz-?!*<>=+'_%"
+    let out = "n"
+    for _ in 0..t.pick(5) {
+        let i = t.pick(chars.len())
+        out.push(chars[i..i + 1])
+    }
+    out
+}
+
+priv fn draw_form(mut t: std.Tape, depth: u64) -> Form {
+    let kind: Kind = match t.pick(if depth > 3 { 7 } else { 10 }) {
+        0 => .Nil,
+        1 => .Bool(t.bool()),
+        2 => .Int("${t.draw<i64>()}"),
+        3 => .Float("${t.pick(1000)}.${t.pick(1000)}e-${t.pick(30)}"),
+        4 => .Text(t.utf8(12)),
+        5 => .Sym(draw_name(mut t)),
+        6 => .Key(draw_name(mut t)),
+        7 => .List(draw_forms(mut t, depth, t.pick(4))),
+        8 => .Vector(draw_forms(mut t, depth, t.pick(4))),
+        _ => .Map(draw_forms(mut t, depth, t.pick(3) * 2)),
+    }
+    Form { at: Pos { line: 1, col: 1 }, kind: move kind }
+}
+
+priv fn draw_forms(mut t: std.Tape, depth: u64, n: u64) -> Vec<Form> {
+    let out: Vec<Form> = []
+    for _ in 0..n { out.push(draw_form(mut t, depth + 1)) }
+    out
+}
+
+priv fn print(f: Form) -> str {
+    match f.kind {
+        .Nil => "nil",
+        .Bool(b) => "${b}",
+        .Int(s) | .Float(s) | .Sym(s) => s.clone(),
+        .Key(s) => ":${s}",
+        .Text(s) => "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+        .List(xs) => "(${print_all(xs)})",
+        .Vector(xs) => "[${print_all(xs)}]",
+        .Map(xs) => "{${print_all(xs)}}",
+    }
+}
+
+priv fn print_all(xs: Vec<Form>) -> str {
+    let parts: Vec<str> = []
+    for x in xs { parts.push(print(x)) }
+    std.text.join(parts, " ")
+}
+
+test "a printed form reads back as the same form" (seed: u64, mut random: std.Tape) {
+    let f = draw_form(mut random, 0)
+    let forms = read(print(f))?
+    assert forms.len() == 1
+    assert print(forms[0]) == print(f)
+}
+
+priv fn printed(text: str) -> str fails { Error } { print_all(read(text)?) }
+
+test "blanks, comments and dropped forms disappear" {
+    assert printed("#!/usr/bin/env bloonk\n; hi\n(a, b) #_ (c #_d e) #_#_ x y z ; end")? == "(a b) z"
+}
+
+test "numbers get one spelling" {
+    assert printed("1 -2 +3 0 0xfF 1.5 1. 1e3 -2.5E-7 1e+9")? == "1 -2 3 0 0xfF 1.5 1.0 1.0e3 -2.5e-7 1.0e9"
+}
+
+test "signs alone and before letters are names" {
+    let forms = read("- + -a ->")?
+    for f in forms { assert f.kind is .Sym(_) }
+    assert forms.len() == 4
+}
+
+test "text escapes become the characters" {
+    assert read("\"a\\n\\t\\\"\\\\\\u00e9\nb\"")?[0].kind is .Text(s) && s == "a\n\t\"\\é\nb"
+}
+
+test "a column counts characters and a line counts line breaks" {
+    let forms = read("\"é→\" x\n  y")?
+    assert forms[1].at == Pos { line: 1, col: 6 }
+    assert forms[2].at == Pos { line: 2, col: 3 }
+}
+
+test "input that is too deep is an error, not a crash" {
+    let deep = ""
+    for _ in 0..100_000 { deep.push("(") }
+    assert (try read(deep)) is .Err(_)
+    let dropped = ""
+    for _ in 0..100_000 { dropped.push("#_") }
+    assert (try read(dropped)) is .Err(_)
+}

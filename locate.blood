@@ -1,0 +1,107 @@
+/// Blood's messages, moved back to the lines of the `.bloonk` file.
+namespace bloonk
+
+/// The `.bloonk` file as the user named it, its text, and the Blood file made from it.
+pub struct Origin {
+    pub shown: str
+    pub source: str
+    /// Full path of the Blood file.
+    pub made: str
+    pub marks: Vec<Mark>
+}
+
+/// Rewrites each `file.blood:line:col` in `output`, and the code line that Blood prints under it.
+pub fn locate(origin: Origin, output: str) -> str {
+    let source_lines = origin.source.lines()
+    let out = ""
+    // The place whose code line comes next in the output.
+    let shown_at: Option<Pos> = .None
+    for l in output.lines() {
+        if shown_at is .Some(at) && l.trim() == "|" {
+            out.push("   |\n")
+            continue
+        }
+        if shown_at is .Some(at) && is_code_line(l) {
+            let i = at.line.to_u64() - 1
+            let code: str = if i < source_lines.len() { source_lines[i].clone() } else { "" }
+            out.push("${at.line} | ${code}\n")
+            shown_at = .None
+            continue
+        }
+        let (text, at) = locate_line(origin, l)
+        shown_at = if l.trim().starts_with("--> ") { at } else { .None }
+        out.push(text)
+        out.push("\n")
+    }
+    out
+}
+
+/// `12 |  code`
+priv fn is_code_line(l: str) -> bool {
+    let t = l.trim()
+    let n = count_digits(t, 0)
+    n > 0 && t[n..].starts_with(" |")
+}
+
+/// The line with its places moved, and the last of these places.
+priv fn locate_line(origin: Origin, l: str) -> (str, Option<Pos>) {
+    let name = std.path.file_name(origin.made) ?? origin.made.clone()
+    let out = ""
+    let last: Option<Pos> = .None
+    let done: u64 = 0
+    loop {
+        let found = l.find_from(name, done) ?? l.len()
+        if found == l.len() { break }
+        let end = found + name.len()
+        let .Some(from) = path_start(origin.made, l, done, end) else {
+            out.push(l[done..end])
+            done = end
+            continue
+        }
+        out.push(l[done..from])
+        out.push(origin.shown)
+        done = end
+        let (row, row_end) = place_number(l, end)
+        if row == 0 { continue }
+        let (col, col_end) = place_number(l, row_end)
+        let at = find_place(origin.marks, row, col)
+        out.push(":${at.line}:${at.col}")
+        last = .Some(at)
+        done = col_end
+    }
+    out.push(l[done..])
+    (move out, last)
+}
+
+/// Reads `:12` at `from`: the number and where it ends, or 0 and `from`.
+priv fn place_number(l: str, from: u64) -> (u32, u64) {
+    if from >= l.len() || l.byte(from) != ':' { return (0, from) }
+    let end = from + 1 + count_digits(l, from + 1)
+    let n = std.num.parse_u64(l[from + 1..end]) ?? 0
+    if n == 0 { (0, from) } else { (n.to_u32(), end) }
+}
+
+/// Where the path that ends at `end` starts, if it names `made`: Blood shows only the last folders of a path.
+priv fn path_start(made: str, l: str, floor: u64, end: u64) -> Option<u64> {
+    if end < l.len() && is_word(l.byte(end)) { return .None }
+    for i in 0..made.len() {
+        if i > 0 && made.byte(i - 1) != '/' { continue }
+        let n = made.len() - i
+        if n > end - floor || !l[floor..end].ends_with(made[i..]) { continue }
+        let from = end - n
+        let is_start = from == 0 || !(is_word(l.byte(from - 1)) || l.byte(from - 1) == '/' || l.byte(from - 1) == '-')
+        return if is_start { .Some(from) } else { .None }
+    }
+    .None
+}
+
+/// The last mark at or before the place. With no column (0): the first mark on the line.
+priv fn find_place(marks: Vec<Mark>, row: u32, col: u32) -> Pos {
+    let best = marks[0].at
+    for m in marks {
+        if m.line > row || (m.line == row && col > 0 && m.col > col) { break }
+        best = m.at
+        if m.line == row && col == 0 { break }
+    }
+    best
+}

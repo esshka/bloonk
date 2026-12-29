@@ -1,0 +1,591 @@
+/// Forms to nodes: finds what each name means and refuses what Bloonk does not know.
+namespace bloonk
+
+pub struct Node {
+    pub at: Pos
+    pub expr: Expr
+}
+
+pub enum Expr {
+    Unit,
+    Bool(bool),
+    Int(str),
+    Float(str),
+    Text(str),
+    /// A local, a function or a full path, as Blood spells it.
+    Name(str),
+    Call { target: str, args: Vec<Node> },
+    /// `args` joined by one Blood operator.
+    Infix { op: str, args: Vec<Node> },
+    Prefix { op: str, arg: Node },
+    /// `(str ..)`
+    Join(Vec<Node>),
+    /// `no` is `Unit` when the form has no else part.
+    If { cond: Node, yes: Node, no: Node },
+    Do(Vec<Node>),
+    Let { bindings: Vec<Binding>, body: Node },
+    Loop { bindings: Vec<Binding>, body: Node },
+    Recur(Vec<Node>),
+    /// `(? ..)`
+    Pass(Node),
+    /// `(is ..)`
+    Assert(Node),
+}
+
+/// `ty` is `.None` when Blood must find the type.
+pub struct Binding {
+    pub at: Pos
+    pub name: str
+    pub ty: Option<str>
+    pub init: Node
+}
+
+pub struct Param {
+    pub at: Pos
+    pub name: str
+    pub ty: str
+}
+
+pub enum Item {
+    Fn {
+        at: Pos,
+        name: str,
+        doc: str,
+        params: Vec<Param>,
+        returns: str,
+        needs: Vec<str>,
+        fails: Vec<str>,
+        pre: Vec<Node>,
+        post: Vec<Node>,
+        body: Node,
+    },
+    Test { at: Pos, title: str, body: Node },
+}
+
+/// One `.bloonk` file.
+pub struct Module {
+    pub at: Pos
+    pub name: str
+    pub items: Vec<Item>
+}
+
+/// The Blood type of a form that gives no value.
+pub const UNIT: str = "()"
+
+/// A name in the source and its Blood spelling.
+priv struct Bound {
+    name: str
+    out: str
+}
+
+/// `target` is the number of values that `recur` must give here; `.None` where it cannot stand.
+priv struct Scope {
+    top: Vec<Bound>
+    locals: Vec<Bound>
+    target: Option<u64>
+    in_loop: bool
+    recurs_to_fn: bool
+    in_test: bool
+}
+
+priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.clone() } }
+
+pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
+    let start = Pos { line: 1, col: 1 }
+    if forms.is_empty() { fail problem(start, "the file is empty: start it with `(ns your.name)`") }
+    let ns = forms[0]
+    let .List(head) = ns.kind else { fail problem(ns.at, "start the file with `(ns your.name)`") }
+    if head.is_empty() || !is_sym(head[0], "ns") { fail problem(ns.at, "start the file with `(ns your.name)`") }
+    if head.len() != 2 { fail problem(ns.at, "`ns` takes only a name for now") }
+    let .Sym(ns_name) = head[1].kind else { fail problem(head[1].at, "`ns` needs a name") }
+
+    let top: Vec<Bound> = []
+    for i in 1..forms.len() {
+        let bound = top_name(forms[i])?
+        check_free(top, bound, forms[i].at, "this file")?
+        top.push(move bound)
+    }
+    let items: Vec<Item> = []
+    for i in 1..forms.len() {
+        let form = expand(forms[i])?
+        let .List(parts) = form.kind else { continue }
+        let s = Scope {
+            top: top.clone(), locals: [], target: .None, in_loop: false, recurs_to_fn: false, in_test: false,
+        }
+        items.push(if is_sym(parts[0], "defn") {
+            analyze_fn(mut s, form.at, parts)?
+        } else {
+            analyze_test(mut s, form.at, parts)?
+        })
+    }
+    Module { at: ns.at, name: path(ns_name, head[1].at)?, items: move items }
+}
+
+priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
+
+/// The name that a top-level form defines. A Blood test keeps its name as plain text.
+priv fn top_name(f: Form) -> Bound fails { Error } {
+    let only = "only `defn` and `deftest` can be at the top level for now"
+    let .List(parts) = f.kind else { fail problem(f.at, only) }
+    if parts.is_empty() { fail problem(f.at, only) }
+    let is_fn = is_sym(parts[0], "defn")
+    if !is_fn && !is_sym(parts[0], "deftest") { fail problem(f.at, only) }
+    if parts.len() < 2 { fail problem(f.at, "this form needs a name") }
+    let .Sym(name) = parts[1].kind else { fail problem(parts[1].at, "this must be a name") }
+    if name.contains(".") || name.contains("/") { fail problem(parts[1].at, "a new name cannot have `.` or `/`") }
+    let out = binder(name, parts[1].at)?
+    Bound { name: name.clone(), out: if is_fn { move out } else { name.clone() } }
+}
+
+/// `a-b` and `a_b` have one Blood spelling, so one would silently hide the other.
+priv fn check_free(taken: Vec<Bound>, new: Bound, at: Pos, place: str) fails { Error } {
+    for b in taken {
+        if b.name == new.name && place == "this file" { fail problem(at, "`${new.name}` is defined twice") }
+        if b.name != new.name && b.out == new.out {
+            fail problem(at, "`${b.name}` and `${new.name}` become the same Blood name in ${place}: change one")
+        }
+    }
+}
+
+priv fn analyze_test(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
+    let .Sym(title) = parts[1].kind else { fail problem(at, "this must be a name") }
+    s.in_test = true
+    Item.Test { at, title: title.clone(), body: sequence(mut s, at, parts, 2, false)? }
+}
+
+priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
+    let .Sym(name) = parts[1].kind else { fail problem(at, "this must be a name") }
+    let i: u64 = 2
+    let doc = ""
+    if i < parts.len() && parts[i].kind is .Text(text) {
+        doc = text.clone()
+        i += 1
+    }
+    if i >= parts.len() { fail problem(at, "`${name}` needs parameters in `[ ]`") }
+    let .Vector(param_forms) = parts[i].kind else {
+        fail problem(parts[i].at, "expected the parameters in `[ ]` here")
+    }
+    let params = analyze_params(mut s, param_forms)?
+    i += 1
+    if i + 1 >= parts.len() || !(parts[i].kind is .Key(k) && k == "-") {
+        fail problem(at, "`${name}` needs a return type after the parameters, such as `:- i64` or `:- unit`")
+    }
+    let returns = type_name(parts[i + 1])?
+    i += 2
+
+    let needs: Vec<str> = []
+    let fails_: Vec<str> = []
+    let pre: Vec<Node> = []
+    let post: Vec<Node> = []
+    // As in Clojure, a map that is the whole body is a value, not options.
+    if i + 1 < parts.len() && parts[i].kind is .Map(entries) {
+        for k in 0..entries.len() / 2 {
+            let key = entries[k * 2]
+            let value = entries[k * 2 + 1]
+            let .Vector(xs) = value.kind else { fail problem(value.at, "this must be a vector `[ ]`") }
+            let option: str = if key.kind is .Key(n) { n.clone() } else { "" }
+            match option {
+                "needs" => { for x in xs { needs.push(type_name(x)?) } },
+                "fails" => { for x in xs { fails_.push(type_name(x)?) } },
+                "pre" => { for x in xs { pre.push(node(mut s, x, false)?) } },
+                "post" => {
+                    let kept = s.locals.len()
+                    s.locals.push(Bound { name: "%", out: RESULT })
+                    for x in xs { post.push(node(mut s, x, false)?) }
+                    s.locals.truncate(kept)
+                },
+                _ => fail problem(key.at, "the options here are `:pre`, `:post`, `:needs` and `:fails`"),
+            }
+        }
+        i += 1
+    }
+
+    s.target = .Some(params.len())
+    let body = sequence(mut s, at, parts, i, true)?
+    if s.recurs_to_fn {
+        // Clojure checks the contracts again on each `recur` to the function, Blood would not.
+        if pre.len() + post.len() > 0 {
+            fail problem(at, "`recur` to a function with `:pre` or `:post` is not supported: use `loop`")
+        }
+        let bindings = [Binding {
+            at: p.at, name: p.name.clone(), ty: .Some(p.ty.clone()), init: Node { at: p.at, expr: .Name(p.name.clone()) },
+        } for p in params]
+        body = Node { at, expr: .Loop { bindings: move bindings, body: move body } }
+    }
+    Item.Fn {
+        at, name: munge(name, parts[1].at)?, doc: move doc, params: move params, returns: move returns,
+        needs: move needs, fails: move fails_, pre: move pre, post: move post, body: move body,
+    }
+}
+
+priv const RESULT: str = "_PERCENT_"
+
+priv fn analyze_params(mut s: Scope, forms: Vec<Form>) -> Vec<Param> fails { Error } {
+    let params: Vec<Param> = []
+    let i: u64 = 0
+    while i < forms.len() {
+        let at = forms[i].at
+        let .Sym(name) = forms[i].kind else { fail problem(at, "a parameter must be a name") }
+        for p in s.locals {
+            if p.name == name { fail problem(at, "the parameter `${name}` is here twice") }
+        }
+        if i + 2 >= forms.len() || !(forms[i + 1].kind is .Key(k) && k == "-") {
+            fail problem(at, "`${name}` needs a type, such as `${name} :- i64`")
+        }
+        let ty = type_name(forms[i + 2])?
+        if ty == UNIT { fail problem(forms[i + 2].at, "a parameter cannot be `unit`") }
+        params.push(Param { at, name: bind(mut s, name, at)?, ty: move ty })
+        i += 3
+    }
+    params
+}
+
+/// Adds a local and gives its Blood spelling.
+priv fn bind(mut s: Scope, name: str, at: Pos) -> str fails { Error } {
+    if name == "_" { return "_" }
+    if name.contains(".") || name.contains("/") { fail problem(at, "a new name cannot have `.` or `/`") }
+    let new = Bound { name: name.clone(), out: binder(name, at)? }
+    check_free(s.locals, new, at, "this function")?
+    let out = new.out.clone()
+    s.locals.push(move new)
+    out
+}
+
+/// The Blood spelling of a name that the user makes.
+priv fn binder(name: str, at: Pos) -> str fails { Error } {
+    if is_form(name) { fail problem(at, "`${name}` is a built-in form: use a different name") }
+    if name.starts_with("bloonk_") || name.starts_with("bloonk-") {
+        fail problem(at, "names that start with `bloonk-` are kept for the compiler")
+    }
+    munge(name, at)?
+}
+
+priv fn is_form(name: str) -> bool {
+    match name {
+        "ns" | "defn" | "deftest" | "if" | "do" | "let" | "loop" | "recur" | "?" | "is" | "when" | "cond" | "->" | "&" => true,
+        _ => false,
+    }
+}
+
+/// `(Vec i64)` is `Vec<i64>`; `unit` is `()`.
+priv fn type_name(f: Form) -> str fails { Error } {
+    match f.kind {
+        .Sym(name) => {
+            if name == "unit" { return UNIT }
+            let out = name.replace("/", ".")
+            for i in 0..out.len() {
+                let b = out.byte(i)
+                if !(is_word(b) || b == '.') { fail problem(f.at, "`${name}` is not a type name") }
+            }
+            out
+        },
+        .List(parts) => {
+            if parts.len() < 2 { fail problem(f.at, "write a type with parts like this: `(Vec i64)`") }
+            let args: Vec<str> = []
+            for i in 1..parts.len() { args.push(type_name(parts[i])?) }
+            "${type_name(parts[0])?}<${std.text.join(args, ", ")}>"
+        },
+        _ => fail problem(f.at, "this is not a type"),
+    }
+}
+
+priv fn is_word(b: u8) -> bool {
+    b == '_' || is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+/// Clojure's own spelling for signs, and `r#` for Blood's words.
+priv fn munge(name: str, at: Pos) -> str fails { Error } {
+    let out = ""
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        out.push(match b {
+            '-' => "_",
+            '?' => "_QMARK_",
+            '!' => "_BANG_",
+            '*' => "_STAR_",
+            '+' => "_PLUS_",
+            '=' => "_EQ_",
+            '<' => "_LT_",
+            '>' => "_GT_",
+            '%' => "_PERCENT_",
+            '\'' => "_SINGLEQUOTE_",
+            '/' => "_SLASH_",
+            _ if is_word(b) => name[i..i + 1],
+            _ => fail problem(at, "`${name}` has a character that a name cannot have"),
+        })
+    }
+    if is_blood_word(out) { "r#${out}" } else { out }
+}
+
+priv fn is_blood_word(s: str) -> bool {
+    match s {
+        "namespace" | "priv" | "pub" | "fn" | "struct" | "enum" | "const" | "test" | "requires" | "ensures" => true,
+        "view" | "mut" | "move" | "let" | "if" | "else" | "match" | "loop" | "for" | "recur" | "continue" => true,
+        "while" | "return" | "break" | "region" | "self" | "Self" | "assert" | "fail" | "try" | "provide" => true,
+        "scope" | "fork" | "all" | "race" | "race_ok" | "quote" | "with_timeout" | "is" | "as" | "in" => true,
+        "where" | "from" | "needs" | "fails" | "catch" | "extern" | "service" | "layer" | "bundle" => true,
+        "default" | "trait" | "impl" | "type" | "linear" | "defer" | "errdefer" | "copy" | "shareable" => true,
+        "prop" | "dyn" | "buf" | "simd" | "true" | "false" => true,
+        _ => false,
+    }
+}
+
+/// `demo.tools/read-all` is `demo.tools.read_all`.
+priv fn path(name: str, at: Pos) -> str fails { Error } {
+    let parts: Vec<str> = []
+    for part in name.replace("/", ".").split(".") {
+        if part.is_empty() { fail problem(at, "`${name}` is not a full path") }
+        parts.push(munge(part, at)?)
+    }
+    std.text.join(parts, ".")
+}
+
+priv fn find_local(s: Scope, name: str) -> Option<str> {
+    for b in s.locals {
+        if b.name == name { return .Some(b.out.clone()) }
+    }
+    .None
+}
+
+priv fn is_top(s: Scope, name: str) -> bool {
+    for b in s.top {
+        if b.name == name { return true }
+    }
+    false
+}
+
+priv fn resolve(s: Scope, name: str, at: Pos) -> str fails { Error } {
+    if find_local(s, name) is .Some(out) { return out }
+    if name.len() > 1 && (name.contains(".") || name.contains("/")) {
+        if name.starts_with(".") { fail problem(at, "method calls such as `${name}` come in step 2: use the full path") }
+        let full = path(name, at)?
+        for b in s.locals {
+            if full.starts_with("${b.out}.") {
+                fail problem(at, "`${b.name}` is a local name here, so `${name}` is not clear")
+            }
+        }
+        return full
+    }
+    let out = munge(name, at)?
+    check_free(s.locals, Bound { name: name.clone(), out: out.clone() }, at, "this function")?
+    out
+}
+
+/// Analyzes `forms[from..]` as one body.
+priv fn sequence(mut s: Scope, at: Pos, forms: Vec<Form>, from: u64, tail: bool) -> Node fails { Error } {
+    if from >= forms.len() { return Node { at, expr: .Unit } }
+    if from + 1 == forms.len() { return node(mut s, forms[from], tail)? }
+    let nodes: Vec<Node> = []
+    for i in from..forms.len() { nodes.push(node(mut s, forms[i], tail && i + 1 == forms.len())?) }
+    Node { at, expr: .Do(move nodes) }
+}
+
+/// `tail` is true when the value of `f` is the value of the nearest `loop` or function.
+priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
+    let at = f.at
+    let expr: Expr = match f.kind {
+        .Nil => .Unit,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Int(n.clone()),
+        .Float(n) => .Float(n.clone()),
+        .Text(t) => .Text(t.clone()),
+        .Sym(name) => {
+            if is_form(name) { fail problem(at, "`${name}` is a form, not a value") }
+            .Name(resolve(s, name, at)?)
+        },
+        .Key(_) => fail problem(at, "keywords as values come in step 5"),
+        .Vector(_) => fail problem(at, "vectors as values come in step 3"),
+        .Map(_) => fail problem(at, "maps as values come in step 3"),
+        .List(items) => {
+            if items.is_empty() { fail problem(at, "an empty list is not a value yet") }
+            let .Sym(head) = items[0].kind else { fail problem(items[0].at, "only a name can be called for now") }
+            analyze_list(mut s, at, head, items, tail)?
+        },
+    }
+    Node { at, expr: move expr }
+}
+
+priv fn arguments(mut s: Scope, items: Vec<Form>) -> Vec<Node> fails { Error } {
+    let args: Vec<Node> = []
+    for i in 1..items.len() { args.push(node(mut s, items[i], false)?) }
+    args
+}
+
+priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: bool) -> Expr fails { Error } {
+    let n = items.len() - 1
+    match head {
+        "if" => {
+            if n != 2 && n != 3 { fail problem(at, "`if` takes a test, a value and maybe an else value") }
+            let cond = node(mut s, items[1], false)?
+            let yes = node(mut s, items[2], tail)?
+            let no = if n == 3 { node(mut s, items[3], tail)? } else { Node { at, expr: .Unit } }
+            return .If { cond: move cond, yes: move yes, no: move no }
+        },
+        "do" => {
+            let body = sequence(mut s, at, items, 1, tail)?
+            return .Do([move body])
+        },
+        "let" | "loop" => return analyze_let(mut s, at, head == "loop", items, tail)?,
+        "recur" => {
+            let .Some(want) = s.target else { fail problem(at, "`recur` has no `loop` or function to go to") }
+            if !tail { fail problem(at, "`recur` must be the last step of its `loop` or function") }
+            if n != want { fail problem(at, "`recur` needs ${want} values here, not ${n}") }
+            if !s.in_loop { s.recurs_to_fn = true }
+            return .Recur(arguments(mut s, items)?)
+        },
+        "?" => {
+            if n != 1 { fail problem(at, "`?` takes one call") }
+            return .Pass(node(mut s, items[1], false)?)
+        },
+        "is" => {
+            if !s.in_test { fail problem(at, "`is` can only be in a `deftest`") }
+            if n != 1 { fail problem(at, "`is` takes one test for now") }
+            return .Assert(node(mut s, items[1], false)?)
+        },
+        "ns" | "defn" | "deftest" => fail problem(at, "`${head}` can only be at the top level"),
+        "&" => fail problem(at, "`&` is not a function"),
+        _ => (),
+    }
+    if find_local(s, head) is .None && !is_top(s, head) {
+        if operator(mut s, at, head, items)? is .Some(expr) { return expr }
+    }
+    let target = resolve(s, head, items[0].at)?
+    .Call { target: move target, args: arguments(mut s, items)? }
+}
+
+priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail: bool) -> Expr fails { Error } {
+    let form: str = if is_loop { "loop" } else { "let" }
+    if items.len() < 2 { fail problem(at, "`${form}` needs bindings in `[ ]`") }
+    let .Vector(xs) = items[1].kind else { fail problem(items[1].at, "`${form}` needs bindings in `[ ]`") }
+    let kept = s.locals.len()
+    let bindings: Vec<Binding> = []
+    let i: u64 = 0
+    while i < xs.len() {
+        let name_at = xs[i].at
+        let .Sym(name) = xs[i].kind else { fail problem(name_at, "a binding must start with a name") }
+        let ty: Option<str> = .None
+        i += 1
+        if i + 1 < xs.len() && xs[i].kind is .Key(k) && k == "-" {
+            ty = .Some(type_name(xs[i + 1])?)
+            i += 2
+        }
+        if i >= xs.len() { fail problem(name_at, "`${name}` has no value") }
+        let init = node(mut s, xs[i], false)?
+        i += 1
+        if ty is .None { ty = literal_type(init) }
+        bindings.push(Binding { at: name_at, name: bind(mut s, name, name_at)?, ty: move ty, init: move init })
+    }
+    if is_loop {
+        // Clojure lets a later `loop` binding use an earlier one; Blood does not, so it would find an outer name.
+        for a in 0..bindings.len() {
+            for b in a + 1..bindings.len() {
+                if uses(bindings[b].init, bindings[a].name) {
+                    fail problem(bindings[b].at, "a `loop` binding cannot use an earlier one yet: put a `let` around the `loop`")
+                }
+            }
+        }
+    }
+    let target = s.target
+    let in_loop = s.in_loop
+    if is_loop {
+        s.target = .Some(bindings.len())
+        s.in_loop = true
+    }
+    let body = sequence(mut s, at, items, 2, tail || is_loop)?
+    s.target = target
+    s.in_loop = in_loop
+    s.locals.truncate(kept)
+    if is_loop { .Loop { bindings: move bindings, body: move body } } else { .Let { bindings: move bindings, body: move body } }
+}
+
+priv fn uses(n: Node, name: str) -> bool {
+    match n.expr {
+        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) => false,
+        .Name(x) => x == name,
+        .Call { target, args } => target == name || any_uses(args, name),
+        .Infix { args, .. } => any_uses(args, name),
+        .Prefix { arg, .. } => uses(arg, name),
+        .Join(xs) | .Do(xs) | .Recur(xs) => any_uses(xs, name),
+        .If { cond, yes, no } => uses(cond, name) || uses(yes, name) || uses(no, name),
+        .Let { bindings, body } | .Loop { bindings, body } => {
+            for b in bindings {
+                if uses(b.init, name) { return true }
+            }
+            uses(body, name)
+        },
+        .Pass(x) | .Assert(x) => uses(x, name),
+    }
+}
+
+priv fn any_uses(xs: Vec<Node>, name: str) -> bool {
+    for x in xs {
+        if uses(x, name) { return true }
+    }
+    false
+}
+
+/// Clojure's default for a number that has no other type: `i64` or `f64`.
+priv fn literal_type(n: Node) -> Option<str> {
+    match n.expr {
+        .Int(_) => .Some("i64"),
+        .Float(_) => .Some("f64"),
+        .Infix { op, args } => {
+            if !(op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "|") { return .None }
+            let first = literal_type(args[0])
+            for a in args {
+                if literal_type(a) != first { return .None }
+            }
+            first
+        },
+        .Prefix { op, arg } => if op == "-" { literal_type(arg) } else { .None },
+        .If { yes, no, .. } => {
+            let first = literal_type(yes)
+            if literal_type(no) == first { first } else { .None }
+        },
+        .Do(xs) => literal_type(xs[xs.len() - 1]),
+        _ => .None,
+    }
+}
+
+/// Clojure functions that are Blood operators.
+priv fn operator(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
+    let n = items.len() - 1
+    let op: str = match head {
+        "+" | "-" | "*" | "<" | ">" | "<=" | ">=" => head.clone(),
+        "/" | "quot" => "/",
+        "rem" => "%",
+        "=" => "==",
+        "not=" => "!=",
+        "and" => "&&",
+        "or" => "||",
+        "inc" => "+",
+        "dec" => "-",
+        "not" => "!",
+        "str" | "mod" => "",
+        _ => return .None,
+    }
+    let is_ok = match head {
+        "str" => true,
+        "inc" | "dec" | "not" => n == 1,
+        "+" | "-" | "*" | "and" | "or" => n >= 1,
+        _ => n == 2,
+    }
+    if !is_ok { fail problem(at, "`${head}` cannot take ${n} values here") }
+    let args = arguments(mut s, items)?
+    let one = Node { at, expr: .Int("1") }
+    .Some(match head {
+        "str" => .Join(move args),
+        "mod" => .Call { target: "std.i64.rem_floor", args: move args },
+        "not" => .Prefix { op: move op, arg: args[0].clone() },
+        "inc" | "dec" => {
+            args.push(move one)
+            .Infix { op: move op, args: move args }
+        },
+        // `| 0` has no effect on whole numbers, and Blood refuses it on floats, where Clojure cuts the fraction.
+        "quot" => .Infix { op: "|", args: [Node { at, expr: .Infix { op: move op, args: move args } }, Node { at, expr: .Int("0") }] },
+        // `* 1.0` has no effect on floats, and Blood refuses it on whole numbers, where Clojure makes a ratio.
+        "/" => .Infix { op: "*", args: [Node { at, expr: .Infix { op: move op, args: move args } }, Node { at, expr: .Float("1.0") }] },
+        "-" if n == 1 => .Prefix { op: move op, arg: args[0].clone() },
+        _ => .Infix { op: move op, args: move args },
+    })
+}

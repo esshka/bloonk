@@ -1,0 +1,73 @@
+/// Built-in macros: forms to simpler forms.
+// ponytail: fixed list in Blood, moves to `.bloonk` code when `defmacro` exists (step 6)
+namespace bloonk
+
+/// Rewrites `when`, `cond` and `->` everywhere in `f`.
+pub fn expand(f: Form) -> Form fails { Error } {
+    match f.kind {
+        .List(items) => {
+            if items.len() > 0 && items[0].kind is .Sym(name) {
+                match name {
+                    "when" => return expand(expand_when(f.at, items)?)?,
+                    "cond" => return expand(expand_cond(f.at, items, 1)?)?,
+                    "->" => return expand(expand_thread(f.at, items)?)?,
+                    _ => (),
+                }
+            }
+            Form { at: f.at, kind: .List(expand_all(items)?) }
+        },
+        .Vector(items) => Form { at: f.at, kind: .Vector(expand_all(items)?) },
+        .Map(items) => Form { at: f.at, kind: .Map(expand_all(items)?) },
+        _ => f.clone(),
+    }
+}
+
+priv fn expand_all(items: Vec<Form>) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    for x in items { out.push(expand(x)?) }
+    out
+}
+
+priv fn sym(at: Pos, name: str) -> Form { Form { at, kind: .Sym(name.clone()) } }
+
+priv fn list(at: Pos, move items: Vec<Form>) -> Form { Form { at, kind: .List(move items) } }
+
+priv fn expand_when(at: Pos, items: Vec<Form>) -> Form fails { Error } {
+    if items.len() < 2 { fail Error { at, message: "`when` needs a condition" } }
+    let body: Vec<Form> = [sym(at, "do")]
+    for i in 2..items.len() { body.push(items[i].clone()) }
+    list(at, [sym(at, "if"), items[1].clone(), list(at, move body)])
+}
+
+priv fn expand_cond(at: Pos, items: Vec<Form>, from: u64) -> Form fails { Error } {
+    if from >= items.len() { return Form { at, kind: .Nil } }
+    let check = items[from]
+    if from + 1 >= items.len() { fail Error { at: check.at, message: "this `cond` test has no value after it" } }
+    if check.kind is .Key(name) && name == "else" {
+        if from + 2 < items.len() { fail Error { at: items[from + 2].at, message: "nothing can follow `:else`" } }
+        return items[from + 1].clone()
+    }
+    list(check.at, [sym(check.at, "if"), check.clone(), items[from + 1].clone(), expand_cond(at, items, from + 2)?])
+}
+
+priv fn expand_thread(at: Pos, items: Vec<Form>) -> Form fails { Error } {
+    if items.len() < 2 { fail Error { at, message: "`->` needs a value" } }
+    let acc = items[1].clone()
+    for i in 2..items.len() {
+        let next: Vec<Form> = []
+        match items[i].kind {
+            .List(parts) => {
+                if parts.is_empty() { fail Error { at: items[i].at, message: "an empty list cannot be called" } }
+                next.push(parts[0].clone())
+                next.push(move acc)
+                for j in 1..parts.len() { next.push(parts[j].clone()) }
+            },
+            _ => {
+                next.push(items[i].clone())
+                next.push(move acc)
+            },
+        }
+        acc = list(items[i].at, move next)
+    }
+    acc
+}

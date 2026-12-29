@@ -1,0 +1,77 @@
+(ns demo.numbers)
+
+; Pure functions: the tests here also run on real Clojure (see test/clojure.clj).
+
+(defn even-number? [n :- i64] :- bool
+  (= (mod n 2) 0))
+
+(defn gcd [a :- i64, b :- i64] :- i64
+  (if (= b 0) a (recur b (rem a b))))
+
+(defn fib [n :- i64] :- i64
+  (if (< n 2)
+    n
+    (+ (fib (- n 1)) (fib (- n 2)))))
+
+(defn collatz-steps [start :- i64] :- i64
+  (loop [n start, steps 0]
+    (cond
+      (= n 1) steps
+      (even-number? n) (recur (quot n 2) (inc steps))
+      :else (recur (+ (* 3 n) 1) (inc steps)))))
+
+(defn fizz [n :- i64] :- str
+  (let [three (= (mod n 3) 0)
+        five (= (mod n 5) 0)]
+    (cond
+      (and three five) "FizzBuzz"
+      three "Fizz"
+      five "Buzz"
+      :else (str n))))
+
+(defn mean [a :- f64, b :- f64] :- f64
+  (-> (+ a b) (/ 2.0)))
+
+(defn describe [n :- i64] :- str
+  (str n " is " (if (even-number? n) "even" "odd") ", cost: $" (* n 2) " \"ok\""))
+
+(deftest predicates
+  (is (even-number? 4))
+  (is (not (even-number? -3)))
+  (is (and (not= 1 2) (or false (<= 2 2) (> 1 2)))))
+
+(deftest signs
+  (is (= (mod -7 3) 2))
+  (is (= (rem -7 3) -1))
+  (is (= (quot -7 2) -3))
+  (is (= (- 5) -5))
+  (is (= (- 10 1 2) 7))
+  (is (= 0xFF 255)))
+
+(deftest loops
+  (is (= (gcd 48 18) 6))
+  (is (= (fib 15) 610))
+  (is (= (collatz-steps 27) 111)))
+
+(deftest texts
+  (is (= (fizz 30) "FizzBuzz"))
+  (is (= (fizz 9) "Fizz"))
+  (is (= (fizz 7) "7"))
+  (is (= (describe 3) "3 is odd, cost: $6 \"ok\""))
+  (is (= (str 1.5 " " 10.0 " " true nil) "1.5 10.0 true")))
+
+(deftest shadows
+  (let [x 1
+        y (let [x (+ x 10)] (* x 2))]
+    (is (= x 1))
+    (is (= y 22))
+    (let [str 5] (is (= str 5)))
+    (is (= (mean 1.0 2.0) 1.5))))
+
+(deftest nested-loops
+  (is (= 12 (loop [i 0, total 0]
+              (if (= i 3)
+                total
+                (recur (+ i 1)
+                       (+ total (loop [j 0, n 0]
+                                  (if (= j 4) n (recur (+ j 1) (+ n 1)))))))))))
