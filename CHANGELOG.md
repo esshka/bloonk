@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
 ### Added
 
 - Take values apart in parameters, `let`, `fn` and `doseq`: `{:keys [a b]}`, `[a b]` and `[a & more]`.
@@ -109,7 +111,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/esshka/bloonk/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/esshka/bloonk/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/esshka/bloonk/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/esshka/bloonk/compare/v0.4.0...v0.5.0
