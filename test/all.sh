@@ -71,10 +71,21 @@ wrong_model() {
     case $got in *'airlock is Violated: both doors are open'*'Action.Outer: State { inner: Door.Open, outer: Door.Open }'*) ;; *) echo "$got"; return 1 ;; esac
 }
 
+# The text in the compiler is the runtime that the unit tests check.
+embedded() { runtime/embed.sh "$logs/text" && diff -r "$logs/text" runtime/text; }
+
+# `main` shows what is wrong with the data.
+bad_data() {
+    folder=$(own_folder examples/users.bloonk)
+    if got=$(./bloonk run "$folder/users.bloonk" 2>&1); then echo "bad data was accepted"; return 1; fi
+    case $got in *'`:age`: wanted a value that fits the rule of `Age`, found `200`'*) ;; *) echo "$got"; return 1 ;; esac
+}
+
+job embedded embedded
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
-for name in sum numbers collections; do
+for name in sum numbers collections edn; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
 finish
@@ -87,6 +98,10 @@ job numbers example numbers
 job collections example collections
 job shapes example shapes 'Ann is 42 next year
 area: 12'
+job edn example edn 'Hi, Ann!
+{:name Ann, :age 42, :langs [:clojure :blood]}'
+job users example users
+job bad-data bad_data
 job proved proved
 job wrong-model wrong_model
 job lines example lines 'x

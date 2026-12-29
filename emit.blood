@@ -85,15 +85,20 @@ priv fn leave(mut w: Writer) {
 
 priv fn emit_item(mut w: Writer, item: Item) {
     match item {
-        .Test { at, title, body } => {
+        .Test { at, title, fails: failures, body } => {
             enter(mut w, at)
             put(mut w, "test ${quoted(title)} ")
-            block(mut w, body, .Drop)
+            if failures.contains(BAD) {
+                explained(mut w, body, .Drop, failures, "std.r#test.fail_msg(message)")
+            } else {
+                block(mut w, body, .Drop)
+            }
             leave(mut w)
         },
         .Type(t) => emit_type(mut w, t),
         .Model(m) => emit_model(mut w, m),
         .Property(p) => emit_property(mut w, p),
+        .Fn(d) if d.name == "main" && d.fails.contains(BAD) => emit_main(mut w, d),
         .Fn(Defn { at, name, doc, types, params, returns, needs, fails: failures, pre, post, body }) => {
             enter(mut w, at)
             emit_doc(mut w, doc)
@@ -138,6 +143,43 @@ priv fn emit_item(mut w: Writer, item: Item) {
     }
 }
 
+/// A `main` that shows what is wrong with the data. Blood alone would show only the name of the failure.
+priv fn emit_main(mut w: Writer, d: Defn) {
+    let needs = join_names(d.needs, ["std.sys.Stdio"])
+    let rest = without_all(d.fails, [BAD])
+    enter(mut w, d.at)
+    emit_doc(mut w, d.doc)
+    put(mut w, "pub fn main() -> u8")
+    w.indent += 1
+    clause(mut w, "needs { ${std.text.join(needs, ", ")} }")
+    if rest.len() > 0 { clause(mut w, "fails { ${std.text.join(rest, ", ")} }") }
+    w.indent -= 1
+    line(mut w)
+    let steps: Vec<Node> = if d.body.expr is .Do(xs) { xs.clone() } else { [d.body.clone()] }
+    if d.returns == UNIT { steps.push(Node { at: d.at, expr: .Int("0") }) }
+    explained(mut w, Node { at: d.at, expr: .Do(move steps) }, .Value, d.fails, "{ std.sys.Stdio.eprintln(\"bloonk: $${message}\"); 1 }")
+    leave(mut w)
+}
+
+/// `body` in a block that gives the text of a `Bad` to `then`.
+priv fn explained(mut w: Writer, body: Node, end: End, failures: Vec<str>, then: str) {
+    put(mut w, "{")
+    w.indent += 1
+    start_line(mut w)
+    put(mut w, "try ")
+    block(mut w, body, end)
+    put(mut w, " catch {")
+    w.indent += 1
+    clause(mut w, "${BAD} { message } => ${then},")
+    if failures.len() > 1 { clause(mut w, "_ => ?,") }
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+}
+
 priv fn emit_doc(mut w: Writer, doc: str) {
     if doc.is_empty() { return }
     for l in doc.lines() {
@@ -155,7 +197,7 @@ priv fn type_params(types: Vec<TypeParam>) -> str {
 priv fn emit_type(mut w: Writer, t: TypeDef) {
     enter(mut w, t.at)
     emit_doc(mut w, t.doc)
-    if t.derive.len() > 0 {
+    if t.derive.len() > 0 && !(t.shape is .Rule { .. }) {
         put(mut w, "@derive(${std.text.join(t.derive, ", ")})")
         line(mut w)
     }
@@ -197,6 +239,22 @@ priv fn emit_type(mut w: Writer, t: TypeDef) {
         .Rule { base, rule } => {
             put(mut w, "pub type ${t.name} = ${base} where ")
             in_parens(mut w, rule)
+            if t.derive.contains(DATA) {
+                line(mut w)
+                line(mut w)
+                put(mut w, "impl ${DATA} for ${t.name} {")
+                put_lines(mut w, """
+                    fn to_val(x: ${t.name}) -> ${VAL} {
+                        let plain: ${base} = x
+                        bloonk.data.val(plain)
+                    }
+                    fn from_val(v: ${VAL}) -> ${t.name} fails { ${BAD} } {
+                        ${t.name}.check(bloonk.data.to<${base}>(v)?) ?? fail bloonk.data.wrong("a value that fits the rule of `${t.name}`", v)
+                    }
+                    """)
+                start_line(mut w)
+                put(mut w, "}")
+            }
         },
     }
     leave(mut w)
@@ -385,7 +443,14 @@ priv fn emit_expr(mut w: Writer, n: Node) {
         .Bool(b) => put(mut w, "${b}"),
         .Int(s) | .Float(s) => put(mut w, if s.ends_with("i64") || s.ends_with("f64") && !s.starts_with("0x") { s.clone() } else { "${s}${w.suffix}" }),
         .Text(s) => put(mut w, quoted(s)),
+        .Key(s) => put(mut w, "${VAL}.Key(${quoted(s)})"),
         .Name(s) => put(mut w, s),
+        .Shown(x) => emit_expr(mut w, x),
+        .As { ty, value } => {
+            put(mut w, "bloonk.data.to<${ty}>(")
+            emit_expr(mut w, value)
+            put(mut w, ")")
+        },
         .Call { target, args } => {
             put(mut w, "${target}(")
             commas(mut w, args)
@@ -429,7 +494,7 @@ priv fn emit_expr(mut w: Writer, n: Node) {
             put(mut w, "assert ")
             in_parens(mut w, x)
         },
-        .Field { base, name } => {
+        .Field { base, name, .. } => {
             atom(mut w, base)
             put(mut w, ".${name}")
         },
@@ -569,7 +634,8 @@ priv fn has_block(n: Node) -> bool {
     match n.expr {
         .Call { args, .. } | .Infix { args, .. } | .Method { args, .. } => args.any { a => has_block(a) },
         .Prefix { arg, .. } => has_block(arg),
-        .Pass(x) | .Clone(x) | .Owned(x) => has_block(x),
+        .Pass(x) | .Clone(x) | .Owned(x) | .Shown(x) => has_block(x),
+        .As { value, .. } => has_block(value),
         .Field { base, .. } => has_block(base),
         .Vector(xs) => xs.any { x => has_block(x) },
         .Build { fields, base, .. } => fields.any({ f => has_block(f.value) }) || base.any({ b => has_block(b) }),

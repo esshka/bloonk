@@ -19,7 +19,7 @@ Your folder needs a `package.blood`. One line is enough: `Package { name: "app" 
 
 ## What works now
 
-- `ns`, `defn` (types are needed: `n :- i64`), `deftest`, `is`, `println`
+- `ns`, `defn`, `deftest`, `is`, `println`. A type is written `n :- i64`. With no type, a value is [plain data](#plain-data-with-no-types).
 - `let`, `if`, `do`, `loop`, `recur`, `when`, `cond`, `->`, `->>`
 - `+ - * / quot rem mod inc dec`, `= not= < > <= >=`, `and or not`, `str`
 - `:pre`, `:post`, `:needs`, `:fails`
@@ -48,6 +48,38 @@ Your folder needs a `package.blood`. One line is enough: `Package { name: "app" 
 - Type parameters: `{:types [T]}`, or `{:types [(T std.Ord)]}` with a rule for the type.
 - Vectors and maps: `[1 2]`, `{"a" 1}`, `conj`, `assoc`, `get`, `count`, `map`, `filter`, `reduce`, `(fn [x] ..)`, `#(* 2 %)`.
 - `conj` and `assoc` change the value in place at its last use, and a copy before that. So your values never change.
+
+## Plain data, with no types
+
+A parameter or a result with no type is a `Val`: its kind is known only when the program runs, as in Clojure.
+
+```clojure
+(defn older [user years]
+  (assoc user :age (+ (:age user) years)))
+
+(older {:name "Ann" :age 41} 1)                ; {:name "Ann", :age 42}
+```
+
+- Keywords, `nil`, `{:a 1}` and mixed vectors such as `[1 "a" :b]` are plain data. `[1 2]` and `{"a" 1}` have types, until they meet plain data.
+- More functions: `(:a m default)`, `contains?`, `dissoc`, `keys`, `vals`, `nil?`. In a test, only `nil` and `false` are false. `or` and `and` give a value.
+- `(pr-str x)` writes EDN. `clojure.edn/read-string` reads it.
+- `match` works too: `nil`, `:red`, `1`, `"a"`, `(or 1 2)`, `(Val/Int n)`, `(Val/Text s)`, `(Val/Vector xs)`, and `:else` at the end.
+
+**A typed place stays strict.** A `Val` enters it only through a check, which Bloonk adds.
+
+```clojure
+(defstruct User [name :- str, age :- u64] {:derive [Data]})
+
+(defn read-user [text :- str] :- User
+  (clojure.edn/read-string text))
+```
+
+- `{:derive [Data]}` lets a struct become a map, and a map become a struct. It works for `defenum` and `deftype` too.
+- Wrong data is a failure with a text: ``bloonk: `:age`: wanted a whole number, found `"old"` ``. `main` shows it, and a test fails with it.
+- This failure is `bloonk.data.Bad`. It is the only one that Bloonk adds to `:fails` by itself.
+- A variant with no fields is a keyword, such as `:Guest`. A variant with fields is `[:Admin {:level 2}]`.
+- Contracts and models work only on typed values, because they cannot fail.
+- Bloonk writes the code behind this to `bloonk_data.blood`, next to your `package.blood`.
 
 ## Proofs
 
@@ -93,25 +125,27 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 
 ## Different from Clojure
 
-- `/` is only for floats, `quot` only for whole numbers. Blood refuses the other use.
-- `mod` is only for `i64`.
+- With types, `/` is only for floats, `quot` only for whole numbers, and `mod` only for `i64`. Blood refuses the other use.
+- There are no ratios. `(/ 7 4)` on plain data is a failure, and `(/ 8 4)` is `2`.
 - `=` and the other comparisons take exactly 2 values.
-- `and`, `or` and tests in `if` take only `true` and `false`.
+- With types, `and`, `or` and tests in `if` take only `true` and `false`.
 - Very big and very small floats print as `1e21`, not `1.0E21`.
-- A whole number that is too big stops the program.
-- `map` and `filter` work at once, only on vectors, and give a vector. There are no lazy sequences.
+- A typed whole number that is too big stops the program. In plain data it is a failure.
+- `map` and `filter` work at once, on vectors and plain data, and give a vector. There are no lazy sequences.
 - `fn` and `#( )` work only as the first value of `map`, `filter` and `reduce`.
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.
 - `assoc` on a vector fails with `std.NotFound` if the place is not there.
-- `(println [1 2])` prints `[1, 2]`.
+- `(println [1 2])` prints `[1, 2]`, because this vector has a type.
+- EDN has no characters, tags or big numbers here. `#{ }` and `'` work only in EDN, not in code.
 - A `loop` binding cannot use an earlier binding of the same `loop`.
 - `a-b` and `a_b` cannot be used together: they have the same name in Blood.
 
 ## Limits
 
 - Bloonk does not know the fields of a struct that is written in Blood. Bind the field first: `(let [n :- str (:name user)] ..)`.
-- An empty `[]` or `{}` needs a type from its place, such as `(let [xs :- (Vec i64) []] ..)`.
-- Keywords work only as field names. Maps with keyword keys come later.
+- An empty `[]` or `{}` in `let` is plain data. Write `(let [xs :- (Vec i64) []] ..)` for a typed one.
+- A changed copy of a big collection is a full copy. Clojure shares the old parts.
+- The text for wrong data does not say which line of your code asked for it.
 - A test cannot call a function that needs the outside world, such as `println`.
 - `bloonk` compiles one file for each command. If you change two `.bloonk` files, run `bloonk check` on both.
 - A stop at run time in `bloonk run` shows the line of the `.blood` file.

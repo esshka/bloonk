@@ -85,11 +85,17 @@ priv fn path(name: str, at: Pos) -> str fails { Error } {
 /// `t/trim` is `std.text.trim` when the file has `[std.text :as t]`.
 priv fn unalias(aliases: Vec<Bound>, name: str) -> str {
     let slash = name.find("/") ?? name.len()
+    let out = name.replace("/", ".")
     for a in aliases {
-        if a.name == name[..slash] && slash < name.len() { return "${a.out}.${name[slash + 1..]}" }
+        if a.name == name[..slash] && slash < name.len() { out = "${a.out}.${name[slash + 1..]}" }
     }
-    name.replace("/", ".")
+    if out == "Val" || out.starts_with("Val.") { return "bloonk.data.${out}" }
+    if out == "clojure.edn.read-string" { "bloonk.data.read_edn" } else { out }
 }
+
+/// The type of a value that is known only at run time, and the failure when it does not fit.
+pub const VAL: str = "bloonk.data.Val"
+pub const BAD: str = "bloonk.data.Bad"
 
 /// Types and variants start with a capital letter, functions and values do not.
 priv fn is_upper(name: str) -> bool { !name.is_empty() && name.byte(0) >= 'A' && name.byte(0) <= 'Z' }

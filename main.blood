@@ -129,11 +129,12 @@ priv fn has_main(m: Module) -> bool {
 /// Gives `false` and only the outline when the package does not load: `blood check` then tells why.
 priv fn generate(folder: str, made: str, source_name: str, m: Module) -> (Emitted, bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
-    fails { Error, std.sys.IoError }
+    fails { Error, NotOurs, std.Malformed, std.sys.IoError }
 {
     let known: Map<str, str> = Map.new()
     let adapted = adapt(m, known)
     let start = emit(outline(m), source_name)
+    if start.text.contains("bloonk.data.") { write_runtime(folder)? }
     // Blood answers only when all names in the package exist, and an old file here can have a wrong one.
     if !adapted.asks.is_empty() { std.sys.Fs.write_atomic(made, start.text)? }
     while !adapted.asks.is_empty() {
@@ -143,7 +144,29 @@ priv fn generate(folder: str, made: str, source_name: str, m: Module) -> (Emitte
         adapted = adapt(m, known)
     }
     if adapted.problem is .Some(e) { fail e.clone() }
-    (emit(adapted.module, source_name), true)
+    let done = emit(adapted.module, source_name)
+    if done.text.contains("bloonk.data.") { write_runtime(folder)? }
+    (move done, true)
+}
+
+/// Puts the code behind `Val` next to `package.blood`, so that the package has it once.
+priv fn write_runtime(folder: str) needs { std.sys.Fs } fails { NotOurs, std.Malformed, std.sys.IoError } {
+    let home = folder.clone()
+    while !std.sys.Fs.exists(std.path.join(home, "package.blood"))? {
+        let .Some(parent) = (try std.path.parent(home)).ok() else {
+            home = folder.clone()
+            break
+        }
+        home = move parent
+    }
+    let path = std.path.join(home, "bloonk_data.blood")
+    let text = runtime_text()
+    if std.sys.Fs.exists(path)? {
+        let old = std.sys.Fs.read_text(path)?
+        if old == text { return }
+        if !old.starts_with(HEADER) { fail NotOurs { path: move path } }
+    }
+    std.sys.Fs.write_atomic(path, text)?
 }
 
 /// A name that Blood has, and its signature.

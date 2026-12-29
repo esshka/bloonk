@@ -25,9 +25,10 @@
   (not (and (seq? form) (= 'defn (first form)) (= 'main (second form)))))
 
 (let [file (first *command-line-args*)
-      [[_ ns-name] & forms] (read-string (str "[" (slurp file) "\n]"))]
+      [[_ ns-name & [[_ & libs]]] & forms] (read-string (str "[" (slurp file) "\n]"))]
   (binding [*ns* (create-ns ns-name)]
     (refer-clojure)
+    (when libs (apply require libs))
     (require '[clojure.test :refer [deftest is]])
     (doseq [form forms :when (portable? form)]
       (eval (untype form))))

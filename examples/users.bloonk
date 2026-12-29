@@ -1,0 +1,45 @@
+(ns demo.users
+  (:require [clojure.edn :as edn]))
+
+; A struct goes to EDN and back. With `Data`, plain data is checked when it becomes a typed value.
+
+(deftype Age :- u64 (<= % 150) {:derive [Data]})
+
+(defenum Role
+  Guest
+  (Admin [level :- i64, since :- (Option str)])
+  {:derive [Eq Show std.Draw Data]})
+
+(defstruct User [first-name :- str, age :- Age, role :- Role, scores :- (Map str i64)]
+  {:derive [Eq Show Data]})
+
+(defn user->edn [u :- User] :- str
+  (pr-str u))
+
+(defn edn->user [text :- str] :- User
+  (edn/read-string text))
+
+(defn birthday [u :- User] :- User
+  (assoc u :age (Age (+ (:age u) 1))))
+
+(deftest there-and-back
+  (let [ann (User {:first-name "Ann" :age 41 :role (Role/Admin {:level 2 :since Option/None}) :scores {"go" 3}})]
+    (is (= (user->edn ann) "{:first-name \"Ann\", :age 41, :role [:Admin {:level 2, :since nil}], :scores {\"go\" 3}}"))
+    (is (= (edn->user (user->edn ann)) ann))
+    (is (= (:age (birthday ann)) 42))))
+
+(deftest a-map-becomes-a-struct
+  (let [data {:first-name "Bo" :role :Guest :scores {}}
+        bo :- User (assoc data :age 7)]
+    (is (= (:first-name bo) "Bo"))
+    (is (= (:role bo) Role/Guest))))
+
+(defproperty edn-keeps-each-user [name :- str, age :- Age :in [0 150], role :- Role, scores :- (Map str i64)]
+  (let [u (User {:first-name name :age age :role role :scores scores})]
+    (= (edn->user (user->edn u)) u)))
+
+(defproperty edn-keeps-all-data [data]
+  (= (edn/read-string (pr-str data)) data))
+
+(defn main []
+  (println (user->edn (edn->user "{:first-name \"Ann\" :age 200 :role :Guest :scores {}}"))))

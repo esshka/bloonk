@@ -69,7 +69,7 @@ echo 'Package { name: "hello" }' > hello/package.blood
 cat > hello/hello.bloonk <<'END'
 (ns hello.main)
 
-(defn main [] :- unit
+(defn main []
   (println "Hello, world!"))
 END
 ./bloonk run hello/hello.bloonk
@@ -77,6 +77,7 @@ END
 
 ## What you get
 
+- **Types when you want them.** `(defn older [user years] ..)` works on plain maps, keywords and EDN, as in Clojure. Add `:- User`, and Blood checks it before the program runs.
 - **Mistakes stop early.** A missing `match` case, a number out of range or a `:linear` value that you forgot to close is refused before the program runs. The error shows your own line.
 - **Values never change.** `conj` and `assoc` work in place when nobody else uses the value, and on a copy when somebody does. Bloonk decides, and Blood checks it.
 - **Blood code is one call away.** `(std.text.trim s)` works with no bindings. Bloonk reads the signature and adds `move`, `.clone()`, `?`, `needs` and `fails`.
@@ -96,11 +97,11 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 
 | Today | Not yet |
 |---|---|
-| functions, `loop`, `cond`, `->`, `->>` | keywords as values, EDN, maps with mixed types |
-| structs, enums, `match`, types with rules | parameters with no type |
-| vectors and maps, `map`, `filter`, `reduce` | your own macros |
-| `deftest`, contracts, models, properties | lazy sequences, `partial`, `comp` |
-| calls to Blood functions, methods and fields | a REPL |
+| functions, `loop`, `cond`, `->`, `->>` | your own macros |
+| structs, enums, `match`, types with rules | functions as values, `partial`, `comp` |
+| vectors, maps, keywords, EDN, `map`, `filter`, `reduce` | lazy sequences |
+| `deftest`, contracts, models, properties | a REPL |
+| calls to Blood functions, methods and fields | |
 
 The [guide](GUIDE.md) has every form, and a list of the [differences from Clojure](GUIDE.md#different-from-clojure).
 
@@ -113,14 +114,17 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [numbers](examples/numbers.bloonk) | loops, `cond` and text |
 | [collections](examples/collections.bloonk) | vectors and maps |
 | [shapes](examples/shapes.bloonk) | structs, enums, types with rules, JSON |
+| [edn](examples/edn.bloonk) | code with no types: maps, keywords and EDN |
+| [users](examples/users.bloonk) | a struct that goes to EDN and back |
 | [lines](examples/lines.bloonk) | files, and calls to Blood code |
 | [airlock](examples/airlock.bloonk) | a model and its proof |
 
 ## Work on Bloonk
 
 Bloonk is written in Blood. The steps are `read`, `analyze`, `adapt` and `emit`, and each one is a file in this folder.
+`runtime/` has the code behind plain data. After a change there, run `runtime/embed.sh`.
 
-`test/all.sh` runs every check. It also runs three of the examples on real Clojure, which must agree, so it needs `clojure`.
+`test/all.sh` runs every check. It also runs four of the examples on real Clojure, which must agree, so it needs `clojure`.
 
 ## License
 

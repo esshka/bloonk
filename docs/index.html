@@ -232,6 +232,46 @@ pub fn main()
   </div>
 </section>
 
+<section id="data">
+  <div class="rail">
+    <h2>Types when you want them</h2>
+    <p>leave a type out, and the value is plain data: maps, keywords and EDN, as in Clojure.</p>
+    <p>a typed place stays strict. plain data enters it only through a check.</p>
+  </div>
+  <div class="stage">
+    <div class="tabs" role="tablist" aria-label="Plain data">
+      <button role="tab">no types</button><button role="tab">data to struct</button>
+    </div>
+    <div class="panels">
+      <div class="panel on">
+        <p>this function works on each map that has an <code>:age</code>.</p>
+<pre data-lang="clj">(defn older [user years]
+  (assoc user :age (+ (:age user) years)))
+
+(defn main []
+  (println (older {:name "Ann" :age 41} 1))
+  (println (older {:name "Bo"} 1)))</pre>
+<pre class="says">{:name Ann, :age 42}
+<i>bloonk: wanted a number, found `nil`</i></pre>
+      </div>
+      <div class="panel">
+        <p><code>Data</code> lets a map become a struct. wrong data says where it is wrong.</p>
+<pre data-lang="clj">(defstruct User [name :- str, age :- u64]
+  {:derive [<b>Data</b>]})
+
+(defn read-user [text :- str] :- User
+  (clojure.edn/read-string text))
+
+(defn main []
+  (println (pr-str (read-user "{:name \"Ann\" :age 41}")))
+  (println (:name (read-user "{:name \"Ann\" :age \"old\"}"))))</pre>
+<pre class="says">{:name "Ann", :age 41}
+<i>bloonk: `:age`: wanted a whole number, found `"old"`</i></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="proofs">
   <div class="rail">
     <h2>Model checking</h2>
@@ -333,6 +373,7 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
         <li>functions, <code>loop</code>, <code>cond</code>, <code>-&gt;</code>, <code>-&gt;&gt;</code></li>
         <li>structs, enums, <code>match</code>, types with rules</li>
         <li>vectors and maps, <code>map</code>, <code>filter</code>, <code>reduce</code></li>
+        <li>keywords, EDN, and values with no type</li>
         <li><code>deftest</code>, contracts, models, properties</li>
         <li>calls to Blood functions, methods and fields</li>
       </ul>
@@ -340,10 +381,9 @@ airlock: 1 broken twin(s) Violated, as they must be</pre>
     <div class="later">
       <h3>not yet</h3>
       <ul>
-        <li>keywords as values, EDN, maps with mixed types</li>
-        <li>parameters with no type</li>
         <li>your own macros</li>
-        <li>lazy sequences, <code>partial</code>, <code>comp</code></li>
+        <li>functions as values, <code>partial</code>, <code>comp</code></li>
+        <li>lazy sequences</li>
         <li>a REPL</li>
       </ul>
     </div>

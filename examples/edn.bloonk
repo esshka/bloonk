@@ -1,0 +1,77 @@
+(ns demo.edn
+  (:require [clojure.edn :as edn]))
+
+; No types: each value here is known only when the program runs. The tests also run on real Clojure.
+
+(defn greet [user]
+  (str "Hi, " (or (:nick user) (:name user)) "!"))
+
+(defn older [user years]
+  (assoc user :age (+ (:age user) years)))
+
+(defn total [xs]
+  (reduce + 0 xs))
+
+(defn adults [users]
+  (map :name (filter #(>= (:age %) 18) users)))
+
+(defn tags [users]
+  (reduce (fn [acc u] (conj acc (:tag u :none))) [] users))
+
+(defn size-word [n]
+  (cond
+    (nil? n) "nothing"
+    (< n 10) "small"
+    :else "big"))
+
+(defn countdown [n]
+  (loop [i n, out []]
+    (if (= i 0) out (recur (dec i) (conj out i)))))
+
+(deftest keywords-and-maps
+  (let [ann {:name "Ann" :age 41}]
+    (is (= (greet ann) "Hi, Ann!"))
+    (is (= (greet (assoc ann :nick "Annie")) "Hi, Annie!"))
+    (is (= (older ann 1) {:age 42 :name "Ann"}))
+    (is (= ann {:name "Ann" :age 41}))
+    (is (= (:email ann) nil))
+    (is (= (get ann :email "none") "none"))
+    (is (contains? ann :age))
+    (is (= (dissoc ann :age) {:name "Ann"}))
+    (is (= (keys ann) [:name :age]))
+    (is (= (vals ann) ["Ann" 41]))
+    (is (= (count ann) 2))))
+
+(deftest mixed-data
+  (is (= (adults [{:name "Ann" :age 41} {:name "Bo" :age 7}]) ["Ann"]))
+  (is (= (tags [{:tag :a} {}]) [:a :none]))
+  (is (= [1 "a" :b nil true [2 3]] (edn/read-string "(1 \"a\" :b nil true (2 3))")))
+  (is (= (map size-word [nil 3 30]) ["nothing" "small" "big"]))
+  (is (= (countdown 3) [3 2 1]))
+  (is (= (conj nil 1) [1]))
+  (is (= (conj {:a 1} [:b 2]) {:b 2 :a 1})))
+
+(deftest numbers
+  (is (= (total [1 2 3]) 6))
+  (is (= (total [1 2.5]) 3.5))
+  (is (= (total nil) 0))
+  (is (not= (total [1]) 1.0))
+  (let [n (:n {:n 7})]
+    (is (= (quot n 2) 3))
+    (is (= (rem (- n) 2) -1))
+    (is (= (mod (- n) 2) 1))
+    (is (= (/ n 7) 1))
+    (is (= (* n n) 49))
+    (is (and (> n 1) (<= n 7)))))
+
+(deftest text
+  (let [data (edn/read-string "{:a [1 2.5 \"x\\n\"], :b #{k}, :c (nil true) ; note\n}")]
+    (is (= (:a data) [1 2.5 "x\n"]))
+    (is (= (pr-str data) "{:a [1 2.5 \"x\\n\"], :b #{k}, :c (nil true)}"))
+    (is (= (edn/read-string (pr-str data)) data))
+    (is (= (str (:a data) nil :k) "[1 2.5 \"x\\n\"]:k"))))
+
+(defn main []
+  (let [user (edn/read-string "{:name \"Ann\" :age 41 :langs [:clojure :blood]}")]
+    (println (greet user))
+    (println (older user 1))))

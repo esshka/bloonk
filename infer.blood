@@ -122,6 +122,17 @@ priv fn pattern_type(a: Adapter, ty: Option<str>, name: PatternName) -> Option<s
     let .Some(whole) = ty else { return .None }
     if name.path.is_empty() { return ty.clone() }
     let variant = last_part(name.path)
+    if bare(whole) == VAL {
+        return match variant {
+            "Bool" => .Some("bool"),
+            "Int" => .Some("i64"),
+            "Float" => .Some("f64"),
+            "List" | "Vector" => .Some("Vec<${VAL}>"),
+            "Map" => .Some("Map<${VAL}, ${VAL}>"),
+            "Set" => .Some("Set<${VAL}>"),
+            _ => .Some("str"),
+        }
+    }
     if last_part(type_head(whole)) == "Option" && variant == "Some" {
         let args = type_args(whole)
         return if args.len() == 1 && args[0] != "?" { .Some(bare(args[0])) } else { .None }
@@ -144,6 +155,7 @@ priv fn built_type(mut a: Adapter, path: str, args: Vec<Node>) -> Option<str> {
     let parts = path.split(".")
     let n = parts.len()
     let owner = if n > 1 && is_upper(parts[n - 2]) { std.text.join([parts[i].clone() for i in 0..n - 1], ".") } else { path.clone() }
+    if owner == VAL { return .Some(VAL) }
     if last_part(owner) == "Option" {
         let item: Option<str> = if args.len() == 1 { type_of(mut a, args[0]) } else { .None }
         return .Some("${owner}<${item ?? "?"}>")
@@ -161,22 +173,43 @@ priv fn built_type(mut a: Adapter, path: str, args: Vec<Node>) -> Option<str> {
 /// The type of the items of a vector.
 priv fn item_type(mut a: Adapter, source: Node) -> Option<str> {
     let .Some(ty) = type_of(mut a, source) else { return .None }
+    if bare(ty) == VAL { return .Some(VAL) }
     let args = type_args(ty)
     if last_part(type_head(ty)) == "Vec" && args.len() == 1 && args[0] != "?" { .Some(args[0].clone()) } else { .None }
 }
 
-/// One type for values that must have the same type: a number without a type of its own comes last.
-priv fn common_type(mut a: Adapter, xs: Vec<Node>) -> str {
+/// The type of an operator's result: a number without a type of its own comes last.
+priv fn number_type(mut a: Adapter, xs: Vec<Node>) -> str {
     let best = "?"
     for x in xs {
-        if type_of(mut a, x) is .Some(ty) && (best == "?" || best.contains("?")) && literal_type(x) is .None { best = ty.clone() }
+        let .Some(ty) = type_of(mut a, x) else { continue }
+        if bare(ty) == VAL { return VAL }
+        if (best == "?" || best.contains("?")) && literal_type(x) is .None { best = ty.clone() }
     }
     if best == "?" && xs.len() > 0 { type_of(mut a, xs[0]) ?? "?" } else { best }
 }
 
+/// One type for values that stand side by side, or `Val` when they are different kinds of data.
+priv fn common_type(mut a: Adapter, xs: Vec<Node>) -> str {
+    let best = "?"
+    let number = "?"
+    for x in xs {
+        let .Some(ty) = type_of(mut a, x) else { continue }
+        if literal_type(x) is .None {
+            best = join_types(a, best, ty)
+        } else if number != "?" && number != ty {
+            return VAL
+        } else {
+            number = ty.clone()
+        }
+    }
+    // A number without a type of its own takes the type of its neighbors.
+    if number == "?" || (is_scalar(plain_type(a, best)) && best != "bool") { best } else { join_types(a, best, number) }
+}
+
 priv fn fold_type(mut a: Adapter, acc: Binding, item: str, source: Node, body: Node) -> Option<str> {
-    let start: Option<str> = if acc.ty is .Some(t) { .Some(t.clone()) } else { type_of(mut a, acc.init) }
-    if complete(start) is .Some(_) { return start }
+    let start = binding_type(mut a, acc)
+    if !acc.is_guess { return start }
     // `(reduce conj [] xs)`: only the body tells what is in the vector.
     let kept = a.locals.len()
     let item_ty = item_type(mut a, source)
@@ -184,7 +217,7 @@ priv fn fold_type(mut a: Adapter, acc: Binding, item: str, source: Node, body: N
     push_local(mut a, item, true, move item_ty)
     let ty = type_of(mut a, body)
     a.locals.truncate(kept)
-    if ty is .Some(_) { ty } else { start }
+    if complete(start) is .None && ty is .Some(_) { ty } else { widen(start, ty) }
 }
 
 /// True when the value of `n` is a literal that has no type of its own in Blood.
@@ -206,11 +239,15 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
         .Int(_) => .Some("i64"),
         .Float(_) => .Some("f64"),
         .Bool(_) => .Some("bool"),
-        .Text(_) | .Join(_) => .Some("str"),
+        .Text(_) | .Join(_) | .Shown(_) => .Some("str"),
+        .Key(_) => .Some(VAL),
+        .As { ty, .. } => .Some(ty.clone()),
+        .Unit => .Some(UNIT),
         .Prefix { op, arg } => if op == "!" { .Some("bool") } else { type_of(mut a, arg) },
         .Infix { op, args } => {
+            if op == "&&" || op == "||" { return .Some(if gives_val(mut a, args) { VAL } else { "bool" }) }
             if !(op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "|") { return .Some("bool") }
-            let ty = common_type(mut a, args)
+            let ty = number_type(mut a, args)
             if ty == "?" { .None } else { .Some(move ty) }
         },
         .Name(x) | .Mut(x) => match find_local_type(a, x) {
@@ -219,6 +256,7 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
         },
         .Call { target, args } => {
             if is_type_path(target) { return built_type(mut a, target, args) }
+            if target == "std.i64.rem_floor" && has_val(mut a, args) { return .Some(VAL) }
             let f = find_function(mut a, target, a.ns)
             result_type(mut a, f, args)
         },
@@ -238,26 +276,33 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
             a.locals.truncate(kept)
             ty
         },
-        .Field { base, name } => match type_of(mut a, base) {
+        .Field { base, name, key } => match type_of(mut a, base) {
+            .Some(ty) if bare(ty) == VAL && !key.is_empty() => .Some(VAL),
             .Some(ty) => field_type(a, ty, name),
             .None => .None,
         },
-        .Vector(xs) => .Some("Vec<${common_type(mut a, xs)}>"),
+        .Vector(xs) => {
+            let item = common_type(mut a, xs)
+            .Some(if item == VAL || item == UNIT { VAL } else { "Vec<${item}>" })
+        },
         .Table(xs) => {
             let keys = [xs[i * 2].clone() for i in 0..xs.len() / 2]
             let values = [xs[i * 2 + 1].clone() for i in 0..xs.len() / 2]
-            .Some("Map<${common_type(mut a, keys)}, ${common_type(mut a, values)}>")
+            let key = common_type(mut a, keys)
+            let value = common_type(mut a, values)
+            .Some(if key == VAL || value == VAL || key == UNIT || value == UNIT { VAL } else { "Map<${key}, ${value}>" })
         },
         .Build { path, base, .. } => if base.is_empty() { built_type(mut a, path, []) } else { type_of(mut a, base[0]) },
         .Match { value, arms } => {
             let whole = type_of(mut a, value)
+            let ty = "?"
             for arm in arms {
                 push_pattern(mut a, whole, arm)
-                let ty = type_of(mut a, arm.body)
+                let found = common_type(mut a, [arm.body.clone()])
                 a.locals.truncate(kept)
-                if ty is .Some(_) { return ty }
+                ty = join_types(a, ty, found)
             }
-            .None
+            if ty == "?" { .None } else { .Some(move ty) }
         },
         .Core { name, args } => core_type(mut a, name, args),
         .Each { item, source, body, .. } => {
@@ -268,15 +313,23 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
             .Some("Vec<${ty ?? "?"}>")
         },
         .Fold { acc, item, source, body } => fold_type(mut a, acc, item, source, body),
-        .Unit | .Recur(_) | .Assert(_) | .Give(_) | .Clone(_) | .Owned(_) => .None,
+        .Recur(_) | .Assert(_) | .Give(_) | .Clone(_) | .Owned(_) => .None,
     }
 }
 
 priv fn core_type(mut a: Adapter, name: str, args: Vec<Node>) -> Option<str> {
-    if name == "count" { return .Some("i64") }
+    match name {
+        "count" => return .Some("i64"),
+        "contains?" | "nil?" => return .Some("bool"),
+        "pr-str" => return .Some("str"),
+        _ => (),
+    }
     let .Some(ty) = type_of(mut a, args[0]) else { return .None }
     let parts = type_args(ty)
+    if bare(ty) == VAL || ty == UNIT { return .Some(if name == "keys" || name == "vals" { "Vec<${VAL}>" } else { VAL }) }
     match name {
+        "dissoc" => .Some(move ty),
+        "keys" | "vals" => if parts.len() == 2 { .Some("Vec<${if name == "keys" { parts[0] } else { parts[1] }}>") } else { .None },
         "conj" => {
             if !ty.contains("?") { return .Some(move ty) }
             let item = type_of(mut a, args[1]) ?? "?"

@@ -1,6 +1,9 @@
 /// `defstruct`, `defenum`, `deftype` and `match`.
 namespace bloonk
 
+/// `{:derive [Data]}`: the type can become a map, and a map can become the type.
+priv const DATA: str = "bloonk.data.Data"
+
 /// `(defstruct Name "doc" [field :- type ..] {options})`, `(defenum Name Variant (Variant [field :- type ..]) .. {options})`
 /// and `(deftype Name :- base (rule %))`.
 priv fn analyze_type(mut s: Scope, at: Pos, kind: str, parts: Vec<Form>) -> TypeDef fails { Error } {
@@ -23,7 +26,7 @@ priv fn analyze_type(mut s: Scope, at: Pos, kind: str, parts: Vec<Form>) -> Type
             if key.kind is .Key(n) && n == "linear" && value.kind is .Bool(b) {
                 is_linear = b
             } else if key.kind is .Key(n) && n == "derive" && value.kind is .Vector(xs) {
-                for x in xs { derive.push(type_name(s.aliases, x)?) }
+                for x in xs { derive.push(if is_sym(x, "Data") { DATA.clone() } else { type_name(s.aliases, x)? }) }
             } else if key.kind is .Key(n) && n == "types" && value.kind is .Vector(xs) {
                 for x in xs { types.push(type_param(s.aliases, x)?) }
             } else {
@@ -43,7 +46,8 @@ priv fn analyze_type(mut s: Scope, at: Pos, kind: str, parts: Vec<Form>) -> Type
             .Enum(move variants)
         },
         _ => {
-            if end != from + 3 || end != parts.len() || !(parts[from].kind is .Key(k) && k == "-") {
+            let is_plain = types.is_empty() && !is_linear && derive.all { d => d == DATA }
+            if end != from + 3 || !is_plain || !(parts[from].kind is .Key(k) && k == "-") {
                 fail problem(at, "write this as `(deftype ${name} :- u64 (<= % 100))`")
             }
             // Blood calls the value `self` here.
@@ -91,7 +95,7 @@ priv fn field_inits(mut s: Scope, entries: Vec<Form>, from: u64) -> Vec<FieldIni
     while i + 1 < entries.len() {
         let at = entries[i].at
         let .Key(name) = entries[i].kind else { fail problem(at, "expected a field here, such as `:name`") }
-        out.push(FieldInit { at, name: munge(name, at)?, value: node(mut s, entries[i + 1], false)? })
+        out.push(FieldInit { at, name: field_name(name), key: name.clone(), value: node(mut s, entries[i + 1], false)? })
         i += 2
     }
     out
@@ -109,10 +113,26 @@ priv fn analyze_match(mut s: Scope, at: Pos, items: Vec<Form>, tail: bool) -> Ex
         let text = pattern(mut s, items[i], mut names, "", "")?
         let body = node(mut s, items[i + 1], tail)?
         s.locals.truncate(kept)
-        arms.push(Arm { at: items[i].at, pattern: move text, names: move names, body: move body })
+        arms.push(Arm { at: items[i].at, pattern: move text, val_pattern: val_pattern(items[i]), names: move names, body: move body })
         i += 2
     }
     .Match { value: move value, arms: move arms }
+}
+
+/// How a number, a string, `true` or `(or 1 2)` is spelled for a `Val`. Empty for all other patterns.
+priv fn val_pattern(f: Form) -> str {
+    match f.kind {
+        .Bool(b) => "${VAL}.Bool(${b})",
+        .Int(n) => "${VAL}.Int(${n})",
+        .Text(t) => "${VAL}.Text(${quoted(t)})",
+        .Key(k) if k != "else" => "${VAL}.Key(${quoted(k)})",
+        .Nil => "${VAL}.Nil",
+        .List(parts) if parts.len() > 1 && is_sym(parts[0], "or") => {
+            let texts = [val_pattern(parts[i]) for i in 1..parts.len()]
+            if texts.any({ t => t.is_empty() }) { "" } else { std.text.join(texts, " | ") }
+        },
+        _ => "",
+    }
 }
 
 /// Blood text for one pattern. A name in it stands for `field` of `path`.
@@ -122,6 +142,7 @@ priv fn pattern(mut s: Scope, f: Form, mut names: Vec<PatternName>, path: str, f
         .Int(n) => n.clone(),
         .Text(t) => quoted(t),
         .Key(k) if k == "else" => "_",
+        .Key(_) | .Nil => val_pattern(f),
         .Sym(name) => {
             if name == "_" { return "_" }
             if name.contains("/") || name.contains(".") { return resolve(s, name, f.at)? }

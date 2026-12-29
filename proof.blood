@@ -45,6 +45,8 @@ pub struct Property {
     pub name: str
     pub trials: str
     pub params: Vec<PropertyParam>
+    /// The rule works with a `Val`, so it can fail. `adapt` finds this out.
+    pub can_fail: bool
 }
 
 priv fn word_form(at: Pos, name: str) -> Form { Form { at, kind: .Sym(name.clone()) } }
@@ -197,12 +199,17 @@ priv fn analyze_property(s: Scope, at: Pos, parts: Vec<Form>) -> Vec<Item> fails
     let p: u64 = 0
     while p < xs.len() {
         let .Sym(param) = xs[p].kind else { fail problem(xs[p].at, "a parameter must be a name") }
-        if p + 2 >= xs.len() { fail problem(xs[p].at, "`${param}` needs a type, such as `${param} :- i64`") }
-        for j in p..p + 3 { plain.push(xs[j].clone()) }
-        let range: Option<(str, str)> = .None
-        let ty = type_name(s.aliases, xs[p + 2])?
         let param_at = xs[p].at
-        p += 3
+        let range: Option<(str, str)> = .None
+        let ty: str = VAL
+        plain.push(xs[p].clone())
+        p += 1
+        if p < xs.len() && xs[p].kind is .Key(k) && k == "-" {
+            if p + 1 >= xs.len() { fail problem(xs[p].at, "expected a type after `:-`") }
+            ty = type_name(s.aliases, xs[p + 1])?
+            for j in p..p + 2 { plain.push(xs[j].clone()) }
+            p += 2
+        }
         if p < xs.len() && xs[p].kind is .Key(k) && k == "in" {
             let hint = "write the range as `:in [0 9]`, with the lower number first"
             if p + 1 >= xs.len() { fail problem(xs[p].at, hint) }
@@ -216,7 +223,7 @@ priv fn analyze_property(s: Scope, at: Pos, parts: Vec<Form>) -> Vec<Item> fails
         params.push(PropertyParam { at: param_at, name: munge(param, param_at)?, ty: move ty, range: move range, make: "", base: "", is_shown: false })
     }
     let holds = made_fn(s, at, "bloonk-${title}-holds", plain, word_form(at, "bool"), [parts[j].clone() for j in i..parts.len()])?
-    [move holds, .Property(Property { at, title: title.clone(), name: move name, trials: move trials, params: move params })]
+    [move holds, .Property(Property { at, title: title.clone(), name: move name, trials: move trials, params: move params, can_fail: false })]
 }
 
 /// Checks what `verify` needs from the user's types.
@@ -240,7 +247,8 @@ priv fn adapt_property(mut a: Adapter, p: Property) -> Property {
         let is_shown = !base.is_empty() || !has_rule(a, x.ty)
         params.push(PropertyParam { make: move make, base: move base, is_shown, ..x.clone() })
     }
-    Property { params: move params, ..p.clone() }
+    let can_fail = find_function(mut a, "bloonk_${p.name}_holds", a.ns) is .Some(f) && f.fails.contains(BAD)
+    Property { params: move params, can_fail, ..p.clone() }
 }
 
 priv fn has_rule(a: Adapter, ty: str) -> bool {
@@ -340,10 +348,18 @@ priv fn emit_property(mut w: Writer, p: Property) {
         leave(mut w)
         w.indent -= 1
         // A failure then shows the values.
-        if x.is_shown { put_lines(mut w, "bloonk_t.show(${quoted(x.name)}, ${made});") }
+        let shown: str = if x.ty == VAL { "bloonk.data.edn(${made})" } else { made.clone() }
+        if x.is_shown { put_lines(mut w, "bloonk_t.show(${quoted(x.name)}, ${shown});") }
         if !x.base.is_empty() { put_lines(mut w, "let ${x.name}: ${x.ty} = ${x.ty}(bloonk_raw);") }
     }
-    put_lines(mut w, "bloonk_${p.name}_holds(${std.text.join([x.name.clone() for x in p.params], ", ")})")
+    let holds = "bloonk_${p.name}_holds(${std.text.join([x.name.clone() for x in p.params], ", ")})"
+    if p.can_fail {
+        put_lines(mut w, "try { ${holds}? } catch {")
+        put_lines(mut w, "    ${BAD} { message } => { bloonk_t.show(\"but\", message); false },")
+        put_lines(mut w, "}")
+    } else {
+        put_lines(mut w, holds)
+    }
     close_block(mut w)
     w.indent -= 1
     put_lines(mut w, """

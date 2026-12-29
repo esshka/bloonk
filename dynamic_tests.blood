@@ -1,0 +1,92 @@
+namespace bloonk
+
+/// The first function in `source`, after all stages. It asks Blood nothing.
+priv fn dynamic(source: str) -> str fails { Error } {
+    let known: Map<str, str> = Map.new()
+    let module = analyze(read("(ns t.a)\n${source}")?)?
+    loop {
+        let out = adapt(module, known)
+        if out.asks.is_empty() {
+            if out.problem is .Some(e) { fail e.clone() }
+            let text = emit(out.module, "a").text
+            return text[text.find("pub fn") ?? 0..].trim().replace("bloonk.data.", "")
+        }
+        for name in out.asks { known.insert(name.clone(), "") }
+    }
+}
+
+/// The body of `(defn f [x, n :- i64] ..)`, on one line.
+priv fn body_of(text: str) -> str fails { Error } {
+    let out = dynamic("(defn f [x, n :- i64] ${text})")?
+    let flat = std.text.join([l.trim() for l in out.lines()], " ")
+    flat[(flat.find("{ ") ?? 0) + 2..flat.len() - 2].trim().replace("Bad } { ", "")
+}
+
+priv fn refused(source: str) -> str {
+    try { dynamic(source)? } catch { Error { at, message } => "${at.line}:${at.col} ${message}" }
+}
+
+test "no type means Val" {
+    assert dynamic("(defn f [x] x)")? == "pub fn f(x: Val) -> Val {\n    x.clone()\n}"
+    assert dynamic("(defn main [] 1)")?.starts_with("pub fn main() {")
+}
+
+test "a typed value becomes a Val where one is wanted" {
+    assert body_of("n")? == "val(n)"
+    assert body_of("1")? == "Val.Int(1)"
+    assert body_of(":a-b")? == "Val.Key(\"a-b\")"
+    assert body_of("nil")? == "Val.Nil"
+    assert body_of("[n nil]")? == "Val.Vector([val(n), Val.Nil])"
+    assert body_of("{:a 1}")? == "table([Val.Key(\"a\"), Val.Int(1)])"
+    assert body_of("(if (= n 1) :a \"b\")")? == "if (n == 1) { Val.Key(\"a\") } else { Val.Text(\"b\") }"
+}
+
+test "operators on a Val are calls that can fail" {
+    assert body_of("(+ x 1)")? == "add(x, Val.Int(1))?"
+    assert body_of("(quot x n)")? == "quot(x, val(n))?"
+    assert body_of("(/ x 2)")? == "div(x, Val.Int(2))?"
+    assert body_of("(mod x 2)")? == "mod(x, Val.Int(2))?"
+    assert body_of("(not (or x nil))")? == "val((!(is_true(x) || is_true(Val.Nil))))"
+    assert body_of("(= x 1)")? == "val((x == Val.Int(1)))"
+    assert body_of("(if x 1 2)")? == "if is_true(x) { Val.Int(1) } else { Val.Int(2) }"
+    assert body_of("(:a x)")? == "get(x, Val.Key(\"a\"))"
+}
+
+test "numbers with a type stay with Blood" {
+    assert dynamic("(defn f [n :- i64] :- i64 (+ n (quot n 2)))")? == "pub fn f(n: i64) -> i64 {\n    (n + ((n / 2) | 0))\n}"
+}
+
+test "a Val enters a typed place only through a check" {
+    let out = dynamic("(defn f [x] :- i64 (let [n :- i64 (:n x)] n))")?
+    assert out.starts_with("pub fn f(x: Val) -> i64\n    fails { Bad }\n")
+    assert out.contains("let n: i64 = to<i64>(get(x, Val.Key(\"n\")))?;")
+}
+
+test "a function that calls one that can fail can fail too" {
+    let out = dynamic("(defn a [x] (b x))\n(defn b [x] (c x))\n(defn c [x] (+ x 1))\n(defn d [x] x)")?
+    assert out.contains("pub fn a(x: Val) -> Val\n    fails { Bad }")
+    assert out.contains("pub fn d(x: Val) -> Val {")
+}
+
+test "a loop over a Val, and a loop that makes one" {
+    assert body_of("(map inc x)")? == "val([add(bloonk_item0, Val.Int(1))? for bloonk_item0 in items(x)?])"
+    assert body_of("(loop [i 0] (if (> i 3) i (recur (+ i x))))")?.starts_with("loop (i = Val.Int(0)) {")
+    assert body_of("(loop [i 0, out []] (if (= i n) nil (recur (inc i) (conj out i))))")?.starts_with("loop (i: i64 = 0, out: Vec<i64> = []) {")
+}
+
+test "what typed places refuse" {
+    assert refused("(defn f [] :- i64 :a)") == "2:19 this place takes the type `i64`, and this is not one"
+    assert refused("(defn f [] :- str [1 :a])") == "2:19 this place takes the type `str`, and this is not one"
+    assert refused("(defn f [x] {:pre [(> x 0)]} x)").contains("a contract cannot use something that can fail")
+    let point = "(defstruct P [x :- i64])\n"
+    assert refused("${point}(defn f [p :- P] (:x {:p p}))") == "3:26 `P` and plain data meet here, so `P` needs `{:derive [Data]}`"
+    assert refused("(defstruct P [x :- i64] {:linear true})\n(defn f [(move p) :- P] p)") == "3:25 `P` is linear, so it cannot be plain data"
+}
+
+test "the runtime has a signature for each call" {
+    for name in ["val", "to", "table", "get", "get_or", "assoc", "conj", "dissoc", "contains", "count", "items", "keys", "vals", "edn", "print", "read_edn", "is_true"] {
+        assert read_signature(name, runtime_signature("bloonk.data.${name}")) is .Some(_)
+    }
+    assert runtime_signature("bloonk.data.add") == "pub fn add(a: Val, b: Val) -> Val fails { Bad }"
+    assert runtime_signature("bloonk.data.nope") == ""
+}

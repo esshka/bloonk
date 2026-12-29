@@ -95,6 +95,7 @@ priv fn top_name(f: Form) -> Bound fails { Error } {
     if parts.len() < 2 { fail problem(f.at, "this form needs a name") }
     let .Sym(name) = parts[1].kind else { fail problem(parts[1].at, "this must be a name") }
     if name.contains(".") || name.contains("/") { fail problem(parts[1].at, "a new name cannot have `.` or `/`") }
+    if name == "Val" { fail problem(parts[1].at, "`Val` is a built-in type: use a different name") }
     if is_type != is_upper(name) {
         fail problem(parts[1].at, if is_type { "a type name starts with a capital letter" } else { "only a type name starts with a capital letter" })
     }
@@ -115,7 +116,7 @@ priv fn check_free(taken: Vec<Bound>, new: Bound, at: Pos, place: str) fails { E
 priv fn analyze_test(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
     let .Sym(title) = parts[1].kind else { fail problem(at, "this must be a name") }
     s.in_test = true
-    Item.Test { at, title: title.clone(), body: sequence(mut s, at, parts, 2, false)? }
+    Item.Test { at, title: title.clone(), fails: [], body: sequence(mut s, at, parts, 2, false)? }
 }
 
 priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
@@ -132,11 +133,13 @@ priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Erro
     }
     let params = analyze_params(mut s, param_forms)?
     i += 1
-    if i + 1 >= parts.len() || !(parts[i].kind is .Key(k) && k == "-") {
-        fail problem(at, "`${name}` needs a return type after the parameters, such as `:- i64` or `:- unit`")
+    // As for a parameter, no type means `Val`. Blood's `main` cannot return one.
+    let returns: str = if name == "main" { UNIT } else { VAL }
+    if i < parts.len() && parts[i].kind is .Key(k) && k == "-" {
+        if i + 1 >= parts.len() { fail problem(parts[i].at, "expected a type after `:-`") }
+        returns = type_name(s.aliases, parts[i + 1])?
+        i += 2
     }
-    let returns = type_name(s.aliases, parts[i + 1])?
-    i += 2
 
     let types: Vec<TypeParam> = []
     let needs: Vec<str> = []
@@ -178,7 +181,7 @@ priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Erro
             if p.mode is .Change { fail problem(p.at, "`recur` to a function with a `(mut ..)` parameter is not supported: use `loop`") }
         }
         let bindings = [Binding {
-            at: p.at, name: p.name.clone(), keys: [], ty: .Some(p.ty.clone()),
+            at: p.at, name: p.name.clone(), keys: [], labels: [], ty: .Some(p.ty.clone()), is_guess: false,
             init: Node { at: p.at, expr: .Name(p.name.clone()) },
         } for p in params]
         body = Node { at, expr: .Loop { bindings: move bindings, body: move body } }
@@ -200,13 +203,15 @@ priv fn analyze_params(mut s: Scope, forms: Vec<Form>) -> Vec<Param> fails { Err
         for p in s.locals {
             if p.name == name { fail problem(at, "the parameter `${name}` is here twice") }
         }
-        if i + 2 >= forms.len() || !(forms[i + 1].kind is .Key(k) && k == "-") {
-            fail problem(at, "`${name}` needs a type, such as `${name} :- i64`")
+        i += 1
+        let ty: str = VAL
+        if i < forms.len() && forms[i].kind is .Key(k) && k == "-" {
+            if i + 1 >= forms.len() { fail problem(forms[i].at, "expected a type after `:-`") }
+            ty = type_name(s.aliases, forms[i + 1])?
+            if ty == UNIT { fail problem(forms[i + 1].at, "a parameter cannot be `unit`") }
+            i += 2
         }
-        let ty = type_name(s.aliases, forms[i + 2])?
-        if ty == UNIT { fail problem(forms[i + 2].at, "a parameter cannot be `unit`") }
         params.push(Param { at, name: bind(mut s, name, at)?, ty: move ty, mode })
-        i += 3
     }
     params
 }
@@ -294,7 +299,7 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
             if is_form(name) { fail problem(at, "`${name}` is a form, not a value") }
             .Name(resolve(s, name, at)?)
         },
-        .Key(_) => fail problem(at, "keywords as values come in step 5"),
+        .Key(name) => .Key(name.clone()),
         .Vector(xs) => .Vector(nodes(mut s, xs, 0)?),
         .Map(xs) => .Table(nodes(mut s, xs, 0)?),
         .List(items) => {
@@ -302,8 +307,13 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
             match items[0].kind {
                 .Sym(head) => analyze_list(mut s, at, head, items, tail)?,
                 .Key(field) => {
-                    if items.len() != 2 { fail problem(at, "`:${field}` takes one struct") }
-                    .Field { base: node(mut s, items[1], false)?, name: munge(field, at)? }
+                    if items.len() != 2 && items.len() != 3 { fail problem(at, "`:${field}` takes a struct or a map, and maybe a value for when nothing is there") }
+                    let base = node(mut s, items[1], false)?
+                    if items.len() == 3 {
+                        .Core { name: "get", args: [move base, Node { at, expr: .Key(field.clone()) }, node(mut s, items[2], false)?] }
+                    } else {
+                        .Field { base: move base, name: field_name(field), key: field.clone() }
+                    }
                 },
                 _ => fail problem(items[0].at, "only a name can be called for now"),
             }
@@ -311,6 +321,9 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
     }
     Node { at, expr: move expr }
 }
+
+/// The field for a keyword, or nothing when only a map can have it.
+priv fn field_name(key: str) -> str { (try munge(key, Pos { line: 1, col: 1 })).ok() ?? "" }
 
 priv fn nodes(mut s: Scope, forms: Vec<Form>, from: u64) -> Vec<Node> fails { Error } {
     let out: Vec<Node> = []
@@ -370,7 +383,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         if n < 1 || (is_field && n != 1) { fail problem(at, "`${head}` needs a value to work on") }
         let args = arguments(mut s, items)?
         let out = munge(name, items[0].at)?
-        return if is_field { .Field { base: args[0].clone(), name: move out } } else { .Method { name: move out, args: move args } }
+        return if is_field { .Field { base: args[0].clone(), name: move out, key: "" } } else { .Method { name: move out, args: move args } }
     }
     if n == 1 && is_type_path(head) && items[1].kind is .Map(entries) {
         return .Build { path: resolve(s, head, items[0].at)?, fields: field_inits(mut s, entries, 0)?, base: [] }
@@ -421,10 +434,11 @@ priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail
         if i >= xs.len() { fail problem(name_at, "this binding has no value") }
         let init = node(mut s, xs[i], false)?
         i += 1
-        if ty is .None { ty = literal_type(init) }
+        let is_guess = ty is .None
+        if is_guess { ty = literal_type(init) }
         let outs = [bind(mut s, k, name_at)? for k in keys]
         let out: str = if keys.is_empty() { bind(mut s, name, name_at)? } else { "" }
-        bindings.push(Binding { at: name_at, name: move out, keys: move outs, ty: move ty, init: move init })
+        bindings.push(Binding { at: name_at, name: move out, keys: move outs, labels: move keys, ty: move ty, is_guess, init: move init })
     }
     if is_loop {
         // Clojure lets a later `loop` binding use an earlier one; Blood does not, so it would find an outer name.
@@ -500,7 +514,11 @@ priv fn print_parts(at: Pos, args: Vec<Node>) -> Vec<Node> {
     let out: Vec<Node> = []
     for i in 0..args.len() {
         if i > 0 { out.push(Node { at, expr: .Text(" ") }) }
-        out.push(if args[i].expr is .Unit { Node { at, expr: .Text("nil") } } else { args[i].clone() })
+        out.push(match args[i].expr {
+            .Unit => Node { at, expr: .Text("nil") },
+            .Text(_) | .Bool(_) => args[i].clone(),
+            _ => if literal_type(args[i]) is .Some(_) { args[i].clone() } else { Node { at: args[i].at, expr: .Shown(args[i].clone()) } },
+        })
     }
     out.push(Node { at, expr: .Text("\n") })
     out

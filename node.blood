@@ -12,6 +12,8 @@ pub enum Expr {
     Int(str),
     Float(str),
     Text(str),
+    /// `:name` as a value.
+    Key(str),
     /// A local, a function or a full path, as Blood spells it.
     Name(str),
     Call { target: str, args: Vec<Node> },
@@ -30,8 +32,8 @@ pub enum Expr {
     Pass(Node),
     /// `(is ..)`
     Assert(Node),
-    /// `(.-name x)`
-    Field { base: Node, name: str },
+    /// `(.-name x)` and `(:name x)`. `key` is the name as the user wrote it, for a map; `(.-name x)` has none.
+    Field { base: Node, name: str, key: str },
     /// `(.name x ..)`; `args` starts with `x`. `adapt` turns it into a `Call`.
     Method { name: str, args: Vec<Node> },
     /// `(mut x)`: the callee may change the local `x`.
@@ -43,13 +45,17 @@ pub enum Expr {
     /// `(User {:name n})`, and `(assoc user :name n)` with `user` as the only item of `base`.
     Build { path: str, fields: Vec<FieldInit>, base: Vec<Node> },
     Match { value: Node, arms: Vec<Arm> },
-    /// `conj`, `assoc`, `get` and `count`: what they mean depends on a type. `adapt` turns them into calls.
+    /// A value as `println` shows it.
+    Shown(Node),
+    /// `conj`, `assoc`, `get`, `count` and others: what they mean depends on a type. `adapt` turns them into calls.
     Core { name: str, args: Vec<Node> },
     /// `map` and `filter`: a new vector of `body` for each `item` of `source` that passes `keep`.
     Each { item: str, source: Node, keep: Node, body: Node },
     /// `reduce`: `body` gives the next `acc`.
     Fold { acc: Binding, item: str, source: Node, body: Node },
-    // Only `adapt` makes the last three.
+    // Only `adapt` makes the last four.
+    /// A `Val` as a value of type `ty`, which can fail.
+    As { ty: str, value: Node },
     /// The callee gets the local for good.
     Give(str),
     Clone(Node),
@@ -60,6 +66,8 @@ pub enum Expr {
 pub struct FieldInit {
     pub at: Pos
     pub name: str
+    /// The name as the user wrote it, for a map.
+    pub key: str
     pub value: Node
 }
 
@@ -67,6 +75,8 @@ pub struct FieldInit {
 pub struct Arm {
     pub at: Pos
     pub pattern: str
+    /// The pattern for a `Val`, where a number or a string is spelled in another way. Empty when there is none.
+    pub val_pattern: str
     pub names: Vec<PatternName>
     pub body: Node
 }
@@ -78,13 +88,16 @@ pub struct PatternName {
     pub field: str
 }
 
-/// `ty` is `.None` when Blood must find the type.
-/// With `keys`, the binding takes these fields out of a struct of type `ty`, and `name` is empty.
+/// `ty` is `.None` when Blood must find the type, and only a guess from a number with `is_guess`.
+/// With `keys`, the binding takes these fields out of a value of type `ty`, and `name` is empty.
+/// `labels` are the same names as the user wrote them.
 pub struct Binding {
     pub at: Pos
     pub name: str
     pub keys: Vec<str>
+    pub labels: Vec<str>
     pub ty: Option<str>
+    pub is_guess: bool
     pub init: Node
 }
 
@@ -149,7 +162,8 @@ pub enum Item {
     Type(TypeDef),
     Model(Model),
     Property(Property),
-    Test { at: Pos, title: str, body: Node },
+    /// `fails` comes from `adapt`.
+    Test { at: Pos, title: str, fails: Vec<str>, body: Node },
 }
 
 /// One `.bloonk` file.
@@ -166,7 +180,7 @@ pub const UNIT: str = "()"
 // ponytail: collected again at each level, one shared pass if big functions get slow
 priv fn free(n: Node) -> Vec<str> {
     match n.expr {
-        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) => [],
+        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) => [],
         .Name(x) | .Mut(x) | .Give(x) => [x.clone()],
         .Call { target, args } => join_names([target.clone()], free_all(args)),
         .Infix { args, .. } | .Method { args, .. } | .Core { args, .. } => free_all(args),
@@ -187,7 +201,8 @@ priv fn free(n: Node) -> Vec<str> {
             for b in bindings { out = join_names(out, free(b.init)) }
             out
         },
-        .Pass(x) | .Assert(x) | .Clone(x) | .Owned(x) => free(x),
+        .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) => free(x),
+        .As { value, .. } => free(value),
         .Field { base, .. } => free(base),
         .Build { fields, base, .. } => {
             let out = free_all(base)

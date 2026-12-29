@@ -1,0 +1,64 @@
+namespace bloonk.data
+
+@derive(std.Eq, std.Show, std.Draw, Data)
+enum Shape { Empty, Circle { r: i64 }, Rect { w: i64, tall_side: Option<i64> } }
+
+@derive(std.Eq, std.Show, std.Draw, Data)
+struct User { first_name: str, age: i64, is_ok_QMARK_: bool, shapes: Vec<Shape>, notes: Map<str, i64> }
+
+priv fn refusal(text: str) -> str {
+    try { "read: ${edn(read_edn(text)?)}" } catch { Bad { message } => message }
+}
+
+test "random data goes to EDN and back" (seed: u64, mut random: std.Tape) {
+    let v = random.draw<Val>()
+    assert read_edn(edn(v))? == v
+}
+
+test "a random struct goes to data and back" (seed: u64, mut random: std.Tape) {
+    let user = random.draw<User>()
+    assert to<User>(val(user))? == user
+    assert to<User>(read_edn(edn(val(user)))?)? == user
+}
+
+test "a struct has Clojure names" {
+    let user = User { first_name: "Ann", age: 4, is_ok_QMARK_: true, shapes: [.Empty, .Rect { w: 1, tall_side: .None }], notes: Map.new() }
+    assert edn(val(user)) == "{:first-name \"Ann\", :age 4, :is-ok? true, :shapes [:Empty [:Rect {:w 1, :tall-side nil}]], :notes {}}"
+}
+
+test "wrong data says where" {
+    let message = try { let _ = to<User>(read_edn("{:first-name \"A\" :age \"x\"}")?)?; "" } catch { Bad { message } => message }
+    assert message == "`:age`: wanted a whole number, found `\"x\"`"
+    let shape = try { let _ = to<Shape>(.Key("Square"))?; "" } catch { Bad { message } => message }
+    assert shape == "wanted one of `:Empty`, `:Circle`, `:Rect`, found `:Square`"
+}
+
+test "EDN that is not right" {
+    assert refusal("") == "read: nil"
+    assert refusal(" 1 2") == "read: 1"
+    assert refusal("[1, #_2 +3 -4.50 1e3 ; end\n x/y]") == "read: [1 3 -4.5 1000.0 x/y]"
+    assert refusal("{:a 1\n :b}") == "EDN line 1, column 1: this map has a key with no value"
+    assert refusal("[1\n  }") == "EDN line 2, column 3: this closing bracket has no opening bracket"
+    assert refusal("{:a 1 :a 2}") == "EDN line 1, column 1: this map has the same key twice"
+    assert refusal("#{1 1}") == "EDN line 1, column 1: this set has the same value twice"
+    assert refusal("99999999999999999999") == "EDN line 1, column 1: `99999999999999999999` is not a number that Bloonk can read"
+    assert refusal("\"é\" \"a") == "read: \"é\""
+    assert refusal("[\"é\" \"a]") == "EDN line 1, column 6: this string is never closed"
+    assert refusal("#inst \"2026\"") == "EDN line 1, column 1: `#inst` is not supported"
+    assert refusal("(((") == "EDN line 1, column 3: this bracket is never closed"
+    assert refusal("[".repeat(600)) == "EDN line 1, column 501: the data is nested too deep"
+}
+
+test "equal data has one hash" {
+    let a = read_edn("{:a (1 2) :b #{3 4}}")?
+    let b = read_edn("{:b #{4 3} :a [1 2]}")?
+    assert a == b
+    assert std.Hash.hash(a) == std.Hash.hash(b)
+    assert Val.Int(1) != Val.Float(1.0)
+}
+
+test "text for str and for println" {
+    let v = read_edn("[\"a\" nil :k 1.0]")?
+    assert "${v}|${Val.Nil}|${Val.Text("x")}" == "[\"a\" nil :k 1.0]||x"
+    assert print(v) == "[a nil :k 1.0]"
+}
