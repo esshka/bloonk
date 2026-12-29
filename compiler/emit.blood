@@ -446,6 +446,13 @@ priv fn emit_expr(mut w: Writer, n: Node) {
         .Key(s) => put(mut w, "${VAL}.Key(${quoted(s)})"),
         .Name(s) => put(mut w, s),
         .Shown(x) => emit_expr(mut w, x),
+        // `adapt` replaces it.
+        .Lambda { .. } => put(mut w, "()"),
+        .Function { name, takes, code, held } => {
+            put(mut w, "bloonk.data.function(${quoted(name)}, ${takes}, { held, args => try ${code}(held, args) }, [")
+            commas(mut w, held)
+            put(mut w, "])")
+        },
         .As { ty, value } => {
             put(mut w, "bloonk.data.to<${ty}>(")
             emit_expr(mut w, value)
@@ -636,6 +643,7 @@ priv fn has_block(n: Node) -> bool {
         .Prefix { arg, .. } => has_block(arg),
         .Pass(x) | .Clone(x) | .Owned(x) | .Shown(x) => has_block(x),
         .As { value, .. } => has_block(value),
+        .Function { held, .. } => held.any { x => has_block(x) },
         .Field { base, .. } => has_block(base),
         .Vector(xs) => xs.any { x => has_block(x) },
         .Build { fields, base, .. } => fields.any({ f => has_block(f.value) }) || base.any({ b => has_block(b) }),

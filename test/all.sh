@@ -85,7 +85,7 @@ job embedded embedded
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
-for name in sum numbers collections edn; do
+for name in sum numbers collections edn functions; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
 finish
@@ -100,6 +100,7 @@ job shapes example shapes 'Ann is 42 next year
 area: 12'
 job edn example edn 'Hi, Ann!
 {:name Ann, :age 42, :langs [:clojure :blood]}'
+job functions example functions '[11 12 13]'
 job users example users
 job bad-data bad_data
 job proved proved

@@ -98,9 +98,10 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | Today | Not yet |
 |---|---|
 | functions, `loop`, `cond`, `->`, `->>` | your own macros |
-| structs, enums, `match`, types with rules | functions as values, `partial`, `comp` |
-| vectors, maps, keywords, EDN, `map`, `filter`, `reduce` | lazy sequences |
-| `deftest`, contracts, models, properties | a REPL |
+| functions as values, `partial`, `comp`, `apply` | lazy sequences |
+| structs, enums, `match`, types with rules | a REPL |
+| vectors, maps, keywords, EDN, `map`, `filter`, `reduce` | |
+| `deftest`, contracts, models, properties | |
 | calls to Blood functions, methods and fields | |
 
 The [guide](GUIDE.md) has every form, and a list of the [differences from Clojure](GUIDE.md#different-from-clojure).
@@ -114,6 +115,7 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [numbers](examples/numbers.bloonk) | loops, `cond` and text |
 | [collections](examples/collections.bloonk) | vectors and maps |
 | [shapes](examples/shapes.bloonk) | structs, enums, types with rules, JSON |
+| [functions](examples/functions.bloonk) | functions that you store, pass and return |
 | [edn](examples/edn.bloonk) | code with no types: maps, keywords and EDN |
 | [users](examples/users.bloonk) | a struct that goes to EDN and back |
 | [lines](examples/lines.bloonk) | files, and calls to Blood code |
@@ -127,7 +129,7 @@ Bloonk is written in Blood.
 - `runtime/`: the code behind plain data. After a change there, run `runtime/embed.sh`.
 - `examples/`, `test/`, and `docs/` for the website.
 
-`test/all.sh` runs every check. It also runs four of the examples on real Clojure, which must agree, so it needs `clojure`.
+`test/all.sh` runs every check. It also runs five of the examples on real Clojure, which must agree, so it needs `clojure`.
 
 ## License
 

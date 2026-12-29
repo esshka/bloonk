@@ -6,12 +6,12 @@ namespace bloonk
 /// The first lines of the runtime file in the user's package.
 priv const RUNTIME_HEAD: str = "${HEADER}. This is what values with no type can do. Do not change it.\nnamespace bloonk.data\n"
 
-pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}" }
+pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}" }
 
 /// The line that defines `path` in the runtime. Empty when it has no such name.
 priv fn runtime_signature(path: str) -> str {
     let name = path["bloonk.data.".len()..].clone()
-    for text in [RUNTIME_DATA, RUNTIME_DERIVE, RUNTIME_EDN] {
+    for text in [RUNTIME_DATA, RUNTIME_DERIVE, RUNTIME_EDN, RUNTIME_FUNCTION] {
         for start in ["pub fn ${name}(", "pub fn ${name}<", "pub enum ${name} ", "pub struct ${name} "] {
             let at = text.find("\n${start}") ?? continue
             let line = text[at + 1..text.find_from("\n", at + 1) ?? text.len()]
@@ -183,7 +183,7 @@ priv fn fitted(mut a: Adapter, n: Node, slot: str) -> Option<Node> {
         if is_whole || slot == UNIT || slot.contains("?") { return .None }
         let .Some(ty) = type_of(mut a, n) else { return .None }
         if !mixes(a, ty, slot) { return .None }
-        if n.expr is .Key(_) | .Vector(_) | .Table(_) {
+        if n.expr is .Key(_) | .Vector(_) | .Table(_) | .Lambda { .. } {
             fault(mut a, at, "this place takes the type `${slot}`, and this is not one")
             return .None
         }
@@ -274,7 +274,13 @@ priv fn val_operator(mut a: Adapter, at: Pos, op: str, args: Vec<Node>) -> Optio
 priv fn val_form(mut a: Adapter, n: Node) -> Option<Node> {
     let at = n.at
     match n.expr {
-        .Shown(x) => if is_val(type_of(mut a, x)) { .Some(call(at, "bloonk.data.print", [x.clone()])) } else { .None },
+        // A typed collection of `Val`s shows itself as plain data too.
+        .Shown(x) => if type_of(mut a, x) is .Some(ty) && ty.contains(VAL) { .Some(call(at, "bloonk.data.print", [x.clone()])) } else { .None },
+        .Join(xs) => {
+            let types = [type_of(mut a, x) ?? "" for x in xs]
+            if !types.any({ ty => ty.contains(VAL) && bare(ty) != VAL }) { return .None }
+            .Some(Node { at, expr: .Join([if types[i].contains(VAL) && bare(types[i]) != VAL { call(at, "bloonk.data.val", [xs[i].clone()]) } else { xs[i].clone() } for i in 0..xs.len()]) })
+        },
         .Infix { op, args } => {
             if op != "&&" && op != "||" { return val_operator(mut a, at, op, args) }
             if gives_val(mut a, args) { .Some(first_of(mut a, at, op, args, 0)) } else { .None }
@@ -296,7 +302,15 @@ priv fn val_form(mut a: Adapter, n: Node) -> Option<Node> {
             }
             .Some(Node { at, expr: .Core { name: "assoc", args: move args } })
         },
+        .Name(x) => if find_local_type(a, x) is .None { named_function(mut a, at, x) } else { .None },
         .Call { target, args } => {
+            if find_local_type(a, target) is .Some(f) {
+                if f.ty is .Some(ty) && bare(ty) != VAL {
+                    let shown: str = if target == "bloonk_f" { "this" } else { "`${target}`" }
+                    fault(mut a, at, "${shown} has the type `${ty}`, so it is not a function")
+                }
+                return .Some(call_value(at, name_node(at, target), args))
+            }
             if target != "std.i64.rem_floor" || !has_val(mut a, args) { return .None }
             .Some(call(at, "bloonk.data.mod", args.clone()))
         },
@@ -352,7 +366,8 @@ priv fn slot_type(mut a: Adapter, f: Signature, i: u64, arg: Node, values: Vec<s
     if i >= f.types.len() || arg.expr is .Mut(_) { return .None }
     if is_own_function(a, f) && f.generics.is_empty() { return .Some(f.types[i].clone()) }
     let ty = fill(f.types[i], f.generics, values)
-    if !(type_of(mut a, arg) is .Some(given) && given.contains(VAL)) && last_part(bare(ty)) != "Val" { return .None }
+    let is_runtime = f.path.starts_with("bloonk.data.") && f.generics.is_empty()
+    if !is_runtime && !(type_of(mut a, arg) is .Some(given) && given.contains(VAL)) && last_part(bare(ty)) != "Val" { return .None }
     let full = if is_own_function(a, f) { move ty } else { fill(absolute(mut a, f.types[i], f.path, f.generics), f.generics, values) }
     if full.contains("?") { .None } else { .Some(bare(full)) }
 }

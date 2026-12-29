@@ -180,11 +180,7 @@ priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Erro
         for p in params {
             if p.mode is .Change { fail problem(p.at, "`recur` to a function with a `(mut ..)` parameter is not supported: use `loop`") }
         }
-        let bindings = [Binding {
-            at: p.at, name: p.name.clone(), keys: [], labels: [], ty: .Some(p.ty.clone()), is_guess: false,
-            init: Node { at: p.at, expr: .Name(p.name.clone()) },
-        } for p in params]
-        body = Node { at, expr: .Loop { bindings: move bindings, body: move body } }
+        body = loop_over(at, params, body)
     }
     Item.Fn(Defn {
         at, name: munge(name, parts[1].at)?, doc: move doc, types: move types, params: move params, returns: move returns,
@@ -192,16 +188,52 @@ priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Erro
     })
 }
 
+/// `body` in a loop, so that `recur` can jump to the start of a function.
+priv fn loop_over(at: Pos, params: Vec<Param>, body: Node) -> Node {
+    let bindings = [Binding {
+        at: p.at, name: p.name.clone(), keys: [], labels: [], ty: .Some(p.ty.clone()), is_guess: false,
+        init: Node { at: p.at, expr: .Name(p.name.clone()) },
+    } for p in params]
+    Node { at, expr: .Loop { bindings: move bindings, body: body.clone() } }
+}
+
+/// `(fn [x y :- i64] :- i64 body ..)` as a value.
+priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
+    if items.len() > 1 && items[1].kind is .Sym(_) { fail problem(items[1].at, "`fn` cannot have a name yet: use `defn`") }
+    if items.len() < 2 { fail problem(at, "`fn` needs its parameters in `[ ]`") }
+    let .Vector(forms) = items[1].kind else { fail problem(items[1].at, "expected the parameters in `[ ]` here, such as `(fn [x] ..)`") }
+    let outer = s.clone()
+    let params = analyze_params(mut s, forms)?
+    for p in params {
+        if !(p.mode is .Borrow) { fail problem(p.at, "a function value cannot have a `(mut ..)` or `(move ..)` parameter: use `defn`") }
+    }
+    let from: u64 = 2
+    let returns: str = VAL
+    if items.len() > 3 && items[2].kind is .Key(k) && k == "-" {
+        returns = type_name(s.aliases, items[3])?
+        from = 4
+    }
+    s.target = .Some(params.len())
+    s.in_loop = false
+    s.recurs_to_fn = false
+    s.in_test = false
+    let body = sequence(mut s, at, items, from, true)?
+    if s.recurs_to_fn { body = loop_over(at, params, body) }
+    s = move outer
+    .Lambda { name: "fn:${at.line}:${at.col}", params: move params, returns: move returns, body: move body }
+}
+
 priv const RESULT: str = "_PERCENT_"
 
 priv fn analyze_params(mut s: Scope, forms: Vec<Form>) -> Vec<Param> fails { Error } {
     let params: Vec<Param> = []
+    let outer = s.locals.len()
     let i: u64 = 0
     while i < forms.len() {
         let at = forms[i].at
         let (name, mode) = param_name(forms[i])?
-        for p in s.locals {
-            if p.name == name { fail problem(at, "the parameter `${name}` is here twice") }
+        for j in outer..s.locals.len() {
+            if s.locals[j].name == name { fail problem(at, "the parameter `${name}` is here twice") }
         }
         i += 1
         let ty: str = VAL
@@ -297,6 +329,11 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
         .Text(t) => .Text(t.clone()),
         .Sym(name) => {
             if is_form(name) { fail problem(at, "`${name}` is a form, not a value") }
+            if find_local(s, name) is .None && !is_top(s, name) {
+                if name == "and" || name == "or" { fail problem(at, "`${name}` is a form, not a value") }
+                if name == "println" { fail problem(at, "`println` needs the outside world, so it cannot be a value: call it") }
+                if is_core(name) { return call(at, "bloonk.data.core", [Node { at, expr: .Text(name.clone()) }]) }
+            }
             .Name(resolve(s, name, at)?)
         },
         .Key(name) => .Key(name.clone()),
@@ -315,11 +352,20 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
                         .Field { base: move base, name: field_name(field), key: field.clone() }
                     }
                 },
-                _ => fail problem(items[0].at, "only a name can be called for now"),
+                .List(_) | .Vector(_) | .Map(_) => .Core { name: "call", args: nodes(mut s, items, 0)? },
+                _ => fail problem(items[0].at, "this is not a function"),
             }
         },
     }
     Node { at, expr: move expr }
+}
+
+/// True for a function of Clojure that can be a value, such as `+` in `(partial + 1)`.
+priv fn is_core(name: str) -> bool {
+    for x in bloonk.data.CORE {
+        if x == name { return true }
+    }
+    false
 }
 
 /// The field for a keyword, or nothing when only a map can have it.
@@ -371,7 +417,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
             return .Mut(move out)
         },
         "match" => return analyze_match(mut s, at, items, tail)?,
-        "fn" => fail problem(at, "`fn` can only be the first value of `map`, `filter` or `reduce` for now"),
+        "fn" => return analyze_lambda(mut s, at, items)?,
         "ns" | "defn" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" => fail problem(at, "`${head}` can only be at the top level"),
         "&" => fail problem(at, "`&` is not a function"),
         _ => (),

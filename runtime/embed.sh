@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 out=${1:-text}
 mkdir -p "$out"
-for name in data derive edn; do
+for name in data derive edn function; do
     {
         echo '/// Made by `runtime/embed.sh`: do not change it here.'
         echo 'namespace bloonk'

@@ -7,6 +7,17 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Use functions as values: store them, pass them, and return them, with `fn`, `#( )`, or the name of a function.
+- Use `partial`, `comp` and `apply`.
+- Call what an expression gives, such as `((adder 1) 2)` and `({:a 1} :a)`.
+- Write types in `fn`: `(fn [x :- i64] :- str ..)`.
+
+### Changed
+
+- Show a typed vector of plain data as Clojure does, `[1 2]`, and not as `[1, 2]`.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

@@ -15,6 +15,7 @@ pub enum Val {
     Vector(Vec<Val>),
     Set(Set<Val>),
     Map(Map<Val, Val>),
+    Fn(Function),
 }
 
 /// The data does not fit what the program does with it.
@@ -39,6 +40,7 @@ impl std.Eq for Val {
             (.Key(x), .Key(y)) => x == y,
             (.Sym(x), .Sym(y)) => x == y,
             (.List(x) | .Vector(x), .List(y) | .Vector(y)) => x == y,
+            (.Fn(x), .Fn(y)) => x.name == y.name && x.held == y.held,
             (.Set(x), .Set(y)) => x.len() == y.len() && x.is_subset(y),
             (.Map(x), .Map(y)) => {
                 let ks = x.keys_view()
@@ -69,6 +71,7 @@ impl std.Hash for Val {
                 for x in xs { h = mix(h, std.Hash.hash(x)) }
                 h
             },
+            .Fn(f) => mix(11, mix(f.name.hash(), f.held.len())),
             // The order of a set or a map does not matter, so neither does the order of this sum.
             .Set(xs) => {
                 let h: u64 = 9
@@ -268,34 +271,42 @@ pub fn vals(m: Val) -> Vec<Val> fails { Bad } {
 }
 
 pub fn assoc(mut m: Val, move k: Val, move x: Val) fails { Bad } {
-    match move std.mem.replace(mut m, Val.Nil) {
+    match move m {
         .Nil => { m = table([move k, move x]) },
         .Map(entries) => {
             entries.insert(move k, move x)
             m = .Map(move entries)
         },
         .Vector(xs) => {
+            // A failure must not leave an empty place behind.
+            m = .Nil
             let i = whole(k, 0, xs.len().to_i64())?.to_u64()
             if i == xs.len() { xs.push(move x) } else { xs[i] = move x }
             m = .Vector(move xs)
         },
-        other => fail wrong("a map or a vector", other),
+        other => {
+            m = .Nil
+            fail wrong("a map or a vector", other)
+        },
     }
 }
 
 pub fn dissoc(mut m: Val, k: Val) fails { Bad } {
-    match move std.mem.replace(mut m, Val.Nil) {
-        .Nil => (),
+    match move m {
+        .Nil => { m = .Nil },
         .Map(entries) => {
             let _ = entries.shift_remove(k)
             m = .Map(move entries)
         },
-        other => fail wrong("a map", other),
+        other => {
+            m = .Nil
+            fail wrong("a map", other)
+        },
     }
 }
 
 pub fn conj(mut m: Val, move x: Val) fails { Bad } {
-    match move std.mem.replace(mut m, Val.Nil) {
+    match move m {
         .Nil => { m = .List([move x]) },
         .List(xs) => {
             xs.insert(0, move x) ?? ()
@@ -310,6 +321,7 @@ pub fn conj(mut m: Val, move x: Val) fails { Bad } {
             m = .Set(move xs)
         },
         .Map(entries) => {
+            m = .Nil
             match x {
                 .Nil => (),
                 .Vector(pair) if pair.len() == 2 => { entries.insert(pair[0].clone(), pair[1].clone()) },
@@ -318,7 +330,10 @@ pub fn conj(mut m: Val, move x: Val) fails { Bad } {
             }
             m = .Map(move entries)
         },
-        other => fail wrong("a collection", other),
+        other => {
+            m = .Nil
+            fail wrong("a collection", other)
+        },
     }
 }
 

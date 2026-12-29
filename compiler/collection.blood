@@ -1,4 +1,4 @@
-/// `map`, `filter`, `reduce`, `conj`, `assoc`, `get` and `count`.
+/// `map`, `filter`, `reduce`, `partial`, `comp`, `apply`, `conj`, `assoc`, `get` and `count`.
 namespace bloonk
 
 /// `.None` when `head` is not one of these functions.
@@ -12,12 +12,26 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
         "map" | "filter" | "contains?" => n == 2,
         "dissoc" => n >= 2,
         "keys" | "vals" | "nil?" | "pr-str" => n == 1,
+        "partial" | "comp" => n >= 1,
+        "apply" => n >= 2,
         "reduce" => n == 3,
         _ => return .None,
     }
     if !is_ok {
         let hint = if head == "reduce" { ": it needs a function, a start value and a vector" } else { "" }
         fail problem(at, "`${head}` cannot take ${n} values here${hint}")
+    }
+    if (head == "map" || head == "filter" || head == "reduce") && !is_inline(items[1]) {
+        // The function is a value, so it is made once, before the loop. No user name starts with a blank.
+        let f = node(mut s, items[1], false)?
+        let kept = s.locals.len()
+        s.locals.push(Bound { name: " f", out: "bloonk_f" })
+        let same = items.clone()
+        same[1] = sym(items[1].at, " f")
+        let walk = collection(mut s, at, head, same)?
+        s.locals.truncate(kept)
+        let binding = Binding { at: f.at, name: "bloonk_f", keys: [], labels: [], ty: .None, is_guess: true, init: move f }
+        return .Some(.Let { bindings: [move binding], body: Node { at, expr: walk ?? .Unit } })
     }
     .Some(match head {
         "map" | "filter" => {
@@ -45,8 +59,16 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
     })
 }
 
-/// The names of the values of `f`, and its body. Blood cannot store a function with local values in it,
-/// so the body goes straight into the loop.
+/// True for a function whose body can go straight into a loop.
+priv fn is_inline(f: Form) -> bool {
+    if f.kind is .Sym(_) | .Key(_) { return true }
+    let .List(parts) = f.kind else { return false }
+    if parts.is_empty() || !is_sym(parts[0], "fn") { return false }
+    // Parameters with types are the work of `analyze_lambda`.
+    !(parts.len() > 1 && parts[1].kind is .Vector(params) && params.any({ p => p.kind is .Key(_) }))
+}
+
+/// The names of the values of `f`, and its body, which goes straight into the loop.
 priv fn inline_fn(mut s: Scope, f: Form, want: u64, user: str) -> (Vec<str>, Node) fails { Error } {
     let kept = s.locals.len()
     let target = s.target
@@ -116,11 +138,15 @@ priv fn table(mut a: Adapter, at: Pos, xs: Vec<Node>, ty: Option<str>) -> Node {
 
 /// The calls that `name` means for the type of its first value. `.None` after a problem.
 priv fn core_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
+    if name == "call" { return .Some(call_value(at, args[0], [args[i].clone() for i in 1..args.len()])) }
     let .Some(ty) = type_of(mut a, args[0]) else {
         fault(mut a, at, "Bloonk does not know the type of the first value of `${name}`: bind it with `let [x :- the-type ..]`")
         return .None
     }
     let kind = last_part(type_head(ty))
+    if name == "partial" || name == "comp" || name == "apply" {
+        return .Some(call(at, "bloonk.data.${name}", [Node { at, expr: .Vector(args.clone()) }]))
+    }
     if name == "pr-str" { return .Some(call(at, "bloonk.data.edn", args.clone())) }
     if bare(ty) == VAL || ty == UNIT { return val_core(mut a, at, name, args) }
     match name {

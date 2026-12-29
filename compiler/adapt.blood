@@ -46,6 +46,9 @@ priv struct Adapter {
     next_types: Vec<Option<str>>
     /// Makes the names of new locals unique.
     made: u64
+    lifted: Vec<Lifted>
+    /// Names of values that the function around has only as copies.
+    held: Vec<str>
 }
 
 /// The module with empty function bodies. Blood can load it when the bodies are still wrong.
@@ -76,19 +79,34 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
     }
     let a = Adapter {
         known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
-        locals: [], needs: [], fails: [], next_types: [], made: 0,
+        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], held: [],
     }
-    let items = [adapt_item(mut a, item) for item in m.items]
+    let items = adapt_items(mut a, m.items)
     // Work with a `Val` can fail, and then each function that calls this one can fail too.
     while spread_bad(mut a, items) {
         a.problem = .None
-        a.made = 0
-        items = [adapt_item(mut a, item) for item in m.items]
+        items = adapt_items(mut a, m.items)
     }
     Adapted {
         module: Module { at: m.at, name: m.name.clone(), items: move items },
         asks: a.asks.clone(), problem: a.problem.clone(),
     }
+}
+
+/// All items, and then the functions that `lambda.blood` made from them. Such a function can make more of them.
+priv fn adapt_items(mut a: Adapter, items: Vec<Item>) -> Vec<Item> {
+    a.made = 0
+    a.lifted = []
+    a.held = []
+    let out = [adapt_item(mut a, item) for item in items]
+    let i: u64 = 0
+    while i < a.lifted.len() {
+        let next = a.lifted[i].clone()
+        a.held = next.held.clone()
+        out.push(adapt_item(mut a, .Fn(next.item.clone())))
+        i += 1
+    }
+    out
 }
 
 /// Notes the functions in `items` that can fail with `BAD`. True when there is a new one.
@@ -97,6 +115,8 @@ priv fn spread_bad(mut a: Adapter, items: Vec<Item>) -> bool {
     let i: u64 = 0
     for item in items {
         let .Fn(d) = item else { continue }
+        // What `lambda.blood` made comes last.
+        if i >= a.own.len() { break }
         if d.fails.contains(BAD) && !a.own[i].fails.contains(BAD) {
             a.own[i].fails.push(BAD.clone())
             is_new = true
@@ -143,7 +163,8 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
             let needs = d.needs.clone()
             let failures = d.fails.clone()
             // Bloonk writes this one itself. The rest of the row is for the user.
-            if a.fails.contains(BAD) && !(d.name.starts_with("bloonk_") && !d.name.ends_with("_holds")) {
+            let is_value = d.name.starts_with("bloonk_fn_")
+            if a.fails.contains(BAD) && !(d.name.starts_with("bloonk_") && !is_value && !d.name.ends_with("_holds")) {
                 a.fails = without_all(a.fails, [BAD])
                 failures = join_names(failures, [BAD])
             }
@@ -151,6 +172,8 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
             if d.name == "main" {
                 needs = join_names(needs, a.needs)
                 failures = join_names(failures, a.fails)
+            } else if is_value && a.needs.len() + a.fails.len() > 0 {
+                fault(mut a, d.at, "a function value cannot use the outside world yet, and this one uses ${std.text.join(join_names(a.needs, a.fails), ", ")}: call the function by its name")
             } else if d.name.starts_with("bloonk_") && a.needs.len() + a.fails.len() > 0 {
                 fault(mut a, d.at, "a property or a model cannot call something that can fail or that needs the outside world: here ${std.text.join(join_names(a.needs, a.fails), ", ")}")
             } else if needs.len() + stated.len() == 0 && a.needs.len() + a.fails.len() > 0 {
@@ -261,6 +284,8 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         // A place with no type for it: `fitted` made a `Val` of each other keyword.
         .Key(_) => n.expr.clone(),
         .Shown(x) => return own(mut a, x, want, live),
+        .Lambda { .. } => own_lambda(mut a, n, live),
+        .Function { .. } => n.expr.clone(),
         .As { ty: to, value } => {
             a.fails = join_names(a.fails, [BAD])
             .Pass(Node { at, expr: .As { ty: to.clone(), value: own(mut a, value, .Read, live) } })
@@ -560,6 +585,8 @@ priv fn own_call(
         if args[i].expr is .Mut(x) {
             if !(mode is .Change) {
                 fault(mut a, args[i].at, "`${target}` does not change this value: write `${x}` without `mut`")
+            } else if a.held.contains(x) {
+                fault(mut a, args[i].at, "a function value has only a copy of `${x}`, so it cannot change it")
             } else if find_local_type(a, x) is .Some(l) && !l.can_change {
                 fault(mut a, args[i].at, "`${x}` cannot change here: make a copy with `let` first, or write the parameter as `(mut ${x})`")
             }

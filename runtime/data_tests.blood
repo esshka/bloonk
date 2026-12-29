@@ -62,3 +62,22 @@ test "text for str and for println" {
     assert "${v}|${Val.Nil}|${Val.Text("x")}" == "[\"a\" nil :k 1.0]||x"
     assert print(v) == "[a nil :k 1.0]"
 }
+
+test "each core function can be a value" {
+    for name in CORE {
+        // Each one either works on these values or says why not. None of them is missing.
+        let message = try { let _ = call(core(name), [.Vector([.Int(1)])])?; "" } catch { Bad { message } => message }
+        let more = try { let _ = call(core(name), [.Vector([.Int(1)]), .Int(0)])?; "" } catch { Bad { message } => message }
+        let most = try { let _ = call(core(name), [.Vector([.Int(1)]), .Int(0), .Int(5)])?; "" } catch { Bad { message } => message }
+        assert !(message.contains("cannot take") && more.contains("cannot take") && most.contains("cannot take"))
+    }
+}
+
+test "functions that hold values" {
+    let add_two = partial([core("+"), .Int(2)])
+    assert call(add_two, [.Int(3)])? == .Int(5)
+    assert call(comp([core("str"), add_two.clone(), .Key("n")]), [read_edn("{:n 1}")?])? == .Text("3")
+    assert apply([core("+"), .Int(1), read_edn("[2 3]")?])? == .Int(6)
+    assert call(.Key("a"), [read_edn("{}")?, .Int(7)])? == .Int(7)
+    assert add_two == partial([core("+"), .Int(2)]) && add_two != partial([core("+"), .Int(3)])
+}

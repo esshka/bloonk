@@ -1,0 +1,65 @@
+/// Functions as values. Blood cannot store a function that uses local values, so each one becomes a function
+/// of the file, and the values that it uses go next to it in a list.
+namespace bloonk
+
+/// A function that `adapt` still has to add to the file.
+priv struct Lifted {
+    item: Defn
+    /// The names of the values that it holds. They are copies, so a change would get lost.
+    held: Vec<str>
+}
+
+/// `(f a b)` where `f` is a value.
+priv fn call_value(at: Pos, f: Node, args: Vec<Node>) -> Node {
+    call(at, "bloonk.data.call", [f.clone(), Node { at, expr: .Vector(args.clone()) }])
+}
+
+/// A function of this file, of another file or of Blood, as a function value. `.None` when `path` is not a function.
+priv fn named_function(mut a: Adapter, at: Pos, path: str) -> Option<Node> {
+    if is_type_path(path) || path.starts_with("bloonk_") || path == "_" || path == "self" { return .None }
+    let .Some(f) = find_function(mut a, path, a.ns) else { return .None }
+    let params = [Param { at, name: "bloonk_a${i}", ty: VAL, mode: .Borrow } for i in 0..f.types.len()]
+    let args = [name_node(at, p.name) for p in params]
+    .Some(Node { at, expr: .Lambda { name: f.path.clone(), params: move params, returns: VAL, body: call(at, path, move args) } })
+}
+
+/// Adds the function to the file, and gives the value that stands for it.
+priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
+    let at = n.at
+    let .Lambda { name, params, returns, body } = n.expr else { return n.expr.clone() }
+    let held: Vec<str> = []
+    for x in free(n) {
+        if find_local_type(a, x) is .Some(_) && !held.contains(x) { held.push(x.clone()) }
+    }
+    let code = "bloonk_fn_${a.lifted.len()}"
+    let bindings: Vec<Binding> = []
+    for i in 0..held.len() {
+        let found: Option<str> = if find_local_type(a, held[i]) is .Some(l) { complete(l.ty) } else { .None }
+        bindings.push(taken(at, held[i], bare(found ?? VAL), "bloonk_held", i))
+    }
+    for i in 0..params.len() { bindings.push(taken(params[i].at, params[i].name, params[i].ty, "bloonk_args", i)) }
+    let result = body.clone()
+    if returns != VAL {
+        let whole = Binding { at, name: "bloonk_r", keys: [], labels: [], ty: .Some(returns.clone()), is_guess: false, init: move result }
+        result = Node { at, expr: .Let { bindings: [move whole], body: name_node(at, "bloonk_r") } }
+    }
+    if bindings.len() > 0 { result = Node { at, expr: .Let { bindings: move bindings, body: move result } } }
+    let all = "Vec<${VAL}>"
+    a.lifted.push(Lifted {
+        held: held.clone(),
+        item: Defn {
+            at, name: code.clone(), doc: "", types: [], needs: [], fails: [BAD.clone()], pre: [], post: [], returns: VAL, body: move result,
+            params: [Param { at, name: "bloonk_held", ty: all.clone(), mode: .Borrow }, Param { at, name: "bloonk_args", ty: all.clone(), mode: .Borrow }],
+        },
+    })
+    let slots: Vec<Option<str>> = [.Some(VAL) for _ in held]
+    let values = own_parts(mut a, [name_node(at, x) for x in held], [Want.Keep for _ in held], slots, live)
+    let shown: str = if name.starts_with("fn:") { "${a.ns}/${name}" } else { name.clone() }
+    .Function { name: move shown, takes: params.len(), code: move code, held: move values }
+}
+
+/// `name` as item `i` of the list `from`.
+priv fn taken(at: Pos, name: str, ty: str, from: str, i: u64) -> Binding {
+    let item = call(at, "bloonk.data.at", [name_node(at, from), Node { at, expr: .Int("${i}") }])
+    Binding { at, name: name.clone(), keys: [], labels: [], ty: .Some(ty.clone()), is_guess: false, init: move item }
+}

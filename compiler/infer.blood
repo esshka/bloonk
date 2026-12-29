@@ -240,7 +240,7 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
         .Float(_) => .Some("f64"),
         .Bool(_) => .Some("bool"),
         .Text(_) | .Join(_) | .Shown(_) => .Some("str"),
-        .Key(_) => .Some(VAL),
+        .Key(_) | .Lambda { .. } | .Function { .. } => .Some(VAL),
         .As { ty, .. } => .Some(ty.clone()),
         .Unit => .Some(UNIT),
         .Prefix { op, arg } => if op == "!" { .Some("bool") } else { type_of(mut a, arg) },
@@ -252,10 +252,11 @@ priv fn type_of(mut a: Adapter, n: Node) -> Option<str> {
         },
         .Name(x) | .Mut(x) => match find_local_type(a, x) {
             .Some(l) => l.ty.clone(),
-            .None => if is_type_path(x) { built_type(mut a, x, []) } else { .None },
+            .None => if is_type_path(x) { built_type(mut a, x, []) } else if named_function(mut a, n.at, x) is .Some(_) { .Some(VAL) } else { .None },
         },
         .Call { target, args } => {
             if is_type_path(target) { return built_type(mut a, target, args) }
+            if find_local_type(a, target) is .Some(_) { return .Some(VAL) }
             if target == "std.i64.rem_floor" && has_val(mut a, args) { return .Some(VAL) }
             let f = find_function(mut a, target, a.ns)
             result_type(mut a, f, args)
@@ -322,6 +323,7 @@ priv fn core_type(mut a: Adapter, name: str, args: Vec<Node>) -> Option<str> {
         "count" => return .Some("i64"),
         "contains?" | "nil?" => return .Some("bool"),
         "pr-str" => return .Some("str"),
+        "call" | "partial" | "comp" | "apply" => return .Some(VAL),
         _ => (),
     }
     let .Some(ty) = type_of(mut a, args[0]) else { return .None }

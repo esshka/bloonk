@@ -53,7 +53,11 @@ pub enum Expr {
     Each { item: str, source: Node, keep: Node, body: Node },
     /// `reduce`: `body` gives the next `acc`.
     Fold { acc: Binding, item: str, source: Node, body: Node },
-    // Only `adapt` makes the last four.
+    /// `(fn [x] ..)` as a value. `name` says where it is, for messages.
+    Lambda { name: str, params: Vec<Param>, returns: str, body: Node },
+    // Only `adapt` makes the last five.
+    /// The function `code` of this file as a value, with the values that it holds.
+    Function { name: str, takes: u64, code: str, held: Vec<Node> },
     /// A `Val` as a value of type `ty`, which can fail.
     As { ty: str, value: Node },
     /// The callee gets the local for good.
@@ -203,6 +207,8 @@ priv fn free(n: Node) -> Vec<str> {
         },
         .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) => free(x),
         .As { value, .. } => free(value),
+        .Lambda { params, body, .. } => without_all(free(body), [p.name.clone() for p in params]),
+        .Function { held, .. } => free_all(held),
         .Field { base, .. } => free(base),
         .Build { fields, base, .. } => {
             let out = free_all(base)

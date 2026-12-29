@@ -65,6 +65,22 @@ A parameter or a result with no type is a `Val`: its kind is known only when the
 - `(pr-str x)` writes EDN. `clojure.edn/read-string` reads it.
 - `match` works too: `nil`, `:red`, `1`, `"a"`, `(or 1 2)`, `(Val/Int n)`, `(Val/Text s)`, `(Val/Vector xs)`, and `:else` at the end.
 
+**Functions are plain data too.** You can store them, pass them and return them.
+
+```clojure
+(defn adder [n]
+  (fn [x] (+ x n)))
+
+(map (adder 10) [1 2 3])                       ; [11 12 13]
+((comp str (partial * 2)) 4)                   ; "8"
+(apply + 1 [2 3])                              ; 6
+```
+
+- `(fn [x] ..)`, `#(* 2 %)`, the name of a function, and names such as `+` or `inc` are values. So are keywords and maps: `({:a 1} :a)`.
+- Parameters of `fn` can have types: `(fn [x :- i64] :- str ..)`. A call with wrong data is then a failure.
+- A function value holds copies of the locals that it uses. A struct among them needs `{:derive [Data]}`.
+- A function value cannot use the outside world yet. Call such a function by its name.
+
 **A typed place stays strict.** A `Val` enters it only through a check, which Bloonk adds.
 
 ```clojure
@@ -132,7 +148,8 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 - Very big and very small floats print as `1e21`, not `1.0E21`.
 - A typed whole number that is too big stops the program. In plain data it is a failure.
 - `map` and `filter` work at once, on vectors and plain data, and give a vector. There are no lazy sequences.
-- `fn` and `#( )` work only as the first value of `map`, `filter` and `reduce`.
+- `fn` cannot have a name, `& rest` or `[{:keys [a]}]` in its parameters yet. The same goes for `defn`.
+- Two function values are equal when they come from the same place in the code and hold equal values.
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.
 - `assoc` on a vector fails with `std.NotFound` if the place is not there.
 - `(println [1 2])` prints `[1, 2]`, because this vector has a type.
