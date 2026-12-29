@@ -1,0 +1,32 @@
+(ns demo.airlock)
+
+; Two doors. They must never be open at the same time.
+
+(defenum Door Shut Open {:derive [Copy Eq Hash Show]})
+(defenum Action Inner Outer {:derive [Copy Show]})
+(defstruct State [inner :- Door, outer :- Door] {:derive [Copy Eq Hash Show]})
+
+(defn toggle [door :- Door] :- Door
+  (match door
+    Door/Shut Door/Open
+    Door/Open Door/Shut))
+
+; `interlock` is the safety rule. Bloonk also checks a broken twin, where it is off.
+(defmodel airlock [interlock]
+  (start (State {:inner Door/Shut :outer Door/Shut}))
+  (actions Action/Inner Action/Outer)
+  (step [s :- State, a :- Action]
+    (match a
+      Action/Inner (if (and interlock (= (:outer s) Door/Open))
+                     Option/None
+                     (Option/Some (assoc s :inner (toggle (:inner s)))))
+      Action/Outer (if (and interlock (= (:inner s) Door/Open))
+                     Option/None
+                     (Option/Some (assoc s :outer (toggle (:outer s)))))))
+  (never "both doors are open" [s]
+    (and (= (:inner s) Door/Open) (= (:outer s) Door/Open)))
+  {:deadlock true})
+
+(defproperty toggle-twice [n :- i64 :in [0 1]]
+  (let [door (if (= n 0) Door/Shut Door/Open)]
+    (= (toggle (toggle door)) door)))

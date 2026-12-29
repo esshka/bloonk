@@ -53,7 +53,7 @@ pub fn outline(m: Module) -> Module {
         match item {
             .Fn(d) => items.push(.Fn(Defn { pre: [], post: [], body: Node { at: d.at, expr: .Unit }, ..d.clone() })),
             .Type(_) => items.push(item.clone()),
-            .Test { .. } => (),
+            .Test { .. } | .Model(_) | .Property(_) => (),
         }
     }
     Module { at: m.at, name: m.name.clone(), items: move items }
@@ -69,7 +69,7 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
                 types: [p.ty.clone() for p in d.params], returns: d.returns.clone(), needs: d.needs.clone(), fails: d.fails.clone(),
             }),
             .Type(t) => types.push(t.clone()),
-            .Test { .. } => (),
+            .Test { .. } | .Model(_) | .Property(_) => (),
         }
     }
     let a = Adapter {
@@ -89,6 +89,8 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
     a.fails = []
     match item {
         .Type(_) => item.clone(),
+        .Model(m) => .Model(adapt_model(mut a, m)),
+        .Property(p) => .Property(adapt_property(mut a, p)),
         .Test { at, title, body } => .Test { at, title: title.clone(), body: own(mut a, body, .Drop, []) },
         .Fn(d) => {
             for p in d.params {
@@ -102,6 +104,8 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
             if d.name == "main" {
                 needs = join_names(needs, a.needs)
                 failures = join_names(failures, a.fails)
+            } else if d.name.starts_with("bloonk_") && a.needs.len() + a.fails.len() > 0 {
+                fault(mut a, d.at, "a property or a model cannot call something that can fail or that needs the outside world: here ${std.text.join(join_names(a.needs, a.fails), ", ")}")
             } else if needs.len() + failures.len() == 0 && a.needs.len() + a.fails.len() > 0 {
                 let rows: Vec<str> = []
                 if a.needs.len() > 0 { rows.push(":needs [${std.text.join(a.needs, " ")}]") }

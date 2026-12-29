@@ -1,7 +1,7 @@
 # Bloonk
 
 Clojure syntax that compiles to [Blood](https://blood-lang.org) source.
-Blood then checks the types, ownership, effects and contracts. This is an early version (step 3).
+Blood then checks the types, ownership, effects and contracts. This is an early version (step 4).
 
 ```clojure
 (ns demo.hello)
@@ -20,6 +20,7 @@ You need Blood 0.0.24. Its installer puts it in `~/.blood/bin`.
 ./bloonk run examples/lines.bloonk -- README.md
 ./bloonk run examples/shapes.bloonk
 ./bloonk test examples/collections.bloonk
+./bloonk test examples/airlock.bloonk      # a proof
 ```
 
 `bloonk check|test|run|build FILE.bloonk` writes `FILE.blood` next to your file, then runs `blood` on it.
@@ -58,6 +59,37 @@ Your folder needs a `package.blood`. One line is enough: `Package { name: "app" 
 - Type parameters: `{:types [T]}`, or `{:types [(T std.Ord)]}` with a rule for the type.
 - Vectors and maps: `[1 2]`, `{"a" 1}`, `conj`, `assoc`, `get`, `count`, `map`, `filter`, `reduce`, `(fn [x] ..)`, `#(* 2 %)`.
 - `conj` and `assoc` change the value in place at its last use, and a copy before that. So your values never change.
+
+## Proofs
+
+First add Blood's `verify` package to your own package: `blood pkg add verify --test`.
+
+**A property** must be true for random values. Bloonk tries 200, and shows the values if one is wrong.
+
+```clojure
+(defproperty reverse-twice [xs :- (Vec i64) :in [0 9]] {:trials 500}
+  (= (rev (rev xs)) xs))
+```
+
+**A model** has states and steps, and `verify` visits every state that the steps can reach.
+
+```clojure
+(defmodel airlock [interlock]                      ; a switch for each safety rule
+  (start (State {:inner Door/Shut :outer Door/Shut}))
+  (actions Action/Inner Action/Outer)
+  (step [s :- State, a :- Action] ..)              ; an (Option State), None if the step is not allowed
+  (never "both doors are open" [s] ..)
+  {:deadlock true})                                ; it must never stop
+```
+
+- `bloonk test` says `Proved for all 3 states`, or shows each step to the bad state.
+- Bloonk also checks a **broken twin** for each switch: the model with this switch set to `false`. A twin must break a rule, and each `never` must be broken by a twin. If not, your model does not test what you think, and Bloonk refuses it.
+- `Proved` is about the **model**, not about other code. Use the same functions in the model and in your program.
+- A property is not a proof. Bloonk says so in its output.
+- A model with more than 100,000 states is not proved. Make it smaller, or set `{:max-states 1000000}`.
+- If a property stops the program (for example a number that is too big), Blood cannot show the values.
+
+The full example is `examples/airlock.bloonk`.
 
 ## Use Blood code
 

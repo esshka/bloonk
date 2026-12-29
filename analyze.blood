@@ -47,11 +47,13 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
             target: .None, in_loop: false, recurs_to_fn: false, in_test: false,
         }
         let .Sym(kind) = parts[0].kind else { continue }
-        items.push(match kind {
-            "defn" => analyze_fn(mut s, form.at, parts)?,
-            "deftest" => analyze_test(mut s, form.at, parts)?,
-            _ => .Type(analyze_type(mut s, form.at, kind, parts)?),
-        })
+        match kind {
+            "defn" => items.push(analyze_fn(mut s, form.at, parts)?),
+            "deftest" => items.push(analyze_test(mut s, form.at, parts)?),
+            "defmodel" => items.append_move(analyze_model(s, form.at, parts)?),
+            "defproperty" => items.append_move(analyze_property(s, form.at, parts)?),
+            _ => items.push(.Type(analyze_type(mut s, form.at, kind, parts)?)),
+        }
     }
     Module { at: ns.at, name: path(ns_name, head[1].at)?, items: move items }
 }
@@ -83,12 +85,13 @@ priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
 
 /// The name that a top-level form defines. A Blood test keeps its name as plain text.
 priv fn top_name(f: Form) -> Bound fails { Error } {
-    let only = "only `defn`, `deftest`, `defstruct`, `defenum` and `deftype` can be at the top level for now"
+    let only = "only `defn`, `deftest`, `defstruct`, `defenum`, `deftype`, `defproperty` and `defmodel` can be at the top level for now"
     let .List(parts) = f.kind else { fail problem(f.at, only) }
     if parts.is_empty() { fail problem(f.at, only) }
     let .Sym(kind) = parts[0].kind else { fail problem(f.at, only) }
     let is_type = kind == "defstruct" || kind == "defenum" || kind == "deftype"
-    if !is_type && kind != "defn" && kind != "deftest" { fail problem(f.at, only) }
+    let is_value = kind == "defn" || kind == "deftest" || kind == "defproperty" || kind == "defmodel"
+    if !is_type && !is_value { fail problem(f.at, only) }
     if parts.len() < 2 { fail problem(f.at, "this form needs a name") }
     let .Sym(name) = parts[1].kind else { fail problem(parts[1].at, "this must be a name") }
     if name.contains(".") || name.contains("/") { fail problem(parts[1].at, "a new name cannot have `.` or `/`") }
@@ -356,7 +359,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         },
         "match" => return analyze_match(mut s, at, items, tail)?,
         "fn" => fail problem(at, "`fn` can only be the first value of `map`, `filter` or `reduce` for now"),
-        "ns" | "defn" | "deftest" | "defstruct" | "defenum" | "deftype" => fail problem(at, "`${head}` can only be at the top level"),
+        "ns" | "defn" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" => fail problem(at, "`${head}` can only be at the top level"),
         "&" => fail problem(at, "`&` is not a function"),
         _ => (),
     }

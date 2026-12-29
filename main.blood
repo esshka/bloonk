@@ -87,20 +87,24 @@ priv fn run(args: Vec<str>, source: str) -> u8
 
     let origin = Origin { shown: file.clone(), source: source.clone(), made: move made, marks: emitted.marks.clone() }
     // `blood test` and `blood build` leave out the place of some errors, `blood check` gives them all.
-    let code = blood(origin, folder, ["check", made_name.clone()], verb == "check" && is_complete)?
+    let code = blood(origin, folder, ["check", made_name.clone()], if verb == "check" && is_complete { .All } else { .Errors })?
     if code == 0 && !is_complete { fail problem(module.at, "Blood did not give the signatures that this file needs") }
     if code != 0 || verb == "check" { return code }
     let entry = "${module.name}.main"
     match verb {
-        "test" => blood(origin, folder, ["test", made_name], true)?,
+        "test" => {
+            // `--show-output` prints each failure twice, so a failure runs again without it.
+            if has_proofs(module) && blood(origin, folder, ["test", made_name.clone(), "--show-output"], .Proofs)? == 0 { return 0 }
+            blood(origin, folder, ["test", made_name], .All)?
+        },
         "build" => {
             let out: str = if args.len() == 4 { args[3].clone() } else { stem.clone() }
-            blood(origin, folder, ["build", entry, "-o", std.path.join(std.path.resolve(".")?, out)], true)?
+            blood(origin, folder, ["build", entry, "-o", std.path.join(std.path.resolve(".")?, out)], .All)?
         },
         _ => {
             let program = std.path.join(std.sys.temp_dir(), "bloonk-${std.sys.Process.pid()}-${stem}")
             defer remove_quiet(program)
-            let built = blood(origin, folder, ["build", entry, "--dev", "-o", program.clone()], false)?
+            let built = blood(origin, folder, ["build", entry, "--dev", "-o", program.clone()], .Errors)?
             if built != 0 { return built }
             let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(program))]
             for i in 3..args.len() { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(args[i]))) }
@@ -111,6 +115,8 @@ priv fn run(args: Vec<str>, source: str) -> u8
         },
     }
 }
+
+priv fn has_proofs(m: Module) -> bool { m.items.any { item => item is .Model(_) | .Property(_) } }
 
 priv fn has_main(m: Module) -> bool {
     for item in m.items {
@@ -183,9 +189,18 @@ priv fn exit_code(e: std.sys.Exit) -> u8 {
     }
 }
 
+/// What to show when `blood` has no errors.
+@derive(Copy, Eq)
+priv enum Shows {
+    All
+    /// Only the results of models and properties, and the last line.
+    Proofs
+    /// Nothing.
+    Errors
+}
+
 /// Runs `blood ARGS` in `folder`, shows its messages with `.bloonk` places, and gives its exit code.
-/// With `show_ok` false, a good result prints nothing.
-priv fn blood(origin: Origin, folder: str, move args: Vec<str>, show_ok: bool) -> u8
+priv fn blood(origin: Origin, folder: str, move args: Vec<str>, shows: Shows) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError }
 {
@@ -194,7 +209,9 @@ priv fn blood(origin: Origin, folder: str, move args: Vec<str>, show_ok: bool) -
     c.cwd = folder.clone()
     let o = std.sys.Process.run_status(c)?
     let code = exit_code(o.status)
-    if code != 0 || show_ok {
+    if code == 0 && shows is .Proofs {
+        std.sys.Stdio.write_out(proof_notes(o.stdout))?
+    } else if (code != 0 && !(shows is .Proofs)) || shows is .All {
         std.sys.Stdio.write_out(locate(origin, o.stdout))?
         let messages = locate(origin, o.stderr)
         if !messages.is_empty() { std.sys.Stdio.eprintln(messages.trim_end()) }

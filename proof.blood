@@ -1,0 +1,477 @@
+/// `defmodel` and `defproperty`: rules that Blood's `verify` package checks for many or for all cases.
+///
+/// The parts that the user writes become normal functions, so types, copies and moves work as in `defn`.
+/// The rest is fixed text around them.
+namespace bloonk
+
+/// A model with more states than this is not proved, if `:max-states` does not say more.
+priv const MAX_STATES: str = "100000"
+priv const TRIALS: str = "200"
+/// `main` shows the lines of the test output that have this text.
+priv const NOTE: str = "bloonk: "
+
+pub struct Model {
+    pub at: Pos
+    pub title: str
+    /// The name in Blood names.
+    pub name: str
+    /// Safety rules that a broken twin turns off, one at a time.
+    pub switches: Vec<str>
+    pub state: str
+    pub action: str
+    /// The text of each `never`.
+    pub rules: Vec<str>
+    pub deadlock: bool
+    pub max_states: str
+}
+
+pub struct PropertyParam {
+    pub at: Pos
+    pub name: str
+    pub ty: str
+    /// `:in [low high]`
+    pub range: Option<(str, str)>
+    /// Blood code that makes a random value. `adapt` writes it, and the next two.
+    pub make: str
+    /// For a type with a rule: the type below it, which `make` then has.
+    pub base: str
+    /// False when Blood cannot show the value.
+    pub is_shown: bool
+}
+
+pub struct Property {
+    pub at: Pos
+    pub title: str
+    pub name: str
+    pub trials: str
+    pub params: Vec<PropertyParam>
+}
+
+priv fn word_form(at: Pos, name: str) -> Form { Form { at, kind: .Sym(name.clone()) } }
+
+/// `(defn name [params] :- returns (do body..))` as a function item.
+priv fn made_fn(s: Scope, at: Pos, name: str, params: Vec<Form>, returns: Form, body: Vec<Form>) -> Item fails { Error } {
+    let steps: Vec<Form> = [word_form(at, "do")]
+    for f in body { steps.push(f.clone()) }
+    let parts: Vec<Form> = [
+        word_form(at, "defn"), word_form(at, name), Form { at, kind: .Vector(params.clone()) },
+        Form { at, kind: .Key("-") }, returns.clone(), list(at, move steps),
+    ]
+    let own = Scope { locals: [], ..s.clone() }
+    analyze_fn(mut own, at, parts)?
+}
+
+/// `(defmodel name "doc" [switch ..] (start ..) (actions ..) (step [s :- S a :- A] ..) (never "text" [s] ..) {:deadlock true})`
+priv fn analyze_model(s: Scope, at: Pos, parts: Vec<Form>) -> Vec<Item> fails { Error } {
+    let .Sym(title) = parts[1].kind else { fail problem(at, "this must be a name") }
+    let name = munge(title, parts[1].at)?
+    let i: u64 = 2
+    if i < parts.len() && parts[i].kind is .Text(_) { i += 1 }
+    let hint = "a model needs a switch for each safety rule, such as `[interlock]`: Bloonk turns it off to make a broken twin"
+    if i >= parts.len() { fail problem(at, hint) }
+    let .Vector(switch_forms) = parts[i].kind else { fail problem(parts[i].at, hint) }
+    if switch_forms.is_empty() { fail problem(parts[i].at, hint) }
+    let switches: Vec<str> = []
+    let shared: Vec<Form> = []
+    for f in switch_forms {
+        let .Sym(switch) = f.kind else { fail problem(f.at, "a switch must be a name") }
+        switches.push(munge(switch, f.at)?)
+        shared.push(f.clone())
+        shared.push(Form { at: f.at, kind: .Key("-") })
+        shared.push(word_form(f.at, "bool"))
+    }
+    i += 1
+
+    let deadlock = false
+    let max_states: str = MAX_STATES
+    let step: Option<Form> = .None
+    let clauses: Vec<Form> = []
+    for j in i..parts.len() {
+        let f = parts[j]
+        if f.kind is .Map(entries) && j + 1 == parts.len() {
+            for e in 0..entries.len() / 2 {
+                let key = entries[e * 2]
+                let value = entries[e * 2 + 1]
+                if key.kind is .Key(k) && k == "deadlock" && value.kind is .Bool(b) {
+                    deadlock = b
+                } else if key.kind is .Key(k) && k == "max-states" && value.kind is .Int(n) && !n.starts_with("-") {
+                    max_states = n.clone()
+                } else {
+                    fail problem(key.at, "the options here are `:deadlock true` and `:max-states 100000`")
+                }
+            }
+            continue
+        }
+        if clause_name(f) == "step" {
+            if step is .Some(_) { fail problem(f.at, "a model has one `step`") }
+            step = .Some(f.clone())
+        }
+        clauses.push(f.clone())
+    }
+    let .Some(step) = step else { fail problem(at, "a model needs `(step [s :- State, a :- Action] ..)`") }
+    let .List(step_parts) = step.kind else { fail problem(at, "a model needs `(step [s :- State, a :- Action] ..)`") }
+    let shape = "write this as `(step [s :- State, a :- Action] ..)`: it gives an `(Option State)`"
+    if step_parts.len() < 3 { fail problem(step.at, shape) }
+    let .Vector(step_params) = step_parts[1].kind else { fail problem(step.at, shape) }
+    if step_params.len() != 6 { fail problem(step.at, shape) }
+    let state = step_params[2]
+    let action = step_params[5]
+
+    let items: Vec<Item> = []
+    let rules: Vec<str> = []
+    let seen: Vec<str> = []
+    for f in clauses {
+        let kind = clause_name(f)
+        let .List(xs) = f.kind else { fail problem(f.at, "a model has `start`, `actions`, `step` and `never`") }
+        let rest = [xs[j].clone() for j in 1..xs.len()]
+        if kind != "never" && seen.contains(kind) { fail problem(f.at, "a model has one `${kind}`") }
+        match kind {
+            "start" | "actions" => {
+                if rest.is_empty() { fail problem(f.at, "`${kind}` needs at least one value") }
+                let item = if kind == "start" { state.clone() } else { action.clone() }
+                let many = list(f.at, [word_form(f.at, "Vec"), move item])
+                items.push(made_fn(s, f.at, "bloonk-${title}-${kind}", shared, many, [Form { at: f.at, kind: .Vector(move rest) }])?)
+            },
+            "step" => {
+                let params = joined(shared, step_params)
+                let many = list(f.at, [word_form(f.at, "Option"), state.clone()])
+                items.push(made_fn(s, f.at, "bloonk-${title}-step", params, many, [xs[j].clone() for j in 2..xs.len()])?)
+            },
+            "never" => {
+                let hint = "write this as `(never \"what must not happen\" [s] test)`"
+                if xs.len() < 4 { fail problem(f.at, hint) }
+                let .Text(text) = xs[1].kind else { fail problem(f.at, hint) }
+                let .Vector(names) = xs[2].kind else { fail problem(f.at, hint) }
+                if names.len() != 1 { fail problem(f.at, hint) }
+                let params = joined(shared, [names[0].clone(), Form { at: f.at, kind: .Key("-") }, state.clone()])
+                items.push(made_fn(
+                    s, f.at, "bloonk-${title}-never-${rules.len()}", params, word_form(f.at, "bool"), [xs[j].clone() for j in 3..xs.len()],
+                )?)
+                rules.push(text.clone())
+            },
+            _ => fail problem(f.at, "a model has `start`, `actions`, `step` and `never`"),
+        }
+        seen.push(kind)
+    }
+    for kind in ["start", "actions"] {
+        if !seen.contains(kind) { fail problem(at, "a model needs `(${kind} ..)`") }
+    }
+    if rules.is_empty() && !deadlock { fail problem(at, "a model needs a rule: `(never \"what must not happen\" [s] test)`") }
+    items.push(.Model(Model {
+        at, title: title.clone(), name: move name, switches: move switches, state: type_name(s.aliases, state)?,
+        action: type_name(s.aliases, action)?, rules: move rules, deadlock, max_states: move max_states,
+    }))
+    items
+}
+
+priv fn clause_name(f: Form) -> str {
+    if f.kind is .List(xs) && !xs.is_empty() && xs[0].kind is .Sym(name) { name.clone() } else { "" }
+}
+
+priv fn joined(a: Vec<Form>, b: Vec<Form>) -> Vec<Form> {
+    let out = a.clone()
+    for x in b { out.push(x.clone()) }
+    out
+}
+
+/// `(defproperty name [x :- i64 :in [0 9] ..] {:trials 500} test)`
+priv fn analyze_property(s: Scope, at: Pos, parts: Vec<Form>) -> Vec<Item> fails { Error } {
+    let .Sym(title) = parts[1].kind else { fail problem(at, "this must be a name") }
+    let name = munge(title, parts[1].at)?
+    let shape = "write this as `(defproperty ${title} [x :- i64] (= x x))`"
+    let i: u64 = 2
+    if i < parts.len() && parts[i].kind is .Text(_) { i += 1 }
+    if i + 1 >= parts.len() { fail problem(at, shape) }
+    let .Vector(xs) = parts[i].kind else { fail problem(parts[i].at, shape) }
+    i += 1
+    let trials: str = TRIALS
+    if i + 1 < parts.len() && parts[i].kind is .Map(entries) {
+        let is_ok = entries.len() == 2 && entries[0].kind is .Key(k) && k == "trials"
+        if is_ok && entries[1].kind is .Int(n) && !n.starts_with("-") && n != "0" { trials = n.clone() } else {
+            fail problem(parts[i].at, "the option here is `{:trials 500}`")
+        }
+        i += 1
+    }
+    let params: Vec<PropertyParam> = []
+    let plain: Vec<Form> = []
+    let p: u64 = 0
+    while p < xs.len() {
+        let .Sym(param) = xs[p].kind else { fail problem(xs[p].at, "a parameter must be a name") }
+        if p + 2 >= xs.len() { fail problem(xs[p].at, "`${param}` needs a type, such as `${param} :- i64`") }
+        for j in p..p + 3 { plain.push(xs[j].clone()) }
+        let range: Option<(str, str)> = .None
+        let ty = type_name(s.aliases, xs[p + 2])?
+        let param_at = xs[p].at
+        p += 3
+        if p < xs.len() && xs[p].kind is .Key(k) && k == "in" {
+            let hint = "write the range as `:in [0 9]`, with the lower number first"
+            if p + 1 >= xs.len() { fail problem(xs[p].at, hint) }
+            let .Vector(ends) = xs[p + 1].kind else { fail problem(xs[p].at, hint) }
+            if ends.len() != 2 { fail problem(xs[p].at, hint) }
+            let .Int(low) = ends[0].kind else { fail problem(xs[p].at, hint) }
+            let .Int(high) = ends[1].kind else { fail problem(xs[p].at, hint) }
+            range = .Some((low.clone(), high.clone()))
+            p += 2
+        }
+        params.push(PropertyParam { at: param_at, name: munge(param, param_at)?, ty: move ty, range: move range, make: "", base: "", is_shown: false })
+    }
+    let holds = made_fn(s, at, "bloonk-${title}-holds", plain, word_form(at, "bool"), [parts[j].clone() for j in i..parts.len()])?
+    [move holds, .Property(Property { at, title: title.clone(), name: move name, trials: move trials, params: move params })]
+}
+
+/// Checks what `verify` needs from the user's types.
+priv fn adapt_model(mut a: Adapter, m: Model) -> Model {
+    need_verify(mut a, m.at)
+    let seen: Vec<str> = []
+    need_derive(mut a, m.state, ["Eq", "Hash", "Show"], "the state of a model", mut seen)
+    seen = []
+    need_derive(mut a, m.action, ["Show"], "an action of a model", mut seen)
+    m.clone()
+}
+
+priv fn adapt_property(mut a: Adapter, p: Property) -> Property {
+    need_verify(mut a, p.at)
+    let params: Vec<PropertyParam> = []
+    for x in p.params {
+        let make = random_value(mut a, x.at, x.ty, x.range)
+        let base: str = if find_type(a, x.ty) is .Some(def) && def.shape is .Rule { base: b, .. } { b.clone() } else { "" }
+        // `Percent(..)` around the number goes into its own line, so that a failure can show the number.
+        if !base.is_empty() { make = make[x.ty.len() + 1..make.len() - 1].clone() }
+        let is_shown = !base.is_empty() || !has_rule(a, x.ty)
+        params.push(PropertyParam { make: move make, base: move base, is_shown, ..x.clone() })
+    }
+    Property { params: move params, ..p.clone() }
+}
+
+priv fn has_rule(a: Adapter, ty: str) -> bool {
+    find_type(a, ty) is .Some(def) && def.shape is .Rule { .. } || type_args(ty).any({ x => has_rule(a, x) })
+}
+
+priv fn need_verify(mut a: Adapter, at: Pos) {
+    if find_path(mut a, ["verify.spec"]) is .None {
+        fault(mut a, at, "this needs Blood's `verify` package: run `blood pkg add verify --test` next to `package.blood`")
+    }
+}
+
+/// Reports the first of the user's own types in `ty` that does not derive all of `wanted`.
+priv fn need_derive(mut a: Adapter, ty: str, wanted: Vec<str>, user: str, mut seen: Vec<str>) {
+    for arg in type_args(ty) { need_derive(mut a, arg, wanted, user, mut seen) }
+    let .Some(def) = find_type(a, ty) else { return }
+    if seen.contains(def.name) { return }
+    seen.push(def.name.clone())
+    for w in wanted {
+        if !def.derive.any({ d => last_part(d) == last_part(w) }) {
+            fault(mut a, def.at, "`${def.name}` is part of ${user}, so it needs `{:derive [${std.text.join(wanted, " ")}]}`")
+        }
+    }
+    match def.shape {
+        .Struct(fields) => { for f in fields { need_derive(mut a, f.ty, wanted, user, mut seen) } },
+        .Enum(variants) => {
+            for v in variants {
+                for f in v.fields { need_derive(mut a, f.ty, wanted, user, mut seen) }
+            }
+        },
+        .Rule { .. } => (),
+    }
+}
+
+/// Blood code for a random value of type `ty`. Small numbers come often, because many bugs are there.
+priv fn random_value(mut a: Adapter, at: Pos, ty: str, range: Option<(str, str)>) -> str {
+    let t = "bloonk_t"
+    let args = type_args(ty)
+    if range is .Some(_) && (ty == "str" || ty == "bool" || ty == "f64" || ty == "f32") {
+        fault(mut a, at, "`:in` does not work on the type `${ty}`")
+    }
+    match last_part(type_head(ty)) {
+        "bool" => "${t}.bool()",
+        "str" => "${t}.utf8(12)",
+        "i64" | "i32" | "i16" | "i8" => {
+            let cast = if ty == "i64" { "" } else { ".to_${ty}()" }
+            if range is .Some(r) { return "${t}.int_span(${r.0}, ${r.1})${cast}" }
+            "(if ${t}.bool() { ${t}.draw<${ty}>() } else { ${t}.int_span(-9, 9)${cast} })"
+        },
+        "u64" | "u32" | "u16" | "u8" => {
+            let cast = if ty == "u64" { "" } else { ".to_${ty}()" }
+            if range is .Some(r) { return "${t}.uint_span(${r.0}, ${r.1})${cast}" }
+            "(if ${t}.bool() { ${t}.draw<${ty}>() } else { ${t}.uint_span(0, 9)${cast} })"
+        },
+        "Vec" if args.len() == 1 => "${t}.vec<${args[0]}>(12) { mut ${t} => ${random_value(mut a, at, args[0], range)} }",
+        "Option" if args.len() == 1 =>
+            "(if ${t}.bool() { Option.Some(${random_value(mut a, at, args[0], range)}) } else { Option.None })",
+        _ => {
+            if find_type(a, ty) is .Some(def) && def.shape is .Rule { base, .. } {
+                if range is .None { fault(mut a, at, "`${ty}` has a rule, so say which numbers to try: `:- ${ty} :in [0 9]`") }
+                return "${ty}(${random_value(mut a, at, base, range)})"
+            }
+            if range is .Some(_) { fault(mut a, at, "`:in` does not work on the type `${ty}`") }
+            let seen: Vec<str> = []
+            need_derive(mut a, ty, ["Eq", "Show", "std.Draw"], "a random value", mut seen)
+            "${t}.draw<${ty}>()"
+        },
+    }
+}
+
+/// Writes each line of `text`, one level in.
+priv fn put_lines(mut w: Writer, text: str) {
+    w.indent += 1
+    for l in text.lines() {
+        start_line(mut w)
+        put(mut w, l)
+    }
+    w.indent -= 1
+}
+
+priv fn close_block(mut w: Writer) {
+    start_line(mut w)
+    put(mut w, "}")
+}
+
+priv fn emit_property(mut w: Writer, p: Property) {
+    enter(mut w, p.at)
+    put(mut w, "test ${quoted(p.title)} {")
+    put_lines(mut w, "let bloonk_verdict = verify.check(.{ name: ${quoted(p.title)}, trials: ${p.trials} }) { mut bloonk_t =>")
+    w.indent += 1
+    for x in p.params {
+        w.indent += 1
+        start_line(mut w)
+        enter(mut w, x.at)
+        let made: str = if x.base.is_empty() { x.name.clone() } else { "bloonk_raw" }
+        put(mut w, "let ${made}: ${if x.base.is_empty() { x.ty.clone() } else { x.base.clone() }} = ${x.make};")
+        leave(mut w)
+        w.indent -= 1
+        // A failure then shows the values.
+        if x.is_shown { put_lines(mut w, "bloonk_t.show(${quoted(x.name)}, ${made});") }
+        if !x.base.is_empty() { put_lines(mut w, "let ${x.name}: ${x.ty} = ${x.ty}(bloonk_raw);") }
+    }
+    put_lines(mut w, "bloonk_${p.name}_holds(${std.text.join([x.name.clone() for x in p.params], ", ")})")
+    close_block(mut w)
+    w.indent -= 1
+    put_lines(mut w, """
+        if bloonk_verdict is verify.Proof.Violated { detail, .. } {
+            let shown = detail.split_once("trace: ") ?? std.text.Pair { before: "", after: detail.clone() };
+            let values = shown.after.split_once("; seed") ?? std.text.Pair { before: shown.after.clone(), after: "" };
+            std.r#test.fail_msg("${escaped(p.title)} is false for: $${values.before}")
+        };
+        bloonk_verdict.assert_ok();
+        """)
+    put_lines(mut w, "let _ = dbg(${quoted("${NOTE}${p.title}: no counterexample in ${p.trials} random cases (this is not a proof)")});")
+    close_block(mut w)
+    leave(mut w)
+}
+
+priv fn emit_model(mut w: Writer, m: Model) {
+    let kind = "BloonkModel_${m.name}"
+    let spec = "verify.spec<${kind}, ${m.state}, ${m.action}>"
+    let from_m = std.text.join(["m.${x}" for x in m.switches], ", ")
+    let all_on = std.text.join(["true" for _ in m.switches], ", ")
+    let call = "bloonk_${m.name}"
+    enter(mut w, m.at)
+    put(mut w, "@derive(Copy)")
+    start_line(mut w)
+    put(mut w, "priv struct ${kind} {")
+    for x in m.switches { put_lines(mut w, "${x}: bool,") }
+    // 0 for all rules, or the number of the only rule to check.
+    put_lines(mut w, "bloonk_rule: u64,")
+    close_block(mut w)
+    line(mut w)
+    start_line(mut w)
+    put(mut w, "impl verify.Model<${m.state}, ${m.action}> for ${kind} {")
+    put_lines(mut w, """
+        fn init(m: Self, mut out: Vec<${m.state}>) {
+            for s in ${call}_start(${from_m}) { out.push(s.clone()) }
+        }
+        fn actions(m: Self, s: ${m.state}, mut out: Vec<${m.action}>) {
+            for a in ${call}_actions(${from_m}) {
+                if ${call}_step(${from_m}, s, a) is .Some(_) { out.push(a.clone()) }
+            }
+        }
+        fn step(m: Self, s: ${m.state}, a: ${m.action}) -> Option<${m.state}> { ${call}_step(${from_m}, s, a) }
+        fn check(m: Self, s: ${m.state}, mut broken: Vec<verify.FailureId>) {
+        """)
+    for i in 0..m.rules.len() {
+        put_lines(mut w, "    if (m.bloonk_rule == 0 || m.bloonk_rule == ${i + 1}) && ${call}_never_${i}(${from_m}, s) {")
+        put_lines(mut w, "        broken.push(verify.FailureId.invariant(${quoted(m.title)}, verify.FailureKind.Custom(${quoted(m.rules[i])})))")
+        put_lines(mut w, "    }")
+    }
+    put_lines(mut w, "}")
+    close_block(mut w)
+    line(mut w)
+
+    start_line(mut w)
+    put(mut w, "test ${quoted(m.title)} {")
+    let on = std.text.join(["${x}: true" for x in m.switches], ", ")
+    put_lines(mut w, """
+        let spec = ${spec}(${kind} { ${on}, bloonk_rule: 0 });
+        let report = spec.try_explore(.{ name: ${quoted(m.title)}, deadlock: ${m.deadlock}, max_states: .Some(${m.max_states}) });
+        match report.verdict {
+            verify.Proof.Proved { stats: verify.ProofStats.Graph { states, edges, .. } } => {
+                let _ = dbg("${NOTE}${escaped(m.title)}: Proved for all $${states} states and $${edges} steps of the model");
+            },
+            verify.Proof.Violated { id, witness: verify.Witness.Trace { steps, root }, .. } => {
+                let what = match id.kind {
+                    verify.FailureKind.Custom(text) => text.clone(),
+                    verify.FailureKind.Deadlock => "no step is possible",
+                    _ => id.text(),
+                };
+                let s = ${call}_start(${all_on})[root ?? 0].clone();
+                let story = "${escaped(m.title)} is Violated: $${what}\\n  start: $${s}";
+                for a in steps {
+                    if ${call}_step(${all_on}, s, a) is .Some(next) { s = next.clone() };
+                    story.push("\\n  $${a}: $${s}");
+                };
+                std.r#test.fail_msg(story)
+            },
+            verify.Proof.Bounded { .. } => {
+                std.r#test.fail_msg("${escaped(m.title)} is not proved: it has more than ${m.max_states} states. Make it smaller, or set `:max-states`")
+            },
+            _ => { report.verdict.assert_proved() },
+        }
+        """)
+    close_block(mut w)
+    line(mut w)
+
+    // Each switch goes off alone, and each rule is checked alone. So a rule that nothing can break shows up too.
+    // A system that stops counts as broken, but needs no twin: to turn a safety rule off seldom stops a system.
+    let checks = m.rules.len() + (if m.deadlock { 1 } else { 0 })
+    let twin = std.text.join(["${m.switches[i]}: twin != ${i}" for i in 0..m.switches.len()], ", ")
+    start_line(mut w)
+    put(mut w, "test ${quoted("${m.title}: broken twins")} {")
+    put_lines(mut w, """
+        let switches: Vec<str> = [${std.text.join([quoted(x) for x in m.switches], ", ")}];
+        let rules: Vec<str> = [${std.text.join([quoted(x) for x in m.rules], ", ")}];
+        let useful: Vec<bool> = [false for _ in switches];
+        let caught: Vec<bool> = [false for _ in rules];
+        for twin in 0..switches.len() {
+            for rule in 0..${checks} {
+                let spec = ${spec}(${kind} { ${twin}, bloonk_rule: rule + 1 });
+                let deadlock = rule == rules.len();
+                let report = spec.try_explore(.{ name: ${quoted(m.title)}, deadlock, max_states: .Some(${m.max_states}) });
+                if report.verdict is verify.Proof.Violated { .. } {
+                    useful[twin] = true;
+                    if !deadlock { caught[rule] = true };
+                };
+            };
+        };
+        for i in 0..switches.len() {
+            if !useful[i] { std.r#test.fail_msg("${escaped(m.title)}: all rules hold also when `$${switches[i]}` is false, so it does nothing in this model") };
+        };
+        for i in 0..rules.len() {
+            if !caught[i] { std.r#test.fail_msg("${escaped(m.title)}: no broken twin breaks the rule `$${rules[i]}`, so this model does not test it") };
+        };
+        let _ = dbg("${NOTE}${escaped(m.title)}: $${switches.len()} broken twin(s) Violated, as they must be");
+        """)
+    close_block(mut w)
+    leave(mut w)
+}
+
+/// The notes in the output of `blood test --show-output`, and its last line.
+priv fn proof_notes(output: str) -> str {
+    let out = ""
+    let last = ""
+    for l in output.lines() {
+        let at = l.find(NOTE) ?? l.len()
+        if at < l.len() { out.push("${l[at + NOTE.len()..]}\n") }
+        if !l.trim().is_empty() { last = l.clone() }
+    }
+    "${out}${last}\n"
+}

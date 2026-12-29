@@ -23,10 +23,15 @@ finish() {
 }
 
 # own_folder FILE: makes a package with only this file, and prints its folder.
+# Only a file with proofs gets the `verify` package, because Blood needs time to compile it.
 own_folder() {
-    folder="$logs/$(basename "$1" .bloonk).d"
-    mkdir "$folder"
-    cp examples/package.blood "$1" "$folder/"
+    folder=$(mktemp -d "$logs/XXXXXX")
+    cp "$1" "$folder/"
+    if grep -q '(defmodel\|(defproperty' "$1"; then
+        cp examples/package.blood examples/package.lock "$folder/"
+    else
+        echo 'Package { name: "examples" }' >"$folder/package.blood"
+    fi
     echo "$folder"
 }
 
@@ -52,6 +57,20 @@ refused() {
     case $got in *"$words"*"$place"*) ;; *) echo "want: $want"; echo "got: $got"; return 1 ;; esac
 }
 
+proved() {
+    folder=$(own_folder examples/airlock.bloonk)
+    got=$(./bloonk test "$folder/airlock.bloonk") || { echo "$got"; return 1; }
+    case $got in *'airlock: Proved for all 3 states'*'1 broken twin(s) Violated'*) ;; *) echo "$got"; return 1 ;; esac
+}
+
+# With a wrong safety rule, Bloonk shows how both doors open.
+wrong_model() {
+    folder=$(own_folder examples/airlock.bloonk)
+    sed 's/(and interlock (= (:inner s) Door\/Open))/(and interlock (= (:inner s) Door\/Shut))/' examples/airlock.bloonk >"$folder/airlock.bloonk"
+    if got=$(./bloonk test "$folder/airlock.bloonk" 2>&1); then echo "the wrong model passed"; return 1; fi
+    case $got in *'airlock is Violated: both doors are open'*'Action.Outer: State { inner: Door.Open, outer: Door.Open }'*) ;; *) echo "$got"; return 1 ;; esac
+}
+
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
@@ -68,6 +87,8 @@ job numbers example numbers
 job collections example collections
 job shapes example shapes 'Ann is 42 next year
 area: 12'
+job proved proved
+job wrong-model wrong_model
 job lines example lines 'x
 y' -- "$logs/note"
 for file in test/refused/*.bloonk; do job "$(basename "$file" .bloonk)" refused "$file"; done

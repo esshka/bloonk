@@ -1,0 +1,95 @@
+namespace bloonk
+
+const LOCK: str = """
+    (defenum Act Up {:derive [Show]})
+    (defmodel count-up [bounded]
+      (start 0)
+      (actions Act/Up)
+      (step [n :- i64, a :- Act] (if (and bounded (> n 2)) Option/None (Option/Some (inc n))))
+      (never "too $$high" [n] (> n 3))
+      {:max-states 9})
+    """
+
+/// Like `adapted`, but gives the whole file.
+priv fn whole(source: str) -> str fails { Error } {
+    let module = analyze(read("(ns t.a)\n${source}")?)?
+    let known: Map<str, str> = Map.new()
+    loop {
+        let out = adapt(module, known)
+        if out.asks.is_empty() {
+            if out.problem is .Some(e) { fail e.clone() }
+            return emit(out.module, "a").text
+        }
+        for name in out.asks { known.insert(name.clone(), if name == "verify.spec" { "pub fn verify.spec()" } else { "" }) }
+    }
+}
+
+priv fn whole_refusal(source: str) -> str {
+    try { whole(source)? } catch { Error { at, message } => "${at.line}:${at.col} ${message}" }
+}
+
+test "the parts of a model become functions with the switches as parameters" {
+    let out = whole(LOCK)?
+    assert out.contains("pub fn bloonk_count_up_start(bounded: bool) -> Vec<i64> {")
+    assert out.contains("pub fn bloonk_count_up_step(bounded: bool, n: i64, a: Act) -> Option<i64> {")
+    assert out.contains("pub fn bloonk_count_up_never_0(bounded: bool, n: i64) -> bool {")
+    assert out.contains("impl verify.Model<i64, Act> for BloonkModel_count_up {")
+}
+
+test "a model is explored with its rules on, and again with each switch off" {
+    let out = whole(LOCK)?
+    assert out.contains("BloonkModel_count_up { bounded: true, bloonk_rule: 0 }")
+    assert out.contains("BloonkModel_count_up { bounded: twin != 0, bloonk_rule: rule + 1 }")
+    assert out.contains("max_states: .Some(9)")
+}
+
+test "the text of a rule stays text" {
+    assert whole(LOCK)?.contains("verify.FailureKind.Custom(\"too $$$$high\")")
+}
+
+test "a property draws its values, and shows them" {
+    let out = whole("(defproperty fair [xs :- (Vec i64) :in [0 9], s :- str] {:trials 7} (= xs xs))")?
+    assert out.contains("trials: 7")
+    assert out.contains("let xs: Vec<i64> = bloonk_t.vec<i64>(12) { mut bloonk_t => bloonk_t.int_span(0, 9) };")
+    assert out.contains("bloonk_t.show(\"xs\", xs);")
+    assert out.contains("bloonk_fair_holds(xs, s)")
+}
+
+test "a type with a rule draws the number below it" {
+    let out = whole("(deftype P :- u64 (<= % 100))\n(defproperty x [p :- P :in [0 100], ps :- (Vec P) :in [0 1]] true)")?
+    assert out.contains("let bloonk_raw: u64 = bloonk_t.uint_span(0, 100);")
+    assert out.contains("let p: P = P(bloonk_raw);")
+    assert out.contains("P(bloonk_t.uint_span(0, 1))") && !out.contains("show(\"ps\"")
+}
+
+priv fn model(parts: str) -> str { "(defenum A Up {:derive [Show]})\n(defmodel m ${parts})" }
+
+test "what a model needs" {
+    let step = "(step [n :- i64, a :- A] Option/None)"
+    assert whole_refusal(model("[] (start 0)")).contains("needs a switch for each safety rule")
+    assert whole_refusal(model("[x] (start 0) (actions A/Up) ${step}")).contains("a model needs a rule")
+    assert whole_refusal(model("[x] (actions A/Up) ${step} (never \"a\" [n] false)")).contains("a model needs `(start ..)`")
+    assert whole_refusal(model("[x] (start 0) (start 1) ${step}")).contains("a model has one `start`")
+    assert whole_refusal(model("[x] (start 0) (actions A/Up)")).contains("a model needs `(step")
+    assert whole_refusal(model("[x] (start 0) (actions A/Up) ${step} (never [n] false)")).contains("write this as `(never")
+    assert whole_refusal(model("[x] (start 0) (actions A/Up) ${step} (nope)")).contains("a model has `start`, `actions`")
+}
+
+test "the types of a model must derive what verify needs" {
+    let source = "(defenum D A)\n(defstruct S [d :- D] {:derive [Eq Hash Show]})\n(defenum Go G {:derive [Show]})\n(defmodel m [x] (start (S {:d D/A})) (actions Go/G) (step [s :- S, a :- Go] Option/None) (never \"a\" [s] false))"
+    assert whole_refusal(source) == "2:1 `D` is part of the state of a model, so it needs `{:derive [Eq Hash Show]}`"
+}
+
+test "what a property refuses" {
+    assert whole_refusal("(defproperty x [p] true)").contains("needs a type")
+    assert whole_refusal("(defproperty x [p :- i64 :in [1]] true)").contains("write the range as")
+    assert whole_refusal("(defproperty x [p :- str :in [1 2]] true)")== "2:17 `:in` does not work on the type `str`"
+    assert whole_refusal("(deftype P :- u64 (<= % 9))\n(defproperty x [p :- P] true)").contains("say which numbers to try")
+    assert whole_refusal("(defstruct U [a :- i64])\n(defproperty x [u :- U] true)").contains("`U` is part of a random value")
+    assert whole_refusal("(defproperty x [n :- i64] {:trials 0} true)").contains("the option here is")
+}
+
+test "only the notes and the last line of a good run are shown" {
+    let output = "x.y (depth 0) native\n  pass cases=1\na.blood:4: bloonk: lock: Proved\n\nok passed=1\n"
+    assert proof_notes(output) == "lock: Proved\nok passed=1\n"
+}
