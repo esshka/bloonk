@@ -23,6 +23,17 @@ test "a part of a ref is read without a copy of the whole" {
     assert !out.contains("read_ref") && out.split("ref_get(r, ").len() == 3 && out.contains("ref_count(r)")
 }
 
+test "a function of the user in an alter copies no whole value" {
+    let out = adapted_file(in_file("(defn pay [m k n] (assoc m k (+ (get m k 0) n))) (defn f [r :- Ref k] (dosync (alter r pay k 5) (alter r (fn [m] (if (:a m) (dissoc m k) m))) nil))"))?
+    // The version for parts reads and writes one key.
+    assert out.contains("bloonk_shared_0(bloonk_refs: std.sync.Mutex<bloonk.data.Store>, m: bloonk.data.Held, k: bloonk.data.Val, n: bloonk.data.Val) -> bloonk.data.Held")
+    assert !out.contains("part_val(bloonk_refs, m)") && !out.contains("part_val(r.db, m)") && !out.contains("alter_only")
+    // The normal function is still there for other callers.
+    assert out.contains("pub fn pay(m: bloonk.data.Val, ")
+    // Code that it does not know gets a normal copy.
+    assert adapted_file(in_file("(defn f [r :- Ref] (dosync (alter r (fn [m] (try (sort m) (catch Exception _ m))))))"))?.contains("let m: bloonk.data.Val = bloonk.data.part_val(r.db, m);")
+}
+
 test "names of the user win" {
     let out = adapted_file(in_file("(defstruct Ref [n :- i64]) (defn alter [a b c] c) (defn f [r :- Ref] (alter 1 2 (:n r)))"))?
     assert !out.contains("bloonk.data.alter") && !out.contains("bloonk.data.Ref")

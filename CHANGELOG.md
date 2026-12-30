@@ -9,7 +9,7 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ### Added
 
-- Change values together with `ref`, `dosync`, `alter` and `ref-set`, as in Clojure. After a failure all refs have their old values, and no other task sees half of a transaction. A change of a big value in a ref copies only a small part of it. The [guide](GUIDE.md#transactions) says what is different from Clojure.
+- Change values together with `ref`, `dosync`, `alter` and `ref-set`, as in Clojure. After a failure all refs have their old values, and no other task sees half of a transaction. A change of a big value in a ref copies only a small part of it, also with your own functions in `alter`. The [guide](GUIDE.md#transactions) says what is different from Clojure.
 
 ### Fixed
 

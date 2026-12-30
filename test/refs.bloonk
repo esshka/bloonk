@@ -28,6 +28,22 @@
     (dosync (alter r update-in [:a :b] + 4) (alter r assoc-in [:a :c] 2) (alter r dissoc :none [1 2]))
     (is (= @r {:a {:b 5 :c 2}}))))
 
+; The versions of these functions for `alter` work on the parts of a value.
+(defn grow [m n] (if (< n 1) m (grow (assoc m n (count m)) (dec n))))
+(defn owner [{:keys [name] :as all} t] (assoc all :label (str name t)))
+
+(deftest functions-of-the-user
+  (let [r (ref {:name "a" :items [1 2]}) t (ref 5)]
+    (dosync (alter r grow 3) (alter r owner "!"))
+    (is (= @r {:name "a" :items [1 2] 3 2 2 3 1 4 :label "a!"}))
+    (is (= (dosync (alter r (fn [m] (:items m)))) [1 2]))
+    ; The function reads another ref, and a value from outside whose name is the same as one of its own.
+    (let [m 7 x 1]
+      (dosync (alter r (fn [x m] (reduce (fn [all i] (conj all (+ i m @t))) x [1 2])) m) (alter t + m)))
+    (is (= [@r @t] [[1 2 13 14] 12]))
+    (is (= (try (dosync (alter r (fn [m] (nth m 100)))) (catch Exception _ :no)) :no))
+    (is (= (try (alter r (fn [m] m)) (catch Exception e (ex-message e))) "`alter` works only inside of `dosync`"))))
+
 (deftest failures
   (let [r (ref 1)]
     ; As in Clojure, a failure that the outer one catches does not undo the inner one.

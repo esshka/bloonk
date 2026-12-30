@@ -60,6 +60,9 @@ priv struct Adapter {
     hub: Option<str>
     /// The store of the refs that the function around has.
     store: Option<str>
+    /// The functions of this file, and the versions of them for the parts of a ref.
+    fns: Vec<Defn>
+    versions: Map<str, str>
     /// Each `go` of the function around.
     starts: Vec<Start>
 }
@@ -100,7 +103,7 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
     }
     let a = Adapter {
         known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
-        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, starts: [],
+        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, fns: [d.clone() for item in m.items if item is .Fn(d)], versions: Map.new(), starts: [],
     }
     add_outside(mut a)
     let items = adapt_items(mut a, m.items)
@@ -120,6 +123,8 @@ priv fn adapt_items(mut a: Adapter, items: Vec<Item>) -> Vec<Item> {
     a.made = 0
     a.lifted = []
     a.done = []
+    a.versions = Map.new()
+    a.own = [f.clone() for f in a.own if !f.path.contains(SHARED)]
     a.types = [t.clone() for t in a.types if !t.name.starts_with("Bloonk")]
     a.held = []
     let out = [adapt_item(mut a, item) for item in items]
@@ -193,7 +198,7 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
                 })
             }
             a.hub = hub_of(a.locals)
-            a.store = store_of(a.locals)
+            a.store = if d.name.starts_with(SHARED) { .Some(STORE) } else { store_of(a.locals) }
             let pre = [adapt_contract(mut a, p) for p in d.pre]
             push_local(mut a, RESULT, true, .Some(d.returns.clone()))
             let post = [adapt_contract(mut a, p) for p in d.post]
@@ -204,7 +209,8 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
             let failures = d.fails.clone()
             // Bloonk writes this one itself. The rest of the row is for the user.
             let is_value = d.name.starts_with("bloonk_fn_")
-            if a.fails.contains(BAD) && !(d.name.starts_with("bloonk_") && !is_value && !d.name.ends_with("_holds")) {
+            let is_made = d.name.starts_with("bloonk_") && !d.name.starts_with(SHARED)
+            if a.fails.contains(BAD) && !(is_made && !is_value && !d.name.ends_with("_holds")) {
                 a.fails = without_all(a.fails, [BAD])
                 failures = join_names(failures, [BAD])
             }
@@ -228,7 +234,7 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
                 } else {
                     "a function value cannot use the outside world yet, and this one uses ${uses}: call the function by its name"
                 })
-            } else if d.name.starts_with("bloonk_") && a.needs.len() + a.fails.len() > 0 {
+            } else if is_made && a.needs.len() + a.fails.len() > 0 {
                 fault(mut a, d.at, "a property or a model cannot call something that can fail or that needs the outside world: here ${std.text.join(join_names(a.needs, a.fails), ", ")}")
             } else if needs.len() + stated.len() == 0 && a.needs.len() + a.fails.len() > 0 {
                 let rows: Vec<str> = []

@@ -56,14 +56,21 @@ priv fn ref_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<
     match name {
         "deref" => .Some(call(at, "bloonk.data.read_ref", args.clone())),
         "ref-set" => .Some(call(at, "bloonk.data.ref_set", args.clone())),
-        "alter" => .Some(call(at, "bloonk.data.alter", [args[0].clone(), args[1].clone(), Node { at, expr: .Vector([args[i].clone() for i in 2..args.len()]) }])),
+        "alter" => if alter_part(mut a, at, args) is .Some(new) { .Some(new.clone()) } else { .Some(call(at, "bloonk.data.alter", [args[0].clone(), args[1].clone(), Node { at, expr: .Vector([args[i].clone() for i in 2..args.len()]) }])) },
         _ => .None,
     }
 }
 
 /// An `alter` whose result nobody uses. The result would be a copy of the whole value.
 priv fn unread(n: Node) -> Node {
-    if n.expr is .Call { target, args } && target == "bloonk.data.alter" { call(n.at, "bloonk.data.alter_only", args.clone()) } else { n.clone() }
+    let expr: Expr = match n.expr {
+        .Call { target, args } if target == "bloonk.data.alter" => .Call { target: "bloonk.data.alter_only", args: args.clone() },
+        .Call { target, args } if target == "bloonk.data.put_part" => .Call { target: "bloonk.data.set_part", args: args.clone() },
+        .Let { bindings, body } => .Let { bindings: bindings.clone(), body: unread(body) },
+        .Do(xs) if xs.len() == 1 => .Do([unread(xs[0])]),
+        _ => return n.clone(),
+    }
+    Node { at: n.at, expr }
 }
 
 /// `(get @r k)`, `(:k @r)` and `(count @r)` without a copy of the whole value.

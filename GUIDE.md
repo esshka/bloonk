@@ -469,7 +469,13 @@ Values that change together, as in Clojure:
 - A ref ends with the function that made it. So make it first, and pass it on as `[r :- Ref]`. It cannot go into a map or into a function value. In `pmap` and `go` it works.
 - Like an atom, a ref holds all plain data but functions.
 
-**Refs share their parts.** The old and the new value of a ref have most of their parts in common, so a change of a big map is cheap. This is so for `alter` with `assoc`, `dissoc`, `conj`, `disj`, `into`, `update`, `assoc-in` and `update-in`, and for `(get @r k)`, `(:k @r)` and `(count @r)`. All other functions work too, but on a copy of the whole value: `(alter r (fn [m] ..))`, `(reduce f 0 @r)`. A map in a ref with more than 8 entries does not keep the order of its keys.
+**Refs share their parts.** The old and the new value of a ref have most of their parts in common, so a change of a big map copies only a small part of it.
+
+- This works for the functions of Clojure that change data, such as `assoc`, `update`, `conj`, `into` and `update-in`.
+- It works for your own functions too: `(alter r (fn [m] ..))`, and `(alter r pay :ann 5)` with a `pay` of the same file. Bloonk makes a second version of them for this. A step that needs all of the value, such as `sort`, `vals` or `map`, still gets a copy.
+- A function of another file, and one from `partial` or `comp`, gets a copy of the whole value.
+- `(get @r k)`, `(:k @r)` and `(count @r)` copy nothing else. `@r` alone is a copy of the whole value.
+- A map in a ref with more than 8 entries does not keep the order of its keys.
 
 The rules are [proved in a model](verify/refs.bloonk). The full example is `examples/refs.bloonk`.
 
