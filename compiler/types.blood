@@ -1,0 +1,280 @@
+/// `defstruct`, `defenum`, `deftype` and `match`.
+namespace bloonk
+
+/// `{:derive [Data]}`: the type can become a map, and a map can become the type.
+priv const DATA: str = "bloonk.data.Data"
+
+/// `(defstruct Name "doc" [field :- type ..] {options})`, `(defenum Name Variant (Variant [field :- type ..]) .. {options})`
+/// and `(deftype Name :- base (rule %))`.
+priv fn analyze_type(mut s: Scope, at: Pos, kind: str, parts: Vec<Form>) -> TypeDef fails { Error } {
+    let .Sym(name) = parts[1].kind else { fail problem(at, "this must be a name") }
+    let doc = ""
+    let from: u64 = 2
+    if parts.len() > 2 && parts[2].kind is .Text(text) {
+        doc = text.clone()
+        from = 3
+    }
+    let end = parts.len()
+    let types: Vec<TypeParam> = []
+    let derive: Vec<str> = []
+    let is_linear = false
+    if end > from && parts[end - 1].kind is .Map(entries) {
+        end -= 1
+        for k in 0..entries.len() / 2 {
+            let key = entries[k * 2]
+            let value = entries[k * 2 + 1]
+            if key.kind is .Key(n) && n == "linear" && value.kind is .Bool(b) {
+                is_linear = b
+            } else if key.kind is .Key(n) && n == "derive" && value.kind is .Vector(xs) {
+                for x in xs { derive.push(if is_sym(x, "Data") { DATA.clone() } else { type_name(s.aliases, x)? }) }
+            } else if key.kind is .Key(n) && n == "types" && value.kind is .Vector(xs) {
+                for x in xs { types.push(type_param(s.aliases, x)?) }
+            } else {
+                fail problem(key.at, "the options here are `:derive [..]`, `:types [..]` and `:linear true`")
+            }
+        }
+    }
+    let shape: Shape = match kind {
+        "defstruct" => {
+            if end != from + 1 { fail problem(at, "`${name}` needs its fields in one `[ ]`") }
+            .Struct(read_fields(s, parts[from])?)
+        },
+        "defenum" => {
+            if end == from { fail problem(at, "`${name}` needs at least one variant") }
+            let variants: Vec<Variant> = []
+            for i in from..end {
+                let new = read_variant(s, parts[i])?
+                if variants.any({ v => v.name == new.name }) { fail problem(new.at, "the variant `${new.name}` is here twice") }
+                variants.push(move new)
+            }
+            .Enum(move variants)
+        },
+        _ => {
+            let is_plain = types.is_empty() && !is_linear && derive.all { d => d == DATA }
+            if end != from + 3 || !is_plain || !(parts[from].kind is .Key(k) && k == "-") {
+                fail problem(at, "write this as `(deftype ${name} :- u64 (<= % 100))`")
+            }
+            // Blood calls the value `self` here.
+            s.locals.push(Bound { name: "%", out: "self" })
+            .Rule { base: type_name(s.aliases, parts[from + 1])?, rule: node(mut s, parts[from + 2], false)? }
+        },
+    }
+    TypeDef {
+        at, name: munge(name, parts[1].at)?, doc: move doc, types: move types, derive: move derive, is_linear, shape: move shape,
+    }
+}
+
+priv fn read_fields(s: Scope, f: Form) -> Vec<Field> fails { Error } {
+    let .Vector(xs) = f.kind else { fail problem(f.at, "expected the fields in `[ ]` here") }
+    let fields: Vec<Field> = []
+    let i: u64 = 0
+    while i < xs.len() {
+        let at = xs[i].at
+        let .Sym(name) = xs[i].kind else { fail problem(at, "a field must be a name") }
+        if i + 2 >= xs.len() || !(xs[i + 1].kind is .Key(k) && k == "-") {
+            fail problem(at, "`${name}` needs a type, such as `${name} :- i64`")
+        }
+        let out = munge(name, at)?
+        for f in fields {
+            if f.name == out { fail problem(at, "the field `${name}` is here twice") }
+        }
+        fields.push(Field { at, name: move out, ty: type_name(s.aliases, xs[i + 2])? })
+        i += 3
+    }
+    fields
+}
+
+priv fn read_variant(s: Scope, f: Form) -> Variant fails { Error } {
+    if f.kind is .Sym(name) && is_upper(name) { return Variant { at: f.at, name: munge(name, f.at)?, fields: [] } }
+    if f.kind is .List(parts) && parts.len() == 2 && parts[0].kind is .Sym(name) && is_upper(name) {
+        return Variant { at: f.at, name: munge(name, f.at)?, fields: read_fields(s, parts[1])? }
+    }
+    fail problem(f.at, "a variant is `Name` or `(Name [field :- type ..])`, with a capital letter first")
+}
+
+/// `{:name n :age 3}` from `entries[from..]`.
+priv fn field_inits(mut s: Scope, entries: Vec<Form>, from: u64) -> Vec<FieldInit> fails { Error } {
+    let out: Vec<FieldInit> = []
+    let i = from
+    while i + 1 < entries.len() {
+        let at = entries[i].at
+        let .Key(name) = entries[i].kind else { fail problem(at, "expected a field here, such as `:name`") }
+        out.push(FieldInit { at, name: field_name(name), key: name.clone(), value: node(mut s, entries[i + 1], false)? })
+        i += 2
+    }
+    out
+}
+
+/// `(match value pattern body ..)`
+priv fn analyze_match(mut s: Scope, at: Pos, items: Vec<Form>, tail: bool) -> Expr fails { Error } {
+    if items.len() < 4 || items.len() % 2 != 0 { fail problem(at, "`match` takes a value, and then a pattern and a result for each case") }
+    let value = node(mut s, items[1], false)?
+    let arms: Vec<Arm> = []
+    let i: u64 = 2
+    while i < items.len() {
+        let kept = s.locals.len()
+        let names: Vec<PatternName> = []
+        let text = pattern(mut s, items[i], mut names, "", "")?
+        let body = node(mut s, items[i + 1], tail)?
+        s.locals.truncate(kept)
+        arms.push(Arm { at: items[i].at, pattern: move text, val_pattern: val_pattern(items[i]), names: move names, body: move body })
+        i += 2
+    }
+    .Match { value: move value, arms: move arms }
+}
+
+/// How a number, a string, `true` or `(or 1 2)` is spelled for a `Val`. Empty for all other patterns.
+priv fn val_pattern(f: Form) -> str {
+    match f.kind {
+        .Bool(b) => "${VAL}.Bool(${b})",
+        .Int(n) => "${VAL}.Int(${n})",
+        .Text(t) => "${VAL}.Text(${quoted(t)})",
+        .Key(k) if k != "else" => "${VAL}.Key(${quoted(k)})",
+        .List(parts) if parts.len() == 2 && is_sym(parts[0], "quote") => {
+            if parts[1].kind is .Sym(name) { "${VAL}.Sym(${quoted(name)})" } else { "" }
+        },
+        .Nil => "${VAL}.Nil",
+        .List(parts) if parts.len() > 1 && is_sym(parts[0], "or") => {
+            let texts = [val_pattern(parts[i]) for i in 1..parts.len()]
+            if texts.any({ t => t.is_empty() }) { "" } else { std.text.join(texts, " | ") }
+        },
+        _ => "",
+    }
+}
+
+/// Blood text for one pattern. A name in it stands for `field` of `path`.
+priv fn pattern(mut s: Scope, f: Form, mut names: Vec<PatternName>, path: str, field: str) -> str fails { Error } {
+    match f.kind {
+        .Bool(b) => "${b}",
+        .Int(n) => n.clone(),
+        .Text(t) => quoted(t),
+        .Key(k) if k == "else" => "_",
+        .Key(_) | .Nil => val_pattern(f),
+        .Sym(name) => {
+            if name == "_" { return "_" }
+            if name.contains("/") || name.contains(".") { return resolve(s, name, f.at)? }
+            if is_upper(name) { fail problem(f.at, "write the full variant, such as `Shape/${name}`") }
+            for n in names {
+                if n.name == munge(name, f.at)? { fail problem(f.at, "the name `${name}` is in this pattern twice") }
+            }
+            let out = bind(mut s, name, f.at)?
+            names.push(PatternName { name: out.clone(), path: path.clone(), field: field.clone() })
+            out
+        },
+        .List(parts) => {
+            if parts.len() < 2 { fail problem(f.at, "this is not a pattern") }
+            if is_sym(parts[0], "quote") && !val_pattern(f).is_empty() { return val_pattern(f) }
+            let .Sym(head) = parts[0].kind else { fail problem(f.at, "this is not a pattern") }
+            let texts: Vec<str> = []
+            if head == "or" {
+                let before = names.len()
+                for i in 1..parts.len() { texts.push(pattern(mut s, parts[i], mut names, path, field)?) }
+                if names.len() > before { fail problem(f.at, "a pattern with `or` cannot have names in it") }
+                return std.text.join(texts, " | ")
+            }
+            if !is_type_path(head) { fail problem(f.at, "a pattern with parts starts with a variant, such as `Shape/Circle`") }
+            let variant = resolve(s, head, parts[0].at)?
+            if parts.len() == 2 && parts[1].kind is .Map(entries) {
+                return "${variant} { ${field_patterns(mut s, entries, mut names, variant)?}.. }"
+            }
+            for i in 1..parts.len() { texts.push(pattern(mut s, parts[i], mut names, variant, "")?) }
+            "${variant}(${std.text.join(texts, ", ")})"
+        },
+        _ => fail problem(f.at, "this is not a pattern"),
+    }
+}
+
+/// `{:w a :h _}` or `{:keys [w h]}`, with a comma after each field.
+priv fn field_patterns(mut s: Scope, entries: Vec<Form>, mut names: Vec<PatternName>, variant: str) -> str fails { Error } {
+    let out = ""
+    for k in 0..entries.len() / 2 {
+        let key = entries[k * 2]
+        let value = entries[k * 2 + 1]
+        let .Key(name) = key.kind else { fail problem(key.at, "expected a field here, such as `:name`") }
+        if name == "keys" && value.kind is .Vector(xs) {
+            for x in xs {
+                let .Sym(field) = x.kind else { fail problem(x.at, "a field must be a name") }
+                let spelled = munge(field, x.at)?
+                out.push("${spelled}: ${pattern(mut s, x, mut names, variant, spelled)?}, ")
+            }
+            continue
+        }
+        let spelled = munge(name, key.at)?
+        out.push("${spelled}: ${pattern(mut s, value, mut names, variant, spelled)?}, ")
+    }
+    out
+}
+
+priv fn emit_type(mut w: Writer, t: TypeDef) {
+    enter(mut w, t.at)
+    emit_doc(mut w, t.doc)
+    if t.derive.len() > 0 && !(t.shape is .Rule { .. }) {
+        put(mut w, "@derive(${std.text.join(t.derive, ", ")})")
+        line(mut w)
+    }
+    let kind = if t.is_linear { "pub linear" } else { "pub" }
+    match t.shape {
+        .Struct(fields) => {
+            put(mut w, "${kind} struct ${t.name}${type_params(t.types)} {")
+            w.indent += 1
+            for f in fields {
+                start_line(mut w)
+                enter(mut w, f.at)
+                put(mut w, "pub ${f.name}: ${f.ty},")
+                leave(mut w)
+            }
+            w.indent -= 1
+            start_line(mut w)
+            put(mut w, "}")
+        },
+        .Enum(variants) => {
+            put(mut w, "${kind} enum ${t.name}${type_params(t.types)} {")
+            w.indent += 1
+            for v in variants {
+                start_line(mut w)
+                enter(mut w, v.at)
+                put(mut w, v.name)
+                for i in 0..v.fields.len() {
+                    put(mut w, if i == 0 { " { " } else { ", " })
+                    enter(mut w, v.fields[i].at)
+                    put(mut w, "${v.fields[i].name}: ${v.fields[i].ty}")
+                    leave(mut w)
+                }
+                put(mut w, if v.fields.is_empty() { "," } else { " }," })
+                leave(mut w)
+            }
+            w.indent -= 1
+            start_line(mut w)
+            put(mut w, "}")
+        },
+        .Rule { base, rule } => {
+            put(mut w, "pub type ${t.name} = ${base} where ")
+            in_parens(mut w, rule)
+            if t.derive.contains(DATA) {
+                line(mut w)
+                line(mut w)
+                put(mut w, "impl ${DATA} for ${t.name} {")
+                put_lines(mut w, """
+                    fn to_val(x: ${t.name}) -> ${VAL} {
+                        let plain: ${base} = x
+                        bloonk.data.val(plain)
+                    }
+                    fn from_val(v: ${VAL}) -> ${t.name} fails { ${BAD} } {
+                        ${t.name}.check(bloonk.data.to<${base}>(v)?) ?? fail bloonk.data.wrong("a value that fits the rule of `${t.name}`", v)
+                    }
+                    """)
+                start_line(mut w)
+                put(mut w, "}")
+            }
+        },
+    }
+    leave(mut w)
+}
+
+/// True for a value that Blood copies by itself.
+priv fn is_plain(a: Adapter, ty: str) -> bool {
+    if is_scalar(ty) || ty == CHAN || ty == REF { return true }
+    let .Some(def) = find_type(a, ty) else { return false }
+    if def.shape is .Rule { base, .. } { return is_scalar(base) }
+    def.derive.contains("Copy") || def.derive.contains("std.Copy")
+}

@@ -1,0 +1,365 @@
+/// `ref`, `dosync` and `alter`. All refs that can meet are in one store, and one transaction runs at a time.
+///
+/// So a transaction runs once, and nobody sees half of it: other tasks read the values from before it, and do not wait.
+/// An atom is a store with one ref, and each `swap!` is a transaction.
+namespace bloonk.data
+
+@derive(std.Copy)
+pub struct Ref { pub db: view std.sync.Mutex<Store>, pub id: u64 }
+
+/// `owner` is the task with the transaction that runs, or 0. `old` has the values from before it. The other
+/// transactions wait at `gate`, and not at the lock of the store, so that tasks can read.
+pub linear struct Store {
+    priv heap: Heap, priv refs: Vec<Held>, priv old: Vec<Held>, priv owner: u64, priv start: HeapMark, priv outer: HeapMark
+    priv gate: std.sync.Shared<std.sync.Semaphore>
+}
+
+pub fn refs() -> std.sync.Mutex<Store> { refs_on(new_heap(), []) }
+
+/// `(atom x)`
+pub fn atom(x: Val) -> std.sync.Mutex<Store> fails { Bad } {
+    let heap = new_heap()
+    let v = put_in(mut heap, x)?
+    refs_on(move heap, [v])
+}
+
+/// The ref of an atom.
+pub fn atom_ref(a: std.sync.Mutex<Store>) -> Ref { ref_at(a, 0) }
+
+priv fn refs_on(move heap: Heap, move refs: Vec<Held>) -> std.sync.Mutex<Store> {
+    let mark = heap.floor
+    let gate = std.sync.Shared.new(std.sync.Semaphore.new(1))
+    std.sync.Mutex.new(Store { heap: move heap, refs: move refs, old: [], owner: 0, start: mark, outer: mark, gate: move gate })
+}
+
+pub fn free_refs(move db: std.sync.Mutex<Store>) {
+    let Store { gate, .. } = std.sync.Mutex.into_inner(move db)
+    std.sync.Shared.release(move gate)
+}
+
+/// The start of `dosync`. It is false for a `dosync` in another one, which is a part of that one.
+pub fn sync_begin(db: std.sync.Mutex<Store>) -> bool {
+    let me = std.tasks.job_id()
+    if db.with({ s => s.owner == me }) { return false }
+    let gate = db.with { s => s.gate.share() }
+    gate.with { g => g.acquire(1) }
+    std.sync.Shared.release(move gate)
+    db.with { s =>
+        s.old = s.refs.clone()
+        // The nodes from before stay as they are, so there is nothing to undo in them.
+        s.outer = heap_enter(mut s.heap)
+        s.start = s.heap.floor
+        s.owner = me
+    }
+    true
+}
+
+/// The body failed: each ref has its old value again.
+pub fn sync_undo(db: std.sync.Mutex<Store>, is_new: bool) {
+    if !is_new { return }
+    db.with { s =>
+        heap_leave(mut s.heap, s.outer)
+        s.refs = s.old.clone()
+        s.owner = 0
+        heap_forget(mut s.heap, s.start)
+        s.gate.with { g => g.release(1) }
+    }
+}
+
+/// The end of `dosync`, also after `sync_undo`.
+pub fn sync_end(db: std.sync.Mutex<Store>, is_new: bool) {
+    let me = std.tasks.job_id()
+    if !is_new || !db.with({ s => s.owner == me }) { return }
+    db.with { s =>
+        heap_leave(mut s.heap, s.outer)
+        s.old = []
+        s.owner = 0
+        heap_turn(mut s.heap, mut s.refs)
+        s.gate.with { g => g.release(1) }
+    }
+}
+
+/// `(ref x)`
+pub fn ref(db: std.sync.Mutex<Store>, x: Val) -> Ref fails { Bad } {
+    let is_new = sync_begin(db)
+    let id = db.with { s => try add_ref(mut s, x) }
+    if id is .Err(_) { sync_undo(db, is_new) } else { sync_end(db, is_new) }
+    ref_at(db, id?)
+}
+
+priv fn add_ref(mut s: Store, x: Val) -> u64 fails { Bad } {
+    let v = put_in(mut s.heap, x)?
+    s.refs.push(move v)
+    s.refs.len() - 1
+}
+
+pub fn ref_at(db: std.sync.Mutex<Store>, id: u64) -> Ref { Ref { db, id } }
+
+/// What this task sees: its own changes, or the values from before the transaction of another task.
+priv fn seen(s: Store, id: u64) -> Held {
+    let is_mine = s.owner == 0 || s.owner == std.tasks.job_id()
+    (if is_mine { s.refs.get_cloned(id) } else { s.old.get_cloned(id) }) ?? Held.Nil
+}
+
+/// `@r`
+pub fn read_ref(r: Ref) -> Val { r.db.with { s => take_out(s.heap, seen(s, r.id)) } }
+
+// These read a part of a value without a copy of all of it.
+
+/// `(get @r k)`
+pub fn ref_get(r: Ref, k: Val, other: Val) -> Val {
+    r.db.with { s =>
+        let from = heap_mark(s.heap)
+        let key = try put_in(mut s.heap, k)
+        let found: Option<Held> = if key is .Ok(held) { held_find(s.heap, seen(s, r.id), held) } else { .None }
+        let out = if found is .Some(x) { take_out(s.heap, x) } else { other.clone() }
+        // A key that is a collection made nodes, and nobody else has them.
+        if heap_mark(s.heap) != from { heap_forget(mut s.heap, from) }
+        out
+    }
+}
+
+/// `(get-in @r ks)`
+pub fn ref_get_in(r: Ref, ks: Val) -> Val fails { Bad } {
+    let .Vector(path) = ks else { return whole_get_in(r, ks)? }
+    let found: Option<Val> = r.db.with { s =>
+        let from = heap_mark(s.heap)
+        let old = seen(s, r.id)
+        let part = try value_in(mut s, old, path)
+        let out: Option<Val> = if part is .Ok(x) { .Some(take_out(s.heap, x)) } else { .None }
+        if heap_mark(s.heap) != from { heap_forget(mut s.heap, from) }
+        out
+    }
+    found ?? whole_get_in(r, ks)?
+}
+
+priv fn whole_get_in(r: Ref, ks: Val) -> Val fails { Bad } { call(core("get-in"), [read_ref(r), ks.clone()])? }
+
+/// `(contains? @r k)`
+pub fn ref_contains(r: Ref, k: Val) -> bool fails { Bad } {
+    let found: Option<bool> = r.db.with { s =>
+        let m = seen(s, r.id)
+        if !(m is .Map(_) | .Set(_) | .Vector(_)) { Option.None } else {
+            let from = heap_mark(s.heap)
+            let key = try put_in(mut s.heap, k)
+            let has = if key is .Ok(held) { held_find(s.heap, m, held) is .Some(_) } else { false }
+            if heap_mark(s.heap) != from { heap_forget(mut s.heap, from) }
+            Option.Some(has)
+        }
+    }
+    found ?? contains(read_ref(r), k)?
+}
+
+/// `(count @r)`
+pub fn ref_count(r: Ref) -> i64 fails { Bad } {
+    let n = r.db.with { s => try held_count(s.heap, seen(s, r.id)) }
+    n?
+}
+
+priv fn need_sync(r: Ref, name: str) fails { Bad } {
+    let me = std.tasks.job_id()
+    if !r.db.with({ s => s.owner == me }) { fail bad("`${name}` works only inside of `dosync`") }
+}
+
+/// `(ref-set r x)`
+pub fn ref_set(r: Ref, x: Val) -> Val fails { Bad } {
+    need_sync(r, "ref-set")?
+    let done = r.db.with { s => try set_ref(mut s, r.id, x) }
+    done?
+    x.clone()
+}
+
+priv fn set_ref(mut s: Store, id: u64, x: Val) fails { Bad } { s.refs[id] = put_in(mut s.heap, x)? }
+
+/// `(alter r f a b)`: the new value is `(f old a b)`.
+pub fn alter(r: Ref, f: Val, args: Vec<Val>) -> Val fails { Bad } {
+    alter_only(r, f, args)?
+    read_ref(r)
+}
+
+/// `alter` when nobody uses its result, which would be a copy.
+pub fn alter_only(r: Ref, f: Val, args: Vec<Val>) fails { Bad } {
+    let old = part_ref(r)?
+    let n = args.len()
+    let name = core_name(f)
+    if quick_part(r.db, old, name, args)? is .Some(new) { return set_part(r, new) }
+    if n > 1 && name == "update" { return set_part(r, part_update_in(r.db, old, .Vector([args[0].clone()]), args[1], rest_args(args, 2))?) }
+    if n > 1 && name == "update-in" { return set_part(r, part_update_in(r.db, old, args[0], args[1], rest_args(args, 2))?) }
+    let all: Vec<Val> = [part_val(r.db, old)]
+    for x in args { all.push(x.clone()) }
+    set_part(r, part_of(r.db, call(f, all)?)?)
+}
+
+/// `(swap! a f x y)`: the new value is `(f old x y)`. After a failure, the old value stays.
+pub fn swap(a: std.sync.Mutex<Store>, f: Val, args: Vec<Val>) -> Val fails { Bad } {
+    let is_new = sync_begin(a)
+    defer sync_end(a, is_new)
+    errdefer sync_undo(a, is_new)
+    alter(atom_ref(a), f, args)?
+}
+
+/// `swap` when nobody uses its result, which would be a copy.
+pub fn swap_only(a: std.sync.Mutex<Store>, f: Val, args: Vec<Val>) fails { Bad } {
+    let is_new = sync_begin(a)
+    defer sync_end(a, is_new)
+    errdefer sync_undo(a, is_new)
+    alter_only(atom_ref(a), f, args)?
+}
+
+/// `(reset! a x)`
+pub fn reset(a: std.sync.Mutex<Store>, x: Val) -> Val fails { Bad } {
+    let is_new = sync_begin(a)
+    defer sync_end(a, is_new)
+    errdefer sync_undo(a, is_new)
+    ref_set(atom_ref(a), x)?
+}
+
+priv fn rest_args(xs: Vec<Val>, from: u64) -> Vec<Val> { [xs[i].clone() for i in from..xs.len()] }
+
+/// The name of a function from `core`, or an empty text.
+priv fn core_name(f: Val) -> str {
+    if f is .Fn(it) && it.has_rest && it.takes == 0 && it.held.len() == 1 && it.held[0] is .Text(t) && t == it.name { it.name.clone() } else { "" }
+}
+
+// A part is a value in the heap, or something in it. `compiler/part.blood` uses these for the functions of the user in an
+// `alter`. A part lives only until its transaction ends.
+
+/// The value of `r`, for `alter`.
+pub fn part_ref(r: Ref) -> Held fails { Bad } {
+    need_sync(r, "alter")?
+    r.db.with { s => s.refs[r.id].clone() }
+}
+
+pub fn set_part(r: Ref, x: Held) { r.db.with { s => s.refs[r.id] = x.clone() } }
+
+/// `set_part` when somebody uses the new value.
+pub fn put_part(r: Ref, x: Held) -> Val {
+    set_part(r, x)
+    part_val(r.db, x)
+}
+
+pub fn part_of(db: std.sync.Mutex<Store>, x: Val) -> Held fails { Bad } {
+    let out = db.with { s => try put_in(mut s.heap, x) }
+    out?
+}
+
+pub fn part_val(db: std.sync.Mutex<Store>, m: Held) -> Val { db.with { s => take_out(s.heap, m) } }
+
+/// `(get m k)`
+pub fn part_get(db: std.sync.Mutex<Store>, m: Held, k: Val) -> Held { part_get_or(db, m, k, Held.Nil) }
+
+pub fn part_get_or(db: std.sync.Mutex<Store>, m: Held, k: Val, other: Held) -> Held {
+    // A function is never a key.
+    let key = (try part_of(db, k)).ok() ?? return other.clone()
+    db.with { s => held_find(s.heap, m, key) } ?? other.clone()
+}
+
+/// `(m k)`
+pub fn part_call(db: std.sync.Mutex<Store>, m: Held, args: Vec<Val>) -> Held fails { Bad } {
+    if m is .Map(_) && args.len() == 1 { part_get(db, m, args[0]) } else { part_of(db, call(part_val(db, m), args)?)? }
+}
+
+pub fn part_count(db: std.sync.Mutex<Store>, m: Held) -> i64 fails { Bad } {
+    let n = db.with { s => try held_count(s.heap, m) }
+    n?
+}
+
+pub fn part_contains(db: std.sync.Mutex<Store>, m: Held, k: Val) -> bool fails { Bad } {
+    if !(m is .Map(_) | .Set(_) | .Vector(_)) { return contains(part_val(db, m), k)? }
+    let key = (try part_of(db, k)).ok() ?? return false
+    db.with { s => held_find(s.heap, m, key) is .Some(_) }
+}
+
+pub fn part_assoc(db: std.sync.Mutex<Store>, m: Held, k: Val, x: Held) -> Held fails { Bad } {
+    let key = part_of(db, k)?
+    let out = db.with { s => try held_assoc(mut s.heap, m, key, x) }
+    out?
+}
+
+pub fn part_conj(db: std.sync.Mutex<Store>, m: Held, x: Held) -> Held fails { Bad } {
+    let out = db.with { s => try held_conj(mut s.heap, m, x) }
+    out?
+}
+
+/// `(name m args..)` for a function of `core`.
+pub fn part_run(db: std.sync.Mutex<Store>, name: str, m: Held, args: Vec<Val>) -> Held fails { Bad } {
+    if quick_part(db, m, name, args)? is .Some(new) { return new.clone() }
+    let all: Vec<Val> = [part_val(db, m)]
+    for x in args { all.push(x.clone()) }
+    part_of(db, call(core(name), all)?)?
+}
+
+/// `(update-in m ks f args..)`
+pub fn part_update_in(db: std.sync.Mutex<Store>, m: Held, ks: Val, f: Val, args: Vec<Val>) -> Held fails { Bad } {
+    let .Vector(path) = ks else { return part_of(db, core_update_in(part_val(db, m), ks, f, rest_from(args, 0))?)? }
+    if path.is_empty() { return part_of(db, core_update_in(part_val(db, m), ks, f, rest_from(args, 0))?)? }
+    let old = db.with { s => try value_in(mut s, m, path) }
+    let all: Vec<Val> = [part_val(db, old?)]
+    for x in args { all.push(x.clone()) }
+    // The function runs with no lock, so other tasks can read.
+    let new = call(f, all)?
+    let out = db.with { s => try set_in(mut s, m, path, new) }
+    out?
+}
+
+priv fn quick_part(db: std.sync.Mutex<Store>, m: Held, name: str, args: Vec<Val>) -> Option<Held> fails { Bad } {
+    let out = db.with { s => try run_quick(mut s, m, name, args) }
+    out?
+}
+
+/// Changes only a part of the value, when the function is one of these. `.None` for all others.
+priv fn run_quick(mut s: Store, m: Held, name: str, args: Vec<Val>) -> Option<Held> fails { Bad } {
+    let n = args.len()
+    let is_quick = match name {
+        "assoc" => n > 1 && n % 2 == 0,
+        "dissoc" | "disj" | "conj" => n > 0,
+        "into" => n == 1,
+        "assoc-in" => n == 2 && args[0] is .Vector(ks) && !ks.is_empty(),
+        "get-in" => n == 1 && args[0] is .Vector(_),
+        _ => false,
+    }
+    if !is_quick { return .None }
+    if args[0] is .Vector(ks) {
+        if name == "assoc-in" { return .Some(set_in(mut s, m, ks, args[1])?) }
+        if name == "get-in" { return .Some(value_in(mut s, m, ks)?) }
+    }
+    let xs = if name == "into" { items(args[0])? } else { args.clone() }
+    let v = m.clone()
+    let i: u64 = 0
+    while i < xs.len() {
+        let x = put_in(mut s.heap, xs[i])?
+        i += 1
+        if name == "assoc" {
+            let y = put_in(mut s.heap, xs[i])?
+            i += 1
+            v = held_assoc(mut s.heap, v, x, y)?
+        } else if name == "dissoc" { v = held_dissoc(mut s.heap, v, x)? } else if name == "disj" { v = held_disj(mut s.heap, v, x)? } else { v = held_conj(mut s.heap, v, x)? }
+    }
+    .Some(v)
+}
+
+/// `(get-in m ks)`
+priv fn value_in(mut s: Store, m: Held, ks: Vec<Val>) -> Held fails { Bad } {
+    let v = m.clone()
+    for k in ks {
+        let held = put_in(mut s.heap, k)?
+        v = held_get(s.heap, v, held)
+    }
+    v
+}
+
+/// `(assoc-in m ks x)`
+priv fn set_in(mut s: Store, m: Held, ks: Vec<Val>, x: Val) -> Held fails { Bad } {
+    let keys: Vec<Held> = []
+    let wholes: Vec<Held> = [m.clone()]
+    for i in 0..ks.len() {
+        keys.push(put_in(mut s.heap, ks[i])?)
+        if i + 1 < ks.len() { wholes.push(held_get(s.heap, wholes[i], keys[i])) }
+    }
+    let new = put_in(mut s.heap, x)?
+    for i in 0..ks.len() {
+        let at = ks.len() - 1 - i
+        new = held_assoc(mut s.heap, wholes[at], keys[at], new)?
+    }
+    new
+}
