@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-30
+
 ### Changed
 
 - An atom shares its parts, as a ref does. A `swap!` on a big value copies only a small part of it, also with your own functions, and `(get @a k)`, `(get-in @a ks)`, `(contains? @a k)` and `(count @a)` copy nothing else. A read does not wait for a `swap!` of another task any more, and gets the value from before it.
@@ -290,7 +292,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/esshka/bloonk/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/esshka/bloonk/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/esshka/bloonk/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/esshka/bloonk/compare/v0.18.0...v0.19.0
