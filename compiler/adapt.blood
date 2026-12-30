@@ -393,6 +393,8 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             // Blood does not look into a block for the type of a literal, so the block gets the type of its neighbor.
             let near: Option<str> = if is_number_operator(op) && ty is .Some(t) && is_scalar(t) { .Some(t.clone()) } else { .None }
             for x in args { if near is .None && !lacks_type(x) && !is_block_number(x) { near = complete(type_of(mut a, x)) } }
+            // `(if c y 6)` has the type of `y`. A block with only plain numbers says `i64` or `f64`, which is no news.
+            for x in args { if near is .None && type_of(mut a, x) is .Some(t) && is_scalar(t) && t != "i64" && t != "f64" { near = .Some(t.clone()) } }
             let inner: Option<str> = if slot is .None && near is .Some(t) && is_scalar(t) { near.clone() } else { slot.clone() }
             let parts = own_parts(mut a, args, [Want.Read for _ in args], [inner.clone() for _ in args], live)
             if slot is .None && args.any({ x => is_block_number(x) }) {

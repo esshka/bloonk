@@ -51,6 +51,9 @@ test "a literal gets a type only where its place gives none" {
     // A literal in a block takes the type of its neighbor, and a plain one needs nothing.
     assert adapted("(defn f [u :- u64] :- u64 (+ u (do 1)))")?.contains(": u64 = 1;")
     assert adapted("(defn f [u :- (Vec u64)] :- bool (= u [1 2]))")?.contains("(u == [1, 2])")
+    // The neighbor can be a block with one typed branch.
+    let mixed = adapted("(defn f [u :- u64] :- bool (< (if true u 6) (* 2 (do 15))))")?
+    assert mixed.contains(": u64 = 15;") || !mixed.contains("i64")
 }
 
 test "what the collection functions refuse" {

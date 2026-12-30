@@ -135,6 +135,13 @@
   (let [m :- Val {:a 1}]
     (is (= (assoc m :b (do (bloonk.data/dissoc (mut m) :a) (count m))) {:a 1 :b 0}))))
 
+; A plain number takes its type from the other side, also when that is a block with one typed branch.
+(defn below [y :- u64] :- bool (< (cond (= y 1) y :else 6) (* 2 (do 15))))
+(defn above [y :- u64] :- bool (> (* 2 (do 15)) (if (= y 1) 6 y)))
+(deftest numbers-next-to-a-mixed-block
+  (is (below 1))
+  (is (above 1)))
+
 ; The old struct is made before the new values of `assoc`.
 (defn said [n :- i64] :- i64 {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println n) n)
 (defn made [] :- Box {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (Box {:items [(said 1)]}))
