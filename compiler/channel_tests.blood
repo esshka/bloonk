@@ -22,7 +22,7 @@ test "what channels refuse" {
     assert channel_refusal("(defn f [] (chan 1 2))") == "2:12 write this as `(chan)` or `(chan 10)`"
     assert channel_refusal("(defn f [c :- Chan] (alts! c))").contains("with the channels in `[ ]`")
     assert channel_refusal("(defn f [c :- Chan] (alts! [c] :when 1))").contains("only `:priority true` and `:default value`")
-    assert channel_refusal("(defn f [] (a/mult 1))").contains("has no `mult` in Bloonk yet")
+    assert channel_refusal("(defn f [] (a/mix 1))").contains("has no `mix` in Bloonk yet")
     assert channel_refusal("(defn f [] close!)").contains("is a form, not a value")
     assert channel_refusal("(defn f [c] (<! c))").contains("make it first, and pass it on as `[c :- Chan]`")
     assert channel_refusal("(defn f [] {:c (chan)})").contains("a channel is not plain data")
@@ -36,5 +36,7 @@ test "what the helpers refuse" {
     assert channel_refusal("(defn f [c :- Chan] (a/merge c))").contains("write this as `(merge [c d])`")
     assert channel_refusal("(defn f [c :- Chan d :- Chan] (a/pipeline 2 c (take 2) d))").contains("a step of `pipeline` is `(map f)`")
     assert channel_refusal("(defn f [c :- Chan d :- Chan] (a/pipeline 2 c inc d))").contains("a step of `pipeline` is `(map f)`")
+    assert channel_refusal("(defn f [c :- Chan] (a/pub c :k 5))").contains("write this as `(pub c :kind)`")
+    assert channel_refusal("(defn f [c :- Chan] (a/tap c))").contains("write this as `(tap m c)`")
     assert channel_refusal("(defn f [] (a/sliding-buffer 2))").contains("a buffer can only be in a `chan`")
 }

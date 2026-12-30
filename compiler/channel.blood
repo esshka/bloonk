@@ -18,9 +18,10 @@ priv const PLACES: str = "bloonk_places"
 @derive(std.Copy, std.Eq)
 priv enum Traffic { None, Channels, Tasks }
 
-priv const ASYNC_NAMES: [str; 26] = [
+priv const ASYNC_NAMES: [str; 32] = [
     "chan", "go", "go-loop", "thread", "<!", "<!!", ">!", ">!!", "close!", "timeout", "alts!", "alts!!", "Chan", "offer!", "poll!",
     "merge", "pipe", "pipeline", "pipeline-blocking", "onto-chan!", "to-chan!", "into", "buffer", "sliding-buffer", "dropping-buffer", "put!",
+    "mult", "tap", "untap", "pub", "sub", "unsub",
 ]
 
 /// `go` for `a/go`, for `go` from `:refer`, and for the full name.
@@ -50,6 +51,12 @@ priv fn async_shape(name: str, n: u64, items: Vec<Form>) -> str {
         "pipeline" | "pipeline-blocking" => if n == 4 || n == 5 { "" } else { "`(${name} 4 to (map f) from)`" },
         "onto-chan!" => if n == 2 || n == 3 { "" } else { "`(onto-chan! c values)`" },
         "to-chan!" => if n == 1 { "" } else { "`(to-chan! values)`" },
+        "mult" => if n == 1 { "" } else { "`(mult c)`" },
+        "tap" => if n == 2 || n == 3 { "" } else { "`(tap m c)`" },
+        "untap" => if n == 2 { "" } else { "`(untap m c)`" },
+        "pub" => if n == 2 { "" } else { "`(pub c :kind)`, where `(:kind value)` is the topic of a value" },
+        "sub" => if n == 3 || n == 4 { "" } else { "`(sub p topic c)`" },
+        "unsub" => if n == 3 { "" } else { "`(unsub p topic c)`" },
         "into" => if n == 2 { "" } else { "`(into [] c)`" },
         "go-loop" => if n > 1 { "" } else { "`(go-loop [x 1] body ..)`" },
         "go" | "thread" => "",
@@ -111,13 +118,27 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
 /// value of a vector in that place, `<line>` the place in the file, and each other `<name>` is a new local.
 priv fn traffic_form(mut s: Scope, at: Pos, name: str, items: Vec<Form>) -> Form fails { Error } {
     let n = items.len() - 1
-    let ends: str = if name == "pipeline" || name == "pipeline-blocking" { if n == 5 { "<5>" } else { "true" } } else if n == 3 { "<3>" } else { "true" }
+    let ends: str = if name == "pipeline" || name == "pipeline-blocking" { if n == 5 { "<5>" } else { "true" } } else if name == "sub" { if n == 4 { "<4>" } else { "true" } } else if n == 3 { "<3>" } else { "true" }
     let code: str = match name {
         "put!" => "(let [<c> <1> <x> <2>] (GO (bloonk.data.put <c> <x> <line>)) true)",
         "pipe" => "(let [<a> <1> <b> <2> <ends> ${ends}] (GO (bloonk.data.pass_on [<a>] <b> <ends> <line>)) <b>)",
         "onto-chan!" => "(let [<c> <1> <xs> <2> <ends> ${ends}] (GO (bloonk.data.put_all <c> <xs> <ends> <line>)))",
         "to-chan!" => "(let [<xs> <1> <c> (clojure.core.async/chan 100)] (GO (bloonk.data.put_all <c> <xs> true <line>)) <c>)",
         "into" => "(let [<to> <1> <c> <2>] (GO (bloonk.data.take_all <to> <c> <line>)))",
+        "mult" | "pub" => """
+            (let [<c> <1> <m> (bloonk.data.new_mult bloonk_hub bloonk_frame)]
+              (GO (loop []
+                    (let [<t> (bloonk.data.turn <c> <m> ${name == "pub"} <line>)]
+                      (if (= <t> nil)
+                        nil
+                        (do (if (= <t> []) nil (let [<x> (bloonk.data/item <t> 0)] (bloonk.data.hold <m> ${if name == "pub" { "(<2> <x>)" } else { "nil" }} <x>)))
+                            (recur))))))
+              <m>)
+            """,
+        "tap" => "(let [<m> <1> <c> <2>] (bloonk.data.add_tap <m> nil <c> ${ends}) <c>)",
+        "sub" => "(let [<p> <1> <x> <2> <c> <3>] (bloonk.data.add_tap <p> <x> <c> ${ends}) <c>)",
+        "untap" => "(let [<m> <1> <c> <2>] (bloonk.data.drop_tap <m> nil <c>) nil)",
+        "unsub" => "(let [<p> <1> <x> <2> <c> <3>] (bloonk.data.drop_tap <p> <x> <c>) nil)",
         "merge" => {
             let count = if items[1].kind is .Vector(xs) { xs.len() } else { 0 }
             let names = std.text.join(["<c${i}>" for i in 1..count + 1], " ")

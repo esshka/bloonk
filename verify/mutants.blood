@@ -206,8 +206,10 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "a REPL uses the first definition of a name", file: "compiler/session.blood", check: .Session(1),
-        right: r#"for j in i + 1..forms.len() { is_old"#,
-        broken: r#"for j in 0..i { is_old"#,
+        right: r#"        for j in i + 1..forms.len() {
+            is_old ="#,
+        broken: r#"        for j in 0..i {
+            is_old ="#,
     },
     Break {
         what: "a REPL forgets the values after a crash", file: "runtime/repl/session.blood.in", check: .Session(1),
@@ -313,7 +315,7 @@ fn breaks() -> Vec<Break> { [
         broken: r#"ends_at, flag: move flag })"#,
     },
     Break {
-        what: "a sliding buffer drops the last value", file: "runtime/channel.blood", check: .Channels(1),
+        what: "a sliding buffer drops the last value", file: "runtime/channel.blood", check: .Channels(4),
         right: r#"let _ = try c.items.remove(0)"#,
         broken: r#"let _ = try c.items.pop()"#,
     },
@@ -398,5 +400,57 @@ fn breaks() -> Vec<Break> { [
         right: r#"        if id is .Some(x) && d.turns[i].to.id != x { continue }
 "#,
         broken: r#""#,
+    },
+    Break {
+        what: "a call goes to the list with a `&` when another one fits too", file: "compiler/lists.blood", check: .Programs(1),
+        right: r#"list_name(l, if l.counts.contains(n) {"#,
+        broken: r#"list_name(l, if l.counts.contains(n) && !fits_more {"#,
+    },
+    Break {
+        what: "a function value takes the list with a `&` when another one fits too", file: "compiler/lists.blood", check: .Forms,
+        right: r#"let in_order = [l.clone() for l in lists if count_params(l)?.1]
+    for l in lists { if !count_params(l)?.1"#,
+        broken: r#"let in_order = [l.clone() for l in lists if !count_params(l)?.1]
+    for l in lists { if count_params(l)?.1"#,
+    },
+    Break {
+        what: "a method for all other values is forgotten", file: "compiler/multi.blood", check: .Programs(1),
+        right: r#"{ code = call_with(first, sym(m.at, m.name), args) }"#,
+        broken: r#"{ () }"#,
+    },
+    Break {
+        what: "the first method wins for each value that is not a plain one", file: "runtime/function.blood", check: .Programs(1),
+        right: r#"pub fn same(a: Val, b: Val) -> bool { a == b }"#,
+        broken: r#"pub fn same(a: Val, b: Val) -> bool { a is .Vector(_) || a == b }"#,
+    },
+    Break {
+        what: "in a session, a new method takes all others away", file: "compiler/session.blood", check: .Session(1),
+        right: r#"(keys[j] == keys[i] ||"#,
+        broken: r#"(names[j] == names[i] ||"#,
+    },
+    Break {
+        what: "a function of `letfn` hides a parameter with its name", file: "core/macros.blood", check: .Forms,
+        right: r#"&& (!bloonk.data.is_true(bloonk.data.call(own, [name.clone()])?)))"#,
+        broken: r#"&& true)"#,
+    },
+    Break {
+        what: "`format` cuts digits in place of rounding", file: "runtime/format.blood", check: .Forms,
+        right: r#"if digits.byte(keep) < '5' { return (out, false) }"#,
+        broken: r#"if digits.byte(keep) <= '9' { return (out, false) }"#,
+    },
+    Break {
+        what: "a `pub` waits for the readers of all topics", file: "runtime/mult.blood", check: .Channels(1),
+        right: r#"(is_pub || s.open.is_empty())"#,
+        broken: r#"s.open.is_empty()"#,
+    },
+    Break {
+        what: "a `mult` does not close its taps", file: "runtime/mult.blood", check: .Wasm(1),
+        right: r#"else if t.closes { close_cell(mut h, t.id) }"#,
+        broken: r#"else { () }"#,
+    },
+    Break {
+        what: "a tap gets the values of all topics", file: "runtime/mult.blood", check: .Channels(1),
+        right: r#"if t.topic == g.topic { s.open.push"#,
+        broken: r#"if t.topic == g.topic || !(t.topic is .Nil) { s.open.push"#,
     },
 ] }

@@ -274,6 +274,48 @@
     (-> (update p :fns conj {:name n :kinds ks :kind kind :fx fx})
         (update :forms conj (concat (list 'defn n) (signature names ks kind) (when (seq opts) [opts]) [(gen kind c)])))))
 
+(defn some-fx [] (set (filter (fn [_] (chance 2)) [:print :notes :pure :tasks 'F0 'F1])))
+
+(defn add-lists
+  "A function with more than one list of parameters. The later ones can call the ones before them."
+  [p n]
+  (let [doc (when (chance 2) ["Says what it does."])
+        [p lists] (reduce (fn [[p lists] i]
+                            (let [ks (vec (repeatedly i #(pick (any-kinds p)))) names (fresh-names i locals) kind (pick (any-kinds p)) fx (some-fx)
+                                  opts (options fx) c {:env (zipmap names ks) :d (inc (below 3)) :fx fx :p p}]
+                              [(update p :fns conj {:name n :kinds ks :kind kind :fx fx})
+                               (conj lists (concat (signature names ks kind) (when (seq opts) [opts]) [(gen kind c)]))]))
+                          [p []] (sort (take (inc (below 3)) (mix [0 1 2 3]))))
+        ;; The longest list again, with a `&` for more values. A call with fewer values goes to the list without it.
+        [p lists] (if (chance 2)
+                    [p lists]
+                    (let [ks (:kinds (peek (:fns p))) names (fresh-names (count ks) locals) kind (pick (any-kinds p))
+                          c {:env (zipmap names ks) :d 2 :fx #{} :p p}
+                          [params & more] (signature names ks kind)]
+                      [(update p :fns conj {:name n :kinds (conj ks :int :int) :kind kind :fx #{}})
+                       (conj lists (concat [(conj params '& 'others)] more [(list 'if '(= 2 (count others)) (gen kind c) (gen kind c))]))]))]
+    (update p :forms conj (concat (list 'defn n) doc (mix lists)))))
+
+(def picks "For the kind of the first value: a function that picks the method, and what it can give."
+  {:int [['(fn [x & _] (if (< x 0) :below (if (= x 0) "zero" [:above (< x 5)]))) [:below "zero" [:above true] [:above false]]]]
+   :keys [['(fn [m & _] (get m :a)) [1 2 nil]] ['(fn [m & _] (contains? m :a)) [true false]]]
+   :str [['(fn [s & _] s) ["" "a" "b c"]] ['(fn [s & _] (count s)) [0 1 3]]]})
+
+(defn add-multi [p n]
+  (let [first-kind (pick [:int :keys :str]) [f values] (pick (picks first-kind))
+        ks (into [first-kind] (some-of 0 1 #(pick (any-kinds p))))
+        kind (pick (any-kinds p)) fx (some-fx) opts (options fx)
+        all-typed? (chance 2)
+        method (fn [value]
+                 (let [names (fresh-names (count ks) locals) c {:env (zipmap names ks) :d (inc (below 3)) :fx fx :p p}]
+                   (concat (list 'defmethod n value)
+                           (if all-typed? [(typed-names names ks) :- (type-of kind)] (signature names ks kind))
+                           (when (seq opts) [opts]) [(gen kind c)])))
+        methods (map method (drop (below 2) (mix (cond-> values (chance 2) (conj :default)))))]
+    (-> (update p :forms conj (list 'defmulti n (if (and (= first-kind :keys) (= 1 (count ks)) (chance 2)) :a f)))
+        (update :forms into methods)
+        (update :fns conj {:name n :kinds ks :kind kind :fx fx}))))
+
 (defn add-recursion
   "A function that calls itself as often as its first value says."
   [p n]
@@ -366,7 +408,7 @@
                 (add-enum 'E0) (add-struct :structs 'S0 1) (add-enum 'E1) (add-struct :structs 'S1 1)
                 (add-struct :failures 'F0 1) (add-struct :failures 'F1 1)
                 (add-service 'Pure :pure) (add-service 'Notes :notes) (add-recursion 'again-0) (add-recursion 'again-1))
-          p (reduce add-function p '[f0 f1 f2 f3 f4 f5])
+          p (reduce (fn [p [add n]] (add p n)) p [[add-function 'f0] [add-function 'f1] [add-lists 'f2] [add-multi 'f3] [add-function 'f4] [add-lists 'f5] [add-multi 'f6] [add-function 'f7]])
           calls (vec (for [f (:fns p) :when (or (nil? (namespace (:name f))) (= "prev" (namespace (:name f)))) _ [1 2]] (show-call f p)))]
       ;; Lazy parts must be made here, while there is a source of random numbers.
       (doto (update p :forms conj (concat '(defn run [] {:needs [std.sys.Stdio std.tasks.Tasks] :fails [std.sys.IoError]}) calls))

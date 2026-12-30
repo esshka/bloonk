@@ -1,0 +1,171 @@
+/// `defmulti` and `defmethod`. Each method becomes a function, and `defmulti` the function that picks one of them.
+///
+/// Blood knows all functions before the program runs, so all methods must be in the file of their `defmulti`.
+namespace bloonk
+
+/// `(defmethod area :circle [x] ..)`
+priv struct Method {
+    at: Pos
+    value: Form
+    /// The name of its function.
+    name: str
+    /// `[x] ..` or `([x] ..) ([x y] ..)`
+    code: Vec<Form>
+}
+
+priv fn open_multis(forms: Vec<Form>) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    for f in forms {
+        match head_name(f) {
+            "defmulti" => out.push(picking_function(f, methods_of(forms, multi_name(f)?)?)?),
+            "defmethod" => {
+                let name = multi_name(f)?
+                if !forms.any({ m => head_name(m) == "defmulti" && is_named(m, name) }) { fail problem(f.at, "there is no `(defmulti ${name} ..)` in this file, and all methods of a function must be in its file") }
+                // Two methods from one macro have the same place, but never the same value.
+                for m in methods_of(forms, name)? { if f.kind is .List(xs) && form_text(m.value) == form_text(xs[2]) { out.push(joined_list(f.at, [sym(f.at, "defn"), sym(f.at, m.name)], m.code.clone())) } }
+            },
+            _ => out.push(f.clone()),
+        }
+    }
+    out
+}
+
+priv fn is_named(f: Form, name: str) -> bool { f.kind is .List(xs) && xs.len() > 1 && is_sym(xs[1], name) }
+
+priv fn multi_name(f: Form) -> str fails { Error } {
+    if f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) { return name.clone() }
+    fail problem(f.at, "`${head_name(f)}` needs a name")
+}
+
+/// The methods of `name`, in the order of the file.
+priv fn methods_of(forms: Vec<Form>, name: str) -> Vec<Method> fails { Error } {
+    let out: Vec<Method> = []
+    for f in forms {
+        if head_name(f) != "defmethod" || !is_named(f, name) { continue }
+        let .List(xs) = f.kind else { continue }
+        if xs.len() < 4 || !(xs[3].kind is .Vector(_) | .List(_)) { fail problem(f.at, "write this as `(defmethod ${name} :value [x] ..)`") }
+        if out.any({ m => form_text(m.value) == form_text(xs[2]) }) { fail problem(f.at, "`${name}` has another method for `${form_text(xs[2])}`") }
+        let word: str = if xs[2].kind is .Key(k) && !field_name(k).is_empty() { "for-${k.replace("/", "-")}" } else { "method-${out.len() + 1}" }
+        out.push(Method { at: f.at, value: xs[2].clone(), name: "${name}-${word}", code: one_or_more([xs[i].clone() for i in 3..xs.len()]) })
+    }
+    out
+}
+
+/// `([x] ..)` alone is the same as `[x] ..`.
+priv fn one_or_more(code: Vec<Form>) -> Vec<Form> { if code.len() == 1 && code[0].kind is .List(xs) && lists_of(code, 0).len() == 1 { xs.clone() } else { code.clone() } }
+
+/// `(defn area [x] (match (:shape x) :circle (area-for-circle x) ..))`
+priv fn picking_function(f: Form, methods: Vec<Method>) -> Form fails { Error } {
+    let at = f.at
+    let .List(items) = f.kind else { return f.clone() }
+    let doc = [items[i].clone() for i in 2..items.len() if i == 2 && items.len() > 3 && items[i].kind is .Text(_)]
+    if items.len() != 3 + doc.len() { fail problem(at, "write this as `(defmulti name f)`, where `f` gives the value that picks the method, such as `:shape`") }
+    let picks = items[2 + doc.len()].clone()
+    let head = head_of(at, methods)?
+    // Methods with different parameters get all arguments in one list.
+    let args: Vec<Form> = if head is .Some(h) { h.names.clone() } else { [sym(at, "bloonk-args")] }
+    let first: Vec<Form> = if head is .Some(_) { [] } else { [sym(at, "apply")] }
+    let kind = sym(at, "bloonk-arg")
+    let code = list(at, [sym(at, "throw"), list(at, [sym(at, "bloonk.data/no_method"), text_form(at, multi_name(f)?), kind.clone()])])
+    let others: Vec<Method> = []
+    for m in methods { if m.value.kind is .Key(k) && k == "default" { code = call_with(first, sym(m.at, m.name), args) } else { others.push(m.clone()) } }
+    if !others.is_empty() && others.all({ m => !val_pattern(m.value).is_empty() }) {
+        let arms = [sym(at, "match"), kind.clone()].to_vec()
+        for m in others { arms.push(m.value.clone()); arms.push(call_with(first, sym(m.at, m.name), args)) }
+        arms.push(Form { at, kind: .Key("else") })
+        arms.push(code)
+        code = list(at, move arms)
+    } else {
+        for i in 0..others.len() {
+            let m = others[others.len() - 1 - i]
+            code = list(m.at, [sym(m.at, "if"), list(m.at, [sym(m.at, "bloonk.data/same"), kind.clone(), m.value.clone()]), call_with(first, sym(m.at, m.name), args), code])
+        }
+    }
+    let pair = [kind, Form { at, kind: .Key("-") }, sym(at, "Val"), if head is .Some(_) { opened_call(picks, args)? } else { call_with(first, picks, args) }].to_vec()
+    let parts: Vec<Form> = if head is .Some(h) { h.parts.clone() } else { [Form { at, kind: .Vector([sym(at, "&"), args[0].clone()]) }] }
+    let out = both(both([sym(at, "defn"), items[1].clone()].to_vec(), doc), parts)
+    out.push(list(at, [sym(at, "let"), Form { at, kind: .Vector(pair) }, code]))
+    list(at, move out)
+}
+
+/// `(f a b)`, or `(apply f args)`
+priv fn call_with(first: Vec<Form>, f: Form, args: Vec<Form>) -> Form { joined_list(f.at, both(first, [f.clone()]), args.clone()) }
+
+/// `(let [a x b y] ..)` for `((fn [a b] ..) x y)`. A function value takes only plain data, and here a channel can come in too.
+priv fn opened_call(f: Form, args: Vec<Form>) -> Form fails { Error } {
+    let usual = call_with([], f, args)
+    let .List(xs) = f.kind else { return usual }
+    if head_name(f) != "fn" || xs.len() < 3 || goes_back(list(f.at, [xs[i].clone() for i in 2..xs.len()])) { return usual }
+    let .Vector(params) = xs[1].kind else { return usual }
+    if count_params(list(f.at, [xs[1].clone()]))? != (args.len(), false) || type_at(xs, 2).len() > 0 { return usual }
+    let pairs: Vec<Form> = []
+    let i: u64 = 0
+    for x in args {
+        let next = i + 1 + type_at(params, i + 1).len()
+        for k in i..next { pairs.push(params[k].clone()) }
+        pairs.push(x.clone())
+        i = next
+    }
+    joined_list(f.at, [sym(f.at, "let"), Form { at: f.at, kind: .Vector(move pairs) }], [xs[i].clone() for i in 2..xs.len()])
+}
+
+/// The parameters of a function that picks a method, and what comes after them: `[a :- T] :- R {:needs [..]}`.
+priv struct MethodHead { names: Vec<Form>, parts: Vec<Form> }
+
+/// A type stays when all `methods` have it. `.None` when they do not take the same number of values.
+priv fn head_of(at: Pos, methods: Vec<Method>) -> Option<MethodHead> fails { Error } {
+    let all: Vec<Vec<Form>> = []
+    let returns: Vec<Vec<Form>> = []
+    let needs: Vec<Form> = []
+    let failures: Vec<Form> = []
+    for m in methods {
+        let .Vector(params) = m.code[0].kind else { return .None }
+        let (n, has_rest) = count_params(list(m.at, m.code.clone()))?
+        if has_rest || !all.is_empty() && all[0].len() / 2 != n { return .None }
+        // A name and its type, or a `nil`.
+        let types: Vec<Form> = []
+        let i: u64 = 0
+        while i < params.len() {
+            let ty = type_at(params, i + 1)
+            if params[i].kind is .List(_) { fail problem(params[i].at, "a method cannot have a `(mut ..)` or `(move ..)` parameter: use `defn`") }
+            types.push(params[i].clone())
+            types.push(if ty.is_empty() { Form { at: m.at, kind: .Nil } } else { ty[1].clone() })
+            i += 1 + ty.len()
+        }
+        all.push(move types)
+        returns.push(type_at(m.code, 1))
+        let from = 1 + returns[returns.len() - 1].len()
+        if from + 1 < m.code.len() && m.code[from].kind is .Map(options) {
+            for k in 0..options.len() / 2 {
+                let .Vector(xs) = options[k * 2 + 1].kind else { continue }
+                if options[k * 2].kind is .Key(word) && word == "needs" { add_forms(mut needs, xs) }
+                if options[k * 2].kind is .Key(word) && word == "fails" { add_forms(mut failures, xs) }
+            }
+        }
+    }
+    if all.is_empty() { return .None }
+    let names: Vec<Form> = []
+    let params: Vec<Form> = []
+    for i in 0..all[0].len() / 2 {
+        let ty = all[0][i * 2 + 1]
+        names.push(sym(at, "bloonk-arg${i + 1}"))
+        params.push(names[i].clone())
+        if !(ty.kind is .Nil) && all.all({ x => form_text(x[i * 2 + 1]) == form_text(ty) }) {
+            params.push(Form { at, kind: .Key("-") })
+            params.push(ty.clone())
+        }
+    }
+    let parts: Vec<Form> = [Form { at, kind: .Vector(move params) }]
+    if returns.all({ r => !r.is_empty() && form_text(r[1]) == form_text(returns[0][1]) }) { for x in returns[0] { parts.push(x.clone()) } }
+    let options: Vec<Form> = []
+    for (word, xs) in [("needs", needs), ("fails", failures)] {
+        if xs.is_empty() { continue }
+        options.push(Form { at, kind: .Key(word.clone()) })
+        options.push(Form { at, kind: .Vector(xs.clone()) })
+    }
+    if !options.is_empty() { parts.push(Form { at, kind: .Map(move options) }) }
+    .Some(MethodHead { names: move names, parts: move parts })
+}
+
+/// Adds each of `xs` that is not there yet.
+priv fn add_forms(mut to: Vec<Form>, xs: Vec<Form>) { for x in xs { if !to.any({ y => form_text(x) == form_text(y) }) { to.push(x.clone()) } } }

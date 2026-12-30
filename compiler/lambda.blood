@@ -12,6 +12,8 @@ priv struct Lifted {
 /// `(fn [x y :- i64] :- i64 body ..)` as a value.
 priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
     if items.len() < 2 { fail problem(at, "`fn` needs its parameters in `[ ]`") }
+    let named: u64 = if items[1].kind is .Sym(_) { 2 } else { 1 }
+    let items = one_list(mut s, at, items, named, if items[1].kind is .Sym(name) { name } else { "" })?
     if items[1].kind is .Sym(name) {
         // `(fn again [n] .. (again 1))`
         let outer = s.clone()

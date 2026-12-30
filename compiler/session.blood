@@ -15,7 +15,7 @@ priv fn line_parts(forms: Vec<Form>) -> Vec<Vec<Form>> {
 
 priv fn is_definition(f: Form) -> bool {
     match head_name(f) {
-        "defn" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" => true,
+        "defn" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" => true,
         name => name == VALUE,
     }
 }
@@ -61,8 +61,6 @@ priv fn def_step(f: Form, ns: str) -> Form fails { Error } {
     list(f.at, [sym(f.at, "bloonk_session/put"), text_form(f.at, name), move value, text_form(f.at, "#'${ns}/${name}")])
 }
 
-priv fn text_form(at: Pos, text: str) -> Form { Form { at, kind: .Text(text.clone()) } }
-
 /// The `:require` clause for `(require '[some.name :as s])`.
 priv fn require_clause(f: Form) -> Form fails { Error } {
     let shape = "write this as `(require '[some.name :as short])`"
@@ -101,10 +99,14 @@ priv fn with_requires(ns: Form, forms: Vec<Form>) -> Form fails { Error } {
 /// The last definition of each name. An earlier one is history.
 priv fn latest(forms: Vec<Form>) -> Vec<Form> {
     let names = [if is_definition(f) && f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(n) { n.clone() } else { "" } for f in forms]
+    // Each value of a `defmethod` has its own method, and all of them stay as long as the name is a `defmulti`.
+    let keys = [if head_name(forms[i]) == "defmethod" && forms[i].kind is .List(xs) && xs.len() > 2 { "${names[i]} ${form_text(xs[2])}" } else { names[i].clone() } for i in 0..forms.len()]
     let out: Vec<Form> = []
     for i in 0..forms.len() {
         let is_old = false
-        for j in i + 1..forms.len() { is_old = is_old || !names[i].is_empty() && names[j] == names[i] }
+        for j in i + 1..forms.len() {
+            is_old = is_old || !names[i].is_empty() && (keys[j] == keys[i] || head_name(forms[i]) == "defmethod" && names[j] == names[i] && !head_name(forms[j]).starts_with("defm"))
+        }
         if !is_old { out.push(forms[i].clone()) }
     }
     out
@@ -268,12 +270,19 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
             if is_after && head_name(f) != VALUE && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
         } else if is_after { steps.push(f.clone()) }
     }
-    top = latest(top)
+    top = open_multis(latest(top))?
     let has_names = with_names && !steps.is_empty()
     let names_form = names_function(top[0].at, ns, top)?
     if !steps.is_empty() { top.push(line_function(steps[0].at, [inline_main(f, top) for f in steps])) }
     if has_names { top.push(names_form) }
-    let module = analyze(top)?
+    let lists: Vec<Lists> = []
+    for x in needed {
+        if x.head.name == ns { continue }
+        // A macro at the top of a file can make functions too.
+        let is_plain_file = x.forms.all({ f => head_name(f).starts_with("def") || head_name(f) == "ns" })
+        lists.append_move(lists_in(x.head, if is_plain_file { x.forms.clone() } else { expand_file(x, needed)? })?)
+    }
+    let module = analyze(top, lists)?
     let made = made_path(source)
     let (emitted, is_complete) = generate_with(source.folder, made, "a REPL", module, mut known)?
     std.sys.Fs.write_atomic(made, emitted.text)?

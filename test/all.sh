@@ -258,6 +258,7 @@ page_expressions() { clojure -M test/random.clj test/play.mjs "$1" 300; }
 
 # Random programs mean the same in Bloonk and in real Clojure. Each seed is a new set of programs.
 random_expressions() { clojure -M test/random.clj ./bloonk "$1" 80; }
+random_formats() { clojure -M test/format.clj ./bloonk "$1" 1500; }
 random_programs() { clojure -M test/programs.clj ./bloonk "$1" 12; }
 
 # What the random programs found once stays right.
@@ -282,7 +283,7 @@ job embedded embedded
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
-for name in sum numbers collections edn functions macros daily failures tasks text orders refs; do
+for name in sum numbers collections edn functions macros daily failures tasks text orders refs methods; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
 job clojure-channels clojure -Sdeps "$core_async" -M test/clojure.clj examples/channels.bloonk
@@ -318,6 +319,8 @@ pear 5'
 job orders example orders 'Ann pays 8
 Bo pays 5'
 job functions example functions '[11 12 13]'
+job methods example methods 'Hi, Ann!
+3.14    10|'
 job text-example example text 'art-text
 Hi, friend Ann! You gave us 1 facts.'
 job users example users
@@ -327,6 +330,7 @@ job model-of-the-lock core_model at-once commands-at-once 2
 job model-of-the-editors core_model stop-line stop-line 1
 job model-of-the-channels core_model channels channels 6
 job model-of-the-refs core_model refs refs 3
+job model-of-mult core_model mult mult 7
 job found found
 job refs-too refs
 job refs example refs ':done
@@ -349,6 +353,7 @@ job one-thread one_thread
 for seed in ${SEEDS:-1 2 3}; do
     job "expressions-$seed" random_expressions "$seed"
     job "programs-$seed" random_programs "$seed"
+    job "formats-$seed" random_formats "$seed"
     job "session-$seed" random_session "$seed"
     job "channels-$seed" random_channels "$seed"
     job "refs-$seed" random_refs "$seed"

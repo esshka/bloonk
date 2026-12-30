@@ -61,6 +61,29 @@
     (go (dotimes [i n] (>! c i)) (close! c))
     (->> [1 2 3] (map (fn [k] (* k (<! c)))) (filter (fn [x] (or (> x 1) (nil? (<! c))))) (reduce (fn [sum x] (+ sum x (or (<! c) 100))) 0))))
 
+; Each list of parameters and each method that waits runs in the machine, and the others do not.
+(defn next-of
+  ([c :- Chan] (next-of c 1))
+  ([c :- Chan n :- i64] (loop [i n, all []] (if (= i 0) all (recur (dec i) (conj all (<! c))))))
+  ([c :- Chan n :- i64 & more] [(next-of c n) more]))
+
+(defmulti answer (fn [c kind] kind))
+(defmethod answer :wait [c :- Chan kind] (<! c))
+(defmethod answer :now [c :- Chan kind] kind)
+(defmethod answer :default [c :- Chan kind] {:needs [std.tasks.Tasks]} (<! (go [kind (<! c)])))
+
+(defn shared [out :- Chan] {:needs [std.tasks.Tasks]}
+  (let [c (chan) m (a/mult c) mine (chan 5)]
+    (a/tap m out false)
+    (a/tap m mine)
+    (send-all c [1 2])
+    ; Without this, the second value could still be on its way.
+    (let [got [(<! mine) (<! mine)]]
+      (a/untap m mine)
+      (>! c 3)
+      (close! c)
+      got)))
+
 (defn main []
   (let [c (chan 20)]
     (send-all c [1 2 3])
@@ -77,6 +100,12 @@
     (send-all c [1 false nil 7 5 false])
     (println (logic c))
     (println (names c) (count-down c 50) (collected 6))
+    (send-all c [1 2 3 4 5 6])
+    (println (next-of c) (next-of c 2) (next-of c 1 :a :b) (answer c :now) (answer c :wait) (answer c 7))
+    (println (shared c) (next-of c 3))
+    (let [p (a/pub c :k) x (a/sub p 1 (chan)) y (a/sub p 2 (chan))]
+      (send-all c [{:k 1 :n 1} {:k 3} {:k 2 :n 2} {:k 1 :n 3}])
+      (println (<! y) (<! x) (<! x)))
     (println (try (<! (go (throws 9))) (catch Exception e (str "from a go: " (ex-message e)))))
     (println (try (let [d (chan)] (<! d)) (catch Exception e (ex-message e))))
     (println (p/through [1 2 3] 2))

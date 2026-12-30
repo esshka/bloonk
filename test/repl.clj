@@ -15,7 +15,7 @@
 (defn pick [xs] (nth xs (below (count xs))))
 
 (def page? "The page has no types, and there a call that goes too deep is only a failure." (str/ends-with? bloonk "play.mjs"))
-(def start (if page? "(defn crash [n] (crash (+ n 1)))\n" "(defn crash [n :- i64] :- i64 (* n 9223372036854775807))\n"))
+(def start (str "(defmulti m (fn [x] (cond (< x 0) :below (= x 0) 0 :else [:above (even? x)])))\n(defmethod m :default [x] x)\n" (if page? "(defn crash [n] (crash (+ n 1)))\n" "(defn crash [n :- i64] :- i64 (* n 9223372036854775807))\n")))
 (def crash "A typed number that is too big stops the program, and nothing can catch it." '(crash 5))
 
 (defn number
@@ -40,13 +40,17 @@
 (defn step
   "The next lines, and the names after them."
   [names]
-  (case (below 12)
+  (case (below 14)
+    ;; A new method, or another one for the same value. `f` and `g` never call `m`.
+    12 (let [n (dissoc names 'm 'h)] [[(list 'defmethod 'm (pick [:below 0 [:above true] [:above false] :default]) '[x] (number (assoc n 'x :int) 2)) '(m 4) '(m -1)] (assoc names 'm :fn)])
+    13 (let [n (dissoc names 'm 'h)]
+         [[(list 'defn 'h (list '[x] (list 'h 'x (number (assoc n 'x :int) 1))) (list '[x y] (number (assoc n 'x :int 'y :int) 2))) '(h 3) '(h 1 2) '(mapv h [1 2] [3 4])] (assoc names 'h :fn)])
     (0 1) (let [n (pick '[a b c])] [[(list 'def n (number names 2))] (assoc names n :int)])
     2 (let [n (pick '[v w])] [[(list 'def n (vec (repeatedly (below 4) #(number names 1))))] (assoc names n :vec)])
     ;; A function calls only the functions before it, so that no change makes an endless circle.
     ;; The first call needs the compiler, and the second one does not.
     (3 4) (let [i (below 3) n (nth '[f g h] i) earlier (apply dissoc names (drop i '[f g h]))]
-            [[(list 'defn n '[x] (number (assoc earlier 'x :int) 3)) (list n 3) (list n -2)] (assoc names n :fn)])
+            [[(list 'defn n '[x] (number (assoc (dissoc earlier 'm 'h) 'x :int) 3)) (list n 3) (list n -2)] (assoc names n :fn)])
     5 [[(list '+ (number names 1) (pick ["a" nil :k]))] names]
     ;; After a crash, all values and functions must still be there.
     6 [[crash (vec (for [[n kind] names] (if (= kind :fn) (list n 1) n)))] names]
@@ -82,13 +86,17 @@
   "What Clojure prints for a line. A failure prints nothing here, because its text goes to the other output."
   [line]
   (when (not= line crash)
-    (try (pr-str (eval line)) (catch Throwable _ nil))))
+    ;; `defmethod` gives an object in Clojure, and the name here.
+    (if (and (seq? line) (= 'defmethod (first line)))
+      (do (eval line) "#'user/m")
+      (try (pr-str (eval line)) (catch Throwable _ nil)))))
 
 (def folder (.toFile (java.nio.file.Files/createTempDirectory "bloonk-repl" (make-array java.nio.file.attribute.FileAttribute 0))))
 
 (spit (io/file folder "package.blood") "Package { name: \"t\" }")
 (let [{:keys [exit out err]} (sh bloonk "repl" :in (str start (str/join "\n" (map pr-str (concat lines direct))) "\n") :dir folder)
-      want (binding [*ns* (create-ns 'user)] (refer-clojure) (into ["#'user/crash"] (keep answer (concat lines direct))))
+      want (binding [*ns* (create-ns 'user)] (refer-clojure) (run! eval '[(defmulti m (fn [x] (cond (< x 0) :below (= x 0) 0 :else [:above (even? x)]))) (defmethod m :default [x] x)])
+                     (into ["#'user/m" "#'user/m" "#'user/crash"] (keep answer (concat lines direct))))
       got (str/split-lines out)
       crashes (count (filter #{crash} lines))
       stops (count (re-seq (if page? #"go too deep" #"The program stopped") err))

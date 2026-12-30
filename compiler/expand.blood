@@ -178,6 +178,8 @@ priv fn sym(at: Pos, name: str) -> Form { Form { at, kind: .Sym(name.clone()) } 
 
 priv fn list(at: Pos, move items: Vec<Form>) -> Form { Form { at, kind: .List(move items) } }
 
+priv fn text_form(at: Pos, text: str) -> Form { Form { at, kind: .Text(text.clone()) } }
+
 /// The names of the macros in a file.
 pub fn macro_names(forms: Vec<Form>) -> Vec<str> fails { Error } {
     let out: Vec<str> = []
@@ -197,8 +199,11 @@ priv fn macro_parts(f: Form) -> (str, Form) fails { Error } {
     if items.len() < 3 { fail problem(f.at, shape) }
     let .Sym(name) = items[1].kind else { fail problem(items[1].at, "this must be a name") }
     let from: u64 = if items[2].kind is .Text(_) { 3 } else { 2 }
-    if from >= items.len() || !(items[from].kind is .Vector(_)) { fail problem(f.at, shape) }
+    if from >= items.len() || !(items[from].kind is .Vector(_) | .List(_)) { fail problem(f.at, shape) }
     let parts: Vec<Form> = [sym(f.at, "fn")]
     for i in from..items.len() { parts.push(items[i].clone()) }
-    (name.clone(), list(f.at, move parts))
+    let s = part_scope()
+    // `analyze` counts its own names from 1.
+    s.parts = 1000
+    (name.clone(), list(f.at, one_list(mut s, f.at, parts, 1, name)?))
 }

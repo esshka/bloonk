@@ -1,0 +1,118 @@
+/// `mult` and `pub` of `core.async`: a task takes each value of a channel and puts it into all of its taps.
+///
+/// The task is code of Bloonk, see `traffic_form` in `compiler/channel.blood`. It asks for one `turn` after the other.
+namespace bloonk.data
+
+/// `open` has the puts that nobody took yet. `job` is the task, or 0 before its first turn. With `has_work`, a channel from
+/// outside of the function is a tap, so the end of the function waits for the values on their way.
+priv struct Mult { taps: Vec<Tap>, open: Vec<Given>, held: Option<Given>, is_over: bool, job: u64, has_work: bool }
+
+/// A channel, and the topic that it wants. All taps of a `mult` have the topic `nil`.
+priv struct Tap { id: u64, topic: Kept, closes: bool }
+
+/// A value for the channel `id`. The channel of `held` is not known yet.
+priv struct Given { id: u64, topic: Kept, x: Kept }
+
+/// The number of a `mult` belongs to a closed channel, so `(<! m)` fails.
+pub fn new_mult(hub: std.sync.Mutex<Hub>, me: u64) -> Chan { chan_at(hub, hub.with { h => add_mult(mut h, me) }) }
+
+priv fn add_mult(mut h: Hub, me: u64) -> u64 {
+    let id = next(mut h)
+    h.cells.insert(id, Cell { frame: me, room: 0, when_full: .Waits, items: [], is_closed: true, ends_at: .None, failure: .Some(bad("a `mult` or a `pub` is not a channel: use `tap` or `sub`")) })
+    h.mults.insert(id, Mult { taps: [], open: [], held: .None, is_over: false, job: 0, has_work: false })
+    id
+}
+
+/// `(tap m c)` and `(sub p topic c)`
+pub fn add_tap(m: Chan, topic: Val, c: Chan, closes: bool) fails { Bad } {
+    let k = keep(topic)?
+    let is_mult = m.hub.with { h => tap_cell(mut h, m.id, k, c.id, closes) }
+    if !is_mult { fail bad(NO_MULT) }
+}
+
+priv const NO_MULT: str = "`tap` needs a `mult`, and `sub` needs a `pub`"
+
+/// False when `m` is no `mult`.
+priv fn tap_cell(mut h: Hub, m: u64, topic: Kept, id: u64, closes: bool) -> bool {
+    let s = h.mults.lookup(m) ?? return false
+    s.taps = other_taps(s, topic, id)
+    s.taps.push(Tap { id, topic: topic.clone(), closes })
+    if frame_at(h, id) != frame_at(h, m) { s.has_work = true }
+    h.mults.insert(m, s)
+    note_work(mut h, m)
+    true
+}
+
+priv fn other_taps(s: Mult, topic: Kept, id: u64) -> Vec<Tap> { [t.clone() for t in s.taps if t.id != id || t.topic != topic] }
+
+priv fn frame_at(h: Hub, id: u64) -> u64 { if h.cells.lookup(id) is .Some(c) { c.frame } else { 0 } }
+
+priv fn note_work(mut h: Hub, m: u64) {
+    let s = h.mults.lookup(m) ?? return
+    if !s.has_work || s.job == 0 { return }
+    for id in h.tasks.keys() { if h.tasks.lookup(id) is .Some(t) && t.job == s.job { h.tasks.insert(id, Task { has_work: true, ..t }) } }
+}
+
+/// `(untap m c)` and `(unsub p topic c)`
+pub fn drop_tap(m: Chan, topic: Val, c: Chan) fails { Bad } {
+    let k = keep(topic)?
+    m.hub.with { h => untap_cell(mut h, m.id, k, c.id) }
+}
+
+priv fn untap_cell(mut h: Hub, m: u64, topic: Kept, id: u64) {
+    let s = h.mults.lookup(m) ?? return
+    s.taps = other_taps(s, topic, id)
+    h.mults.insert(m, s)
+}
+
+/// One step of the task of `m`: it gives a value to a tap, or takes the next one from `from`. `[x]` is a new value, whose topic
+/// `hold` must know then. `[]` is a step that is done, and `nil` the end.
+pub fn turn(from: Chan, m: Chan, is_pub: bool, place: str) -> Val fails { Bad } {
+    let ops = m.hub.with { h => turn_ops(mut h, m.id, from.id, is_pub, std.tasks.job_id()) }
+    if ops.is_empty() { return .Nil }
+    let (i, x) = wait(m.hub, ops, place)?
+    m.hub.with { h => end_turn(mut h, m.id, i, x) }
+}
+
+/// The steps that can come next. A `mult` takes a value only when all taps have the one before, and a `pub` only looks at the
+/// taps of the same topic, as in `core.async`.
+priv fn turn_ops(mut h: Hub, m: u64, from: u64, is_pub: bool, job: u64) -> Vec<Op> {
+    let s = h.mults.lookup(m) ?? return []
+    s.job = job
+    if s.held is .Some(g) && !s.open.any({ o => o.topic == g.topic }) {
+        for t in s.taps { if t.topic == g.topic { s.open.push(Given { id: t.id, ..g.clone() }) } }
+        s.held = .None
+    }
+    let ops: Vec<Op> = [.Put(o.id, o.x.clone()) for o in s.open]
+    if s.is_over {
+        // The other taps of a topic still get what is on its way.
+        let left: Vec<Tap> = []
+        for t in s.taps { if s.open.any({ o => o.topic == t.topic }) { left.push(t.clone()) } else if t.closes { close_cell(mut h, t.id) } }
+        s.taps = move left
+    } else if s.held is .None && (is_pub || s.open.is_empty()) { ops.push(.Take(from)) }
+    h.mults.insert(m, s)
+    note_work(mut h, m)
+    ops
+}
+
+/// Notes what step `i` of `turn_ops` gave.
+priv fn end_turn(mut h: Hub, m: u64, i: u64, x: Option<Kept>) -> Val {
+    let s = h.mults.lookup(m) ?? return .Nil
+    let out: Val = .Vector([])
+    if i < s.open.len() {
+        let done = s.open[i].clone()
+        let _ = try s.open.remove(i)
+        // A closed channel is no tap any more.
+        if x != .Some(.Bool(true)) { s.taps = other_taps(s, done.topic, done.id) }
+    } else if x is .Some(k) { out = .Vector([kept(k)]) } else { s.is_over = true }
+    h.mults.insert(m, s)
+    out
+}
+
+/// Keeps the value that `turn` gave, for the taps of its topic.
+pub fn hold(m: Chan, topic: Val, x: Val) fails { Bad } {
+    let g = Given { id: 0, topic: keep(topic)?, x: keep(x)? }
+    m.hub.with { h => hold_value(mut h, m.id, g) }
+}
+
+priv fn hold_value(mut h: Hub, m: u64, g: Given) { if h.mults.lookup(m) is .Some(s) { h.mults.insert(m, Mult { held: .Some(g.clone()), ..s }) } }

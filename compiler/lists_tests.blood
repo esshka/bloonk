@@ -1,0 +1,68 @@
+namespace bloonk
+
+test "each list of parameters is a function of its own" {
+    let out = dynamic("(defn f ([a :- i64] :- i64 (f a 1)) ([a :- i64 b :- i64] :- i64 {:pre [(> b 0)]} (+ a b)) ([a b & more] (f 1)))\n(defn g [] (f 1 2 3))")?
+    assert out.contains("pub fn f_1(a: i64) -> i64 {\n    f_2(a, 1)\n}")
+    assert out.contains("pub fn f_2(a: i64, b: i64) -> i64\n    requires (b > 0)")
+    assert out.contains("pub fn f_more(a: Val, b: Val, bloonk_rest: Val) -> Val")
+    assert out.contains("f_more(Val.Int(1), Val.Int(2), Val.List([Val.Int(3)]))")
+    // One list alone changes nothing.
+    assert dynamic("(defn f ([a] a))")?.contains("pub fn f(a: Val) -> Val {")
+}
+
+test "two uses of such a function are equal values" {
+    let out = dynamic("(defn f ([a] a) ([a b] b))\n(defn g [] [f\n f])")?
+    assert out.split("function(\"t.a.f\", 0, true, ").len() == 3
+}
+
+test "a call goes to the list of another file" {
+    let head = Head { name: "o.b", path: "o.b", aliases: [], needed: [] }
+    let others = lists_in(head, read("(ns o.b) (defn all? ([a] a) ([a & b] b))")?)?
+    let forms = read("(ns t.a (:require [o.b :as b]))\n(defn f [] (b/all? 1))\n(defn g [] (b/all? 1 2))")?
+    let m = analyze(forms, others)?
+    let targets = [t.clone() for item in m.items if item is .Fn(d) && d.body.expr is .Call { target: t, .. }]
+    assert targets == ["o.b.all_QMARK__1", "o.b.all_QMARK__more"]
+}
+
+test "what lists of parameters refuse" {
+    assert refused("(defn f ([a] a) ([b] b))").contains("another list with the same number")
+    assert refused("(defn f ([a & b] a) ([& c] c))").contains("only one list of parameters can have a `&`")
+    assert refused("(defn f ([a b] a) ([a & b] a))").contains("as many names before it as the longest other list")
+    assert refused("(defn f ([a] a) [b] b)").contains("each list of parameters stands in `( )`")
+    assert refused("(defn f ([a] a) ([a b & c] b)) (defn g [] (f))").contains("`f` takes 1, or 2 or more values, and not 0")
+    assert refused("(defn main ([] 1) ([& a] 2))").contains("`main` has only one list")
+    assert refused("(defn f ([a] a) ([a b] b)) (defn f-1 [x] x)").contains("become the same Blood name")
+    assert refused("(defn f ([a] a) ([a b] b)) (defn f [x] x)").contains("`f` is defined twice")
+    assert refused("(defn f ([a] a) ([a b] b)) (defn g [f_1] (f f_1))").contains("the local `f_1` has the name")
+}
+
+test "a method is a function, and `defmulti` picks one" {
+    let out = dynamic("(defmulti area :shape)\n(defmethod area :circle [c] (:r c))\n(defmethod area :default [c] 0)")?
+    assert out.contains("let bloonk_arg: Val = get(bloonk_arg1, Val.Key(\"shape\"));\n    match bloonk_arg {\n        Val.Key(\"circle\") => {\n            area_for_circle(bloonk_arg1)")
+    assert out.contains("_ => {\n            area_for_default(bloonk_arg1)")
+    // A type stays when all methods have it, and the function says what its methods use.
+    let typed = dynamic("(defmulti f (fn [n] n))\n(defmethod f 1 [n :- i64] :- i64 {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println n) 1)\n(defmethod f 2 [n :- i64] :- i64 2)")?
+    assert typed.contains("pub fn f(bloonk_arg1: i64) -> i64\n    needs { std.sys.Stdio }\n    fails { std.sys.IoError, Bad }")
+}
+
+test "a macro can make more than one method" {
+    let forms = expand_all(read("(ns t.a) (defmulti f :k) (do (defmethod f :a [x] 1) (defmethod f :b [x] 2))")?, [], Map.new())?.forms
+    // As after a macro, all of them are at one place.
+    for i in 0..forms.len() { forms[i] = Form { at: Pos { line: 1, col: 1 }, ..forms[i].clone() } }
+    assert [d.name.clone() for item in analyze(forms)?.items if item is .Fn(d)] == ["f", "f_for_a", "f_for_b"]
+}
+
+test "what methods refuse" {
+    assert refused("(defmethod f :a [x] x)").contains("there is no `(defmulti f ..)` in this file")
+    assert refused("(defmulti f :k) (defmethod f :a [x] 1) (defmethod f :a [x] 2)").contains("`f` has another method for `:a`")
+    assert refused("(defmulti f :k) (defmethod f :a [(mut x)] 1)").contains("a method cannot have a `(mut ..)`")
+    assert refused("(defmulti f :k :default 1)").contains("write this as `(defmulti name f)`")
+}
+
+test "in a session, a method replaces only the one for the same value" {
+    let forms = read("(defmulti f :k) (defmethod f :a [x] 1) (defmethod f :b [x] 2) (defmethod f :a [x] 3) (defmulti f :l)")?
+    assert std.text.join([form_text(f) for f in latest(forms)], " ") == "(defmethod f :b [x] 2) (defmethod f :a [x] 3) (defmulti f :l)"
+    // Methods of a function that is no `defmulti` any more say nothing.
+    forms.push(read("(defn f [x] x)")?[0].clone())
+    assert [form_text(f) for f in latest(forms)] == ["(defn f [x] x)"]
+}

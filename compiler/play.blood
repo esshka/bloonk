@@ -115,7 +115,7 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
             if is_after && head_name(f) != VALUE && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
         } else if is_after { steps.push(f.clone()) }
     }
-    top = latest(top)
+    top = open_multis(latest(top))?
     let checked = top.clone()
     if !steps.is_empty() { checked.push(line_function(steps[0].at, steps)) }
     check_defined(checked)?
@@ -180,7 +180,7 @@ priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>) fails { Error } {
             for i in 0..items.len() {
                 let x = items[i]
                 // `{:needs [..]}` and `{:pre [..]}`. A map at the end is the value of the function.
-                if head == "defn" && i + 1 < items.len() && x.kind is .Map(options) && !options.is_empty() && !is_tasks_option(options) { fail problem(x.at, "an option of a function ${why}") }
+                if (head == "defn" || i > 0 && items[0].kind is .Vector(_)) && i + 1 < items.len() && x.kind is .Map(options) && !options.is_empty() && !is_tasks_option(options) { fail problem(x.at, "an option of a function ${why}") }
                 refuse(x, false, aliases)?
             }
         },
@@ -274,10 +274,7 @@ priv fn expand_here(forms: Vec<Form>) -> Vec<Form> fails { Error } {
     state.forms
 }
 
-/// `open_params` and `open_bindings` need a scope only to count names.
-priv fn part_scope() -> Scope {
-    Scope { top: [], aliases: [], locals: [], target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: [], values: [], parts: 0, muts: 0, traffic: .None, makes_refs: false, in_sync: false }
-}
+
 
 /// Makes the code of each `defn` in `forms`.
 priv fn load_functions(mut g: Program, forms: Vec<Form>) fails { Error } {
@@ -291,7 +288,8 @@ priv fn load_functions(mut g: Program, forms: Vec<Form>) fails { Error } {
         let .Sym(name) = items[1].kind else { continue }
         let from: u64 = if items[2].kind is .Text(_) { 3 } else { 2 }
         let scope = part_scope()
-        let n = add_code(mut g, mut scope, f.at, name, items, from)?
+        let one = one_list(mut scope, f.at, without_options(items, from), from, name)?
+        let n = add_code(mut g, mut scope, f.at, name, one, from)?
         g.functions.insert(name.clone(), n)
     }
 }
@@ -332,6 +330,14 @@ priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
     for i in from..g.codes.len() { g.codes[i].is_core = true }
 }
 
+/// Each list of parameters without its `{:needs [..]}`, which says nothing here.
+priv fn without_options(items: Vec<Form>, from: u64) -> Vec<Form> {
+    if lists_of(items, from).is_empty() { return items.clone() }
+    [if i >= from && items[i].kind is .List(xs) && xs.len() > 2 && xs[1].kind is .Map(options) && is_tasks_option(options) {
+        list(items[i].at, [xs[k].clone() for k in 0..xs.len() if k != 1])
+    } else { items[i].clone() } for i in 0..items.len()]
+}
+
 /// `items[from]` are the parameters, and then comes the body.
 priv fn add_code(mut g: Program, mut s: Scope, at: Pos, name: str, items: Vec<Form>, from: u64) -> u64 fails { Error } {
     let .Vector(typed) = items[from].kind else { fail problem(items[from].at, "expected the parameters in `[ ]` here") }
@@ -354,7 +360,9 @@ priv fn lowered(mut g: Program, mut s: Scope, f: Form) -> Form fails { Error } {
             let head = head_name(f)
             if head == "fn" {
                 let own: str = if items[1].kind is .Sym(name) { name.clone() } else { "" }
-                let n = add_code(mut g, mut s, f.at, "fn", items, if own.is_empty() { 1 } else { 2 })?
+                let from: u64 = if own.is_empty() { 1 } else { 2 }
+                let items = one_list(mut s, f.at, items, from, own)?
+                let n = add_code(mut g, mut s, f.at, "fn", items, from)?
                 g.codes[n].own = move own
                 return list(f.at, [sym(f.at, CODE), Form { at: f.at, kind: .Int("${n}") }])
             }

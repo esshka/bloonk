@@ -29,18 +29,26 @@ priv struct Scope {
     makes_refs: bool
     /// Inside of a `dosync`.
     in_sync: bool
+    lists: Vec<Lists>
 }
 
 priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.clone() } }
 
-pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
-    let head = read_head(forms)?
+/// `others` are the functions with more than one list of parameters in the other files.
+pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = []) -> Module fails { Error } {
+    let head = read_head(whole)?
+    let (forms, lists) = split_lists(head.path, open_multis(whole)?)?
     let top: Vec<Bound> = []
     for i in 1..forms.len() {
         let bound = top_name(forms[i])?
         check_free(top, bound, forms[i].at, "this file")?
         if referred(head.aliases, bound.name) is .Some(_) { fail problem(forms[i].at, "`${bound.name}` is in the `:refer` of this file already") }
         if bound.name == "Chan" && head.needed.contains(ASYNC) { fail problem(forms[i].at, "`Chan` is the type of a channel in this file: use a different name") }
+        top.push(move bound)
+    }
+    for l in lists {
+        let bound = Bound { name: l.name.clone(), out: l.short.clone() }
+        check_free(top, bound, l.at, "this file")?
         top.push(move bound)
     }
     // A type `Ref` of the user wins, so old programs keep their meaning.
@@ -54,7 +62,7 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
         let .List(parts) = form.kind else { continue }
         let s = Scope {
             top: top.clone(), aliases: head.aliases.clone(), locals: [],
-            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0, muts: 0, traffic: .None, makes_refs: false, in_sync: false,
+            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0, muts: 0, traffic: .None, makes_refs: false, in_sync: false, lists: both(lists, others),
         }
         let .Sym(kind) = parts[0].kind else { continue }
         match kind {
@@ -145,7 +153,7 @@ priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
 
 /// The name that a top-level form defines. A Blood test keeps its name as plain text.
 priv fn top_name(f: Form) -> Bound fails { Error } {
-    let only = "only `defn`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `defproperty` and `defmodel` can be at the top level for now"
+    let only = "only `defn`, `defmulti`, `defmethod`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `defproperty` and `defmodel` can be at the top level for now"
     let .List(parts) = f.kind else { fail problem(f.at, only) }
     if parts.is_empty() { fail problem(f.at, only) }
     let .Sym(kind) = parts[0].kind else { fail problem(f.at, only) }
@@ -318,7 +326,7 @@ priv fn bind(mut s: Scope, name: str, at: Pos) -> str fails { Error } {
 /// The Blood spelling of a name that the user makes.
 priv fn binder(name: str, at: Pos) -> str fails { Error } {
     if is_form(name) { fail problem(at, "`${name}` is a built-in form: use a different name") }
-    if name == TABLE || name == REST || name == LINE || name == NAMES || name.starts_with("bloonk-part") { return munge(name, at)? }
+    if name == TABLE || name == REST || name == LINE || name == NAMES || name.starts_with("bloonk-part") || name.starts_with("bloonk-arg") { return munge(name, at)? }
     if name.starts_with("bloonk_") || name.starts_with("bloonk-") {
         fail problem(at, "names that start with `bloonk-` are kept for the compiler")
     }
@@ -398,6 +406,7 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
                 if core_path(name) is .Some(path) { return name_node(at, path) }
             }
             if is_value(s, name) { return call(at, munge(name, at)?, []) }
+            if find_local(s, name) is .None && find_lists(s, at, name)? is .Some(l) { return lists_node(mut s, at, name, l)? }
             if find_local(s, name) is .None && async_name(s.aliases, name) is .Some(_) { fail problem(at, "`${name}` is a form, not a value: call it") }
             .Name(resolve(s, name, at)?)
         },
@@ -497,7 +506,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
             return quoted_node(items[1]).expr
         },
         "unquote" | "unquote-splicing" => fail problem(at, "`~` works only inside a `` ` ``"),
-        "ns" | "defn" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" => fail problem(at, "`${head}` can only be at the top level"),
+        "ns" | "defn" | "defmulti" | "defmethod" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" => fail problem(at, "`${head}` can only be at the top level"),
         "&" => fail problem(at, "`&` is not a function"),
         _ if is_core_macro(head) || s.macros.contains(head) => fail problem(at, "`${head}` is a macro, not a value"),
         _ => (),
@@ -530,7 +539,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         }
         if core_path(head) is .Some(path) { return .Call { target: path, args: arguments(mut s, items)? } }
     }
-    let target = resolve(s, head, items[0].at)?
+    let target = if find_local(s, head) is .None && find_lists(s, at, head)? is .Some(l) { pick_list(s, at, head, l, n)? } else { resolve(s, head, items[0].at)? }
     let args = arguments(mut s, items)?
     if target.starts_with(STRING_HOME) { args = [as_data(x) for x in args] }
     .Call { target: move target, args: move args }

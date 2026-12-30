@@ -100,7 +100,30 @@
            `(~'let [~'c ~(chan-form)] (~'a/onto-chan! ~'c ~xs) ~(read-all 'c))
            `(~'let [~'c (~'chan 99)] (~'<!! (~'a/onto-chan! ~'c ~xs false)) (~'a/put! ~'c :last) (~'<!! (~'timeout 5)) (~'close! ~'c) ~(read-all 'c))])))
 
-(def programs (vec (repeatedly total #((pick [pipeline pipeline pipeline many-to-one results choices helpers helpers helpers])))))
+(defn taps
+  "`mult` and `pub`."
+  []
+  (let [xs (values (upto 9)) n (inc (upto 4))]
+    (pick [;; Each tap gets each value. The readers run at the same time, or one after another with enough room.
+           `(~'let [~'c ~(chan-form) ~'m (~'a/mult ~'c) ~@(mapcat (fn [i] [(symbol (str "t" i)) `(~'a/tap ~'m ~(chan-form))]) (range n)) ~'closed (~'chan)]
+              ~@(when (chance 2) ['(a/tap m closed) '(close! closed)])
+              ~@(when (chance 2) ['(a/untap m t0) '(close! t0)])
+              (~'let [~@(mapcat (fn [i] [(symbol (str "r" i)) `(~'a/into [] ~(symbol (str "t" i)))]) (range n))]
+                ~(from-list 'c xs true)
+                ~(mapv (fn [i] (list '<!! (symbol (str "r" i)))) (shuffle (range n)))))
+           ;; The readers of two topics come in another order than the values.
+           `(~'let [~'c ~(chan-form) ~'p (~'a/pub ~'c ~(pick ['number? '(fn [x] (number? x))])) ~'yes (~'a/sub ~'p true ~(chan-form)) ~'no (~'a/sub ~'p false ~(chan-form)) ~'all (~'chan 9)]
+              ~@(when (chance 3) ['(a/sub p true all)])
+              ~@(when (chance 3) ['(a/sub p 5 all) '(a/unsub p false no) '(close! no)])
+              ~(from-list 'c (vec (concat (filter number? xs) (remove number? xs))) true)
+              (~'let [~'r (~'a/into [] ~'yes) ~'s (~'a/into [] ~'no)] [(~'<!! ~'r) (~'<!! ~'s) (~'close! ~'all) (~'<!! (~'a/into [] ~'all))]))
+           ;; A slow reader of one topic does not stop the other one, up to its next value.
+           `(~'let [~'c (~'chan) ~'p (~'a/pub ~'c :k) ~'x (~'chan) ~'y (~'chan)]
+              (~'a/sub ~'p 1 ~'x) (~'a/sub ~'p 2 ~'y ~(chance 2))
+              (~'go ~@(map (fn [v] (list '>! 'c v)) (pick [[{:k 1} {:k 3} {:k 2 :v 5}] [{:k 2 :v 1} {:k 1}] [{:k 1 :v 7} {:k 2}]])) (~'close! ~'c))
+              [(~'<!! ~'y) (~'<!! ~'x) (~'<!! ~'x)])])))
+
+(def programs (vec (repeatedly total #((pick [pipeline pipeline pipeline many-to-one results choices helpers helpers helpers taps taps taps])))))
 
 (def lib '[clojure.core.async :as a :refer [chan go go-loop thread >! <! >!! <!! close! timeout alts! alts!!]])
 

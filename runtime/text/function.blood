@@ -57,6 +57,20 @@ pub fn call(f: Val, args: Vec<Val>) -> Val fails { Bad } {
     }
 }
 
+/// True when `args`, from a `& more`, has `n` values, or with `or_more` at least so many.
+pub fn has_count(args: Val, n: i64, or_more: bool) -> bool {
+    let size: i64 = if args is .List(xs) { xs.len().to_i64() } else { 0 }
+    size == n || or_more && size > n
+}
+
+/// The failure of a function with more than one list of parameters, when none of them fits.
+pub fn no_list(name: str, args: Val) -> Bad { wrong_count(if name.is_empty() { "fn" } else { name }, if args is .List(xs) { xs.len() } else { 0 }) }
+
+/// The failure of a `defmulti` with no method for `kind`.
+pub fn no_method(name: str, kind: Val) -> Bad { bad("`${name}` has no method for `${edn(kind)}`") }
+
+pub fn same(a: Val, b: Val) -> bool { a == b }
+
 priv fn wrong_count(name: str, count: u64) -> Bad { bad("`${name}` cannot take ${count} values") }
 
 /// `(partial f a b)` from `[f a b]`.

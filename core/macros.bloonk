@@ -114,3 +114,43 @@
 (defmacro condp [f x & clauses]
   (let [value 'condp__x]
     `(let [~value ~x] ~(condp-steps f value clauses))))
+
+(defmacro doto [x & steps]
+  (let [value 'doto__x]
+    `(let [~value ~x]
+       ~@(map (fn [step] (if (seq? step) `(~(first step) ~value ~@(rest step)) (list step value))) steps)
+       ~value)))
+
+(defn symbols-in [form]
+  (cond (symbol? form) [form]
+        (coll? form) (mapcat symbols-in form)
+        :else []))
+
+; `body` with a value for each function that it calls. A parameter with the same name hides the function.
+(defn letfn-body [names all hidden body]
+  (let [used (set (symbols-in body))
+        own (set (symbols-in hidden))
+        lets (vec (apply concat (map-indexed (fn [i name] (if (and (used name) (not (own name))) [name (list all i)] [])) names)))]
+    (if (empty? lets) body (list (concat (list 'let lets) body)))))
+
+(defn letfn-list [names all name [params & body]]
+  (if (= (first body) :-)
+    (concat (list params :- (second body)) (letfn-body names all [name params] (rest (rest body))))
+    (cons params (letfn-body names all [name params] body))))
+
+; Values cannot form a circle. So when a function calls a later one, `letfn__all` makes each function by its number, and each
+; function asks it for the others that it calls.
+(defmacro letfn [functions & body]
+  (if (not (and (vector? functions) (every? seq? functions))) (throw (ex-info "write this as `(letfn [(name [x] ..)] ..)`" {})))
+  (let [all 'letfn__all
+        names (map first functions)
+        plain (map (fn [f] (cons 'fn f)) functions)
+        is-circle (some identity (map-indexed (fn [i f] (some (set (symbols-in f)) (drop (+ i 1) names))) functions))
+        codes (map (fn [[name & code]]
+                     (concat (list 'fn name)
+                             (if (vector? (first code)) (letfn-list names all name code) (map (fn [part] (letfn-list names all name part)) code))))
+                   functions)]
+    (if is-circle
+      `(let [~all (fn ~all [i#] (case i# ~@(interleave (range (count codes)) codes)))]
+         (do ~@(letfn-body names all [] body)))
+      `(let ~(vec (interleave names plain)) ~@body))))

@@ -139,6 +139,54 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 - `:or` gives a value when the key is not there, and `:as` names the whole value. On a struct, `{a :a}` and `:as` work too. `:or` is only for plain data.
 - `loop` takes only plain names.
 
+**More than one list of parameters.** The number of values picks the list:
+
+```clojure
+(defn greet
+  ([] (greet "you"))
+  ([name] (greet "Hi" name))
+  ([word name & others] (str word ", " name "!")))
+
+(fn ([a] a) ([a b] (+ a b)))                   ; the same for a function value
+(defmacro unless ([test] nil) ([test x] ..))   ; and for a macro
+```
+
+- Each list can have its own types and options: `([r :- i64] :- i64 {:pre [(> r 0)]} ..)`. A call with a wrong number of values is a mistake that `bloonk check` finds.
+- In Blood, each list is a function of its own: `greet_0`, `greet_1`, and `greet_more` for the one with `&`. Blood code calls them by these names.
+- `recur` goes to the start of its own list.
+
+**`letfn`** is for local functions that call each other:
+
+```clojure
+(letfn [(even [n] (if (= n 0) true (odd (dec n))))
+        (odd [n] (if (= n 0) false (even (dec n))))]
+  (even 10))
+```
+
+## Methods
+
+`defmulti` names a function that looks at the data, and its value picks the method:
+
+```clojure
+(defmulti area :shape)
+(defmethod area :circle [{:keys [r]}] (* 3 r r))
+(defmethod area :rect [{:keys [w h]}] (* w h))
+(defmethod area :default [_] 0)                ; for all other values
+
+(area {:shape :rect :w 2 :h 5})                ; 10
+
+(defmulti join (fn [a b] [(string? a) (string? b)]))
+(defmethod join [true true] [a b] (str a b))
+```
+
+- With no method for a value and no `:default`, the call is a failure: `` `area` has no method for `:line` ``.
+- All methods must be in the file of their `defmulti`, because Blood knows all functions before the program runs. In a REPL, you can add and change methods at any time.
+- When all methods have the same type for a parameter or for the result, the function has it too. A method says its own `:needs` and `:fails`.
+- There is no `derive`, `isa?`, `prefer-method` or `remove-method`, and no option such as `:default` in `defmulti`.
+- In Blood, the method for `:circle` is the function `area_for_circle`.
+
+The full example is `examples/methods.bloonk`.
+
 ## More than one file
 
 ```clojure
@@ -240,9 +288,9 @@ These work as in Clojure, on plain data and on typed values:
 | questions | `some`, `every?`, `not-any?`, `not-every?`, `contains?`, `empty?`, `seq`, `not-empty`, `empty`, `count`, `nil?`, `some?`, `true?`, `false?`, `number?`, `int?`, `integer?`, `float?`, `string?`, `keyword?`, `symbol?`, `map?`, `vector?`, `set?`, `seq?`, `coll?`, `sequential?`, `fn?`, `ifn?` |
 | numbers | `max`, `min`, `abs`, `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `==`, `compare`, `int`, `long`, `double`, `parse-long`, `parse-double`, `bit-and`, `bit-or`, `bit-xor`, `bit-not`, `bit-shift-left`, `bit-shift-right` |
 | functions | `apply`, `partial`, `comp`, `complement`, `constantly`, `identity`, `juxt`, `fnil`, `every-pred`, `some-fn` |
-| names and text | `str`, `pr-str`, `subs`, `name`, `keyword`, `symbol`, `boolean` |
+| names and text | `str`, `pr-str`, `subs`, `format`, `name`, `keyword`, `symbol`, `boolean` |
 
-The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `cond`, `condp`, `case`, `for`, `doseq`, `dotimes`, `->`, `->>`, `as->`, `some->`, `some->>`, `cond->`, `cond->>`, `comment`.
+The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `cond`, `condp`, `case`, `for`, `doseq`, `dotimes`, `->`, `->>`, `as->`, `some->`, `some->>`, `cond->`, `cond->>`, `doto`, `letfn`, `comment`.
 
 ```clojure
 (for [x (range 4) :when (odd? x) y [:a :b]] [x y])     ; [[1 :a] [1 :b] [3 :a] [3 :b]]
@@ -255,8 +303,10 @@ The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `c
 - `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `max` and `min` on typed whole numbers keep the type. So `:pre [(pos? n)]` works.
 - `update`, `into`, `assoc` and `conj` change a value in place at its last use, so a loop with them is fast.
 - Your own function or local with the same name wins: `(defn take [n] ..)`. The names of the macros are not free for you.
+- `(format "%5.2f %s" x name)` does what Java does, with `%s`, `%d`, `%f`, `%e`, `%x`, `%o`, `%b`, `%n`, `%%`, the flags `-`, `0`, `+`, `,` and a blank, and places such as `%2$s`.
+- `doto` is for steps that do something with a value, such as `println`. Values never change, so `(doto {} (assoc :a 1))` gives `{}`.
 - Text is not a list of characters: `(first "abc")` is a failure. Use `subs`, or `clojure.string`.
-- Not here yet: functions with more than one list of parameters, transducers such as `(map inc)`, `:while` in `for`, `rand`, `format` and `prn`.
+- Not here yet: transducers such as `(map inc)`, `:while` in `for`, `rand`, `printf` and `prn`.
 
 ## Text
 
@@ -442,9 +492,9 @@ Tasks that send values to each other, as in `clojure.core.async`:
 - A task stops only where it waits: at a channel, a timer or `Thread/sleep`. A pure calculation runs to its end.
 - The values go in as copies, and a function cannot be one of them. `nil` cannot either.
 - Each task that waits needs a thread. On most computers about 240 can wait at the same time, and a new `go` waits for a free place.
-- Not here yet: `take!`, `mult`, `pub`, `mix`, `split`, `pipeline-async`, `promise-chan` and transducers.
+- Not here yet: `take!`, `mix`, `split`, `pipeline-async`, `promise-chan` and transducers.
 - In [WebAssembly](#webassembly), all tasks share one thread.
-- The rules for waiting are [proved in a model](verify/channels.bloonk).
+- The rules for waiting are [proved in a model](verify/channels.bloonk), and so are the ones for [`mult` and `pub`](verify/mult.bloonk).
 
 ### More functions for channels
 
@@ -464,9 +514,20 @@ Tasks that send values to each other, as in `clojure.core.async`:
 (a/merge [c d])                                 ; one channel with the values of both
 
 (a/pipeline 4 out (comp (map f) (filter ok?)) in)   ; 4 tasks work on the values. The order stays
+
+(let [m (a/mult c)]                             ; each value of `c` goes to all taps
+  (a/tap m x)
+  (a/tap m y)
+  (a/untap m x))
+(let [p (a/pub c :kind)]                        ; `(:kind value)` is the topic of a value
+  (a/sub p :order x)                            ; `x` gets the values with the topic `:order`
+  (a/unsub p :order x))
 ```
 
 - A step of `pipeline` is `(map f)`, `(filter f)`, `(remove f)`, `(keep f)`, `(mapcat f)`, or some of them in a `comp`. `pipeline-blocking` does the same as `pipeline`.
+- A `mult` takes the next value when all taps have the last one, so a slow reader stops the others. In a `pub`, it stops only its own topic. A buffer helps: `(a/tap m (chan 10))`.
+- With no tap for a value, it goes away. At the end of `c`, all taps close. `(a/tap m x false)` keeps `x` open.
+- A `mult` and a `pub` have the type `Chan`, so they go into a function as `[m :- Chan]`. The second value of `pub` is code that runs in its task, such as `:kind` or `(fn [x] ..)`.
 - `merge` needs its channels in `[ ]`.
 - `pipe`, `onto-chan!` and `pipeline` close their last channel at the end. With `false` as the last argument, they do not.
 - All of them start tasks, so they end with their function too, and it says `{:needs [std.tasks.Tasks]}`. `offer!` and `poll!` start none.
@@ -574,7 +635,7 @@ You can write Bloonk code in a `.blood` file, in the text of a function. This ne
 Add the package once:
 
 ```sh
-blood pkg add github:esshka/bloonk@lib-v0.23.0
+blood pkg add github:esshka/bloonk@lib-v0.24.0
 blood pkg lock
 ```
 
@@ -613,7 +674,7 @@ pub fn half_price(name: str) -> i64 fails { Unknown } { half_price_code(name)? }
 
 Here only Blood knows the types of these functions. So the result of such a call is plain data, or it has the type that you write with `:-`. A call that can fail needs `(? ..)`.
 
-**What works only in a `.bloonk` file:** tasks, channels, atoms, refs, layers, tests, your own types and your own macros. A function with type parameters or a `mut` parameter cannot have such code.
+**What works only in a `.bloonk` file:** tasks, channels, atoms, refs, layers, tests, `defmulti`, your own types and your own macros. A function with type parameters or a `mut` parameter cannot have such code.
 
 **Limits of Blood's build:** the code of one function can have about 60 full lines, and about 15 brackets inside of each other. If there are more, give a part a name with `let`, or make two functions.
 

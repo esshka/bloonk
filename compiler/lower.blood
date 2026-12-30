@@ -363,7 +363,7 @@ priv fn starts_tasks(g: Program, f: Form) -> bool {
         .List(items) | .Vector(items) | .Map(items) | .Set(items) => {
             if is_quoted(f) || inner_code(f) is .Some(_) { return false }
             let word = async_name(g.aliases, head_name(f)) ?? ""
-            if !["", "<!", "<!!", ">!", ">!!", "close!", "poll!", "offer!", "alts!", "alts!!"].any({ w => w == word }) { return true }
+            if !["", "<!", "<!!", ">!", ">!!", "close!", "poll!", "offer!", "alts!", "alts!!", "tap", "untap", "sub", "unsub"].any({ w => w == word }) { return true }
             items.any({ x => starts_tasks(g, x) })
         },
         _ => false,
@@ -413,14 +413,14 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
             if other is .Some(x) { make(mut g, mut m, x, true)? }
             put_step(mut m, .Traffic(.Alts(puts, other is .Some(_)), place))
         },
-        "timeout" | "<!" | "<!!" | ">!" | ">!!" | "close!" | "offer!" | "poll!" | "take" | "put" | "close" | "chans" | "beside" | "any" => {
+        "timeout" | "<!" | "<!!" | ">!" | ">!!" | "close!" | "offer!" | "poll!" | "take" | "put" | "close" | "chans" | "beside" | "any" | "new_mult" | "add_tap" | "drop_tap" | "turn" | "hold" => {
             // The last part of `take` and `put` is the place, and `chans` starts with the hub and the frame.
-            let from: u64 = if name == "chans" { 3 } else { 1 }
-            let to = if name == "take" || name == "put" { items.len() - 1 } else { items.len() }
+            let from: u64 = if name == "chans" || name == "new_mult" { 3 } else { 1 }
+            let to = if name == "take" || name == "put" || name == "turn" { items.len() - 1 } else { items.len() }
             for i in from..to { make(mut g, mut m, items[i], true)? }
             put_step(mut m, .Traffic(match name {
                 "timeout" => .Timer, "<!" | "<!!" | "take" => .Take, ">!" | ">!!" | "put" => .Put, "close!" | "close" => .Close,
-                "offer!" => .Offer, "poll!" => .Poll, "chans" => .Chans, "beside" => .Beside, _ => .Any,
+                "offer!" => .Offer, "poll!" => .Poll, "chans" => .Chans, "beside" => .Beside, "new_mult" => .NewMult, "add_tap" => .AddTap, "drop_tap" => .DropTap, "turn" => .Turn, "hold" => .Hold, _ => .Any,
             }, place))
         },
         "pass_on" | "put_all" | "take_all" | "deal" | "collect" => {

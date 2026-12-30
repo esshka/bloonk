@@ -7,6 +7,21 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Write functions with more than one list of parameters: `(defn f ([a] ..) ([a b & more] ..))`. It works for `defn`, `fn` and `defmacro`, and each list can have its own types. In Blood, they are the functions `f_1` and `f_more`. The [guide](GUIDE.md#parameters-and-patterns) shows it.
+- Use `defmulti` and `defmethod`. All methods must be in one file. The [guide](GUIDE.md#methods) says what is different from Clojure.
+- Use `letfn`, `doto` and `format`.
+- Send each value of a channel to more than one reader with `mult`, `tap` and `untap`, or by its topic with `pub`, `sub` and `unsub`. The [guide](GUIDE.md#more-functions-for-channels) shows them.
+
+### Changed
+
+- The names `defmulti`, `defmethod`, `letfn` and `doto` are forms now. If your code has a function or a local with one of these names, rename it.
+
+### Fixed
+
+- A function that only passes its value to a function with a type, such as `(defn g [n :- i64] ..) (defn f [x] (g x))`, works in a file with no `main` too. Before, Blood refused some of these files with "expected `i64`, found `bloonk.data.Held`".
+
 ## [0.23.1] - 2026-12-30
 
 ### Fixed

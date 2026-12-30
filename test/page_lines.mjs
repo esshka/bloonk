@@ -6,7 +6,8 @@ import { answer } from "../docs/play.js"
 
 const program = await WebAssembly.compile(readFileSync(new URL("../docs/play.wasm", import.meta.url)))
 const parts = ["(", "(", ")", ")", "[", "]", "{", "}", "let", "fn", "if", "loop", "recur", "x", "1", '"', "`", "~", "~@", "'", ":a", "&", "def", "defn", "defmacro", "case", "try",
-  "catch", "finally", "Exception", "nil", "map", "->", "for", "{:keys [x]}", "\n", ";", "#", "(inc x)", "[x 1]", "(let [c (chan)]", "(go", "(<! c)", "(>! c 1)", "(alts! [c])", "(chan 1)", "(timeout 1)", "close!", "(f)"]
+  "catch", "finally", "Exception", "nil", "map", "->", "for", "{:keys [x]}", "\n", ";", "#", "(inc x)", "[x 1]", "(let [c (chan)]", "(go", "(<! c)", "(>! c 1)", "(alts! [c])", "(chan 1)", "(timeout 1)", "close!", "(f)",
+  "([x] x)", "([x y] y)", "([& x] x)", "defmulti", "defmethod", "m", "letfn", "[(g [x] (f x))]", "doto", "format"]
 let [seed, count] = process.argv.slice(2).map(Number)
 const below = (n) => {
   seed = (seed * 1103515245 + 12345) % 2147483648

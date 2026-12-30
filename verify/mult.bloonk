@@ -1,0 +1,98 @@
+(ns verified.mult)
+
+; The task of `runtime/mult.blood`, for a `mult` and for a `pub`. The channels 0 and 1 want the topic 0, and channel 2 wants the
+; topic 1. The source gives up to four values. The readers take them, or close their channel, in every order.
+; The questions: does each channel get each value of its topic, and in order? And can one reader stop the others for no reason?
+
+(defstruct State
+  [; -1 is not known yet, 0 is a `mult` and 1 a `pub`.
+   kind :- i64
+   ; The topic of the value that waits in the source, or -1, and of the one that the task has.
+   source :- i64
+   held :- i64
+   ; The channels with a value on its way.
+   open :- (Vec i64)
+   ; How many values the source gave, how many of each topic the task gave to its channels, and what each channel got.
+   given :- i64
+   handed :- (Vec i64)
+   got :- (Vec i64)
+   ended :- bool
+   over :- bool
+   ; Closed by the task, and closed by the reader.
+   shut :- (Vec bool)
+   gone :- (Vec bool)]
+  {:derive [Eq Hash Show]})
+
+(defenum Action
+  (Make [kind :- i64])
+  (Give [topic :- i64])
+  End
+  (Read [n :- i64])
+  (Leave [n :- i64])
+  Rest
+  {:derive [Show]})
+
+(defn topic-of [n :- i64] :- i64 (if (= n 2) 1 0))
+(defn number [xs :- (Vec i64) n :- i64] :- i64 (get xs n 0))
+(defn flag [xs :- (Vec bool) n :- i64] :- bool (get xs n false))
+(defn with [xs :- (Vec i64) n :- i64 x :- i64] :- (Vec i64) (try (assoc xs n x) (catch std.NotFound _ xs)))
+(defn with-flag [xs :- (Vec bool) n :- i64] :- (Vec bool) (try (assoc xs n true) (catch std.NotFound _ xs)))
+(defn is-open [s :- State n :- i64] :- bool (reduce (fn [found x] (or found (= x n))) false (:open s)))
+(defn topic-open [s :- State t :- i64] :- bool (reduce (fn [found x] (or found (= (topic-of x) t))) false (:open s)))
+(defn wants [s :- State n :- i64 t :- i64] :- bool (and (= (topic-of n) t) (not (flag (:shut s) n))))
+
+; `turn_ops`: the value that the task has goes to its channels. A closed channel takes nothing, and is no tap any more.
+(defn hand-out [s :- State waits :- bool gives-all :- bool minds-closed :- bool] :- State
+  (let [t (:held s)]
+    (if (or (= t -1) (and waits (topic-open s t)))
+      s
+      (let [taps (filter (fn [n] (and (wants s n t) (not (and minds-closed (flag (:gone s) n))))) [0 1 2])
+            some-taps (if gives-all taps (filter (fn [n] (not= n 1)) taps))]
+        (assoc s :held -1 :open (reduce (fn [all n] (conj all n)) (:open s) some-taps) :handed (with (:handed s) t (+ (number (:handed s) t) 1)))))))
+
+; At the end of the source, a channel closes when nothing is on its way to its topic.
+(defn close-taps [s :- State ends :- bool minds-open :- bool] :- State
+  (if (or (not (:over s)) (not ends))
+    s
+    (assoc s :shut (map (fn [n] (or (flag (:shut s) n) (not minds-open) (not (topic-open s (topic-of n))))) [0 1 2]))))
+
+(defn take-next [s :- State mult-waits :- bool goes-on :- bool] :- State
+  (let [is-free (reduce (fn [free _] false) true (:open s))]
+    (cond (or (not= (:held s) -1) (:over s)) s
+          (and (= (:kind s) 0) mult-waits (not is-free)) s
+          (and (not goes-on) (not is-free)) s
+          (not= (:source s) -1) (assoc s :held (:source s) :source -1)
+          (:ended s) (assoc s :over true)
+          :else s)))
+
+; All that the task does before it waits again.
+(defn turn [s :- State waits :- bool gives-all :- bool minds-closed :- bool mult-waits :- bool goes-on :- bool ends :- bool minds-open :- bool] :- State
+  (let [one (hand-out (take-next (hand-out s waits gives-all minds-closed) mult-waits goes-on) waits gives-all minds-closed)]
+    (close-taps (hand-out (take-next one mult-waits goes-on) waits gives-all minds-closed) ends minds-open)))
+
+; `waits`: a value waits for the one before it of its topic. `gives-all`: each channel gets it. `minds-closed`: a closed
+; channel is no tap. `mult-waits`: a `mult` takes a value when all have the last one. `goes-on`: a `pub` does not wait for
+; other topics. `ends`: the task closes its channels, and with `minds-open` only after their last value.
+(defmodel mult [waits gives-all minds-closed mult-waits goes-on ends minds-open]
+  (start (State {:kind -1 :source -1 :held -1 :open [] :given 0 :handed [0 0] :got [0 0 0] :ended false :over false
+                 :shut [false false false] :gone [false false false]}))
+  (actions (Action/Make 0) (Action/Make 1) (Action/Give 0) (Action/Give 1) Action/End
+           (Action/Read 0) (Action/Read 1) (Action/Read 2) (Action/Leave 0) (Action/Leave 1) (Action/Leave 2) Action/Rest)
+  (step [s :- State a :- Action]
+    (match a
+      (Action/Make k) (if (= (:kind s) -1) (Option/Some (assoc s :kind k)) Option/None)
+      (Action/Give t) (if (and (not= (:kind s) -1) (= (:source s) -1) (not (:ended s)) (< (:given s) 4) (or (= t 0) (= (:kind s) 1)))
+                        (Option/Some (turn (assoc s :source t :given (+ (:given s) 1)) waits gives-all minds-closed mult-waits goes-on ends minds-open)) Option/None)
+      Action/End (if (and (not= (:kind s) -1) (not (:ended s))) (Option/Some (turn (assoc s :ended true) waits gives-all minds-closed mult-waits goes-on ends minds-open)) Option/None)
+      (Action/Read n) (if (is-open s n)
+                        (Option/Some (turn (assoc s :open (filter (fn [x] (not= x n)) (:open s)) :got (with (:got s) n (+ (number (:got s) n) 1))) waits gives-all minds-closed mult-waits goes-on ends minds-open)) Option/None)
+      (Action/Leave n) (if (or (flag (:gone s) n) (is-open s n)) Option/None (Option/Some (assoc s :gone (with-flag (:gone s) n))))
+      Action/Rest (if (:over s) (Option/Some s) Option/None)))
+  (never "a channel misses a value" [s]
+    (reduce (fn [bad n] (or bad (and (not (flag (:gone s) n)) (not= (+ (number (:got s) n) (if (is-open s n) 1 0)) (number (:handed s) (topic-of n)))))) false [0 1 2]))
+  (never "a closed channel stops the task" [s] (reduce (fn [bad n] (or bad (flag (:gone s) n))) false (:open s)))
+  (never "a mult has a value while the one before is on its way" [s] (and (= (:kind s) 0) (not= (:held s) -1)))
+  (never "a value waits, and its topic is free" [s] (and (= (:kind s) 1) (not= (:source s) -1) (= (:held s) -1)))
+  (never "a channel closes before its last value" [s] (reduce (fn [bad n] (or bad (flag (:shut s) n))) false (:open s)))
+  (never "a channel stays open after the end" [s] (and (:over s) (not (topic-open s 1)) (not (flag (:shut s) 2))))
+  {:deadlock true :max-states 1000000})

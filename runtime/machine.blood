@@ -72,6 +72,12 @@ pub enum Traffic {
     /// `n` channels in a row, and the channel number `i` of them.
     Chans,
     Beside,
+    /// The parts of `mult.blood`.
+    NewMult,
+    AddTap,
+    DropTap,
+    Turn,
+    Hold,
 }
 
 /// The first thing that a function value holds when a machine must run it.
@@ -102,7 +108,7 @@ priv struct Call {
 priv enum Kind { Code, Map, Filter, Reduce, Comp, End }
 
 /// What a task waits for, and how to read the answer.
-priv enum Waits { No, Take, Put, Alts(Vec<u64>), End }
+priv enum Waits { No, Take, Put, Alts(Vec<u64>), Turn(u64), End }
 
 priv struct Thread { job: u64, ticket: u64, calls: Vec<Call>, stack: Vec<Val>, waits: Waits, wait: u64, place: str, is_stopped: bool }
 
@@ -216,17 +222,18 @@ priv fn is_ready(mut h: Hub, mut t: Thread) -> bool {
     let .Some(a) = h.answers.shift_remove(t.wait) else { return false }
     let waits = std.mem.replace(mut t.waits, .No)
     match a {
-        .Done(i, x) => take_answer(mut t, waits, i, x),
+        .Done(i, x) => take_answer(mut h, mut t, waits, i, x),
         .Stopped => { t.calls[t.calls.len() - 1].ends.push(.Err(bad(STOPPED))) },
         .Failed(e) => { t.calls[t.calls.len() - 1].ends.push(.Err(reason(e, t.place))) },
     }
     true
 }
 
-priv fn take_answer(mut t: Thread, waits: Waits, i: u64, x: Option<Kept>) {
+priv fn take_answer(mut h: Hub, mut t: Thread, waits: Waits, i: u64, x: Option<Kept>) {
     match waits {
         .Take | .Put => t.stack.push(shown(x)),
         .Alts(ids) => t.stack.push(.Vector([shown(x), .Sym("chan-${ids[i]}")])),
+        .Turn(m) => t.stack.push(end_turn(mut h, m, i, x)),
         .End | .No => (),
     }
 }
@@ -403,7 +410,7 @@ priv fn step_end(mut m: Machine, mut t: Thread, k: u64) fails { Bad } {
 priv fn ask(mut h: Hub, mut t: Thread, ops: Vec<Op>, waits: Waits, is_end: bool) fails { Bad } {
     close_ended(mut h)
     if take_failure(mut h, ops) is .Some(e) { fail e.clone() }
-    if try_all(mut h, ops) is .Some((i, x)) { return take_answer(mut t, waits, i, x) }
+    if try_all(mut h, ops) is .Some((i, x)) { return take_answer(mut h, mut t, waits, i, x) }
     // A task that was stopped ends at its next wait, but its own functions still wait for their tasks.
     if t.is_stopped && !is_end { fail bad(STOPPED) }
     t.waits = waits.clone()
@@ -487,6 +494,9 @@ priv fn call_plain(name: str, args: Vec<Val>) -> Val fails { Bad } {
         "set_of" => set_of(items(args[0])?)?,
         "pattern_of" => if args[0] is .Text(source) { pattern_of(source) } else { .Nil },
         "same" => .Bool(args[0] == args[1]),
+        "has_count" => .Bool(has_count(args[0], place_in(args[1]).to_i64(), is_true(args[2]))),
+        "no_list" => failure_value(no_list("${args[0]}", args[1])),
+        "no_method" => failure_value(no_method("${args[0]}", args[1])),
         "items" => .Vector(items(args[0])?),
         "in" => .Bool(args[0] is .Int(i) && i < count(args[1])?),
         "after-this" => add(args[0], .Int(1))?,
@@ -563,7 +573,7 @@ priv fn step_traffic(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64, wh
             }
             if !has_other { return ask(mut m.hub, mut t, ops, .Alts(ids), false)? }
             close_ended(mut m.hub)
-            if try_all(mut m.hub, ops) is .Some((i, x)) { take_answer(mut t, .Alts(ids), i, x) } else { t.stack.push(.Vector([other, .Key("default")])) }
+            if try_all(mut m.hub, ops) is .Some((i, x)) { take_answer(mut m.hub, mut t, .Alts(ids), i, x) } else { t.stack.push(.Vector([other, .Key("default")])) }
         },
         .Any => {
             let ids = [chan_in(x)? for x in items(t.stack.pop() ?? .Nil)?]
@@ -597,6 +607,31 @@ priv fn step_traffic(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64, wh
             let i = whole(t.stack.pop() ?? .Nil, 0, std.i64.MAX)?
             let id = chan_in(t.stack.pop() ?? .Nil)?
             t.stack.push(chan_mark(id + i.to_u64()))
+        },
+        .NewMult => {
+            let me = frame_of(codes, mut m.hub, mut t, k)
+            t.stack.push(chan_mark(add_mult(mut m.hub, me)))
+        },
+        .AddTap => {
+            let given = pop_many(mut t, 4)
+            if !tap_cell(mut m.hub, chan_in(given[0])?, keep(given[1])?, chan_in(given[2])?, is_true(given[3])) { fail bad(NO_MULT) }
+            t.stack.push(.Nil)
+        },
+        .DropTap => {
+            let given = pop_many(mut t, 3)
+            untap_cell(mut m.hub, chan_in(given[0])?, keep(given[1])?, chan_in(given[2])?)
+            t.stack.push(.Nil)
+        },
+        .Turn => {
+            let given = pop_many(mut t, 3)
+            let id = chan_in(given[1])?
+            let ops = turn_ops(mut m.hub, id, chan_in(given[0])?, is_true(given[2]), t.job)
+            if ops.is_empty() { t.stack.push(.Nil) } else { ask(mut m.hub, mut t, ops, .Turn(id), false)? }
+        },
+        .Hold => {
+            let given = pop_many(mut t, 3)
+            hold_value(mut m.hub, chan_in(given[0])?, Given { id: 0, topic: keep(given[1])?, x: keep(given[2])? })
+            t.stack.push(.Nil)
         },
     }
 }

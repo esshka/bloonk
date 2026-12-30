@@ -46,7 +46,8 @@ priv fn traffic_of(target: str) -> Option<bloonk.data.Traffic> {
     .Some(match target {
         "bloonk.data.take" => .Take, "bloonk.data.put" => .Put, "bloonk.data.close" => .Close, "bloonk.data.offer" => .Offer, "bloonk.data.poll" => .Poll,
         "bloonk.data.sleep" => .Sleep, "bloonk.data.timer" => .Timer, "bloonk.data.chan" | "bloonk.data.chan_that" => .Chan(.Waits), "bloonk.data.chans" => .Chans,
-        "bloonk.data.beside" => .Beside, "bloonk.data.alts" => .Any,
+        "bloonk.data.beside" => .Beside, "bloonk.data.alts" => .Any, "bloonk.data.new_mult" => .NewMult, "bloonk.data.add_tap" => .AddTap,
+        "bloonk.data.drop_tap" => .DropTap, "bloonk.data.turn" => .Turn, "bloonk.data.hold" => .Hold,
         _ => return .None,
     })
 }
@@ -395,9 +396,9 @@ priv fn walk_call(mut a: Adapter, mut w: Walk, n: Node, target: str, args: Vec<N
     if traffic_of(target) is .Some(what) {
         let full: bloonk.data.Full = if target == "bloonk.data.chan_that" && args[0].expr is .Name(kind) { if kind.ends_with("DropsOld") { .DropsOld } else if kind.ends_with("DropsNew") { .DropsNew } else { .Waits } } else { .Waits }
         // Some start with the hub and the frame, and `take` and `put` end with the place.
-        let from: u64 = match target { "bloonk.data.chan" | "bloonk.data.timer" | "bloonk.data.chans" => 2, "bloonk.data.chan_that" => 3, _ => 0 }
-        let to = if target == "bloonk.data.take" || target == "bloonk.data.put" { args.len() - 1 } else { args.len() }
-        for i in from..to { walk(mut a, mut w, args[i], if (target == "bloonk.data.put" || target == "bloonk.data.offer") && i == 1 { .Some(VAL) } else if from > 0 || target == "bloonk.data.sleep" { .Some("i64") } else { .None }, true) }
+        let from: u64 = match target { "bloonk.data.chan" | "bloonk.data.timer" | "bloonk.data.chans" | "bloonk.data.new_mult" => 2, "bloonk.data.chan_that" => 3, _ => 0 }
+        let to = if target == "bloonk.data.take" || target == "bloonk.data.put" || target == "bloonk.data.turn" { args.len() - 1 } else { args.len() }
+        for i in from..to { walk(mut a, mut w, args[i], if i == 1 && ["put", "offer", "add_tap", "drop_tap", "hold"].any({ x => target == "bloonk.data.${x}" }) || i == 2 && target == "bloonk.data.hold" { .Some(VAL) } else if from > 0 || target == "bloonk.data.sleep" { .Some("i64") } else { .None }, true) }
         return add_step(mut w, .Traffic(if from > 1 && what is .Chan(_) { .Chan(full) } else { what.clone() }, place))
     }
     if find_function(mut a, target, a.ns) is .Some(f) && is_for_machine(f) {
@@ -633,6 +634,7 @@ priv fn step_text(codes: Vec<bloonk.data.Code>, s: bloonk.data.Step) -> str {
         .Traffic(what, place) => ".Traffic(${match what {
             .Chan(full) => ".Chan(${match full { .Waits => ".Waits", .DropsOld => ".DropsOld", .DropsNew => ".DropsNew" }})",
             .Timer => ".Timer", .Close => ".Close", .Take => ".Take", .Put => ".Put", .Offer => ".Offer", .Poll => ".Poll", .Sleep => ".Sleep", .Any => ".Any", .Chans => ".Chans", .Beside => ".Beside",
+            .NewMult => ".NewMult", .AddTap => ".AddTap", .DropTap => ".DropTap", .Turn => ".Turn", .Hold => ".Hold",
             .Alts(puts, has_other) => ".Alts([${std.text.join(["${p}" for p in puts], ", ")}], ${has_other})",
             .Go(n, from, wants) => ".Go(${n}, ${numbers_text(from)}, ${wants})",
         }}, ${quoted(place)})",

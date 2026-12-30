@@ -92,6 +92,12 @@ priv fn flat_part(mut w: Flat, f: Form) -> Form fails { Error } {
         "fn" | "defn" => {
             // The name and the parameters.
             let from: u64 = if xs.len() > 1 && xs[1].kind is .Sym(_) { 3 } else { 2 }
+            if !lists_of(xs, from - 1).is_empty() {
+                w.made += 1
+                let s = part_scope()
+                s.parts = w.made * 1000
+                return flat_part(mut w, list(f.at, one_list(mut s, f.at, xs, from - 1, if xs[1].kind is .Sym(name) { name } else { "" })?))?
+            }
             for i in 0..xs.len() { out.push(if i < from || is_type_word(xs, i) { copied(xs[i]) } else { flat(mut w, xs[i])? }) }
         },
         "catch" => for i in 0..xs.len() { out.push(if i < 3 { copied(xs[i]) } else { flat(mut w, xs[i])? }) },

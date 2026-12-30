@@ -122,16 +122,22 @@ pub fn translate(sources: Vec<Source>, has_threads: bool = true) -> (Vec<Transla
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
-    let modules: Vec<Module> = []
+    let expanded: Vec<Vec<Form>> = []
+    let lists: Vec<Lists> = []
     for s in sources {
-        modules.push(try { analyze(expand_file(s, sources)?)? } catch {
+        try {
+            expanded.push(expand_file(s, sources)?)
+            lists.append_move(lists_in(s.head, expanded[expanded.len() - 1])?)
+        } catch {
             Error { at, message } => fail show_error(s, at, message),
             _ => ?,
-        })
+        }
         let made = made_path(s)
         if s.stem == "package" || s.stem == "workspace" { fail NotOurs { path: move made } }
         if std.sys.Fs.exists(made)? && !std.sys.Fs.read_text(made)?.starts_with(HEADER) { fail NotOurs { path: move made } }
     }
+    let modules: Vec<Module> = []
+    for i in 0..sources.len() { modules.push(try { analyze(expanded[i], lists)? } catch { Error { at, message } => fail show_error(sources[i], at, message) }) }
     if names_data(package_root(sources[0].folder)?)? { write_runtime(sources[0].folder)? }
     let is_circle = has_circle(sources)
     if !is_circle {

@@ -29,6 +29,8 @@ priv fn is_callable(f: Form, forms: Vec<Form>) -> bool {
     let i: u64 = 2
     while i < xs.len() && xs[i].kind is .Text(_) { i += 1 }
     if i >= xs.len() { return false }
+    let lists = lists_of(xs, i)
+    if !lists.is_empty() { return lists.all({ l => is_callable(joined_list(f.at, [xs[0].clone(), xs[1].clone()], if l.kind is .List(ys) { ys.clone() } else { [] }), forms) }) }
     let .Vector(params) = xs[i].kind else { return false }
     for k in 0..params.len() {
         // `(mut x)` and `(move x)`

@@ -83,6 +83,7 @@
     (plain (pick ["" "a" "b c" "é\"" "$x" "{y}"]))
     (one-of (list 'str (expr :any env (dec d)) (expr :str env (dec d))) (list 'str (expr :int env (dec d)))
            (list 'pr-str (expr :any env (dec d)))
+           (list 'format (pick ["%s" "%8s|" "%-4s|" "%.2s"]) (expr :any env (dec d))) (list 'format (pick ["%d" "%05d" "%,d" "%x" "%+d"]) (expr :int env (dec d)))
            (list (pick '[str/upper-case str/lower-case str/capitalize str/trim str/triml str/trimr str/reverse str/trim-newline]) (expr :str env (dec d)))
            (list 'str/join (pick ["" ", " 1]) (expr :vec env (dec d)))
            (list 'str/join "|" (list 'str/split (expr :str env (dec d)) (pattern)))
@@ -139,6 +140,17 @@
            (list 'case (list 'same (expr :int env (dec d))) 0 (x) (list 1 2) (x) (x))
            (list '-> (x) (list 'same))
            (list (list 'fn [n] (expr kind (assoc env n other) (dec d))) (expr other env (dec d)))
+           ;; More than one list of parameters, with a `recur` or a call to another list.
+           (let [m (gensym "m") f (gensym "f")]
+             (list (list 'fn (list [n] (expr kind (assoc env n other) (dec d))) (list [n m] (expr kind (assoc env n other m :int) (dec d))) (list [n m '& '_] (x)))
+                   (expr other env (dec d)) (expr :int env (dec d))))
+           (let [f (gensym "f") i (gensym "i") acc (gensym "acc")]
+             (list 'let [f (list 'fn f (list [i] (list f i (x))) (list [i acc] (list 'if (list '< i 1) acc (list (pick ['recur f]) (list 'dec i) (expr kind (assoc env i :int acc kind) (dec d))))))]
+                   (list f (.nextInt random 4))))
+           (let [f (gensym "f") g (gensym "g") i (gensym "i") acc (gensym "acc") inner (assoc env i :int acc kind)
+                 one (fn [own other] (list own [i acc] (list 'if (list '< i 1) acc (list other (list 'dec i) (expr kind inner (dec d))))))]
+             (list 'letfn [(one f g) (one g (pick [f g]))] (list f (.nextInt random 4) (x))))
+           (list 'doto (x) (list 'vector 1))
            (list 'try (x) (list 'catch 'Exception e (x)))
            (list 'try (list 'if (expr :bool env (dec d)) (list 'throw (list 'ex-info "no" {:n (expr :int env (dec d))})) (x))
                  (list 'catch 'Exception e (x)) (list 'finally nil)))))

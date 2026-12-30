@@ -124,7 +124,7 @@
             (map (fn [[_ & xs]] (list 'finally (block xs nil))) (filter (is 'finally) parts)))))
 
 (defn mean-call [head args]
-  (let [known (@takes (full head))]
+  (let [known (or (@takes [(full head) (count args)]) (@takes [(full head) :more]) (@takes (full head)))]
     (cond (and (symbol? head) (namespace head) (not= "prev" (namespace head))) (cons (list 'get 'user/*layers* (list 'quote head)) (check-all known args))
           known (cons head (check-all known args))
           :else (map mean (cons head args)))))
@@ -182,9 +182,15 @@
     deftype nil
     defenum (do (swap! types assoc (full n) (mapv (fn [v] (if (seq? v) [(keyword (first v)) (field-types (second v))] [(keyword v) nil])) (remove map? more))) nil)
     defstruct (do (swap! types assoc (full n) (field-types (first more))) nil)
-    defn (let [[params type body] (rest-of-function more)]
-           (swap! takes assoc (full n) (map second (pairs params)))
-           (list 'defn n (mapv first (pairs params)) (block body type)))
+    defn (let [more (if (string? (first more)) (rest more) more)
+               one (fn [more] (let [[params type body] (rest-of-function more)] [(pairs params) type body]))
+               lists (if (seq? (first more)) (map one more) [(one more)])]
+           (doseq [[ps] lists :let [fixed (take-while #(not= '& (first %)) ps)]]
+             (swap! takes assoc [(full n) (if (= fixed ps) (count ps) :more)] (map second fixed)))
+           (list* 'defn n (map (fn [[ps type body]] (list (mapv first ps) (block body type))) lists)))
+    defmulti (list 'defmulti n (mean (first more)))
+    ;; Here a method checks its own values.
+    defmethod (let [[params type body] (rest-of-function (rest more))] (list* 'defmethod n (first more) (function params (block body type))))
     defservice (do (doseq [[op & signature] more
                            :let [[params type] (rest-of-function signature) path (symbol (str n) (str op))]]
                      (swap! takes assoc (full path) (map second (pairs params)))

@@ -148,3 +148,64 @@
 (deftest parameters-of-each-kind
   (is (= (used (Ticket {:n 4})) 4))
   (let [xs :- (Vec i64) [0]] (grown (mut xs)) (is (= xs [0 1]))))
+
+; Channels of other functions as taps of a `mult`.
+
+(defn copies [out :- Chan] {:needs [std.tasks.Tasks]}
+  (let [c (chan) m (a/mult c)]
+    (a/tap m out)
+    (doseq [x [1 2 3]] (>! c x))
+    (close! c)))
+
+(defn one-tap [m :- Chan c :- Chan] {:needs [std.tasks.Tasks]}
+  (let [mine (chan 1)]
+    (a/tap m mine)
+    (>! c :in)
+    (<! mine)))
+
+; At its end, a value is still on its way to `mine`.
+(defn no-reader [m :- Chan c :- Chan] {:needs [std.tasks.Tasks]}
+  (let [mine (chan)]
+    (a/tap m mine)
+    (>! c :lost)
+    (Thread/sleep 50)
+    :end))
+
+(deftest a-mult-ends-its-work-for-a-channel-from-outside
+  (let [out (chan)]
+    (go (copies out))
+    (is (= [(<! out) (<! out)] [1 2]))
+    ; Now `copies` is at its end, and its last value still waits for a reader.
+    (Thread/sleep 50)
+    (is (= [(<! out) (<! out)] [3 nil]))))
+
+(deftest a-tap-that-is-gone-stops-nobody
+  (let [c (chan) m (a/mult c) all (a/tap m (chan 9))]
+    (is (= (one-tap m c) :in))
+    (is (= (no-reader m c) :end))
+    (>! c 5)
+    (>! c 6)
+    (close! c)
+    (is (= (<! (a/into [] all)) [:in :lost 5 6]))))
+
+(defn mult-why [f :- str]
+  {:needs [std.tasks.Tasks]}
+  (try
+    (let [c (chan)]
+      (case f
+        "no mult" (do (a/tap c c) nil)
+        "no channel" (<! (a/mult c))
+        "nobody reads" (do (a/tap (a/mult c) (chan)) (>! c 1) (>! c 2) nil)))
+    (catch Exception e (ex-message e))))
+
+(deftest what-a-mult-says
+  (is (= (mult-why "no mult") "`tap` needs a `mult`, and `sub` needs a `pub`"))
+  (is (= (mult-why "no channel") "a `mult` or a `pub` is not a channel: use `tap` or `sub`"))
+  (is (= (subs (mult-why "nobody reads") 0 30) "all tasks wait for each other,")))
+
+(defn sliding [] (let [c (chan (a/sliding-buffer 2))] (doseq [x [1 2 3 4]] (>! c x)) (close! c) [(<! c) (<! c) (<! c)]))
+(defn dropping [] (let [c (chan (a/dropping-buffer 2))] (doseq [x [1 2 3 4]] (>! c x)) (close! c) [(<! c) (<! c) (<! c)]))
+
+(deftest full-buffers
+  (is (= (sliding) [3 4 nil]))
+  (is (= (dropping) [1 2 nil])))

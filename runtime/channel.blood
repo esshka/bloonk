@@ -19,6 +19,8 @@ pub linear struct Hub {
     /// The time in `machine.blood`, which has no real clock.
     priv clock: Option<u64>
     priv answers: Map<u64, Answer>
+    /// See `mult.blood`.
+    priv mults: Map<u64, Mult>
 }
 
 /// `failure` is for the result of a `go` that failed.
@@ -61,7 +63,7 @@ pub fn hub() -> std.sync.Mutex<Hub> { std.sync.Mutex.new(new_hub(std.tasks.job_i
 priv fn new_hub(job: u64) -> Hub {
     let tasks: Map<u64, Task> = Map.new()
     tasks.insert(0, Task { frame: 0, job, out: .None, has_work: true, is_stopped: false })
-    Hub { made: 0, cells: Map.new(), frames: Map.new(), tasks: move tasks, waits: [], clock: .None, answers: Map.new() }
+    Hub { made: 0, cells: Map.new(), frames: Map.new(), tasks: move tasks, waits: [], clock: .None, answers: Map.new(), mults: Map.new() }
 }
 
 /// All tasks have ended, so nobody waits.
@@ -121,7 +123,16 @@ priv fn end_join(mut h: Hub, frame: u64) {
 pub fn forget(hub: std.sync.Mutex<Hub>, me: u64) { hub.with { h => drop_frame(mut h, me) } }
 
 priv fn drop_frame(mut h: Hub, me: u64) {
-    for id in h.cells.keys() { if (h.cells.lookup(id) ?? continue).frame == me { let _ = h.cells.shift_remove(id) } }
+    for id in h.cells.keys() {
+        if (h.cells.lookup(id) ?? continue).frame != me { continue }
+        let _ = h.cells.shift_remove(id)
+        let _ = h.mults.shift_remove(id)
+        // A `mult` from outside can still have a value for this channel.
+        loop {
+            let .Some((i, k)) = find_wait(h, { op => op is .Put(x, _) && x == id }) else { break }
+            answer(mut h, i, .Done(k, .Some(.Bool(false))))
+        }
+    }
     if !(h.frames.lookup(me) is .Some(f) && f.failure is .Some(_)) { let _ = h.frames.shift_remove(me) }
 }
 
