@@ -113,6 +113,19 @@ Bo!' ] || return 1
     case $got in *'my-macros.bloonk:10:17'*) ;; *) echo "$got"; return 1 ;; esac
 }
 
+# A Blood file can name plain data before any `.bloonk` file needed it, also in the first command on a package.
+blood_files() {
+    for command in run test repl; do
+        folder=$(mktemp -d "$logs/XXXXXX")
+        cp -R test/blood_files/. "$folder/"
+        case $command in
+            run) [ "$(./bloonk run "$folder/cart.bloonk")" = 'total: 360' ] || return 1 ;;
+            test) ./bloonk test "$folder/cart.bloonk" || return 1 ;;
+            repl) [ "$(echo '(report [10])' | ./bloonk repl "$folder/cart.bloonk")" = '"total: 12"' ] || return 1 ;;
+        esac
+    done
+}
+
 # Four commands at the same time on one package, and one more that dies on the way: each of them does its own job right.
 at_once() {
     folder=$(mktemp -d "$logs/XXXXXX")
@@ -299,6 +312,7 @@ job core-functions core_file functions
 job changed-macro changed_macro
 job macros example macros 'a macro made this'
 job two-files two_files
+job blood-files blood_files
 job daily example daily 'apple 3
 pear 5'
 job orders example orders 'Ann pays 8

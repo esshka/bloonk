@@ -7,6 +7,10 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Fixed
+
+- A Blood file can name plain data, such as `bloonk.data.Bad`, next to a `.bloonk` file that has only types. Before, the first command on such a package failed with "`bloonk.data.Bad` is not bound".
+
 ## [0.23.0] - 2026-12-30
 
 ### Added

@@ -60,7 +60,7 @@ priv fn add_source(s: Source, root: str, mut files: Vec<str>, mut seen: Vec<str>
     seen.push(s.head.name.clone())
     for name in s.head.needed {
         if is_outside(name) || seen.contains(name) { continue }
-        if files.is_empty() { list_files(root, mut files)? }
+        if files.is_empty() { list_files(root, ".bloonk", mut files)? }
         if find_source(files, name)? is .Some(other) { add_source(other, root, mut files, mut seen, mut out)? }
     }
     out.push(s.clone())
@@ -68,17 +68,28 @@ priv fn add_source(s: Source, root: str, mut files: Vec<str>, mut seen: Vec<str>
 
 priv fn is_outside(name: str) -> bool { name.starts_with("std.") || name.starts_with("clojure.") }
 
-/// All `.bloonk` files of the package. A folder with its own `package.blood` is another package.
-priv fn list_files(folder: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// All files of the package whose names end with `end`. A folder with its own `package.blood` is another package.
+priv fn list_files(folder: str, end: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     for e in std.sys.Fs.list(folder)? {
         let path = std.path.join(folder, e.name)
         if e.name.starts_with(".") { continue }
         if e.kind is .Dir {
-            if !std.sys.Fs.exists(std.path.join(path, "package.blood"))? { list_files(path, mut out)? }
-        } else if e.name.ends_with(".bloonk") {
+            if !std.sys.Fs.exists(std.path.join(path, "package.blood"))? { list_files(path, end, mut out)? }
+        } else if e.name.ends_with(end) {
             out.push(move path)
         }
     }
+}
+
+/// True when a Blood file of the user names plain data. Blood loads such a package only with the code behind it.
+priv fn names_data(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<str> = []
+    list_files(root, ".blood", mut files)?
+    for path in files {
+        let text = (try std.sys.Fs.read_text(path)).ok() ?? continue
+        if !text.starts_with(HEADER) && text.contains("bloonk.data.") { return true }
+    }
+    false
 }
 
 /// The file whose `ns` is `name`. `.None` when it is a Blood file.
@@ -121,6 +132,7 @@ pub fn translate(sources: Vec<Source>, has_threads: bool = true) -> (Vec<Transla
         if s.stem == "package" || s.stem == "workspace" { fail NotOurs { path: move made } }
         if std.sys.Fs.exists(made)? && !std.sys.Fs.read_text(made)?.starts_with(HEADER) { fail NotOurs { path: move made } }
     }
+    if names_data(package_root(sources[0].folder)?)? { write_runtime(sources[0].folder)? }
     let is_circle = has_circle(sources)
     if !is_circle {
         let (done, is_complete) = generate_all(sources, modules, has_threads)?

@@ -565,6 +565,7 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 - Only a change is visible: `(.push (mut xs) 1)`. It works on a local from `let`, or on a parameter written as `(mut xs)`.
 - `main` gets its `:needs` and `:fails` from its calls. Other functions must say them. If you forget, the error shows the exact text to add.
 - `.bloonk` and `.blood` files in one package can call each other. A Blood function gets `& more` as one last list.
+- `main` can be in a Blood file too: `bloonk check FILE.bloonk` makes the Blood file for your code, and then `blood run my.app.main` starts the program.
 
 ## Bloonk inside a Blood file
 
