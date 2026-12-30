@@ -1,4 +1,4 @@
-/// `ref`, `dosync`, `alter` and `ref-set`. `runtime/refs.blood` has the code behind them.
+/// `ref`, `dosync`, `alter` and `ref-set`, and what atoms do with the same code. `runtime/refs.blood` has the code behind them.
 ///
 /// A function that makes refs has a store for them, and a function that gets a ref uses the store of that one. So all refs
 /// that a function can see are in one store, and `dosync` needs no list of them.
@@ -31,11 +31,16 @@ priv fn ref_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     }
     if head == "ref" { s.makes_refs = true }
     let args = arguments(mut s, items)?
-    if n > 1 && items[2].kind is .Sym(f) && (f == "update" || f == "update-in") && find_local(s, f) is .None && !is_known(s, f) {
-        // With this one, `alter` changes only a part of the value.
-        args[1] = call(at, "bloonk.data.core", [Node { at, expr: .Text(f.clone()) }])
-    }
+    if n > 1 { name_update(s, items, mut args) }
     .Some(.Core { name: match head { "ensure" => "deref", "commute" => "alter", _ => head.clone() }, args: move args })
+}
+
+/// With this function for a plain `update`, `alter` and `swap!` change only a part of the value.
+priv fn name_update(s: Scope, items: Vec<Form>, mut args: Vec<Node>) {
+    let .Sym(f) = items[2].kind else { return }
+    if (f == "update" || f == "update-in") && find_local(s, f) is .None && !is_known(s, f) {
+        args[1] = call(items[2].at, "bloonk.data.core", [Node { at: items[2].at, expr: .Text(f.clone()) }])
+    }
 }
 
 /// The store of the first ref that a function can see.
@@ -46,19 +51,71 @@ priv fn store_of(locals: Vec<Local>) -> Option<str> {
 
 priv fn is_ref(mut a: Adapter, n: Node) -> bool { type_of(mut a, n) is .Some(t) && bare(t) == REF }
 
+priv fn is_atom(mut a: Adapter, n: Node) -> bool { type_of(mut a, n) is .Some(t) && t == ATOM }
+
+/// `n` when it is a ref, and the ref of `n` when it is an atom.
+priv fn ref_of(mut a: Adapter, n: Node) -> Option<Node> {
+    if is_ref(mut a, n) { .Some(n.clone()) } else if is_atom(mut a, n) { .Some(call(n.at, "bloonk.data.atom_ref", [n.clone()])) } else { .None }
+}
+
 /// `.None` when this is a call for an atom.
 priv fn ref_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
     if name == "ref" { return .Some(call(at, "bloonk.data.ref", [name_node(at, a.store ?? STORE), args[0].clone()])) }
+    if name == "deref" { return .Some(call(at, "bloonk.data.read_ref", [ref_of(mut a, args[0])?])) }
     if !is_ref(mut a, args[0]) {
         if name == "alter" || name == "ref-set" { fault(mut a, at, "`${name}` needs a ref: make it with `(ref value)`, or take it as a parameter `[r :- Ref]`") }
         return .None
     }
     match name {
-        "deref" => .Some(call(at, "bloonk.data.read_ref", args.clone())),
         "ref-set" => .Some(call(at, "bloonk.data.ref_set", args.clone())),
-        "alter" => if alter_part(mut a, at, args) is .Some(new) { .Some(new.clone()) } else { .Some(call(at, "bloonk.data.alter", [args[0].clone(), args[1].clone(), Node { at, expr: .Vector([args[i].clone() for i in 2..args.len()]) }])) },
+        "alter" => {
+            let new: Option<Node> = if a.store.clone() is .Some(db) { alter_part(mut a, at, args, db) } else { .None }
+            .Some(new ?? with_function(at, "alter", args))
+        },
         _ => .None,
     }
+}
+
+priv fn with_function(at: Pos, name: str, args: Vec<Node>) -> Node {
+    call(at, "bloonk.data.${name}", [args[0].clone(), args[1].clone(), Node { at, expr: .Vector([args[i].clone() for i in 2..args.len()]) }])
+}
+
+/// True when the function `f` can be a value: it uses no atom, channel or ref, and nothing from outside.
+priv fn is_closed(mut a: Adapter, f: Node) -> bool {
+    for x in free(f) {
+        if type_of(mut a, name_node(f.at, x)) is .Some(t) && (t == ATOM || bare(t) == CHAN || bare(t) == REF) { return false }
+        if find_local_type(a, x) is .None && find_function(mut a, x, a.ns) is .Some(it) && !it.needs.is_empty() { return false }
+    }
+    true
+}
+
+/// `(swap! a f x y)`: an `alter` in a transaction of its own.
+priv fn swap_call(mut a: Adapter, at: Pos, args: Vec<Node>) -> Node {
+    let usual = with_function(at, "swap", args)
+    let .Name(store) = args[0].expr else { return usual }
+    // The usual way refuses such a function, and has the message for it.
+    if !is_closed(mut a, args[1]) { return usual }
+    let given: Vec<Binding> = []
+    let inner = args.clone()
+    inner[0] = call(at, "bloonk.data.atom_ref", [args[0].clone()])
+    for i in 2..args.len() {
+        if args[i].expr is .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) | .Name(_) { continue }
+        // The code of a value can wait for another task, and that one can wait for this atom. So the values come first.
+        let ty = complete(type_of(mut a, args[i])) ?? VAL
+        let name = fresh(mut a, "v")
+        given.push(binding(at, name, .Some(ty), args[i]))
+        inner[i] = name_node(at, name)
+    }
+    let kept = a.locals.len()
+    for b in given { push_binding(mut a, b) }
+    let new = alter_part(mut a, at, inner, store)
+    a.locals.truncate(kept)
+    let .Some(code) = new else { return usual }
+    let is_new = fresh(mut a, "sync")
+    let ends = [name_node(at, store), name_node(at, is_new)]
+    let undo = Node { at, expr: .Defer { word: "errdefer", step: call(at, "bloonk.data.sync_undo", ends.to_vec()), is_safe: false } }
+    let whole = with_local(at, is_new, .None, call(at, "bloonk.data.sync_begin", [name_node(at, store)]), [at_end(at, "bloonk.data.sync_end", ends.to_vec()), undo, code.clone()])
+    if given.is_empty() { whole } else { Node { at, expr: .Let { bindings: move given, body: whole } } }
 }
 
 /// An `alter` whose result nobody uses. The result would be a copy of the whole value.
@@ -67,19 +124,23 @@ priv fn unread(n: Node) -> Node {
         .Call { target, args } if target == "bloonk.data.alter" => .Call { target: "bloonk.data.alter_only", args: args.clone() },
         .Call { target, args } if target == "bloonk.data.put_part" => .Call { target: "bloonk.data.set_part", args: args.clone() },
         .Let { bindings, body } => .Let { bindings: bindings.clone(), body: unread(body) },
-        .Do(xs) if xs.len() == 1 => .Do([unread(xs[0])]),
+        .Call { target, args } if target == "bloonk.data.swap" => .Call { target: "bloonk.data.swap_only", args: args.clone() },
+        .Do(xs) => .Do([if i + 1 == xs.len() { unread(xs[i]) } else { xs[i].clone() } for i in 0..xs.len()]),
         _ => return n.clone(),
     }
     Node { at: n.at, expr }
 }
 
-/// `(get @r k)`, `(:k @r)` and `(count @r)` without a copy of the whole value.
+/// `(get @r k)`, `(:k @r)`, `(count @r)`, `(contains? @r k)` and `(get-in @r ks)` without a copy of the whole value.
 priv fn ref_part(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
     let .Core { name: inner, args: refs } = args[0].expr else { return .None }
-    if inner != "deref" || !is_ref(mut a, refs[0]) { return .None }
+    if inner != "deref" { return .None }
+    let r = ref_of(mut a, refs[0])?
     match name {
-        "count" => .Some(call(at, "bloonk.data.ref_count", refs.clone())),
-        "get" => .Some(call(at, "bloonk.data.ref_get", [refs[0].clone(), args[1].clone(), if args.len() == 3 { args[2].clone() } else { Node { at, expr: .Unit } }])),
+        "count" => .Some(call(at, "bloonk.data.ref_count", [r])),
+        "contains?" => .Some(call(at, "bloonk.data.ref_contains", [r, args[1].clone()])),
+        "get-in" if args.len() == 2 => .Some(call(at, "bloonk.data.ref_get_in", [r, args[1].clone()])),
+        "get" => .Some(call(at, "bloonk.data.ref_get", [r, args[1].clone(), if args.len() == 3 { args[2].clone() } else { Node { at, expr: .Unit } }])),
         _ => .None,
     }
 }

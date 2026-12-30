@@ -17,7 +17,9 @@ priv fn dynamic(source: str) -> str fails { Error } {
 
 /// The body of `(defn f [x, n :- i64] ..)`, on one line.
 priv fn body_of(text: str) -> str fails { Error } {
-    let out = dynamic("(defn f [x, n :- i64] ${text})")?
+    let all = dynamic("(defn f [x, n :- i64] ${text})")?
+    // After it comes the version for the parts of a ref.
+    let out = all[..all.find("\n\npub fn bloonk_shared_") ?? all.len()]
     let flat = std.text.join([l.trim() for l in out.lines()], " ")
     flat[(flat.find("{ ") ?? 0) + 2..flat.len() - 2].trim().replace("Bad } { ", "")
 }
@@ -27,7 +29,7 @@ priv fn refused(source: str) -> str {
 }
 
 test "no type means Val" {
-    assert dynamic("(defn f [x] x)")? == "pub fn f(x: Val) -> Val {\n    x.clone()\n}"
+    assert dynamic("(defn f [x] x)")?.starts_with("pub fn f(x: Val) -> Val {\n    x.clone()\n}")
     assert dynamic("(defn main [] 1)")?.starts_with("pub fn main() {")
 }
 

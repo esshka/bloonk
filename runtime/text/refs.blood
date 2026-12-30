@@ -13,12 +13,22 @@ pub linear struct Store {
     priv gate: std.sync.Shared<std.sync.Semaphore>
 }
 
-pub fn refs() -> std.sync.Mutex<Store> { refs_on(new_heap()) }
+pub fn refs() -> std.sync.Mutex<Store> { refs_on(new_heap(), []) }
 
-priv fn refs_on(move heap: Heap) -> std.sync.Mutex<Store> {
+/// `(atom x)`
+pub fn atom(x: Val) -> std.sync.Mutex<Store> fails { Bad } {
+    let heap = new_heap()
+    let v = put_in(mut heap, x)?
+    refs_on(move heap, [v])
+}
+
+/// The ref of an atom.
+pub fn atom_ref(a: std.sync.Mutex<Store>) -> Ref { ref_at(a, 0) }
+
+priv fn refs_on(move heap: Heap, move refs: Vec<Held>) -> std.sync.Mutex<Store> {
     let mark = heap.floor
     let gate = std.sync.Shared.new(std.sync.Semaphore.new(1))
-    std.sync.Mutex.new(Store { heap: move heap, refs: [], old: [], owner: 0, start: mark, outer: mark, gate: move gate })
+    std.sync.Mutex.new(Store { heap: move heap, refs: move refs, old: [], owner: 0, start: mark, outer: mark, gate: move gate })
 }
 
 pub fn free_refs(move db: std.sync.Mutex<Store>) {
@@ -108,6 +118,37 @@ pub fn ref_get(r: Ref, k: Val, other: Val) -> Val {
     }
 }
 
+/// `(get-in @r ks)`
+pub fn ref_get_in(r: Ref, ks: Val) -> Val fails { Bad } {
+    let .Vector(path) = ks else { return whole_get_in(r, ks)? }
+    let found: Option<Val> = r.db.with { s =>
+        let from = heap_mark(s.heap)
+        let old = seen(s, r.id)
+        let part = try value_in(mut s, old, path)
+        let out: Option<Val> = if part is .Ok(x) { .Some(take_out(s.heap, x)) } else { .None }
+        if heap_mark(s.heap) != from { heap_forget(mut s.heap, from) }
+        out
+    }
+    found ?? whole_get_in(r, ks)?
+}
+
+priv fn whole_get_in(r: Ref, ks: Val) -> Val fails { Bad } { call(core("get-in"), [read_ref(r), ks.clone()])? }
+
+/// `(contains? @r k)`
+pub fn ref_contains(r: Ref, k: Val) -> bool fails { Bad } {
+    let found: Option<bool> = r.db.with { s =>
+        let m = seen(s, r.id)
+        if !(m is .Map(_) | .Set(_) | .Vector(_)) { Option.None } else {
+            let from = heap_mark(s.heap)
+            let key = try put_in(mut s.heap, k)
+            let has = if key is .Ok(held) { held_find(s.heap, m, held) is .Some(_) } else { false }
+            if heap_mark(s.heap) != from { heap_forget(mut s.heap, from) }
+            Option.Some(has)
+        }
+    }
+    found ?? contains(read_ref(r), k)?
+}
+
 /// `(count @r)`
 pub fn ref_count(r: Ref) -> i64 fails { Bad } {
     let n = r.db.with { s => try held_count(s.heap, seen(s, r.id)) }
@@ -146,6 +187,30 @@ pub fn alter_only(r: Ref, f: Val, args: Vec<Val>) fails { Bad } {
     let all: Vec<Val> = [part_val(r.db, old)]
     for x in args { all.push(x.clone()) }
     set_part(r, part_of(r.db, call(f, all)?)?)
+}
+
+/// `(swap! a f x y)`: the new value is `(f old x y)`. After a failure, the old value stays.
+pub fn swap(a: std.sync.Mutex<Store>, f: Val, args: Vec<Val>) -> Val fails { Bad } {
+    let is_new = sync_begin(a)
+    defer sync_end(a, is_new)
+    errdefer sync_undo(a, is_new)
+    alter(atom_ref(a), f, args)?
+}
+
+/// `swap` when nobody uses its result, which would be a copy.
+pub fn swap_only(a: std.sync.Mutex<Store>, f: Val, args: Vec<Val>) fails { Bad } {
+    let is_new = sync_begin(a)
+    defer sync_end(a, is_new)
+    errdefer sync_undo(a, is_new)
+    alter_only(atom_ref(a), f, args)?
+}
+
+/// `(reset! a x)`
+pub fn reset(a: std.sync.Mutex<Store>, x: Val) -> Val fails { Bad } {
+    let is_new = sync_begin(a)
+    defer sync_end(a, is_new)
+    errdefer sync_undo(a, is_new)
+    ref_set(atom_ref(a), x)?
 }
 
 priv fn rest_args(xs: Vec<Val>, from: u64) -> Vec<Val> { [xs[i].clone() for i in from..xs.len()] }

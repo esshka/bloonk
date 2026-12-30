@@ -71,3 +71,33 @@
   (let [r (ref 0) runs (ref 0)]
     (pmap (fn [_] (dosync (alter runs inc) (alter r + 2) nil)) (range 100))
     (is (= [@r @runs] [200 100]))))
+
+; An atom works in the same way, and each `swap!` is a transaction of its own.
+(defn hit [m k] (update m k (fnil inc 0)))
+(defservice Hits (add [k]) (add-first [k]) (fail [k]) (seen [] :- i64) (total []) (part [ks]) (note []))
+(deflayer InMemory :- Hits
+  {:let [hits (atom {:start 0}) log (atom [])]}
+  (add [k] (swap! hits hit k) (swap! log conj k) nil)
+  (add-first [k] (:first (swap! hits (fn [m] (hit (assoc m :first k) k)))))
+  (fail [k] (swap! hits (fn [m] (if (contains? m k) (throw (ex-info "again" {})) (assoc m k 1)))))
+  (seen [] (count @hits))
+  (total [] (reduce + 0 (vals (dissoc @hits :first))))
+  (part [ks] [(get-in @hits ks) (contains? @hits (first ks))])
+  ; The value of the inner `swap!` comes first, so two of these never wait for each other.
+  (note [] (swap! log (fn [xs n] (assoc xs 0 n)) (count (swap! hits hit :note))) (first @log)))
+
+(defn many [n]
+  {:needs [std.tasks.Tasks Hits]}
+  (pmap (fn [i] (Hits/add (mod i 7)) nil) (range n))
+  [(Hits/seen) (Hits/total)])
+
+(deftest atoms
+  (provide [InMemory]
+    (is (= (many 700) [8 700]))
+    (is (= (Hits/add-first 3) 3))
+    (is (= (Hits/part [3]) [101 true]))
+    (is (= (Hits/part [:none 1]) [nil false]))
+    (is (= (try (Hits/fail 3) (catch Exception e (ex-message e))) "again"))
+    ; After the failure the next one does not wait.
+    (is (= (count (Hits/fail 9)) 10))
+    (is (= (Hits/note) 11))))

@@ -1,5 +1,6 @@
 /// Functions of the user in `alter`: a version of the code that works on the parts of a ref, and copies no whole value.
 ///
+/// Each file has these versions for its own functions, and the other files find them by their names.
 /// It knows the forms that change data step by step. All other code gets a normal copy of the value, so the result is
 /// right in each case, and only the speed is different.
 namespace bloonk
@@ -11,16 +12,16 @@ priv const SHARED: str = "bloonk_shared_"
 /// `names`: the locals that are parts. `slots`: which values of the nearest `recur` must be parts. `db`: the store.
 priv struct Parts { names: Vec<str>, slots: Vec<bool>, db: str }
 
-/// `(alter r f a b)` with such a version of `f`. `.None` when `f` is not a function of this file.
-priv fn alter_part(mut a: Adapter, at: Pos, args: Vec<Node>) -> Option<Node> {
+/// `(alter r f a b)` in the store `db`, with such a version of `f`. `.None` when there is none.
+priv fn alter_part(mut a: Adapter, at: Pos, args: Vec<Node>, db: str) -> Option<Node> {
     let r = args[0]
-    let db = a.store.clone() ?? return .None
     let old = call(at, "bloonk.data.part_ref", [r.clone()])
     match args[1].expr {
         .Name(f) => {
-            let p = Parts { names: ["bloonk_old"], slots: [], db }
+            let p = Parts { names: ["bloonk_old"], slots: [], db: db.clone() }
             let target = Expr.Call { target: f.clone(), args: both([name_node(at, "bloonk_old")].to_vec(), [args[i].clone() for i in 2..args.len()]) }
-            let version = part_version(mut a, p, target) ?? return .None
+            ask_versions(mut a, name_node(at, f))
+            let version = part_version(mut a, at, p, target) ?? return .None
             .Some(with_part(at, "bloonk_old", old, call(at, "bloonk.data.put_part", [r.clone(), version])))
         },
         .Lambda { own, params, rest, returns, body, .. } => {
@@ -34,7 +35,8 @@ priv fn alter_part(mut a: Adapter, at: Pos, args: Vec<Node>) -> Option<Node> {
                 given.push(binding(at, copy, .Some(VAL), args[i + 1]))
                 names.push(binding(at, params[i].name, .Some(VAL), name_node(at, copy)))
             }
-            let p = Parts { names: [params[0].name.clone()], slots: [], db }
+            let p = Parts { names: [params[0].name.clone()], slots: [], db: db.clone() }
+            ask_versions(mut a, body)
             let new = to_part(mut a, p, body)
             let result = fresh(mut a, "v")
             names.push(binding(at, params[0].name, .Some(HELD), old))
@@ -87,7 +89,7 @@ priv fn gives_part(a: Adapter, p: Parts, n: Node) -> bool {
             if p.names.contains(target) { return true }
             if quick_name(target, args) is .Some(_) && args[1].expr is .Vector(xs) { return gives_part(a, p, xs[0]) }
             if target == "bloonk.data.core_update_in" { return args.len() > 2 && gives_part(a, p, args[0]) }
-            version_of(a, target, args.len()) is .Some(_) && args.any({ x => gives_part(a, p, x) })
+            version_of(a, target, args.len()) is .Some(_) && args.any({ x => gives_part(a, p, x) }) || outside_version(a, target, args.len()) is .Some(_) && gives_part(a, p, args[0])
         },
         .If { yes, no, .. } => gives_part(a, p, yes) || gives_part(a, p, no),
         .IfSome { name, yes, no, .. } => gives_part(a, hiding(p, [name.clone()]), yes) || gives_part(a, p, no),
@@ -120,6 +122,7 @@ priv fn to_part(mut a: Adapter, p: Parts, n: Node) -> Node {
     if into_parts(n) is .Some(xs) && gives_part(a, p, n) { return run_part(mut a, p, at, "into", xs) }
     // These end with other code, which can be a `recur`.
     if ending(mut a, p, n, true) is .Some(new) { return new.clone() }
+    if n.expr is .Fail(_) { return to_value(mut a, p, n) }
     if !gives_part(a, p, n) { return part_op(p, at, "of", [to_value(mut a, p, n)]) }
     match n.expr {
         .Core { name, args } => {
@@ -153,7 +156,7 @@ priv fn to_part(mut a: Adapter, p: Parts, n: Node) -> Node {
                 let more = Node { at, expr: .Vector([to_value(mut a, p, args[i]) for i in 3..args.len()]) }
                 return part_op(p, at, "update_in", [to_part(mut a, p, args[0]), to_value(mut a, p, args[1]), to_value(mut a, p, args[2]), more])
             }
-            part_version(mut a, p, n.expr) ?? n.clone()
+            part_version(mut a, at, p, n.expr) ?? n.clone()
         },
         .Fold { acc, item, source, body } => {
             let inner = Parts { slots: [], ..hiding(p, [acc.name.clone(), item.clone()]) }
@@ -191,7 +194,7 @@ priv fn to_value(mut a: Adapter, p: Parts, n: Node) -> Node {
             let m = to_part(mut a, p, args[0])
             return if name == "count" { part_op(p, at, "count", [m]) } else { part_op(p, at, "contains", [m, to_value(mut a, p, args[1])]) }
         },
-        .Core { name, args } if name != "alter" => .Core { name: name.clone(), args: [to_value(mut a, p, x) for x in args] },
+        .Core { name, args } if name != "alter" && name != "swap!" => .Core { name: name.clone(), args: [to_value(mut a, p, x) for x in args] },
         .Infix { op, args } => .Infix { op: op.clone(), args: [to_value(mut a, p, x) for x in args] },
         .Call { target, args } if !p.names.contains(target) => .Call { target: target.clone(), args: [to_value(mut a, p, x) for x in args] },
         .Prefix { op, arg } => .Prefix { op: op.clone(), arg: to_value(mut a, p, arg) },
@@ -284,29 +287,78 @@ priv fn version_of(a: Adapter, target: str, count: u64) -> Option<Defn> {
     .None
 }
 
-/// The call `expr` of a function of this file as a call of its version for parts, which is made the first time.
-priv fn part_version(mut a: Adapter, p: Parts, expr: Expr) -> Option<Node> {
+/// The name of the version of `f` for these parts. Zeros at the end say nothing, so another file can find the version for
+/// one part, the first value, without the number of the values.
+priv fn version_name(f: str, is_part: Vec<bool>) -> str {
+    let marks = [if x { "1" } else { "0" } for x in is_part]
+    while marks.len() > 1 && marks[marks.len() - 1] == "0" { marks.truncate(marks.len() - 1) }
+    "${SHARED}${std.text.join(marks, "")}_${f.replace("r#", "")}"
+}
+
+/// Where the version of a function from another file is, if there is one. `.None` when the name cannot be from another file.
+priv fn outside_path(target: str) -> Option<str> {
+    if target.starts_with("std.") || target.starts_with("bloonk.") { return .None }
+    let at = target.rfind(".") ?? return .None
+    .Some("${target[..at]}.${version_name(target[at + 1..], [true])}")
+}
+
+/// Asks for the versions of the functions from other files that `n` calls.
+priv fn ask_versions(mut a: Adapter, n: Node) {
+    for x in free(n) { if outside_path(x) is .Some(path) { let _ = find_path(mut a, [path.clone()]) } }
+}
+
+/// The version of a function from another file, after `ask_versions`.
+priv fn outside_version(a: Adapter, target: str, count: u64) -> Option<Signature> {
+    let path = outside_path(target)?
+    let f = read_signature(path, a.known.lookup(path) ?? "")?
+    if f.types.len() == count + 1 { .Some(f) } else { .None }
+}
+
+/// The call `expr` as a call of the version for parts of its function.
+priv fn part_version(mut a: Adapter, at: Pos, p: Parts, expr: Expr) -> Option<Node> {
     let .Call { target, args } = expr else { return .None }
-    let d = version_of(a, target, args.len()) ?? return .None
+    let store = [name_node(at, p.db)].to_vec()
+    let found = version_of(a, target, args.len())
+    let .Some(d) = found else {
+        let f = outside_version(a, target, args.len())?
+        if !gives_part(a, p, args[0]) { return .None }
+        return .Some(call(at, f.path, both(store, [if i == 0 { to_part(mut a, p, args[0]) } else { to_value(mut a, p, args[i]) } for i in 0..args.len()])))
+    }
     let is_part = [d.params[i].ty == VAL && gives_part(a, p, args[i]) for i in 0..args.len()]
     if !is_part.any({ x => x }) { return .None }
-    let key = "${d.name} ${std.text.join([if x { "1" } else { "0" } for x in is_part], "")}"
-    let name: str = a.versions.lookup(key) ?? ""
-    if name.is_empty() {
-        name = "${SHARED}${a.versions.len()}"
-        a.versions.insert(key.clone(), name.clone())
-        let params = [Param { at: d.at, name: STORE, ty: "std.sync.Mutex<bloonk.data.Store>", mode: .Borrow }].to_vec()
-        for i in 0..args.len() { params.push(Param { ty: if is_part[i] { HELD.clone() } else { d.params[i].ty.clone() }, ..d.params[i].clone() }) }
-        let fails_ = join_names(d.fails, [BAD])
-        a.own.push(Signature {
-            path: "${a.ns}.${name}", generics: [], modes: [.Borrow for _ in params], types: [x.ty.clone() for x in params], returns: HELD,
-            needs: d.needs.clone(), fails: fails_.clone(), has_rest: false,
-        })
-        // The function can call itself, so its name is known before its code.
-        let inside = Parts { names: [d.params[i].name.clone() for i in 0..args.len() if is_part[i]], slots: [], db: STORE }
-        let body = to_part(mut a, inside, d.body)
-        a.lifted.push(Lifted { held: [], item: Defn { name: name.clone(), doc: "", params: move params, returns: HELD, fails: move fails_, body, ..d.clone() } })
-    }
+    let name = add_version(mut a, d, is_part)
     let given = [if is_part[i] { to_part(mut a, p, args[i]) } else { to_value(mut a, p, args[i]) } for i in 0..args.len()]
-    .Some(call(d.at, name, both([name_node(d.at, p.db)].to_vec(), given)))
+    .Some(call(at, name, both(store, given)))
+}
+
+/// Makes the version of `d` the first time, and gives its name.
+priv fn add_version(mut a: Adapter, d: Defn, is_part: Vec<bool>) -> str {
+    let name = version_name(d.name, is_part)
+    let path = "${a.ns}.${name}"
+    if a.own.any({ f => f.path == path }) { return name }
+    let params = [Param { at: d.at, name: STORE, ty: "std.sync.Mutex<bloonk.data.Store>", mode: .Borrow }].to_vec()
+    for i in 0..is_part.len() { params.push(Param { ty: if is_part[i] { HELD.clone() } else { d.params[i].ty.clone() }, ..d.params[i].clone() }) }
+    let fails_ = join_names(d.fails, [BAD])
+    a.own.push(Signature {
+        path, generics: [], modes: [.Borrow for _ in params], types: [x.ty.clone() for x in params], returns: HELD,
+        needs: d.needs.clone(), fails: fails_.clone(), has_rest: false,
+    })
+    // The function can call itself, so its name is known before its code.
+    let inside = Parts { names: [d.params[i].name.clone() for i in 0..is_part.len() if is_part[i]], slots: [], db: STORE }
+    ask_versions(mut a, d.body)
+    let body = to_part(mut a, inside, d.body)
+    a.lifted.push(Lifted { held: [], item: Defn { name: name.clone(), doc: "", params: move params, returns: HELD, fails: move fails_, body, ..d.clone() } })
+    name
+}
+
+/// Another file can use a function in its `alter` or `swap!`. This file cannot know that, so it always has the versions
+/// for it. A file with a `main` has none: it is the start of a program, and mostly nobody requires it.
+priv fn add_open_versions(mut a: Adapter) {
+    if a.ns == "bloonk.data" || a.fns.any({ d => d.name == "main" || d.name == LINE_OUT || d.name == "bloonk_table" }) { return }
+    for d in a.fns.clone() {
+        if d.params.is_empty() || d.params[0].ty != VAL || version_of(a, d.name, d.params.len()) is .None { continue }
+        ask_versions(mut a, d.body)
+        // The version of a function that gives something else would copy as much as the function itself.
+        if gives_part(a, Parts { names: [d.params[0].name.clone()], slots: [], db: STORE }, d.body) { let _ = add_version(mut a, d, [i == 0 for i in 0..d.params.len()]) }
+    }
 }

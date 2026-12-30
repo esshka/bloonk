@@ -365,7 +365,7 @@ The same code then works with files in the program, and with memory in a test.
 - A layer can have parameters: `(deflayer Folder [path :- str] :- Notes ..)`, and then `(provide [(Folder "notes")] ..)`.
 - A layer that uses other services says `{:needs [..]}`. `provide` takes more than one layer, and their order is not important.
 - `:let` has the values that live as long as the `provide`. `:defer [(close file)]` has the calls for its end.
-- `(atom x)` is for a value that changes. It works only in the `:let` of a layer, with `@a`, `swap!` and `reset!`. It holds all plain data but functions.
+- `(atom x)` is for a value that changes. It works only in the `:let` of a layer, with `@a`, `swap!` and `reset!`. It holds all plain data but functions. A change of a big value [copies only a small part](#transactions) of it. A task that reads `@a` does not wait for a `swap!`.
 - `main` gets the services of Blood by itself, such as files and the clock. For your own service, write `provide`, or `{:default SomeLayer}` at the end of the `defservice`.
 - A test gets nothing by itself. Blood has layers for tests: `std.sys.MemFs`, `std.sys.Clock.Fixed`, `std.sys.Env.Test`, `std.sys.Stdio.Null` and `std.sys.Stdio.Capture`.
 - A layer that needs its own service wraps the layer before it. With `..` at its end, it passes on all functions that it does not have: `(deflayer Noon :- std.sys.Clock {:needs [std.sys.Clock]} (now [] 12) ..)`.
@@ -502,10 +502,12 @@ Values that change together, as in Clojure:
 **Refs share their parts.** The old and the new value of a ref have most of their parts in common, so a change of a big map copies only a small part of it.
 
 - This works for the functions of Clojure that change data, such as `assoc`, `update`, `conj`, `into` and `update-in`.
-- It works for your own functions too: `(alter r (fn [m] ..))`, and `(alter r pay :ann 5)` with a `pay` of the same file. Bloonk makes a second version of them for this. A step that needs all of the value, such as `sort`, `vals` or `map`, still gets a copy.
-- A function of another file, and one from `partial` or `comp`, gets a copy of the whole value.
-- `(get @r k)`, `(:k @r)` and `(count @r)` copy nothing else. `@r` alone is a copy of the whole value.
-- A map in a ref with more than 8 entries does not keep the order of its keys.
+- It works for your own functions too: `(alter r (fn [m] ..))`, and `(alter r pay :ann 5)`. Bloonk makes a second version of them for this. A step that needs all of the value, such as `sort`, `vals` or `map`, still gets a copy.
+- `pay` can be in another file, if that file has no `main` and the value of the ref is the first value of `pay`.
+- A function from `partial` or `comp` gets a copy of the whole value.
+- `(get @r k)`, `(:k @r)`, `(get-in @r [k l])`, `(contains? @r k)` and `(count @r)` copy nothing else. `@r` alone is a copy of the whole value.
+- An atom shares its parts in the same way, with `swap!` in the place of `alter`.
+- A map in a ref or an atom with more than 8 entries does not keep the order of its keys.
 
 The rules are [proved in a model](verify/refs.bloonk). The full example is `examples/refs.bloonk`.
 

@@ -60,9 +60,8 @@ priv struct Adapter {
     hub: Option<str>
     /// The store of the refs that the function around has.
     store: Option<str>
-    /// The functions of this file, and the versions of them for the parts of a ref.
+    /// The functions of this file.
     fns: Vec<Defn>
-    versions: Map<str, str>
     /// Each `go` of the function around.
     starts: Vec<Start>
     /// For a program with one thread: the codes for the machine, and the leaves that they call.
@@ -93,7 +92,7 @@ pub fn adapt(m: Module, known: Map<str, str>, machine: Option<Vec<str>> = .None)
     }
     let a = Adapter {
         known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
-        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, fns: [d.clone() for item in m.items if item is .Fn(d)], versions: Map.new(), starts: [], codes: [], leaves: [],
+        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, fns: [d.clone() for item in m.items if item is .Fn(d)], starts: [], codes: [], leaves: [],
     }
     add_outside(mut a)
     let items = adapt_items(mut a, m.items)
@@ -114,13 +113,13 @@ priv fn adapt_items(mut a: Adapter, items: Vec<Item>) -> Vec<Item> {
     a.made = 0
     a.lifted = []
     a.done = []
-    a.versions = Map.new()
     a.own = [f.clone() for f in a.own if !f.path.contains(SHARED)]
     a.codes = []
     a.leaves = []
     a.types = [t.clone() for t in a.types if !t.name.starts_with("Bloonk")]
     a.held = []
     let out = [adapt_item(mut a, item) for item in items]
+    add_open_versions(mut a)
     let i: u64 = 0
     while i < a.lifted.len() {
         let next = a.lifted[i].clone()
@@ -379,6 +378,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             .Call { target: target.clone(), args: move parts }
         },
         .Call { target, args } => {
+            if quick_name(target, args) is .Some(name) && args[1].expr is .Vector(xs) && ref_part(mut a, at, name, xs) is .Some(new) { return own(mut a, new, want, live) }
             let f = find_function(mut a, target, a.ns)
             if f is .Some(found) && found.has_rest { return own_call(mut a, at, target, packed(found, at, args), f, want, live) }
             return own_call(mut a, at, target, args, f, want, live)

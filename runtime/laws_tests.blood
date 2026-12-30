@@ -131,10 +131,10 @@ test "law: the EDN reader takes any text and never crashes" {
 test "law: no change of an atom gets lost" {
     provide { std.tasks.PoolTasks } {
         let a = atom(.Int(0))?
-        defer { let _ = std.sync.Mutex.into_inner(move a) }
+        defer free_refs(move a)
         std.tasks.par_for([i for i in 0..64], { _ =>
             for _ in 0..100 { let _ = try swap(a, core("+"), [Val.Int(1)]) }
         })
-        assert deref(a) == Val.Int(6400)
+        assert read_ref(atom_ref(a)) == Val.Int(6400)
     }
 }

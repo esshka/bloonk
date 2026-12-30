@@ -175,14 +175,14 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | Channels do the same as in `core.async`, also in WebAssembly and in the REPL of the website | [random programs](test/channels.clj) run in both | tested |
 | No text can break the REPL of the website | [thousands of broken lines](test/page_lines.mjs) | tested |
 | No task sees half of a transaction | [a model](verify/refs.bloonk) with two transactions that can fail at each step, in Bloonk itself | **proved**, for all states of the model |
-| Transactions do the same as in Clojure | [random transactions](test/refs.clj) run in both | tested |
+| Transactions and atoms do the same as in Clojure | [random transactions and atoms](test/refs.clj) run in both | tested |
 | A REPL session gives the same answers as in Clojure, also after a crash | [random sessions](test/repl.clj) run in both | tested |
 | The REPL of the website gives the same answers as Clojure | [random sessions](test/repl.clj) and [expressions](test/random.clj) run in both | tested |
 | An editor gets the same answers as from the nREPL server of Clojure | [the same messages](test/nrepl.clj) go to both | tested |
 | A program means the same in Bloonk and in Clojure | more than 500 [fixed forms](test/forms.clj), and random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [forty-six breaks on purpose](verify/mutants.blood), and all are found | tested |
+| These checks can find mistakes | [forty-eight breaks on purpose](verify/mutants.blood), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 

@@ -38,7 +38,7 @@ pub struct Provided {
 }
 
 /// The Blood type of an atom.
-priv const ATOM: str = "std.sync.Mutex<bloonk.data.Kept>"
+priv const ATOM: str = "std.sync.Mutex<bloonk.data.Store>"
 
 priv fn read_doc(parts: Vec<Form>, mut i: u64) -> str {
     let .Text(text) = parts[i].kind else { return "" }
@@ -466,13 +466,11 @@ priv fn atom_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option
         fault(mut a, at, "only a layer can have an atom: `(deflayer Name :- Service {:let [x (atom 0)]} ..)`")
         return .None
     }
-    if !(type_of(mut a, args[0]) is .Some(ty) && ty == ATOM) {
+    if !is_atom(mut a, args[0]) {
         fault(mut a, at, "`${name}` needs an atom from the `:let` of a layer")
         return .None
     }
-    let path = "bloonk.data.${name[..name.find("!") ?? name.len()]}"
-    if name != "swap!" { return .Some(call(at, path, args.clone())) }
-    .Some(call(at, path, [args[0].clone(), args[1].clone(), Node { at, expr: .Vector([args[i].clone() for i in 2..args.len()]) }]))
+    .Some(if name == "swap!" { swap_call(mut a, at, args) } else { call(at, "bloonk.data.reset", args.clone()) })
 }
 
 priv fn is_atom_form(name: str) -> bool { name == "ref" || name == "alter" || name == "ref-set" || name == "atom" || name == "deref" || name == "swap!" || name == "reset!" }
@@ -524,7 +522,10 @@ priv fn emit_layer(mut w: Writer, l: Layer) {
     if l.needs.len() + l.fails.len() > 0 { line(mut w) } else { put(mut w, " ") }
     put(mut w, "{")
     w.indent += 1
-    emit_bindings(mut w, l.lets)
+    for b in l.lets {
+        emit_bindings(mut w, [b.clone()])
+        if b.ty == Option.Some(ATOM) { clause(mut w, "defer bloonk.data.free_refs(move ${b.name})") }
+    }
     for x in l.ends {
         start_line(mut w)
         put(mut w, "defer ")

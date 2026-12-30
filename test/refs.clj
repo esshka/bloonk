@@ -1,5 +1,6 @@
-;; Random transactions, with random functions in `alter`, must mean the same in Bloonk and with the real refs of Clojure.
-;; Makes COUNT programs from the number SEED, each with three refs and some transactions.
+;; Random transactions and atoms, with random functions in `alter` and `swap!`, must mean the same in Bloonk and in Clojure.
+;; Makes COUNT programs from the number SEED, each with three refs and some transactions, or with two atoms.
+;; With an even SEED, the functions of the user are in another file.
 ;; Not here, because Bloonk differs without refs too: a place in a text, and `merge` of `nil`. And `commute`, which is
 ;; `alter` in Bloonk: Clojure runs its function twice, and refuses an `alter` after it.
 ;; Usage: clojure -M test/refs.clj BLOONK SEED COUNT
@@ -128,16 +129,42 @@
     (list 'let ['a '(ref nil) 'b (list 'ref (data))]
           (vec (repeatedly 6 #(list 'try (list 'dosync (list 'ref-set 'a (data)) (list* 'alter 'a (own-change))) '(catch Exception _ :failed)))))))
 
-(def programs (vec (repeatedly total #((pick [program only-functions])))))
+(defn with-atoms
+  "In Bloonk, a layer has these atoms."
+  []
+  (let [data #(pick [(value) {:k {:n 1} :n [1 2]} {:k [1] 1 {:k 2} "t" :n} {:n {:k {:n 3}} [1 2] {:n 0}}])
+        read-part (fn [x] (pick [(list 'get (list 'deref x) (a-key)) (list 'get-in (list 'deref x) [(a-key) (a-key)]) (list 'contains? (list 'deref x) (a-key))
+                                 (list 'count (list 'deref x)) (list :k (list 'deref x)) (list 'deref x)]))
+        step (fn []
+               (let [x (pick '[a b]) y (pick '[a b])]
+                 (case (int (upto 6))
+                   0 (list 'reset! x (pick [(data) (read-part y)]))
+                   1 (list* 'swap! x (change))
+                   2 (pick [(list 'swap! x 'conj (read-part y)) (list 'swap! x '(fn [m y] (assoc m :y y)) (list 'swap! y 'conj 1)) (list 'swap! x 'put-all [:k 0] (read-part y))])
+                   (3 4) (list* 'swap! x (own-change))
+                   5 (read-part x))))]
+    (list 'let ['a (list 'atom (data)) 'b (list 'atom (data))]
+          (vec (mapcat (fn [_] [(list 'try (if (chance 3) (list 'do (step) (step)) (step)) '(catch Exception _ :failed)) '[(deref a) (deref b)]]) (range 6))))))
+
+(def programs (vec (repeatedly total #((pick [program only-functions with-atoms])))))
 (doseq [h helpers] (eval h))
 (defn in-clojure [x] (try (eval x) (catch Throwable e [:broken (str e)])))
 (def folder (.toFile (java.nio.file.Files/createTempDirectory "bloonk-refs" (make-array java.nio.file.attribute.FileAttribute 0))))
 
+(defn function-text [i x]
+  (let [[_ [_ [kind] :as atoms] body] x]
+    (if (= kind 'atom)
+      (str "(defservice S" i " (go []))\n(deflayer L" i " :- S" i " {:let " (pr-str atoms) "} (go [] " (pr-str body) "))\n(defn p" i " [] (provide [L" i "] (S" i "/go)))\n")
+      (str "(defn p" i " []\n  " (pr-str x) ")\n"))))
+
 (defn in-bloonk [xs]
-  (let [file (io/file folder "refs.bloonk")]
+  (let [file (io/file folder "refs.bloonk")
+        apart? (even? seed)
+        code (str/join (map #(str (pr-str %) "\n") helpers))]
     (spit (io/file folder "package.blood") "Package { name: \"random\" }")
-    (spit file (str "(ns random.main)\n" (str/join (map #(str (pr-str %) "\n") helpers))
-                    (str/join (map-indexed (fn [i x] (str "(defn p" i " []\n  " (pr-str x) ")\n")) xs))
+    (when apart? (spit (io/file folder "lib.bloonk") (str "(ns random.lib)\n" code)))
+    (spit file (str "(ns random.main" (when apart? (str " (:require [random.lib :refer " (mapv second helpers) "])")) ")\n" (when-not apart? code)
+                    (str/join (map-indexed function-text xs))
                     "(defn main []\n" (str/join (map (fn [i] (str "  (println (pr-str (p" i ")))\n")) (range (count xs)))) ")\n"))
     (sh bloonk "run" (.getPath file))))
 

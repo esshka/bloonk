@@ -26,12 +26,64 @@ test "a part of a ref is read without a copy of the whole" {
 test "a function of the user in an alter copies no whole value" {
     let out = adapted_file(in_file("(defn pay [m k n] (assoc m k (+ (get m k 0) n))) (defn f [r :- Ref k] (dosync (alter r pay k 5) (alter r (fn [m] (if (:a m) (dissoc m k) m))) nil))"))?
     // The version for parts reads and writes one key.
-    assert out.contains("bloonk_shared_0(bloonk_refs: std.sync.Mutex<bloonk.data.Store>, m: bloonk.data.Held, k: bloonk.data.Val, n: bloonk.data.Val) -> bloonk.data.Held")
+    assert out.contains("bloonk_shared_1_pay(bloonk_refs: std.sync.Mutex<bloonk.data.Store>, m: bloonk.data.Held, k: bloonk.data.Val, n: bloonk.data.Val) -> bloonk.data.Held")
     assert !out.contains("part_val(bloonk_refs, m)") && !out.contains("part_val(r.db, m)") && !out.contains("alter_only")
     // The normal function is still there for other callers.
     assert out.contains("pub fn pay(m: bloonk.data.Val, ")
     // Code that it does not know gets a normal copy.
     assert adapted_file(in_file("(defn f [r :- Ref] (dosync (alter r (fn [m] (try (sort m) (catch Exception _ m))))))"))?.contains("let m: bloonk.data.Val = bloonk.data.part_val(r.db, m);")
+}
+
+const NOTES: str = "(defservice N (add [k v]) (n [] :- i64))\n(deflayer L :- N {:let [kept (atom {}) log (atom [])]} "
+
+test "a swap! is a transaction of its own, and copies no whole value" {
+    let out = adapted_file(in_file("(defn put [m k v] (assoc m k v))\n${NOTES}(add [k v] (swap! kept put k v) nil) (n [] (count @kept)))"))?
+    assert out.contains("sync_begin(kept);") && out.contains("errdefer bloonk.data.sync_undo(kept, ")
+    assert out.contains("set_part(bloonk.data.atom_ref(kept), bloonk_shared_1_put(kept, bloonk_old, k, v)?)")
+    assert out.contains("ref_count(bloonk.data.atom_ref(kept))") && !out.contains("read_ref") && !out.contains("part_val")
+    let plain = adapted_file(in_file("(defn one [] 1)\n${NOTES}(add [k v] (swap! kept update k inc) nil) (n [] (if (contains? @kept (get-in @kept [1 2])) 1 0)))"))?
+    assert plain.contains("swap_only(kept, bloonk.data.core(\"update\"), ") && plain.contains("ref_contains(") && plain.contains("ref_get_in(")
+}
+
+test "the values of a swap! come before its transaction" {
+    let out = adapted_file(in_file("(defn put [m k v] (assoc m k v))\n${NOTES}(add [k v] (swap! kept put k (swap! log conj v))) (n [] 1))"))?
+    let own = out.find("sync_begin(kept)") ?? 0
+    assert (out.find("swap(log, ") ?? own) < own
+    assert ref_refusal("${NOTES}(add [k v] (swap! kept (fn [m] (assoc m k @log)))) (n [] 1))").contains("cannot use the atom `log`")
+    // It can be a wait for another task, which can wait for this atom.
+    let slow = adapted_file(in_file("(defn put [m k v] (assoc m k v)) (defn slow [x] {:needs [std.tasks.Tasks]} (Thread/sleep 1) x)\n(defservice N (add [k v]))\n(deflayer L :- N {:let [kept (atom {})]  :needs [std.tasks.Tasks]} (add [k v] (swap! kept put k (slow v))))"))?
+    assert (slow.find("= slow(v)") ?? slow.len()) < (slow.find("sync_begin(kept)") ?? 0)
+    assert ref_refusal("${NOTES}(add [k v] (swap! kept (fn [m] (Thread/sleep 1) m))) (n [] 1))").contains("a function value cannot use the outside world")
+}
+
+/// `source` when `t.lib` has `pay`, and its version for parts.
+priv fn with_lib(source: str) -> str fails { Error } {
+    let module = analyze(read("(ns t.a (:require [t.lib :as lib]))\n${source}")?)?
+    let known: Map<str, str> = Map.new()
+    known.insert("t.lib.pay", "pub fn t.lib.pay(m: bloonk.data.Val, n: bloonk.data.Val) -> bloonk.data.Val fails { bloonk.data.Bad }")
+    known.insert("t.lib.bloonk_shared_1_pay", "pub fn t.lib.bloonk_shared_1_pay(bloonk_refs: std.sync.Mutex<bloonk.data.Store>, m: bloonk.data.Held, n: bloonk.data.Val) -> bloonk.data.Held fails { bloonk.data.Bad }")
+    loop {
+        let out = adapt(module, known)
+        if out.asks.is_empty() {
+            if out.problem is .Some(e) { fail e.clone() }
+            return emit(out.module, "a").text
+        }
+        for name in out.asks { known.insert(name.clone(), "") }
+    }
+}
+
+test "alter uses the version from another file" {
+    assert with_lib("(defn f [r :- Ref] (dosync (alter r lib/pay 1) nil))")?.contains("t.lib.bloonk_shared_1_pay(r.db, bloonk_old, bloonk.data.Val.Int(1))")
+    let deep = with_lib("(defn both [m] (assoc (lib/pay m 2) :b 1)) (defn f [r :- Ref] (dosync (alter r (fn [m] (both m))) nil))")?
+    assert deep.contains("t.lib.bloonk_shared_1_pay(bloonk_refs, m, bloonk.data.Val.Int(2))") && !deep.contains("part_val(")
+    // Only the first value can be a part there.
+    assert with_lib("(defn f [r :- Ref] (dosync (alter r (fn [m] (lib/pay 1 m))) nil))")?.contains("t.lib.pay(bloonk.data.Val.Int(1), bloonk.data.part_val(")
+}
+
+test "a file has the versions that others can use" {
+    let out = adapted_file(in_file("(defn put [m k] (assoc m k 1)) (defn size [m] (count m)) (defn stop [m] (if (:a m) m (throw (ex-info \"x\" {}))))"))?
+    assert out.contains("bloonk_shared_1_put(") && out.contains("bloonk_shared_1_stop(") && !out.contains("bloonk_shared_1_size")
+    assert !adapted_file(in_file("(defn put [m k] (assoc m k 1)) (defn main [] nil)"))?.contains("bloonk_shared")
 }
 
 test "names of the user win" {

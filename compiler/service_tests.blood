@@ -39,8 +39,8 @@ test "a service, and a layer with the types from it" {
 
 test "the values of a layer" {
     let out = served("${COUNTER}(deflayer Many [start :- i64] :- C {:let [n (atom start) twice (* start 2)]} (next [by] (swap! n + by twice)))")?
-    assert out.contains("pub layer Many(move start: i64): C\n    fails { Bad }\n{\n    let n: std.sync.Mutex<Kept> = bloonk_let_0(start)?;\n    let twice: i64 = bloonk_let_1(start, n);")
-    assert out.contains("pub fn bloonk_let_1(start: i64, n: std.sync.Mutex<Kept>) -> i64 {\n    (start * 2)\n}")
+    assert out.contains("pub layer Many(move start: i64): C\n    fails { Bad }\n{\n    let n: std.sync.Mutex<Store> = bloonk_let_0(start)?;\n    defer free_refs(move n)\n    let twice: i64 = bloonk_let_1(start, n);")
+    assert out.contains("pub fn bloonk_let_1(start: i64, n: std.sync.Mutex<Store>) -> i64 {\n    (start * 2)\n}")
     // The result of `swap!` is plain data, so this layer can fail, and with it each caller.
     assert out.contains("fn next(by: i64) -> i64 fails { Bad }\n}")
     assert out.contains("to<i64>(swap(n, core(\"+\"), [val(by), val(twice)])?)?")

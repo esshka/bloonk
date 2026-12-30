@@ -7,6 +7,12 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Changed
+
+- An atom shares its parts, as a ref does. A `swap!` on a big value copies only a small part of it, also with your own functions, and `(get @a k)`, `(get-in @a ks)`, `(contains? @a k)` and `(count @a)` copy nothing else. A read does not wait for a `swap!` of another task any more, and gets the value from before it.
+- A map with more than 8 entries in an atom does not keep the order of its keys any more. Clojure does not promise an order there. If you need one, sort the keys.
+- `alter` and `swap!` copy only a small part also with a function from another file. For this, a file with no `main` gets some more functions in its Blood file.
+
 ## [0.21.0] - 2026-12-30
 
 ### Added

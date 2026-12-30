@@ -136,12 +136,29 @@ fn breaks() -> Vec<Break> { [
         .List(xs) => .List([keep"#,
     },
     Break {
-        what: "swap! reads the atom before it takes the lock", file: "runtime/atom.blood", check: .Laws("runtime/laws_tests.blood"),
-        right: r#"    a.with { k =>
-        let all: Vec<Val> = [kept(k)]"#,
-        broken: r#"    let old = deref(a)
-    a.with { k =>
-        let all: Vec<Val> = [old.clone()]"#,
+        what: "swap! reads the atom before its transaction", file: "runtime/refs.blood", check: .Laws("runtime/laws_tests.blood"),
+        right: r#"pub fn swap(a: std.sync.Mutex<Store>, f: Val, args: Vec<Val>) -> Val fails { Bad } {
+    let is_new = sync_begin(a)
+    defer sync_end(a, is_new)
+    errdefer sync_undo(a, is_new)
+    alter(atom_ref(a), f, args)?"#,
+        broken: r#"pub fn swap(a: std.sync.Mutex<Store>, f: Val, args: Vec<Val>) -> Val fails { Bad } {
+    let old = read_ref(atom_ref(a))
+    let is_new = sync_begin(a)
+    defer sync_end(a, is_new)
+    errdefer sync_undo(a, is_new)
+    let _ = ref_set(atom_ref(a), old)?
+    alter(atom_ref(a), f, args)?"#,
+    },
+    Break {
+        what: "a swap! with a function of the user is undone", file: "compiler/ref.blood", check: .Refs(1),
+        right: r#"[at_end(at, "bloonk.data.sync_end", ends.to_vec()), undo, "#,
+        broken: r#"[at_end(at, "bloonk.data.sync_undo", ends.to_vec()), undo, "#,
+    },
+    Break {
+        what: "another file does not find the version of a function for alter", file: "compiler/part.blood", check: .Laws("compiler/ref_tests.blood"),
+        right: r#"[i == 0 for i in 0..d.params.len()]"#,
+        broken: r#"[true for i in 0..d.params.len()]"#,
     },
     Break {
         what: "the EDN reader forgets the end of the text", file: "runtime/edn.blood", check: .Laws("runtime/laws_tests.blood"),
