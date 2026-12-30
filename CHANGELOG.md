@@ -7,9 +7,15 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-30
+
 ### Added
 
 - Send values between tasks with channels, as in `clojure.core.async`: `chan`, `go`, `go-loop`, `thread`, `>!`, `<!`, `close!`, `timeout` and `alts!`. A `go` ends with its function, and when all tasks wait for each other, you get a failure and not a program that hangs. The [guide](GUIDE.md#channels) says what is different from Clojure.
+
+### Fixed
+
+- A plain number takes its type from the other side also when that is an `if` or a `cond` with a typed and a plain branch: `(< (if a y 6) (* 2 (do 15)))` with `y :- u64`. Before, Blood refused such code.
 
 ## [0.18.0] - 2026-12-30
 
@@ -256,7 +262,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/esshka/bloonk/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/esshka/bloonk/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/esshka/bloonk/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/esshka/bloonk/compare/v0.15.0...v0.16.0
