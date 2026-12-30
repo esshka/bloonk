@@ -111,6 +111,10 @@
       (one-of (list 'assoc (list 'same (m)) (pick [:a :b :c]) (expr :int env (dec d)))
              (list 'dissoc (list 'same (m)) (pick [:a :b :c]))
              (list 'merge (m) (m)) (list 'merge-with (pick '[+ - max]) (m) (m)) (list 'update (list 'same (m)) (pick [:a :b :c]) '(fnil + 5) (expr :int env (dec d)))
+             ;; The function can have an `update` of its own.
+             (let [x (gensym "x")] (list 'update (list 'same (m)) (pick [:a :b]) (list 'fn [x] (expr :int (assoc env x :int) (dec d)))))
+             (list 'update (list 'same (m)) (pick [:a :b]) (pick ['(partial + 2) '(comp - inc)]))
+             (list 'update (list 'same (m)) (pick [:a :b]) (list 'fn '[_] (list 'get (list 'update (list 'same (m)) (pick [:a :b]) (pick '[inc - (partial * 3)])) (pick [:a :b]))))
              (list 'select-keys (list 'same (m)) [:a (pick [:b :c])]) (list 'zipmap [:a :b] (expr :vec env (dec d))) (list 'update-vals (m) (pick '[inc -]))
              (list 'cond-> (list 'same (m)) (expr :bool env (dec d)) (list 'assoc :b (expr :int env (dec d)))) (list 'into (m) [[:c (expr :int env (dec d))]])
              {(pick [:a :b]) (expr :int env (dec d)) :c (expr :int env (dec d))}))))

@@ -142,6 +142,13 @@
   (is (below 1))
   (is (above 1)))
 
+; Each `update` has its own old value and its own function.
+(deftest an-update-in-an-update
+  (let [m {:a 1 :b 10} add (fn [x y] (+ x y))]
+    (is (= (update m :a (fn [_] (update m :b inc))) {:a {:a 1 :b 11} :b 10}))
+    (is (= (update m :a add (:b (update m :b (partial * 3)))) {:a 31 :b 10}))
+    (is (= (update m :a add (:b (update m :b add 5))) {:a 16 :b 10}))))
+
 ; The old struct is made before the new values of `assoc`.
 (defn said [n :- i64] :- i64 {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println n) n)
 (defn made [] :- Box {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (Box {:items [(said 1)]}))

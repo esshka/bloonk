@@ -111,11 +111,12 @@ priv fn updated(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error }
     let is_value = !is_inline(items[3])
     let (kept, names, bindings) = held(mut s, [items[i].clone() for i in 1..if is_value { 4u64 } else { 3u64 }])?
     let args = [name_node(at, names[i]) for i in 0..2]
-    // No user name starts with a blank.
-    if is_value { s.locals.push(Bound { name: " f", out: names[2].clone() }) }
-    s.locals.push(Bound { name: " old", out: "bloonk_old${s.parts}" })
-    let old = Binding { at, name: "bloonk_old${s.parts}", keys: [], labels: [], ty: .None, is_guess: true, init: Node { at, expr: .Core { name: "get", args: args.clone() } } }
-    let change = [if is_value { sym(at, " f") } else { items[3].clone() }, sym(at, " old")].to_vec()
+    // No user name starts with a blank. The number is there for an `update` in the code of another one.
+    let n = s.parts
+    if is_value { s.locals.push(Bound { name: " f${n}", out: names[2].clone() }) }
+    s.locals.push(Bound { name: " old${n}", out: "bloonk_old${n}" })
+    let old = Binding { at, name: "bloonk_old${n}", keys: [], labels: [], ty: .None, is_guess: true, init: Node { at, expr: .Core { name: "get", args: args.clone() } } }
+    let change = [if is_value { sym(at, " f${n}") } else { items[3].clone() }, sym(at, " old${n}")].to_vec()
     for i in 4..items.len() { change.push(items[i].clone()) }
     let value = node(mut s, list(at, change), false)?
     s.locals.truncate(kept)
