@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-30
+
 ### Added
 
 - Write functions with more than one list of parameters: `(defn f ([a] ..) ([a b & more] ..))`. It works for `defn`, `fn` and `defmacro`, and each list can have its own types. In Blood, they are the functions `f_1` and `f_more`. The [guide](GUIDE.md#parameters-and-patterns) shows it.
@@ -323,7 +325,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.23.1...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/esshka/bloonk/compare/v0.23.1...v0.24.0
 [0.23.1]: https://github.com/esshka/bloonk/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/esshka/bloonk/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/esshka/bloonk/compare/v0.21.0...v0.22.0
