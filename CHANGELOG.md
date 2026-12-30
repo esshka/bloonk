@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-30
+
 ### Added
 
 - Change values together with `ref`, `dosync`, `alter` and `ref-set`, as in Clojure. After a failure all refs have their old values, and no other task sees half of a transaction. A change of a big value in a ref copies only a small part of it, also with your own functions in `alter`. The [guide](GUIDE.md#transactions) says what is different from Clojure.
@@ -270,7 +272,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/esshka/bloonk/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/esshka/bloonk/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/esshka/bloonk/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/esshka/bloonk/compare/v0.16.0...v0.17.0
