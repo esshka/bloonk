@@ -571,3 +571,33 @@ priv fn emit_defer(mut w: Writer, word: str, step: Node, is_safe: bool) {
         put(mut w, " catch { _ => () } }")
     } else if step.expr is .Call { .. } || step.expr is .Pass(x) && x.expr is .Call { .. } { emit_expr(mut w, step) } else { block(mut w, step, .Drop) }
 }
+
+/// `body` with all that the start of a program gives: the services of the computer, threads, and each layer with a `:default`.
+priv fn line_root(mut a: Adapter, at: Pos, needs: Vec<str>, body: Node) -> Node {
+    let own: Vec<Provided> = []
+    for name in needs {
+        if name.starts_with("std.") { continue }
+        let known = a.known.lookup(name) ?? ""
+        let from = known.find(" default ") ?? known.len()
+        let layer = if a.with_default.lookup(name) is .Some(usual) { usual.clone() } else {
+            let words = known[from..].trim().split(" ")
+            full_name(mut a, words.get_cloned(1) ?? "", name)
+        }
+        own.push(Provided { at, path: move layer, args: [] })
+    }
+    let inner = if own.is_empty() { body.clone() } else { provided_in_try(body, own) }
+    let machine = [Provided { at, path: "std.sys.Host", args: [] }, Provided { at, path: "std.tasks.PoolTasks", args: [] }]
+    Node { at, expr: .Provide { layers: machine.to_vec(), body: move inner } }
+}
+
+/// A layer can fail when it starts, so it must be inside the `try` of the line.
+priv fn provided_in_try(n: Node, layers: Vec<Provided>) -> Node {
+    let expr: Expr = match n.expr {
+        .Handled { body, arms, passes_on } => .Handled {
+            body: Node { at: n.at, expr: .Provide { layers: layers.clone(), body: body.clone() } }, arms: arms.clone(), passes_on,
+        },
+        .Do(xs) => .Do([provided_in_try(x, layers) for x in xs]),
+        _ => return n.clone(),
+    }
+    Node { at: n.at, expr: move expr }
+}

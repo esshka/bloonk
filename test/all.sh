@@ -145,6 +145,50 @@ core_model() {
 # An editor gets the same answers as from the real nREPL server of Clojure.
 editor() { clojure -J-Djdk.attach.allowAttachSelf -Sdeps '{:deps {nrepl/nrepl {:mvn/version "1.3.1"}}}' -M test/nrepl.clj ./bloonk; }
 
+# Bloonk code in the text of Blood functions, with the package that `package.sh` makes.
+inside_folder() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    mkdir "$folder/app"
+    ./package.sh "$folder/bloonk"
+    echo 'Workspace { members: ["app", "bloonk"] }' >"$folder/workspace.blood"
+    cp "test/$1"/* "$folder/app/"
+}
+inside() {
+    inside_folder inside
+    cd "$folder"
+    blood test app && blood check && [ "$(blood run inside.shop.main)" = '2 4
+3 9
+end 4
+end -4
+-1' ]
+}
+
+# Each `wants:` line of the file is in what Blood says about it.
+inside_refused() {
+    inside_folder inside_refused
+    cd "$folder"
+    if blood check app --all-errors >said 2>&1; then echo "this file was accepted"; return 1; fi
+    sed -n 's/^\/\/ wants: //p' app/refused.blood >wants
+    while read -r line; do grep -qF "$line" said || { echo "want: $line"; cat said; return 1; }; done <wants
+    [ "$(grep -c '^\[' said)" = "$(grep -c '^pub fn' app/refused.blood)" ]
+}
+random_inside() { clojure -M test/random.clj inside "$1" 60; }
+
+# A project can have `.bloonk` files next to such Blood files. Then both use the code of the package, here from Git.
+inside_and_files() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    bloonk="$PWD/bloonk"
+    ./package.sh "$folder/git"
+    (cd "$folder/git" && git init -q . && git add . && git -c user.name=test -c user.email=test@localhost commit -qm test && git tag v1)
+    mkdir "$folder/app"
+    cp test/inside/shop.blood "$folder/app/"
+    cd "$folder/app"
+    echo "Package { name: \"inside\", deps: [Dep { name: \"bloonk\", source: .Git { url: \"file://$folder/git\", tag: \"v1\" } }] }" | sed 's/, deps/\n deps/' >package.blood
+    blood pkg lock
+    echo '(ns inside.cart (:require [inside.shop :refer [halves]])) (defn main [] (println (reduce + (halves [8 40])) {:a 1}))' >cart.bloonk
+    [ "$("$bloonk" run cart.bloonk)" = '12 {:a 1}' ] && [ "$(echo '(count (halves [1 2]))' | "$bloonk" repl cart.bloonk)" = 2 ] && [ ! -e bloonk_data.blood ]
+}
+
 # Channels mean the same as in the real `core.async`.
 core_async='{:deps {org.clojure/core.async {:mvn/version "1.6.681"}}}'
 random_channels() { clojure -Sdeps "$core_async" -M test/channels.clj ./bloonk "$1" 25; }
@@ -283,6 +327,10 @@ job page-program page_program
 job forms clojure -M test/random.clj ./bloonk test/forms.clj
 job page-forms clojure -M test/random.clj test/play.mjs test/forms.clj
 job as-wasm as_wasm
+job inside inside
+job inside-refused inside_refused
+job inside-and-files inside_and_files
+job inside-forms clojure -M test/random.clj inside test/forms.clj
 job one-thread one_thread
 for seed in ${SEEDS:-1 2 3}; do
     job "expressions-$seed" random_expressions "$seed"
@@ -290,6 +338,7 @@ for seed in ${SEEDS:-1 2 3}; do
     job "session-$seed" random_session "$seed"
     job "channels-$seed" random_channels "$seed"
     job "refs-$seed" random_refs "$seed"
+    job "inside-$seed" random_inside "$seed"
     job "page-session-$seed" page_session "$seed"
     job "page-expressions-$seed" page_expressions "$seed"
     job "page-channels-$seed" page_channels "$seed"

@@ -4,9 +4,6 @@
 /// steps. A function runs in the machine when it needs tasks or takes a channel.
 namespace bloonk
 
-/// A piece of Blood code that a step calls.
-pub struct Leaf { name: str, count: u64, can_fail: bool }
-
 /// Makes the steps of one function. The places have the names of the locals in Blood's spelling.
 priv struct Walk {
     maker: Maker
@@ -550,13 +547,7 @@ priv fn with_machine(mut a: Adapter, items: Vec<Item>, done: Vec<Item>, others: 
         if is_main { main = .Some(d.clone()) }
     }
     let out = [x.clone() for x in done if !(x is .Fn(d) && d.name == "main" && main is .Some(_))]
-    let i = lifted
-    while i < a.lifted.len() {
-        let next = a.lifted[i].clone()
-        a.held = next.held.clone()
-        out.push(adapt_item(mut a, .Fn(next.item.clone())))
-        i += 1
-    }
+    add_lifted(mut a, lifted, mut out)
     let at = Pos { line: 1, col: 1 }
     let more = machine_items(mut a, at)
     for x in a.done { out.push(x.clone()) }

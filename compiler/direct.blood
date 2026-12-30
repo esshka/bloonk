@@ -1,10 +1,6 @@
 /// The table of a REPL: the functions that a line can call with no compiler. `runtime/repl/session.blood.in` has the other half.
 namespace bloonk
 
-/// The function that gives the table, as a form and in Blood.
-priv const NAMES: str = "bloonk-names"
-priv const NAMES_OUT: str = "bloonk_names"
-
 /// `(defn bloonk-names [] {"" "my.ns" "f" f "g" nil "x" true})`: `f` can run directly, and `g` needs the compiler.
 /// `x` is a value with a type, so only the compiler can change it. A value with no type is not in the table.
 priv fn names_function(at: Pos, ns: str, forms: Vec<Form>) -> Form fails { Error } {
@@ -95,20 +91,3 @@ priv fn changes_names(group: Vec<Form>, old: Vec<Form>) -> bool {
     false
 }
 
-/// A line as the only function that the host calls. With a table, it also runs the text that the host gives it.
-priv fn emit_library(mut w: Writer, d: Defn, has_names: bool) {
-    enter(mut w, d.at)
-    put(mut w, "@export(\"bloonk_step\")")
-    line(mut w)
-    put(mut w, "pub fn ${d.name}(bloonk_text: [u8]) -> i32 {")
-    w.indent += 1
-    if has_names {
-        start_line(mut w)
-        put(mut w, "if bloonk_text.len() > 0 { return provide { std.sys.Host } { bloonk.session.run(${NAMES_OUT}(), bloonk_text) } }")
-    }
-    finish(mut w, d.body, .Value)
-    w.indent -= 1
-    start_line(mut w)
-    put(mut w, "}")
-    leave(mut w)
-}

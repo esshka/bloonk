@@ -283,7 +283,12 @@ priv fn generate_with(folder: str, made: str, source_name: str, m: Module, mut k
     }
     if adapted.problem is .Some(e) { fail e.clone() }
     let done = emit(adapted.module, source_name)
-    if done.text.contains("bloonk.data.") { write_runtime(folder, machine is .Some(_))? }
+    if done.text.contains("bloonk.data.") {
+        write_runtime(folder, machine is .Some(_))?
+        if ["Chan", "hub(", "sleep("].any({ x => done.text.contains("bloonk.data.${x}") }) && uses_library(package_root(folder)?)? {
+            fail problem(m.at, "channels and `Thread/sleep` do not work in a package that has `bloonk` in its `deps`: move this file to a package of its own")
+        }
+    }
     (move done, true)
 }
 
@@ -297,16 +302,32 @@ priv fn package_root(folder: str) -> str needs { std.sys.Fs } fails { std.sys.Io
     home
 }
 
+/// The first lines of the runtime file in the user's package.
+priv const RUNTIME_HEAD: str = "${HEADER}. This is what values with no type can do. Do not change it.\nnamespace bloonk.data\n"
+
+pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_CORE}${RUNTIME_CHANNEL}${RUNTIME_HELD}${RUNTIME_HEAP}${RUNTIME_TRIE}${RUNTIME_TABLE}${RUNTIME_GROW}${RUNTIME_HELD_CORE}${RUNTIME_REFS}${RUNTIME_FUNCTIONS}" }
+
 /// Puts the code behind `Val` next to `package.blood`, so that the package has it once. Only a program for WebAssembly needs
 /// the machine, which has a file of its own.
 priv fn write_runtime(folder: str, needs_machine: bool = false) needs { std.sys.Fs } fails { NotOurs, std.Malformed, std.sys.IoError } {
     let home = package_root(folder)?
     // Bloonk's own package has the runtime itself.
     if std.sys.Fs.exists(std.path.join(home, "runtime/data.blood"))? { return }
-    write_ours(std.path.join(home, "bloonk_data.blood"), runtime_text())?
+    let path = std.path.join(home, "bloonk_data.blood")
+    if uses_library(home)? {
+        if std.sys.Fs.exists(path)? && std.sys.Fs.read_text(path)?.starts_with(HEADER) { remove_quiet(path) }
+        return
+    }
+    write_ours(path, runtime_text())?
     let machine = std.path.join(home, "bloonk_machine.blood")
     // An old one must change with the other file.
     if needs_machine || std.sys.Fs.exists(machine)? { write_ours(machine, "${RUNTIME_HEAD}${RUNTIME_MACHINE}")? }
+}
+
+/// True when the package has the library `bloonk` for code in Blood files, which brings the same code. See `package.sh`.
+priv fn uses_library(home: str) -> bool needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let text = std.sys.Fs.read_text(std.path.join(home, "package.blood"))?
+    text.contains("Dep { name: \"bloonk\"")
 }
 
 priv fn write_ours(path: str, text: str) needs { std.sys.Fs } fails { NotOurs, std.Malformed, std.sys.IoError } {

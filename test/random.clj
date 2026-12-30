@@ -1,7 +1,8 @@
 ;; Random programs must mean the same in Bloonk and in real Clojure.
 ;; Makes COUNT expressions from the number SEED, runs each one in both, and compares the results.
 ;; With a file in place of SEED, it takes the expressions from there.
-;; Usage: clojure -M test/random.clj BLOONK SEED COUNT, or test/play.mjs in place of BLOONK for the REPL of the web page
+;; Usage: clojure -M test/random.clj BLOONK SEED COUNT, or test/play.mjs in place of BLOONK for the REPL of the web page,
+;; or `inside` for code in the text of Blood functions
 (require '[clojure.edn :as edn]
          '[clojure.java.io :as io]
          '[clojure.java.shell :refer [sh]]
@@ -180,15 +181,37 @@
   (let [line (fn [x] (pr-str (list 'try x '(catch Exception _ :failed))))]
     (update (sh bloonk "repl" :in (str/join "\n" (list* "(require '[clojure.string :as str])" "(defn same [x] x)" (map line xs)))) :out str/replace-first "nil\n#'user/same\n" "")))
 
-(let [{:keys [exit out err]} ((if (str/ends-with? bloonk "play.mjs") on-the-page in-bloonk) exprs)
+(def too-deep (atom #{}))
+
+(defn inside
+  "Each expression is the text of a function in a Blood file, and Blood runs the compiler of Bloonk during its build."
+  [xs]
+  (let [code (fn [i x] (str "/// (defn same [x] x)\n/// (if (= 0 1) (throw (ex-info \"never\" {})) " (pr-str x) ")\n@derive(bloonk.Code)\n"
+                            "fn e" i "() -> bloonk.data.Val fails { bloonk.data.Bad } { e" i "_code()? }\n\n"))
+        line (fn [i] (str "    shown(try e" i "())?\n"))]
+    (.mkdirs (io/file folder "app"))
+    (sh "./package.sh" (str folder "/lib"))
+    (spit (io/file folder "workspace.blood") "Workspace { members: [\"app\", \"lib\"] }")
+    (spit (io/file folder "app/package.blood") "Package {\n    name: \"app\"\n    deps: [Dep { name: \"bloonk\" }]\n}\n")
+    (spit (io/file folder "app/main.blood")
+          (str "namespace app\n\n" (str/join (map-indexed (fn [i x] (code i (if (@too-deep i) nil x))) xs))
+               "fn shown(r: Result<bloonk.data.Val, bloonk.data.Bad>) needs { std.sys.Stdio } fails { std.sys.IoError } {\n"
+               "    std.sys.Stdio.write_out(\"${match r { .Ok(v) => bloonk.data.edn(v), .Err(_) => \":failed\" }}\\n\")?\n}\n\n"
+               "pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {\n" (str/join (map line (range (count xs)))) "}\n"))
+    (let [{:keys [out err] :as done} (sh (str (System/getProperty "user.home") "/.blood/bin/blood") "run" "app.main" :dir folder)
+          deep (map (comp parse-long second) (re-seq #"(?s)(?:too many brackets|nesting limit).*?\(Code_for_e(\d+)\)" (str out err)))]
+      (if (or (empty? deep) (seq @too-deep)) done
+          (do (swap! too-deep into deep) (inside xs))))))
+
+(let [{:keys [exit out err]} ((cond (str/ends-with? bloonk "play.mjs") on-the-page (str/ends-with? bloonk "/inside") inside :else in-bloonk) exprs)
       want (mapv in-clojure exprs)
       got (if (zero? exit) (mapv edn/read-string (str/split-lines out)) [])
-      wrong (when (zero? exit) (remove (fn [i] (= (want i) (get got i ::nothing))) (range total)))]
+      wrong (when (zero? exit) (remove (fn [i] (or (@too-deep i) (= (want i) (get got i ::nothing)))) (range total)))]
   (when-not (zero? exit) (println "Bloonk refused the program in" (str folder)) (println out err))
   (doseq [i (take 5 wrong)]
     (println "seed" (first (rest *command-line-args*)) "number" i)
     (println "  " (pr-str (exprs i)))
     (println "   Clojure:" (pr-str (want i)) " Bloonk:" (pr-str (get got i ::nothing))))
-  (println total "random programs," (count (filter #{:failed} want)) "of them fail," (count wrong) "are different")
+  (println total "random programs," (count (filter #{:failed} want)) "of them fail," (count wrong) "are different" (if (seq @too-deep) (str "and " (count @too-deep) " too deep for a build of Blood") ""))
   (shutdown-agents)
   (System/exit (if (and (zero? exit) (empty? wrong)) 0 1)))

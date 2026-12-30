@@ -4,14 +4,6 @@
 /// guess here costs speed, and Blood still checks the result.
 namespace bloonk
 
-pub struct Adapted {
-    pub module: Module
-    /// Paths that Bloonk must look up before the result is complete.
-    pub asks: Vec<str>
-    /// Only right when `asks` is empty.
-    pub problem: Option<Error>
-}
-
 /// What the place around a node does with its value.
 @derive(Copy, Eq)
 priv enum Want {
@@ -30,6 +22,9 @@ priv struct Local {
     can_change: bool
     ty: Option<str>
 }
+
+/// A piece of Blood code that a step calls.
+pub struct Leaf { name: str, count: u64, can_fail: bool }
 
 priv struct Adapter {
     /// Path to signature text; the text is empty when Blood has no such name.
@@ -67,10 +62,15 @@ priv struct Adapter {
     /// For a program with one thread: the codes for the machine, and the leaves that they call.
     codes: Vec<str>
     leaves: Vec<Leaf>
+    /// For code inside of a Blood file, see `inside.blood`. `open` has the functions there whose types only Blood knows, and
+    /// services as `path.*`.
+    is_inside: bool
+    open: Vec<str>
+    /// The functions that `find_function` read from `known` already, by name and home.
+    read: Map<str, Signature>
 }
 
-/// `machine` is for a program with one thread. It has the names of the other files with code for the machine.
-pub fn adapt(m: Module, known: Map<str, str>, machine: Option<Vec<str>> = .None) -> Adapted {
+priv fn new_adapter(m: Module, known: Map<str, str>) -> Adapter {
     let own: Vec<Signature> = []
     let types: Vec<TypeDef> = []
     let with_default: Map<str, str> = Map.new()
@@ -92,65 +92,10 @@ pub fn adapt(m: Module, known: Map<str, str>, machine: Option<Vec<str>> = .None)
     }
     let a = Adapter {
         known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
-        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, fns: [d.clone() for item in m.items if item is .Fn(d)], starts: [], codes: [], leaves: [],
+        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, fns: [d.clone() for item in m.items if item is .Fn(d)], starts: [], codes: [], leaves: [], is_inside: false, open: [], read: Map.new(),
     }
     add_outside(mut a)
-    let items = adapt_items(mut a, m.items)
-    // Work with a `Val` can fail, and then each function that calls this one can fail too.
-    while spread_bad(mut a, items) {
-        a.problem = .None
-        items = adapt_items(mut a, m.items)
-    }
-    if machine is .Some(others) { items = with_machine(mut a, m.items, items, others) }
-    Adapted {
-        module: Module { at: m.at, name: m.name.clone(), items: move items },
-        asks: a.asks.clone(), problem: a.problem.clone(),
-    }
-}
-
-/// All items, and then the functions that `lambda.blood` made from them. Such a function can make more of them.
-priv fn adapt_items(mut a: Adapter, items: Vec<Item>) -> Vec<Item> {
-    a.made = 0
-    a.lifted = []
-    a.done = []
-    a.own = [f.clone() for f in a.own if !f.path.contains(SHARED)]
-    a.codes = []
-    a.leaves = []
-    a.types = [t.clone() for t in a.types if !t.name.starts_with("Bloonk")]
-    a.held = []
-    let out = [adapt_item(mut a, item) for item in items]
-    add_open_versions(mut a)
-    let i: u64 = 0
-    while i < a.lifted.len() {
-        let next = a.lifted[i].clone()
-        a.held = next.held.clone()
-        out.push(adapt_item(mut a, .Fn(next.item.clone())))
-        i += 1
-    }
-    for item in a.done { out.push(item.clone()) }
-    out
-}
-
-/// Notes the functions in `items` that can fail with `BAD`. True when there is a new one.
-priv fn spread_bad(mut a: Adapter, items: Vec<Item>) -> bool {
-    let names: Vec<str> = []
-    for item in items {
-        match item {
-            .Fn(d) => { if d.fails.contains(BAD) { names.push(d.name.clone()) } },
-            .Layer(l) => {
-                if l.fails.contains(BAD) { names.push(l.name.clone()) }
-                for o in l.ops { if o.fails.contains(BAD) { names.push("${l.service}.${o.name}") } }
-            },
-            _ => (),
-        }
-    }
-    let is_new = false
-    for i in 0..a.own.len() {
-        if a.own[i].fails.contains(BAD) || !names.any({ n => a.own[i].path == n || a.own[i].path == "${a.ns}.${n}" }) { continue }
-        a.own[i].fails.push(BAD.clone())
-        is_new = true
-    }
-    is_new
+    a
 }
 
 /// A contract of `d`. Blood runs it before the function can fail.
@@ -199,6 +144,7 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
             let body = own_slot(mut a, d.body, if is_unit { .None } else { .Some(d.returns.clone()) }, if is_unit { .Drop } else { .Keep }, [])
             let needs = d.needs.clone()
             let failures = d.fails.clone()
+            if a.is_inside && !d.name.starts_with("bloonk_") { a.fails = without_all(a.fails, [SOME_FAILURE]) }
             // Bloonk writes this one itself. The rest of the row is for the user.
             let is_value = d.name.starts_with("bloonk_fn_")
             let is_made = d.name.starts_with("bloonk_") && !d.name.starts_with(SHARED)
@@ -230,6 +176,11 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
                 fault(mut a, d.at, "a property or a model cannot call something that can fail or that needs the outside world: here ${std.text.join(join_names(a.needs, a.fails), ", ")}")
             } else if needs.len() + stated.len() == 0 && a.needs.len() + a.fails.len() > 0 {
                 let rows: Vec<str> = []
+                if a.is_inside {
+                    if a.needs.len() > 0 { rows.push("needs { ${std.text.join(a.needs, ", ")} }") }
+                    if a.fails.len() > 0 { rows.push("fails { ${std.text.join(a.fails, ", ")} }") }
+                    fault(mut a, d.at, "this function must say what it uses: add `${std.text.join(rows, " ")}` to it")
+                }
                 if a.needs.len() > 0 { rows.push(":needs [${std.text.join(a.needs, " ")}]") }
                 if a.fails.len() > 0 { rows.push(":fails [${std.text.join(a.fails, " ")}]") }
                 fault(mut a, d.at, "this function must say what it uses: add `{${std.text.join(rows, " ")}}` before its body")
@@ -268,8 +219,13 @@ priv fn find_function(mut a: Adapter, name: str, home: str) -> Option<Signature>
     for f in a.own {
         if home == a.ns && (f.path == name || f.path == "${a.ns}.${name}") { return .Some(f.clone()) }
     }
+    let key = "${home} ${name}"
+    let old = a.read.get_cloned(key)
+    if old is .Some(_) { return old }
     let .Some(path) = find_path(mut a, candidates(name, home)) else { return .None }
-    read_signature(path, a.known.lookup(path) ?? "")
+    let out = read_signature(path, a.known.lookup(path) ?? "")
+    if out is .Some(f) { a.read.insert(move key, f.clone()) }
+    out
 }
 
 /// `f` in its full spelling, for a `:needs` or `:fails` list.
@@ -321,6 +277,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
     let is_literal = n.expr is .Key(_) | .Vector(_) | .Table(_)
     if ty is .None && (is_literal || !(want is .Drop)) && has_parts(n) && is_val(type_of(mut a, n)) { ty = .Some(VAL) }
     if val_form(mut a, n) is .Some(new) { return own_slot(mut a, new, ty, want, live) }
+    if own_open(mut a, n, ty, live) is .Some(done) { return done }
     if ty is .Some(slot) && fitted(mut a, n, slot) is .Some(new) { return own_slot(mut a, new, if new.expr is .Do(_) { .Some(slot.clone()) } else { .None }, want, live) }
     // A block gives its value away, also when the place around it only reads.
     let end: Want = if want is .Read { .Keep } else { want }
@@ -514,32 +471,6 @@ priv fn own_args(mut a: Adapter, xs: Vec<Node>, wants: Vec<Want>, types: Vec<Opt
     out
 }
 
-priv fn push_local(mut a: Adapter, name: str, is_borrowed: bool, move ty: Option<str>) {
-    a.locals.push(Local { name: name.clone(), is_borrowed, can_change: !is_borrowed, ty: move ty })
-}
-
-priv fn push_binding(mut a: Adapter, b: Binding) {
-    let ty = local_type(mut a, b)
-    if b.keys.is_empty() { return push_local(mut a, b.name, false, move ty) }
-    for k in b.keys {
-        let field: Option<str> = if is_val(ty) { .Some(VAL) } else if ty is .Some(t) { field_type(a, t, k) } else { .None }
-        push_local(mut a, k, false, move field)
-    }
-}
-
-priv fn push_pattern(mut a: Adapter, whole: Option<str>, arm: Arm) {
-    for n in arm.names {
-        let ty = pattern_type(a, whole, n)
-        push_local(mut a, n.name, true, move ty)
-    }
-}
-
-/// The type of a local from `let`. Nothing says what goes into an empty literal, so it is a `Val`.
-priv fn local_type(mut a: Adapter, b: Binding) -> Option<str> {
-    let ty = binding_type(mut a, b)
-    if b.is_guess && ty is .Some(t) && is_unknown(b.init, t) { .Some(VAL) } else { ty }
-}
-
 /// The binding with its new value, and with a type where Blood cannot find one.
 priv fn own_binding(mut a: Adapter, b: Binding, slot: Option<str>, live: Vec<str>) -> Binding {
     if b.is_guess && is_val(slot) {
@@ -617,7 +548,7 @@ priv fn own_let(mut a: Adapter, bindings: Vec<Binding>, body: Node, ty: Option<s
         let b = bindings[i]
         let slot = local_type(mut a, b)
         let new = own_binding(mut a, b, slot, join_names(live, after[bindings.len() - 1 - i]))
-        push_binding(mut a, b)
+        push_typed(mut a, b, move slot)
         out.push(move new)
     }
     let new_body = own_slot(mut a, body, ty, end, body_live)

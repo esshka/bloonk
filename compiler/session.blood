@@ -58,7 +58,7 @@ priv fn def_step(f: Form, ns: str) -> Form fails { Error } {
         let part = sym(f.at, "bloonk-part0")
         value = list(f.at, [sym(f.at, "let"), Form { at: f.at, kind: .Vector([part.clone(), xs[2].clone(), xs[3].clone(), value]) }, part])
     }
-    list(f.at, [sym(f.at, "bloonk.session/put"), text_form(f.at, name), move value, text_form(f.at, "#'${ns}/${name}")])
+    list(f.at, [sym(f.at, "bloonk_session/put"), text_form(f.at, name), move value, text_form(f.at, "#'${ns}/${name}")])
 }
 
 priv fn text_form(at: Pos, text: str) -> Form { Form { at, kind: .Text(text.clone()) } }
@@ -142,13 +142,13 @@ priv fn line_function(at: Pos, steps: Vec<Form>) -> Form {
     let e = sym(at, "bloonk-part1")
     let body = [sym(at, "try")].to_vec()
     for i in 0..steps.len() {
-        let is_shown = i + 1 == steps.len() && head_name(steps[i]) != "bloonk.session/put" && head_name(steps[i]) != "throw"
-        body.push(if is_shown { list(steps[i].at, [sym(steps[i].at, "bloonk.session/show"), steps[i].clone()]) } else { steps[i].clone() })
+        let is_shown = i + 1 == steps.len() && head_name(steps[i]) != "bloonk_session/put" && head_name(steps[i]) != "throw"
+        body.push(if is_shown { list(steps[i].at, [sym(steps[i].at, "bloonk_session/show"), steps[i].clone()]) } else { steps[i].clone() })
     }
     body.push(Form { at, kind: .Int("0") })
     let message = list(at, [sym(at, "ex-message"), e.clone()])
     let data = list(at, [sym(at, "ex-data"), e.clone()])
-    body.push(list(at, [sym(at, "catch"), sym(at, "Exception"), move e, list(at, [sym(at, "bloonk.session/show_failure"), move message, move data]), Form { at, kind: .Int("1") }]))
+    body.push(list(at, [sym(at, "catch"), sym(at, "Exception"), move e, list(at, [sym(at, "bloonk_session/show_failure"), move message, move data]), Form { at, kind: .Int("1") }]))
     list(at, [sym(at, "defn"), sym(at, LINE), Form { at, kind: .Vector([]) }, Form { at, kind: .Key("-") }, sym(at, "i32"), list(at, move body)])
 }
 

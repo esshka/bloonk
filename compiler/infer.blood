@@ -301,14 +301,14 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
             let ty = number_type(mut a, args)
             if ty == "?" { .None } else { .Some(move ty) }
         },
-        .Name(x) | .Mut(x) => match find_local_type(a, x) {
+        .Name(x) | .Mut(x) | .Give(x) => match find_local_type(a, x) {
             .Some(l) => l.ty.clone(),
             .None => if is_type_path(x) { built_type(mut a, x, []) } else if named_function(mut a, n.at, x) is .Some(_) { .Some(VAL) } else { .None },
         },
         .Call { target, args } => {
             if is_type_path(target) { return built_type(mut a, target, args) }
             if find_local_type(a, target) is .Some(_) { return .Some(VAL) }
-            if target == "std.i64.rem_floor" && has_val(mut a, args) { return .Some(VAL) }
+            if target == "std.i64.rem_floor" && has_val(mut a, args) || open_path(a, target) is .Some(_) { return .Some(VAL) }
             if target == "bloonk.data.run" && typed_run(mut a, n.at, args) is .Some(new) { return type_of(mut a, new) }
             let f = find_function(mut a, target, a.ns)
             result_type(mut a, f, args)
@@ -322,6 +322,7 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
             if ty == "?" { .None } else { .Some(move ty) }
         },
         .Do(xs) => type_of(mut a, xs[xs.len() - 1]),
+        .Clone(x) | .Owned(x) => if type_of(mut a, x) is .Some(ty) { .Some(bare(ty)) } else { .None },
         .Pass(x) | .Spread(x) | .Provide { body: x, .. } => type_of(mut a, x),
         .IfSome { .. } => type_of(mut a, opened_if(mut a, n)),
         .Let { bindings, body } => {
@@ -391,7 +392,13 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
         .Tasks { word, item, from, arms } => tasks_type(mut a, word, item, from, arms),
         .Go(_) => .Some(CHAN),
         .Frame { body, .. } | .Sync(body) | .Store(body) => type_of(mut a, body),
-        .Recur(_) | .Fail(_) | .Handled { .. } | .Concurrent { .. } | .Assert(_) | .Defer { .. } | .Give(_) | .Clone(_) | .Owned(_) | .Code(_) | .Scoped { .. } => .None,
+        .Handled { body, arms, .. } => {
+            let all: Vec<Beside> = [beside(mut a, body)]
+            for arm in arms { all.push(beside(mut a, arm.body)) }
+            let ty = one_type(a, all)
+            if ty == "?" { .None } else { .Some(move ty) }
+        },
+        .Recur(_) | .Fail(_) | .Concurrent { .. } | .Assert(_) | .Defer { .. } | .Code(_) | .Scoped { .. } => .None,
     }
 }
 
@@ -437,4 +444,34 @@ priv fn find_local_type(a: Adapter, name: str) -> Option<Local> {
         if l.name == name { found = .Some(l.clone()) }
     }
     found
+}
+
+priv fn push_local(mut a: Adapter, name: str, is_borrowed: bool, move ty: Option<str>) {
+    a.locals.push(Local { name: name.clone(), is_borrowed, can_change: !is_borrowed, ty: move ty })
+}
+
+priv fn push_binding(mut a: Adapter, b: Binding) {
+    let ty = local_type(mut a, b)
+    push_typed(mut a, b, move ty)
+}
+
+priv fn push_typed(mut a: Adapter, b: Binding, move ty: Option<str>) {
+    if b.keys.is_empty() { return push_local(mut a, b.name, false, move ty) }
+    for k in b.keys {
+        let field: Option<str> = if is_val(ty) { .Some(VAL) } else if ty is .Some(t) { field_type(a, t, k) } else { .None }
+        push_local(mut a, k, false, move field)
+    }
+}
+
+priv fn push_pattern(mut a: Adapter, whole: Option<str>, arm: Arm) {
+    for n in arm.names {
+        let ty = pattern_type(a, whole, n)
+        push_local(mut a, n.name, true, move ty)
+    }
+}
+
+/// The type of a local from `let`. Nothing says what goes into an empty literal, so it is a `Val`.
+priv fn local_type(mut a: Adapter, b: Binding) -> Option<str> {
+    let ty = binding_type(mut a, b)
+    if b.is_guess && ty is .Some(t) && is_unknown(b.init, t) { .Some(VAL) } else { ty }
 }

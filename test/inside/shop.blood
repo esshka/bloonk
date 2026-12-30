@@ -1,0 +1,138 @@
+/// Bloonk code in the text of Blood functions. `test/all.sh` runs it with the package from `package.sh`.
+namespace inside.shop
+
+@derive(bloonk.data.Data, Show, Eq)
+pub struct User { pub name: str, pub age: i64 }
+
+@derive(Show, Eq)
+pub enum Shape { Dot, Circle { r: f64 }, Box(f64, f64) }
+
+pub struct Unknown { pub name: str }
+
+pub service Prices {
+    fn with_tax(cents: i64) -> i64
+    fn find(name: str) -> i64 fails { Unknown }
+}
+
+pub layer Fixed: Prices {
+    fn with_tax(cents: i64) -> i64 { cents + 20 }
+    fn find(name: str) -> i64 fails { Unknown } { if name == "tea" { 300 } else { fail Unknown { name: name.clone() } } }
+}
+
+/// The functions of this package that the code below can call.
+@deriver(bloonk.derive_code, uses: [inside.shop.half, inside.shop.checked], outputs: ["fn {T}_code", "fn {T}_parts"])
+pub trait Code {}
+
+pub fn half(n: i64) -> i64 { n / 2 }
+pub fn checked(n: i64) -> i64 fails { Unknown } { if n < 0 { fail Unknown { name: "below zero" } } else { n } }
+
+/// (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))
+@derive(bloonk.Code)
+pub fn fib(n: u64) -> u64 { fib_code(n) }
+
+/// Text can stand before the code.
+/// (assoc user :age (inc (:age user)))
+@derive(bloonk.Code)
+pub fn older(user: User) -> User { older_code(user) }
+
+/// (User {:name (str first-name " " last_name) :age 0})
+@derive(bloonk.Code)
+pub fn born(first_name: str, last_name: str) -> User { born_code(first_name, last_name) }
+
+/// (->> users (filter (fn [u] (>= (:age u) 18))) (map :name) (sort))
+@derive(bloonk.Code)
+pub fn adults(users: Vec<User>) -> Vec<str> fails { bloonk.data.Bad } { adults_code(users)? }
+
+/// (match shape
+///   Shape/Dot 0.0
+///   (Shape/Circle {:r r}) (* 3.0 (* r r))
+///   (Shape/Box a b) (* a b))
+@derive(bloonk.Code)
+pub fn area(shape: Shape) -> f64 { area_code(shape) }
+
+/// (case day 1 "Mon" (6 7) "weekend" "\"work\" for $5")
+@derive(bloonk.Code)
+pub fn day_name(day: i64) -> str { day_name_code(day) }
+
+/// (loop [i 0 out ""] (if (= i n) out (recur (inc i) (str out i ","))))
+@derive(bloonk.Code)
+pub fn counted(n: i64) -> str { counted_code(n) }
+
+/// (defn halved [x] (quot x 2))
+/// (defn twice [f x] (f (f x)))
+/// (map (fn [n] (twice halved n)) xs)
+@derive(bloonk.Code)
+pub fn quarters(xs: Vec<i64>) -> Vec<i64> fails { bloonk.data.Bad } { quarters_code(xs)? }
+
+/// How many times each word is in the text, the most common one first.
+/// (defn clean [word] (str/lower-case (str/replace word #"[^a-zA-Z]" "")))
+/// (let [words (->> (str/split text #"\s+") (map clean) (remove empty?))
+///       order (sort-by (fn [[word n]] [(- n) word]) (vec (frequencies words)))
+///       top (take limit order)]
+///   (if (empty? top)
+///     "no words"
+///     (loop [left (seq top) out []]
+///       (if left
+///         (let [[word n] (first left)
+///               sign (cond (> n 2) "!!" (> n 1) "!" :else "")]
+///           (recur (next left) (conj out (str word " " n sign))))
+///         (str/join "\n" out)))))
+@derive(bloonk.Code)
+pub fn report(text: str, limit: i64) -> str fails { bloonk.data.Bad } { report_code(text, limit)? }
+
+/// (-> x inc inc inc inc inc inc inc inc inc inc inc inc inc inc inc inc inc inc inc inc)
+@derive(bloonk.Code)
+pub fn plus_twenty(x: bloonk.data.Val) -> bloonk.data.Val fails { bloonk.data.Bad } { plus_twenty_code(x)? }
+
+/// (get counts word 0)
+@derive(bloonk.Code)
+pub fn count_of(counts: Map<str, i64>, word: str) -> i64 { count_of_code(counts, word) }
+
+/// (doseq [x xs] (println x (* x x)))
+@derive(bloonk.Code)
+pub fn show_all(xs: Vec<i64>) needs { std.sys.Stdio } fails { std.sys.IoError } { show_all_code(xs)? }
+
+/// (let [cents :- i64 (? (Prices/find name))
+///       whole :- i64 (Prices/with-tax cents)]
+///   (str name " costs " whole))
+@derive(bloonk.Code)
+pub fn price_line(name: str) -> str needs { Prices } fails { Unknown } { price_line_code(name)? }
+
+/// (map (fn [x] (half (half x))) xs)
+@derive(Code)
+pub fn halves(xs: Vec<i64>) -> Vec<i64> fails { bloonk.data.Bad } { halves_code(xs)? }
+
+/// (try (str (? (checked n))) (catch Exception e (str "no: " (ex-message e))))
+@derive(Code)
+pub fn told(n: i64) -> str { told_code(n) }
+
+/// (try (+ 1 (:n {:n (? (checked n))})) (catch Exception _ -1) (finally (println "end" n)))
+@derive(Code)
+pub fn mixed(n: i64) -> i64 needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad } { mixed_code(n)? }
+
+test "types" {
+    let ann = User { name: "Ann", age: 41 }
+    assert fib(20) == 6765 && older(ann) == User { name: "Ann", age: 42 } && born("Al", "Bo").name == "Al Bo"
+    assert adults([User { name: "Zed", age: 20 }, User { name: "Kid", age: 9 }, ann.clone()])? == ["Ann", "Zed"]
+    assert area(.Circle { r: 2.0 }) == 12.0 && area(.Box(2.0, 3.0)) == 6.0 && area(.Dot) == 0.0
+    assert day_name(1) == "Mon" && day_name(7) == "weekend" && day_name(2) == "\"work\" for $$5"
+    let counts: Map<str, i64> = Map.new()
+    counts.insert("a", 2)
+    assert count_of(counts, "a") == 2 && count_of(counts, "b") == 0
+}
+
+test "loops and functions" {
+    assert counted(4) == "0,1,2,3," && quarters([100, 8])? == [25, 2] && plus_twenty(.Int(1))? == bloonk.data.Val.Int(21)
+    assert report("the cat, the dog. The end!", 2)? == "the 3!!\ncat 1" && report(" ", 3)? == "no words"
+}
+
+test "calls of Blood functions" {
+    assert halves([12, 40])? == [3, 10] && told(4) == "4" && told(-4).starts_with("no: ")
+    provide { Fixed } { assert price_line("tea")? == "tea costs 320" && (try price_line("gold")) is .Err(_) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad } {
+    show_all([2, 3])?
+    let _ = mixed(4)?
+    std.sys.Stdio.write_out("${mixed(-4)?}\n")?
+}

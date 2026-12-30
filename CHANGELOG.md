@@ -7,6 +7,14 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Write Bloonk code inside a Blood file: put it in the text of a function with `@derive(bloonk.Code)`. Blood compiles it during its own build, checks its types, and needs no other tool. The [guide](GUIDE.md#bloonk-inside-a-blood-file) shows how.
+
+### Changed
+
+- Names that start with `bloonk_session` are for the REPL. Before, it used the namespace `bloonk.session`.
+
 ## [0.22.0] - 2026-12-30
 
 ### Changed

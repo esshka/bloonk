@@ -82,14 +82,16 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
         if !held.contains(x) { held.push(x.clone()) }
     }
     let code = "bloonk_fn_${a.lifted.len()}"
+    // See `inner_function` in `inside.blood`.
+    let first: u64 = if a.is_inside { 2 } else { 0 }
     let bindings: Vec<Binding> = []
     for i in 0..held.len() {
         let found: Option<str> = if find_local_type(a, held[i]) is .Some(l) { complete(l.ty) } else { .None }
         check_closed(mut a, at, found ?? VAL, "a function value")
-        bindings.push(taken(at, held[i], bare(found ?? VAL), "bloonk_held", i))
+        bindings.push(taken(at, held[i], bare(found ?? VAL), "bloonk_held", first + i))
     }
     // `bloonk.data.call` puts the value of the function after the ones that it holds.
-    if !own_name.is_empty() { bindings.push(taken(at, own_name, VAL, "bloonk_held", held.len())) }
+    if !own_name.is_empty() { bindings.push(taken(at, own_name, VAL, "bloonk_held", first + held.len())) }
     for i in 0..params.len() { bindings.push(taken(params[i].at, params[i].name, params[i].ty, "bloonk_args", i)) }
     if !rest.is_empty() {
         let more = call(at, "bloonk.data.rest_from", [name_node(at, "bloonk_args"), Node { at, expr: .Int("${params.len()}") }])
@@ -137,3 +139,26 @@ priv fn taken(at: Pos, name: str, ty: str, from: str, i: u64) -> Binding {
 }
 
 priv fn item_of(at: Pos, from: str, i: u64) -> Node { call(at, "bloonk.data.at", [name_node(at, from), Node { at, expr: .Int("${i}") }]) }
+
+/// The functions from `own_lambda`, the ones after the first `from`. Each of them can make more.
+priv fn add_lifted(mut a: Adapter, from: u64, mut out: Vec<Item>) {
+    let i = from
+    while i < a.lifted.len() {
+        let next = a.lifted[i].clone()
+        a.held = next.held.clone()
+        out.push(adapt_item(mut a, .Fn(next.item.clone())))
+        i += 1
+    }
+}
+
+/// For the values of a REPL, see `repl.blood`.
+priv fn is_value(s: Scope, name: str) -> bool { s.values.contains(name) && find_local(s, name) is .None }
+
+priv fn analyze_value(s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
+    let .Sym(name) = parts[1].kind else { fail problem(at, "this must be a name") }
+    let returns: str = if parts.len() == 4 { type_name(s.aliases, parts[3])? } else { VAL }
+    .Fn(Defn {
+        at, name: munge(name, at)?, doc: "", types: [], params: [], returns: move returns, needs: [], fails: [], pre: [], post: [],
+        body: call(at, "bloonk_session.value", [Node { at, expr: .Text(name.clone()) }]),
+    })
+}

@@ -28,6 +28,45 @@ done
     cat ../core/functions.bloonk
     echo '"###;'
 } >"$out/functions.blood"
+# The first line of each public name. The compiler looks at them for each call.
+{
+    echo '/// Made by `runtime/embed.sh`: do not change it here.'
+    echo 'namespace bloonk'
+    echo
+    echo '/// The line that defines `path` in the runtime. Empty when it has no such name.'
+    echo 'priv fn runtime_signature(path: str) -> str {'
+    echo '    match path["bloonk.data.".len()..] {'
+    for name in data derive edn function atom pattern string core channel machine held heap trie table grow held_core refs; do cat $name.blood; done | cat - ../core/functions.blood | awk '
+        function give() { if (sig != "") printf "        \"%s\" => \"%s\",\n", name, sig; sig = "" }
+        /^    fails \{ bloonk\.data\.Bad \}/ { if (sig != "" && open) sig = sig " fails { Bad }" }
+        { give() }
+        /^pub (fn|enum|struct) / {
+            name = $3; sub(/[^A-Za-z_0-9].*/, "", name)
+            sig = $0; open = 0
+            at = index(sig, " fails { Bad }")
+            if (at) sig = substr(sig, 1, at + 13)
+            else { at = index(sig, " {"); if (at) sig = substr(sig, 1, at - 1); else open = 1 }
+            gsub(/\\/, "\\\\", sig); gsub(/"/, "\\\"", sig); gsub(/\$/, "$$", sig)
+        }
+        END { give() }'
+    echo '        _ => "",'
+    echo '    }'
+    echo '}'
+} >"$out/signatures.blood"
+# The functions that code inside of a Blood file can call, see `compiler/inside.blood`.
+{
+    echo '/// Made by `runtime/embed.sh`: do not change it here.'
+    echo 'namespace bloonk'
+    echo
+    echo 'priv fn runtime_def(mut b: std.meta.Builder, path: str) -> Option<std.meta.Def> {'
+    echo '    if !path.starts_with("bloonk.data.") { return .None }'
+    echo '    .Some(match path["bloonk.data.".len()..] {'
+    for name in data edn function pattern string core; do cat $name.blood; done | cat - ../core/functions.blood |
+        sed -n 's/^pub fn \([a-z_A-Z0-9]*\)[(<].*/        "\1" => quote { bloonk.data.\1 },/p'
+    echo '        _ => return .None,'
+    echo '    })'
+    echo '}'
+} >"$out/definitions.blood"
 {
     echo '/// Made by `runtime/embed.sh`: do not change it here.'
     echo 'namespace bloonk'

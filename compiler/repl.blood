@@ -4,12 +4,6 @@
 /// The session has a folder of its own with a copy of the package, because a library needs an entry in `package.blood`.
 namespace bloonk
 
-/// The function with the code of a line, as a form and in Blood.
-priv const LINE: str = "bloonk-line"
-priv const LINE_OUT: str = "bloonk_line"
-/// `(bloonk-value x)` or `(bloonk-value x :- T)` stands for the value that an earlier `(def x ..)` made.
-priv const VALUE: str = "bloonk-value"
-
 /// What `bloonk repl --line` tells the host.
 priv const DONE: u8 = 0
 priv const RUN: u8 = 10
@@ -21,47 +15,6 @@ priv const UNFINISHED: u8 = 11
 priv const NO_PART: u8 = 12
 /// The line says only what the session knows already.
 priv const SAME: u8 = 14
-
-priv fn is_value(s: Scope, name: str) -> bool { s.values.contains(name) && find_local(s, name) is .None }
-
-priv fn analyze_value(s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
-    let .Sym(name) = parts[1].kind else { fail problem(at, "this must be a name") }
-    let returns: str = if parts.len() == 4 { type_name(s.aliases, parts[3])? } else { VAL }
-    .Fn(Defn {
-        at, name: munge(name, at)?, doc: "", types: [], params: [], returns: move returns, needs: [], fails: [], pre: [], post: [],
-        body: call(at, "bloonk.session.value", [Node { at, expr: .Text(name.clone()) }]),
-    })
-}
-
-/// `body` with all that the start of a program gives: the services of the computer, threads, and each layer with a `:default`.
-priv fn line_root(mut a: Adapter, at: Pos, needs: Vec<str>, body: Node) -> Node {
-    let own: Vec<Provided> = []
-    for name in needs {
-        if name.starts_with("std.") { continue }
-        let known = a.known.lookup(name) ?? ""
-        let from = known.find(" default ") ?? known.len()
-        let layer = if a.with_default.lookup(name) is .Some(usual) { usual.clone() } else {
-            let words = known[from..].trim().split(" ")
-            full_name(mut a, words.get_cloned(1) ?? "", name)
-        }
-        own.push(Provided { at, path: move layer, args: [] })
-    }
-    let inner = if own.is_empty() { body.clone() } else { provided_in_try(body, own) }
-    let machine = [Provided { at, path: "std.sys.Host", args: [] }, Provided { at, path: "std.tasks.PoolTasks", args: [] }]
-    Node { at, expr: .Provide { layers: machine.to_vec(), body: move inner } }
-}
-
-/// A layer can fail when it starts, so it must be inside the `try` of the line.
-priv fn provided_in_try(n: Node, layers: Vec<Provided>) -> Node {
-    let expr: Expr = match n.expr {
-        .Handled { body, arms, passes_on } => .Handled {
-            body: Node { at: n.at, expr: .Provide { layers: layers.clone(), body: body.clone() } }, arms: arms.clone(), passes_on,
-        },
-        .Do(xs) => .Do([provided_in_try(x, layers) for x in xs]),
-        _ => return n.clone(),
-    }
-    Node { at: n.at, expr: move expr }
-}
 
 /// The parts of a session that do not change, in the file `about`.
 priv struct Session {
@@ -223,8 +176,8 @@ priv fn prepare(home: str, work: str, session: Session, text: str) -> (str, str)
         ("version", version.clone()),
         ("known", known_text(known)),
         ("bloonk_session.blood", REPL_SESSION),
-        ("bloonk_place.blood", "namespace bloonk.session\npub const SAVED: str = ${quoted(std.path.join(work, "saved.edn"))}\npub const MARK: str = ${quoted(session.mark)}\n"),
-        ("bloonk_raw.blood", "namespace bloonk.session\npub const RAW: u64 = 0\n"),
+        ("bloonk_place.blood", "namespace bloonk_session\npub const SAVED: str = ${quoted(std.path.join(work, "saved.edn"))}\npub const MARK: str = ${quoted(session.mark)}\n"),
+        ("bloonk_raw.blood", "namespace bloonk_session\npub const RAW: u64 = 0\n"),
     ]
     for (name, content) in put { std.sys.Fs.write_atomic(std.path.join(work, name), content)? }
     let head = read_head(read(text)?)?
@@ -232,7 +185,7 @@ priv fn prepare(home: str, work: str, session: Session, text: str) -> (str, str)
     if compile(work, session, text, "", 0, "", false)? != NO_PART { fail Shown {} }
     let host = build_host(home, version)?
     let library = std.path.join(work, "start${std.os.DLL_SUFFIX}")
-    if blood([], work, ["build", "bloonk.session.bloonk_start", "--dev", "--emit", "dylib", "-o", library], .Errors)? != 0 { fail Shown {} }
+    if blood([], work, ["build", "bloonk_session.bloonk_start", "--dev", "--emit", "dylib", "-o", library], .Errors)? != 0 { fail Shown {} }
     (move host, head.name)
 }
 

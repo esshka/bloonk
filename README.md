@@ -101,6 +101,7 @@ user=> (map older years)
 - **Values never change.** `conj` and `assoc` work in place when nobody else uses the value, and on a copy when somebody does. Bloonk decides, and Blood checks it.
 - **Your own macros.** `defmacro` works as in Clojure. A macro runs while Bloonk compiles, and Blood checks the code that it makes. An error in that code still shows your own line.
 - **No hidden outside world.** A function says that it needs files, a clock or your own service. `provide` decides who gives it: the real thing in the program, and memory in a test.
+- **Bloonk inside Blood.** Write Clojure code in the text of a Blood function, with `@derive(bloonk.Code)`. Blood compiles it during its own build, with no other tool. The [guide](GUIDE.md#bloonk-inside-a-blood-file) shows how.
 - **Blood code is one call away.** `(std.text.trim s)` works with no bindings. Bloonk reads the signature and adds `move`, `.clone()`, `?`, `needs` and `fails`.
 - **Proofs.** `defproperty` tries random values. `defmodel` visits every state of a small model.
 
@@ -136,6 +137,7 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | vectors, maps, sets, keywords, EDN | |
 | `deftest`, contracts, models, properties | |
 | calls to Blood functions, methods and fields | |
+| [Bloonk code inside a Blood file](GUIDE.md#bloonk-inside-a-blood-file) | tasks and your own macros there |
 
 The [guide](GUIDE.md) has every form, and a list of the [differences from Clojure](GUIDE.md#different-from-clojure).
 
@@ -178,11 +180,12 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | Transactions and atoms do the same as in Clojure | [random transactions and atoms](test/refs.clj) run in both | tested |
 | A REPL session gives the same answers as in Clojure, also after a crash | [random sessions](test/repl.clj) run in both | tested |
 | The REPL of the website gives the same answers as Clojure | [random sessions](test/repl.clj) and [expressions](test/random.clj) run in both | tested |
+| Code in the text of a Blood function gives the same as in Clojure | the same [fixed forms](test/forms.clj) and random [expressions](test/random.clj) run in both | tested |
 | An editor gets the same answers as from the nREPL server of Clojure | [the same messages](test/nrepl.clj) go to both | tested |
 | A program means the same in Bloonk and in Clojure | more than 500 [fixed forms](test/forms.clj), and random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [forty-eight breaks on purpose](verify/mutants.blood), and all are found | tested |
+| These checks can find mistakes | [fifty-one breaks on purpose](verify/mutants.blood), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 
@@ -194,6 +197,7 @@ Bloonk is written in Blood.
 - `core/`: the macros, and the functions that call a function of the user, written in Bloonk. After a change there, run `./bloonk macros core/macros.bloonk` or `./bloonk macros core/functions.bloonk`, and then `runtime/embed.sh`.
 - `runtime/`: the code behind plain data. After a change there, run `runtime/embed.sh`.
 - `verify/`: the proofs, and the breaks on purpose. After a change in the core, run `blood run verify/mutants.blood`.
+- `package.sh` makes the Blood package for [code inside a Blood file](GUIDE.md#bloonk-inside-a-blood-file). At a release, it becomes the tag `lib-vX.Y.Z`.
 - `examples/`, `test/`, and `docs/` for the website. Its REPL is `docs/play.wasm`: after a change in `compiler/` or `runtime/`, run `docs/build.sh`.
 
 `test/all.sh` runs every check. It also runs thirteen of the examples on real Clojure, which must agree, so it needs `clojure`. For the website and WebAssembly it needs `node` and `wasm-ld`.

@@ -566,6 +566,60 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 - `main` gets its `:needs` and `:fails` from its calls. Other functions must say them. If you forget, the error shows the exact text to add.
 - `.bloonk` and `.blood` files in one package can call each other. A Blood function gets `& more` as one last list.
 
+## Bloonk inside a Blood file
+
+You can write Bloonk code in a `.blood` file, in the text of a function. This needs no `bloonk` command: Blood runs the compiler of Bloonk during its own build.
+
+Add the package once:
+
+```sh
+blood pkg add github:esshka/bloonk@lib-v0.23.0
+blood pkg lock
+```
+
+```rust
+namespace shop
+
+/// The names of all adults, in order.
+/// (->> users
+///      (filter (fn [u] (>= (:age u) 18)))
+///      (map :name)
+///      (sort))
+@derive(bloonk.Code)
+pub fn adults(users: Vec<User>) -> Vec<str> fails { bloonk.data.Bad } { adults_code(users)? }
+
+/// (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))
+@derive(bloonk.Code)
+pub fn fib(n: u64) -> u64 { fib_code(n) }
+```
+
+- From the code on `adults`, Blood makes the function `adults_code` with the same parameters and result. Call it in the body. Blood checks it like all other code, and `blood show --expanded shop.adults_code` shows it.
+- The code starts at the first line with a `(`. The lines before it are normal text.
+- The types come from the Blood function: numbers, `str`, `bool`, `Vec`, `Map`, `Option`, your structs and enums, and `bloonk.data.Val` for plain data. A struct that becomes plain data needs `@derive(bloonk.data.Data)`.
+- Work on plain data can fail. Then `adults_code` fails with `bloonk.data.Bad`, so write `?` after it, and `fails` in the row of the function.
+- All functions and macros of Clojure from this guide work, and `clojure.string` has the short name `str`. A `first_name` of Blood is `first-name` or `first_name` in the code. `(defn half [x] ..)` before the last form is a function for this code only.
+
+**Calls of Blood code.** The code can call its own function, and each service in the `needs` of the function: `(Prices/with-tax cents)`. To call your own functions, list them once in a trait of your own, and use it in place of `bloonk.Code`:
+
+```rust
+@deriver(bloonk.derive_code, uses: [shop.half, shop.price_of], outputs: ["fn {T}_code", "fn {T}_parts"])
+pub trait Code {}
+
+/// (let [cents :- i64 (? (price-of name))] (half cents))
+@derive(Code)
+pub fn half_price(name: str) -> i64 fails { Unknown } { half_price_code(name)? }
+```
+
+Here only Blood knows the types of these functions. So the result of such a call is plain data, or it has the type that you write with `:-`. A call that can fail needs `(? ..)`.
+
+**What works only in a `.bloonk` file:** tasks, channels, atoms, refs, layers, tests, your own types and your own macros. A function with type parameters or a `mut` parameter cannot have such code.
+
+**Limits of Blood's build:** the code of one function can have about 60 full lines, and about 15 brackets inside of each other. If there are more, give a part a name with `let`, or make two functions.
+
+A package can have both kinds of files. Then the `bloonk` command uses the code of the package `bloonk` too, so plain data is the same type in both. Channels and `Thread/sleep` do not work in `.bloonk` files of such a package.
+
+The full example is [`test/inside/shop.blood`](test/inside/shop.blood).
+
 ## Different from Clojure
 
 - With types, `/` is only for floats, `quot` only for whole numbers, and `mod` only for `i64`. Blood refuses the other use.

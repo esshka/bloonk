@@ -1,0 +1,65 @@
+/// `adapt.blood` for all items of a file. Code inside of a Blood file does not need it, see `inside.blood`.
+namespace bloonk
+
+pub struct Adapted {
+    pub module: Module
+    /// Paths that Bloonk must look up before the result is complete.
+    pub asks: Vec<str>
+    /// Only right when `asks` is empty.
+    pub problem: Option<Error>
+}
+
+/// `machine` is for a program with one thread. It has the names of the other files with code for the machine.
+pub fn adapt(m: Module, known: Map<str, str>, machine: Option<Vec<str>> = .None) -> Adapted {
+    let a = new_adapter(m, known)
+    let items = adapt_items(mut a, m.items)
+    // Work with a `Val` can fail, and then each function that calls this one can fail too.
+    while spread_bad(mut a, items) {
+        a.problem = .None
+        items = adapt_items(mut a, m.items)
+    }
+    if machine is .Some(others) { items = with_machine(mut a, m.items, items, others) }
+    Adapted {
+        module: Module { at: m.at, name: m.name.clone(), items: move items },
+        asks: a.asks.clone(), problem: a.problem.clone(),
+    }
+}
+
+/// All items, and then the functions that `lambda.blood` made from them. Such a function can make more of them.
+priv fn adapt_items(mut a: Adapter, items: Vec<Item>) -> Vec<Item> {
+    a.made = 0
+    a.lifted = []
+    a.done = []
+    a.own = [f.clone() for f in a.own if !f.path.contains(SHARED)]
+    a.codes = []
+    a.leaves = []
+    a.types = [t.clone() for t in a.types if !t.name.starts_with("Bloonk")]
+    a.held = []
+    let out = [adapt_item(mut a, item) for item in items]
+    add_open_versions(mut a)
+    add_lifted(mut a, 0, mut out)
+    for item in a.done { out.push(item.clone()) }
+    out
+}
+
+/// Notes the functions in `items` that can fail with `BAD`. True when there is a new one.
+priv fn spread_bad(mut a: Adapter, items: Vec<Item>) -> bool {
+    let names: Vec<str> = []
+    for item in items {
+        match item {
+            .Fn(d) => { if d.fails.contains(BAD) { names.push(d.name.clone()) } },
+            .Layer(l) => {
+                if l.fails.contains(BAD) { names.push(l.name.clone()) }
+                for o in l.ops { if o.fails.contains(BAD) { names.push("${l.service}.${o.name}") } }
+            },
+            _ => (),
+        }
+    }
+    let is_new = false
+    for i in 0..a.own.len() {
+        if a.own[i].fails.contains(BAD) || !names.any({ n => a.own[i].path == n || a.own[i].path == "${a.ns}.${n}" }) { continue }
+        a.own[i].fails.push(BAD.clone())
+        is_new = true
+    }
+    is_new
+}

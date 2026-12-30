@@ -1,34 +1,6 @@
 /// `defmacro`: the macros of a file become a small program, which runs while Bloonk compiles the file.
 namespace bloonk
 
-/// The function that gives all macros by name. `core/macros.blood` has it too.
-priv const TABLE: str = "bloonk-table"
-
-/// The names of the macros in a file.
-pub fn macro_names(forms: Vec<Form>) -> Vec<str> fails { Error } {
-    let out: Vec<str> = []
-    for f in forms {
-        if head_name(f) != "defmacro" { continue }
-        let (name, _) = macro_parts(f)?
-        if out.contains(name) { fail problem(f.at, "`${name}` is defined twice") }
-        out.push(name)
-    }
-    out
-}
-
-/// The name, and `(fn [params] body ..)`.
-priv fn macro_parts(f: Form) -> (str, Form) fails { Error } {
-    let shape = "write this as `(defmacro name [a & more] ..)`"
-    let .List(items) = f.kind else { fail problem(f.at, shape) }
-    if items.len() < 3 { fail problem(f.at, shape) }
-    let .Sym(name) = items[1].kind else { fail problem(items[1].at, "this must be a name") }
-    let from: u64 = if items[2].kind is .Text(_) { 3 } else { 2 }
-    if from >= items.len() || !(items[from].kind is .Vector(_)) { fail problem(f.at, shape) }
-    let parts: Vec<Form> = [sym(f.at, "fn")]
-    for i in from..items.len() { parts.push(items[i].clone()) }
-    (name.clone(), list(f.at, move parts))
-}
-
 /// How a file calls a macro, and the name of the macro in its own file.
 pub struct MacroKey {
     pub key: str

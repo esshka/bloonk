@@ -550,4 +550,11 @@ priv fn end_steps(mut h: Hub, jobs: Vec<u64>, a: Answer) {
         if h.waits[i].ops[0] is .Join(_) | .Gone(_) || !jobs.contains(h.waits[i].job) { i += 1 } else { answer(mut h, i, a.clone()) }
     }
 }
+
+priv const STOPPED: str = "this task was stopped"
+
+/// `(Thread/sleep ms)`. It stops with a failure when nobody waits for its task any more.
+pub fn sleep(ms: i64) needs { std.tasks.Tasks } fails { Bad } {
+    try { std.tasks.sleep(std.time.millis(ms))? } catch { std.tasks.Cancelled {} => fail bad(STOPPED) }
+}
 "###;

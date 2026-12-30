@@ -28,7 +28,7 @@ priv fn make_ready(mut g: Program) fails { Error } {
     }
 }
 
-priv fn header(c: Code) -> bloonk.data.Code {
+priv fn header(c: PageCode) -> bloonk.data.Code {
     bloonk.data.Code {
         name: c.name.clone(), takes: c.params.len() - if c.has_rest { 1 } else { 0 }, has_rest: c.has_rest, knows_itself: !c.own.is_empty(), places: 0, is_part: false, steps: [],
     }
@@ -387,7 +387,7 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
             for i in 1..items.len() { body.push(items[i].clone()) }
             let code = list(at, move body)
             let (names, places) = held_names(g, m, code)
-            g.codes.push(Code { name: "go", own: "", params: [], has_rest: false, body: move code, is_core: m.is_core, is_inner: true })
+            g.codes.push(PageCode { name: "go", own: "", params: [], has_rest: false, body: move code, is_core: m.is_core, is_inner: true })
             let n = g.codes.len() - 1
             while g.ready.len() < g.codes.len() { g.ready.push(header(g.codes[g.ready.len()])) }
             make_code(mut g, n, names, false)?

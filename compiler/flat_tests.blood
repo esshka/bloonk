@@ -1,0 +1,32 @@
+/// Tests for `compiler/flat.blood`. `test/random.clj` with `inside` runs random code through it.
+namespace bloonk
+
+priv fn flat_text(code: str) -> str fails { Error } {
+    let w = Flat { names: [], made: 0, core: bloonk.core.bloonk_table() }
+    let out = flat(mut w, short_threads(mut w, read(code)?[0]))?
+    // The names that it makes, in short.
+    form_text(out).replace("part__", "p").replace("__auto__", "")
+}
+
+test "a deep part of a call gets a name" {
+    assert flat_text("(f (g (h x)))")? == "(f (g (h x)))"
+    assert flat_text("(f (g (h (i x))))")? == "(let [p1 (g (h (i x)))] (f p1))"
+    assert flat_text("(a (b (c (d (e (f x))))))")? == "(let [p1 (d (e (f x)))] (a (b (c p1))))"
+}
+
+test "the code before a deep part still runs before it" {
+    assert flat_text("(f (a) 1 x (g (h (i x))) (b))")? == "(let [p1 (a) p2 (g (h (i x)))] (f p1 1 x p2 (b)))"
+    // Only one of the branches runs, so a name stays in its branch.
+    assert flat_text("(if c (f (g (h (i x)))) (b))")? == "(if c (let [p1 (g (h (i x)))] (f p1)) (b))"
+    assert flat_text("(fn [x] (f (g (h (i x)))))")? == "(fn [x] (let [p1 (g (h (i x)))] (f p1)))"
+}
+
+test "lets in each other are one let, and a long thread has parts" {
+    assert flat_text("(let [a 1] (let [b a a 2] (+ a b)))")? == "(let [a 1 b a a 2] (+ a b))"
+    let long = flat_text("(-> x (a) (b) (c) (d) (e) (f) (g) (h) (i))")?
+    assert form_depth(read(long)?[0]) < 7 && long.contains("(i ")
+}
+
+test "too many brackets are refused, and not more" {
+    assert (try check_brackets(read("(a (b (c)))")?, 3)) is .Ok(_) && (try check_brackets(read("(a (b (c)))")?, 2)) is .Err(_)
+}

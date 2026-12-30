@@ -1,0 +1,16 @@
+#!/bin/sh
+# Writes the Blood package `bloonk` to the folder OUT: the part of the compiler that `@derive(bloonk.Code)` runs, and the code
+# behind plain data. It has nothing that uses files, processes or tasks, so a program that uses it needs to grant no rights.
+# Usage: ./package.sh OUT
+set -eu
+cd "$(dirname "$0")"
+out=$1
+mkdir -p "$out/compiler" "$out/runtime" "$out/core"
+for name in adapt analyze channel collection dynamic emit expand failure flat infer inside lambda literal names node outside part pattern plan plan_pattern proof quote read ref service signature task types; do
+    cp "compiler/$name.blood" "$out/compiler/"
+done
+for name in atom core data derive edn function grow heap held held_core pattern refs string table trie text/definitions text/signatures; do cp "runtime/$name.blood" "$out/runtime/"; done
+cp core/*.blood "$out/core/"
+cp LICENSE "$out/"
+version=$(sed -n 's/.*version: "\(.*\)".*/\1/p' package.blood)
+printf '/// Bloonk code inside of Blood files, see https://github.com/esshka/bloonk\nPackage {\n    name: "bloonk"\n    version: "%s"\n    caps: []\n}\n' "$version" >"$out/package.blood"

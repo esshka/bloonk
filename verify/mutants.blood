@@ -13,6 +13,8 @@ enum Check {
     Session(u64),
     /// The fixed forms with the functions and macros of Clojure.
     Forms,
+    /// The same for code in the text of Blood functions.
+    Inside(u64),
     /// The same for random transactions.
     Refs(u64),
     /// The same for random programs with channels.
@@ -71,7 +73,7 @@ fn run(folder: str, words: Vec<str>, time: u64) -> (bool, str) needs { std.sys.P
 
 fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.Malformed, std.sys.IoError } {
     std.sys.Fs.make_dir_all(copy)?
-    let _ = run(".", ["cp", "-R", "compiler", "core", "runtime", "test", "docs", "package.blood", copy.clone()], 0)?
+    let _ = run(".", ["cp", "-R", "compiler", "core", "runtime", "test", "docs", "package.blood", "package.sh", "LICENSE", copy.clone()], 0)?
     let path = std.path.join(copy, b.file)
     let code = std.sys.Fs.read_text(path)?
     if code.split(b.right).len() != 2 { return "NOT FOUND, the code for this break changed" }
@@ -92,6 +94,7 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
     let words: Vec<str> = match b.check {
         .Programs(seed) => ["clojure", "-M", "test/programs.clj", "./bloonk", "${seed}", "12"],
         .Forms => ["clojure", "-M", "test/random.clj", "./bloonk", "test/forms.clj"],
+        .Inside(seed) => ["clojure", "-M", "test/random.clj", "inside", "${seed}", "60"],
         .Refs(seed) => ["clojure", "-M", "test/refs.clj", "./bloonk", "${seed}", "25"],
         .Channels(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "25"],
         .Wasm(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "25", "wasm"],
@@ -101,7 +104,7 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
     let (is_ok, said) = run(copy, words, 0)?
     // Here a break can also make code that Blood refuses.
     if b.check is .Refs(_) { return if is_ok { "NOT FOUND" } else { "found" } }
-    if said.contains("DIFFERENT") || b.check is .Forms && said.contains(" are different") && !said.contains(", 0 are different") { "found" } else { "NOT FOUND" }
+    if said.contains("DIFFERENT") || b.check is .Forms | .Inside(_) && said.contains(" are different") && !said.contains(", 0 are different") { "found" } else { "NOT FOUND" }
 }
 
 fn breaks() -> Vec<Break> { [
@@ -369,6 +372,21 @@ fn breaks() -> Vec<Break> { [
         what: "the default of a get in an alter is lost", file: "compiler/part.blood", check: .Refs(1),
         right: r#"if args.len() == 2 { part_op(p, at, "get", [m, k]) }"#,
         broken: r#"if args.len() > 1 { part_op(p, at, "get", [m, k]) }"#,
+    },
+    Break {
+        what: "a deep part of a call runs before the parts on its left", file: "compiler/flat.blood", check: .Laws("compiler/flat_tests.blood"),
+        right: r#"if !is_fixed(out[k]) { out[k] = named_form(mut w, out[k]) }"#,
+        broken: r#"if is_fixed(out[k]) && i > 99 { out[k] = named_form(mut w, out[k]) }"#,
+    },
+    Break {
+        what: "filter keeps all inside of a Blood function", file: "compiler/plan.blood", check: .Inside(1),
+        right: r#"if !(keep.expr is .Bool(true)) {"#,
+        broken: r#"if keep.expr is .Unit {"#,
+    },
+    Break {
+        what: "a function value inside of a Blood function holds the wrong values", file: "compiler/lambda.blood", check: .Inside(1),
+        right: r#"if a.is_inside { 2 } else { 0 }"#,
+        broken: r#"if a.is_inside { 1 } else { 0 }"#,
     },
     Break {
         what: "a mistake is one line too low in the editor", file: "compiler/nrepl.blood", check: .Editor,

@@ -33,11 +33,11 @@ pub fn answer_text(text: str) -> str fails { std.json.Bad } {
 /// The code of one `fn` or `defn`, with plain names for its parameters.
 /// `own` is the name that a `fn` has for itself, or empty.
 /// Code from `core/functions.bloonk` has `is_core`, and does not see the names of the session. A `fn` has `is_inner`.
-priv struct Code { name: str, own: str, params: Vec<str>, has_rest: bool, body: Form, is_core: bool, is_inner: bool }
+priv struct PageCode { name: str, own: str, params: Vec<str>, has_rest: bool, body: Form, is_core: bool, is_inner: bool }
 
 /// The code and the values of a session.
 priv struct Program {
-    codes: Vec<Code>
+    codes: Vec<PageCode>
     /// The same functions as steps for the machine.
     ready: Vec<bloonk.data.Code>
     /// The number of the code for each `defn`.
@@ -125,7 +125,7 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
     load_core(mut g, checked)?
     for i in 0..steps.len() {
         let ready = lowered(mut g, mut scope, steps[i])?
-        if ready.kind is .List(xs) && head_name(ready) == "bloonk.session/put" && xs[1].kind is .Text(name) && xs[3].kind is .Text(shown) {
+        if ready.kind is .List(xs) && head_name(ready) == "bloonk_session/put" && xs[1].kind is .Text(name) && xs[3].kind is .Text(shown) {
             let v = play_step(mut g, xs[2], mut out)?
             if (try bloonk.data.keep(v)) is .Err(_) { fail bloonk.data.bad("the REPL cannot keep a function inside a value: write `(defn ${name} [..] ..)`") }
             g.values.insert(name.clone(), move v)
@@ -146,7 +146,7 @@ priv fn no_leaf() -> Result<bloonk.data.Val, bloonk.data.Bad> { .Err(bloonk.data
 
 /// Runs one form as a function of its own.
 priv fn play_step(mut g: Program, f: Form, mut out: str) -> bloonk.data.Val fails { Error, bloonk.data.Bad } {
-    g.codes.push(Code { name: "line", own: "", params: [], has_rest: false, body: f.clone(), is_core: false, is_inner: false })
+    g.codes.push(PageCode { name: "line", own: "", params: [], has_rest: false, body: f.clone(), is_core: false, is_inner: false })
     let n = g.codes.len() - 1
     make_ready(mut g)?
     bloonk.data.play(g.ready, g.values, { _, _, _ => no_leaf() }, bloonk.data.code_value(g.ready, n, []), [], mut out)?
@@ -342,7 +342,7 @@ priv fn add_code(mut g: Program, mut s: Scope, at: Pos, name: str, items: Vec<Fo
     for x in open_body(at, opened.lets, items, from + if has_option { 2 } else { 1 }) { body.push(lowered(mut g, mut s, x)?) }
     let names = [if q.kind is .Sym(n) { n.clone() } else { "_" } for q in opened.params]
     if opened.has_rest { names.push(REST.clone()) }
-    g.codes.push(Code { name: name.clone(), own: "", params: move names, has_rest: opened.has_rest, body: list(at, move body), is_core: false, is_inner: name == "fn" })
+    g.codes.push(PageCode { name: name.clone(), own: "", params: move names, has_rest: opened.has_rest, body: list(at, move body), is_core: false, is_inner: name == "fn" })
     g.codes.len() - 1
 }
 

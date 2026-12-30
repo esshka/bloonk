@@ -3,28 +3,6 @@
 /// A place with a type stays strict: a `Val` goes into it only through a check that can fail.
 namespace bloonk
 
-/// The first lines of the runtime file in the user's package.
-priv const RUNTIME_HEAD: str = "${HEADER}. This is what values with no type can do. Do not change it.\nnamespace bloonk.data\n"
-
-pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_CORE}${RUNTIME_CHANNEL}${RUNTIME_HELD}${RUNTIME_HEAP}${RUNTIME_TRIE}${RUNTIME_TABLE}${RUNTIME_GROW}${RUNTIME_HELD_CORE}${RUNTIME_REFS}${RUNTIME_FUNCTIONS}" }
-
-/// The line that defines `path` in the runtime. Empty when it has no such name.
-priv fn runtime_signature(path: str) -> str {
-    let name = path["bloonk.data.".len()..].clone()
-    for text in [RUNTIME_DATA, RUNTIME_DERIVE, RUNTIME_EDN, RUNTIME_FUNCTION, RUNTIME_ATOM, RUNTIME_PATTERN, RUNTIME_STRING, RUNTIME_CORE, RUNTIME_CHANNEL, RUNTIME_MACHINE, RUNTIME_HELD, RUNTIME_REFS, RUNTIME_FUNCTIONS] {
-        for start in ["pub fn ${name}(", "pub fn ${name}<", "pub enum ${name} ", "pub struct ${name} "] {
-            let at = text.find("\n${start}") ?? continue
-            let line = text[at + 1..text.find_from("\n", at + 1) ?? text.len()]
-            let row = " fails { Bad }"
-            // The code from `core/functions.bloonk` has this on a line of its own.
-            if text[at + 1 + line.len()..].starts_with("\n    fails { ${BAD} }") { return "${line}${row}" }
-            let end = if line.contains(row) { (line.find(row) ?? 0) + row.len() } else { line.find(" {") ?? line.len() }
-            return line[..end].clone()
-        }
-    }
-    ""
-}
-
 priv fn is_val(ty: Option<str>) -> bool { ty is .Some(t) && bare(t) == VAL }
 
 priv fn has_val(mut a: Adapter, xs: Vec<Node>) -> bool {
@@ -433,6 +411,7 @@ priv fn val_core(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<
 
 /// `(let [{:keys [a b]} m] ..)` on a map takes the values out one by one.
 priv fn open_keys(mut a: Adapter, bindings: Vec<Binding>) -> Vec<Binding> {
+    if bindings.all({ b => b.keys.is_empty() }) { return bindings.clone() }
     let kept = a.locals.len()
     let out: Vec<Binding> = []
     for b in bindings {
