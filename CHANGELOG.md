@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-31
+
 ### Added
 
 - Run code that you do not trust with `sandbox`: it comes as text, has a limit for its steps and its memory, and can do only what your program answers. The [guide](GUIDE.md#a-sandbox-for-code-that-you-do-not-trust) shows how.
@@ -330,7 +332,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/esshka/bloonk/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/esshka/bloonk/compare/v0.23.1...v0.24.0
 [0.23.1]: https://github.com/esshka/bloonk/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/esshka/bloonk/compare/v0.22.0...v0.23.0
