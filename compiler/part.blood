@@ -89,7 +89,7 @@ priv fn gives_part(a: Adapter, p: Parts, n: Node) -> bool {
             if p.names.contains(target) { return true }
             if quick_name(target, args) is .Some(_) && args[1].expr is .Vector(xs) { return gives_part(a, p, xs[0]) }
             if target == "bloonk.data.core_update_in" { return args.len() > 2 && gives_part(a, p, args[0]) }
-            version_of(a, target, args.len()) is .Some(_) && args.any({ x => gives_part(a, p, x) }) || outside_version(a, target, args.len()) is .Some(_) && gives_part(a, p, args[0])
+            version_of(a, target, args.len()) is .Some(d) && parts_given(a, p, d, args).any({ x => x }) || outside_version(a, target, args.len()) is .Some(_) && gives_part(a, p, args[0])
         },
         .If { yes, no, .. } => gives_part(a, p, yes) || gives_part(a, p, no),
         .IfSome { name, yes, no, .. } => gives_part(a, hiding(p, [name.clone()]), yes) || gives_part(a, p, no),
@@ -101,6 +101,9 @@ priv fn gives_part(a: Adapter, p: Parts, n: Node) -> bool {
         _ => false,
     }
 }
+
+/// Which of `args` go into `d` as parts. A parameter with a type takes a normal value.
+priv fn parts_given(a: Adapter, p: Parts, d: Defn, args: Vec<Node>) -> Vec<bool> { [d.params[i].ty == VAL && gives_part(a, p, args[i]) for i in 0..args.len()] }
 
 /// True for a binding that can hold a part.
 priv fn takes_part(a: Adapter, p: Parts, b: Binding) -> bool { (b.ty is .None || b.ty == Option.Some(VAL)) && gives_part(a, p, b.init) }
@@ -324,7 +327,7 @@ priv fn part_version(mut a: Adapter, at: Pos, p: Parts, expr: Expr) -> Option<No
         if !gives_part(a, p, args[0]) { return .None }
         return .Some(call(at, f.path, both(store, [if i == 0 { to_part(mut a, p, args[0]) } else { to_value(mut a, p, args[i]) } for i in 0..args.len()])))
     }
-    let is_part = [d.params[i].ty == VAL && gives_part(a, p, args[i]) for i in 0..args.len()]
+    let is_part = parts_given(a, p, d, args)
     if !is_part.any({ x => x }) { return .None }
     let name = add_version(mut a, d, is_part)
     let given = [if is_part[i] { to_part(mut a, p, args[i]) } else { to_value(mut a, p, args[i]) } for i in 0..args.len()]
