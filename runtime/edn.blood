@@ -1,0 +1,317 @@
+/// EDN, Clojure's text form of data: printing and reading.
+namespace bloonk.data
+
+/// What `pr-str` gives: `read_edn` makes the same value from it.
+pub fn edn(v: Val) -> str {
+    let out = ""
+    write(mut out, v, true)
+    out
+}
+
+/// What `println` shows: strings have no quotes, also inside a collection.
+pub fn print(v: Val) -> str {
+    let out = ""
+    write(mut out, v, false)
+    out
+}
+
+priv fn write(mut out: str, v: Val, is_quoted: bool) {
+    match v {
+        .Nil => out.push("nil"),
+        .Bool(x) => out.push("${x}"),
+        .Int(x) => out.push("${x}"),
+        .Float(x) => out.push(if x.is_nan() { "##NaN" } else if x.is_infinite() { if x > 0.0 { "##Inf" } else { "##-Inf" } } else { "${x}" }),
+        .Text(x) => if is_quoted { write_text(mut out, x) } else { out.push(x) },
+        .Key(x) => out.push(":${x}"),
+        .Sym(x) => out.push(x),
+        .Fn(f) => out.push("#<${f.name}>"),
+        .List(xs) => write_all(mut out, "(", xs, ")", is_quoted),
+        .Vector(xs) => write_all(mut out, "[", xs, "]", is_quoted),
+        .Set(xs) => write_all(mut out, "#{", xs.items_view(), "}", is_quoted),
+        .Map(entries) => {
+            out.push("{")
+            let ks = entries.keys_view()
+            let xs = entries.values_view()
+            for i in 0..ks.len() {
+                if i > 0 { out.push(", ") }
+                write(mut out, ks[i], is_quoted)
+                out.push(" ")
+                write(mut out, xs[i], is_quoted)
+            }
+            out.push("}")
+        },
+    }
+}
+
+priv fn write_all(mut out: str, open: str, xs: [Val], close: str, is_quoted: bool) {
+    out.push(open)
+    for i in 0..xs.len() {
+        if i > 0 { out.push(" ") }
+        write(mut out, xs[i], is_quoted)
+    }
+    out.push(close)
+}
+
+priv fn write_text(mut out: str, x: str) {
+    out.push("\"")
+    for c in x.chars() {
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\t' => out.push("\\t"),
+            '\r' => out.push("\\r"),
+            8 => out.push("\\b"),
+            12 => out.push("\\f"),
+            _ => out.push(std.text.from_scalar(c)),
+        }
+    }
+    out.push("\"")
+}
+
+// Deeper data could overflow the stack.
+priv const MAX_DEPTH: u64 = 500
+
+priv struct Reader {
+    text: str
+    i: u64
+    depth: u64
+}
+
+/// The first value in `text`. As in Clojure, an empty text is `nil`, and the rest after the value is not read.
+pub fn read_edn(text: str) -> Val fails { Bad } {
+    let r = Reader { text: text.clone(), i: 0, depth: 0 }
+    skip_blank(mut r)?
+    if r.i >= r.text.len() { return .Nil }
+    read_value(mut r)?
+}
+
+priv fn bad_at(r: Reader, at: u64, message: str) -> Bad {
+    let line: u64 = 1
+    let col: u64 = 1
+    for c in r.text[..at].chars() {
+        if c == '\n' {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+    }
+    bad("EDN line ${line}, column ${col}: ${message}")
+}
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == ',' }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn ends_token(b: u8) -> bool {
+    is_blank(b) || b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '"' || b == ';'
+}
+
+/// The byte `ahead` places further, or a blank after the end.
+priv fn peek(r: Reader, ahead: u64) -> u8 { if r.i + ahead < r.text.len() { r.text.byte(r.i + ahead) } else { ' ' } }
+
+/// Skips blanks, `;` comments and `#_` values.
+priv fn skip_blank(mut r: Reader) fails { Bad } {
+    while r.i < r.text.len() {
+        let b = peek(r, 0)
+        if is_blank(b) {
+            r.i += 1
+        } else if b == ';' {
+            while r.i < r.text.len() && peek(r, 0) != '\n' { r.i += 1 }
+        } else if b == '#' && peek(r, 1) == '_' {
+            let at = r.i
+            r.i += 2
+            deeper(mut r, at)?
+            skip_blank(mut r)?
+            if r.i >= r.text.len() { fail bad_at(r, at, "`#_` has no value after it") }
+            let _ = read_value(mut r)?
+            r.depth -= 1
+        } else {
+            return
+        }
+    }
+}
+
+priv fn deeper(mut r: Reader, at: u64) fails { Bad } {
+    r.depth += 1
+    if r.depth > MAX_DEPTH { fail bad_at(r, at, "the data is nested too deep") }
+}
+
+priv fn read_value(mut r: Reader) -> Val fails { Bad } {
+    let at = r.i
+    match peek(r, 0) {
+        '(' => .List(read_items(mut r, 1, ')')?),
+        '[' => .Vector(read_items(mut r, 1, ']')?),
+        '{' => {
+            let xs = read_items(mut r, 1, '}')?
+            if xs.len() % 2 != 0 { fail bad_at(r, at, "this map has a key with no value") }
+            let n = xs.len() / 2
+            let out = table(move xs)
+            if out is .Map(entries) && entries.len() != n { fail bad_at(r, at, "this map has the same key twice") }
+            out
+        },
+        ')' | ']' | '}' => fail bad_at(r, at, "this closing bracket has no opening bracket"),
+        '"' => .Text(read_text(mut r)?),
+        '#' if peek(r, 1) == '{' => {
+            let xs = read_items(mut r, 2, '}')?
+            let out: Set<Val> = Set.new()
+            for x in xs {
+                if !out.insert(x.clone()) { fail bad_at(r, at, "this set has the same value twice") }
+            }
+            .Set(move out)
+        },
+        _ => read_word(mut r)?,
+    }
+}
+
+/// The values up to `close`, after an opening bracket of `skip` bytes.
+priv fn read_items(mut r: Reader, skip: u64, close: u8) -> Vec<Val> fails { Bad } {
+    let at = r.i
+    deeper(mut r, at)?
+    r.i += skip
+    let out: Vec<Val> = []
+    loop {
+        skip_blank(mut r)?
+        if r.i >= r.text.len() { fail bad_at(r, at, "this bracket is never closed") }
+        if peek(r, 0) == close {
+            r.i += 1
+            r.depth -= 1
+            return out
+        }
+        out.push(read_value(mut r)?)
+    }
+}
+
+priv fn read_word(mut r: Reader) -> Val fails { Bad } {
+    let at = r.i
+    while r.i < r.text.len() && !ends_token(peek(r, 0)) { r.i += 1 }
+    let word = r.text[at..r.i].clone()
+    let first = word.byte(0)
+    let next: u8 = if word.len() > 1 { word.byte(1) } else { ' ' }
+    if is_digit(first) || ((first == '-' || first == '+') && is_digit(next)) {
+        return read_number(word) ?? fail bad_at(r, at, "`${word}` is not a number that Bloonk can read")
+    }
+    match word {
+        "nil" => .Nil,
+        "true" => .Bool(true),
+        "false" => .Bool(false),
+        "##Inf" => .Float(std.f64.INFINITY),
+        "##-Inf" => .Float(std.f64.NEG_INFINITY),
+        "##NaN" => .Float(std.f64.NAN),
+        _ => {
+            if first == ':' {
+                if word.len() == 1 || next == ':' { fail bad_at(r, at, "this is not a keyword") }
+                return .Key(word[1..].clone())
+            }
+            if first == '#' || first == '\\' || first == '\'' || first == '`' || first == '~' || first == '@' || first == '^' {
+                fail bad_at(r, at, "`${word}` is not supported")
+            }
+            .Sym(move word)
+        },
+    }
+}
+
+/// `.None` for text that is not a number, or a whole number that is too big.
+priv fn read_number(word: str) -> Option<Val> {
+    let digits: str = if word.starts_with("-") || word.starts_with("+") { word[1..].clone() } else { word.clone() }
+    if digits.len() > 1 && digits.byte(0) == '0' && is_digit(digits.byte(1)) { return .None }
+    let is_whole = true
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if is_digit(b) { continue }
+        is_whole = false
+        if !(b == '.' || b == 'e' || b == 'E' || b == '-' || b == '+') { return .None }
+    }
+    let plain: str = if word.starts_with("+") { move digits } else { word.clone() }
+    if is_whole {
+        if (try std.num.parse_i64(plain)).ok() is .Some(n) { return .Some(.Int(n)) }
+        return .None
+    }
+    if (try std.num.parse_f64(plain)).ok() is .Some(x) { .Some(.Float(x)) } else { .None }
+}
+
+priv fn read_text(mut r: Reader) -> str fails { Bad } {
+    let at = r.i
+    r.i += 1
+    let out = std.bytes.Bytes.new()
+    while r.i < r.text.len() {
+        let b = peek(r, 0)
+        r.i += 1
+        if b == '"' { return out.to_str() ?? "" }
+        if b != '\\' {
+            out.push_byte(b)
+            continue
+        }
+        let e = peek(r, 0)
+        r.i += 1
+        match e {
+            'n' => out.push_byte('\n'),
+            't' => out.push_byte('\t'),
+            'r' => out.push_byte('\r'),
+            'b' => out.push_byte(8),
+            'f' => out.push_byte(12),
+            '"' | '\\' => out.push_byte(e),
+            'u' => out.push_str(read_unicode(mut r)?),
+            _ => fail bad_at(r, r.i - 2, "this string escape is not supported"),
+        }
+    }
+    fail bad_at(r, at, "this string is never closed")
+}
+
+priv fn read_unicode(mut r: Reader) -> str fails { Bad } {
+    let at = r.i - 2
+    let code: u32 = 0
+    for _ in 0..4 {
+        let b = peek(r, 0)
+        let digit: u8 = if is_digit(b) { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else {
+            fail bad_at(r, at, "`\\u` needs 4 hex digits")
+        }
+        code = code * 16 + digit.to_u32()
+        r.i += 1
+    }
+    if code >= 0xD800 && code <= 0xDFFF { fail bad_at(r, at, "write this character itself: a `\\u` pair is not supported") }
+    std.text.from_scalar(code)
+}
+
+/// Random data for `defproperty`.
+impl std.Draw for Val {
+    fn draw(mut tape: std.Tape) -> Val {
+        let tag = std.draw.pick_tag(mut tape, 11, 7)
+        tape.step_in()
+        let out: Val = match tag {
+            0 => .Nil,
+            1 => .Bool(tape.bool()),
+            2 => .Int(tape.draw<i64>()),
+            3 => {
+                // `##NaN` is not equal to itself, so it would break each rule with `=`.
+                let x = tape.draw<f64>()
+                .Float(if x.is_nan() { 0.5 } else { x })
+            },
+            4 => .Text(tape.utf8(8)),
+            5 => .Key(draw_name(mut tape)),
+            6 => .Sym(draw_name(mut tape)),
+            7 => .List(draw_items(mut tape)),
+            8 => .Vector(draw_items(mut tape)),
+            9 => {
+                let xs: Set<Val> = Set.new()
+                for x in draw_items(mut tape) { let _ = xs.insert(x.clone()) }
+                .Set(move xs)
+            },
+            _ => {
+                let xs = draw_items(mut tape)
+                if xs.len() % 2 != 0 { xs.push(.Nil) }
+                table(move xs)
+            },
+        }
+        tape.leave()
+        out
+    }
+}
+
+priv fn draw_items(mut tape: std.Tape) -> Vec<Val> { tape.vec<Val>(4) { mut t => t.draw<Val>() } }
+
+priv fn draw_name(mut tape: std.Tape) -> str {
+    let names: [str; 6] = ["a", "b", "name", "user/id", "is-ok?", "+"]
+    names[tape.pick(6)].clone()
+}

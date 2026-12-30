@@ -1,0 +1,157 @@
+/// A value in a ref. Its collections are numbers of nodes in the heap, so a copy is cheap.
+namespace bloonk.data
+
+/// Only for a transaction: `take_out` makes normal data from it. As in an atom, it cannot be a function.
+pub enum Held {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(str),
+    Key(str),
+    Sym(str),
+    /// The first item is the last one of the tree, because `conj` adds at the front.
+    List(Trie),
+    Vector(Trie),
+    Set(Table),
+    Map(Table),
+}
+
+priv fn put_in(mut h: Heap, v: Val) -> Held fails { Bad } {
+    match v {
+        .Nil => Held.Nil,
+        .Bool(x) => Held.Bool(x),
+        .Int(x) => Held.Int(x),
+        .Float(x) => Held.Float(x),
+        .Text(x) => Held.Text(x.clone()),
+        .Key(x) => Held.Key(x.clone()),
+        .Sym(x) => Held.Sym(x.clone()),
+        .List(xs) => {
+            let p = no_items()
+            for i in 0..xs.len() {
+                let x = put_in(mut h, xs[xs.len() - 1 - i])?
+                p = push_item(mut h, p, move x)
+            }
+            Held.List(p)
+        },
+        .Vector(xs) => {
+            let p = no_items()
+            for x in xs {
+                let y = put_in(mut h, x)?
+                p = push_item(mut h, p, move y)
+            }
+            Held.Vector(p)
+        },
+        .Set(xs) => {
+            let entries: Vec<Vec<Held>> = [[put_in(mut h, x)?] for x in xs.items_view()]
+            Held.Set(table_of(mut h, move entries, 1))
+        },
+        .Map(m) => {
+            let entries: Vec<Vec<Held>> = [[put_in(mut h, k)?, put_in(mut h, x)?] for (k, x) in m.entries()]
+            Held.Map(table_of(mut h, move entries, 2))
+        },
+        // It has the text for the user.
+        .Fn(_) => {
+            let _ = keep(v)?
+            Held.Nil
+        },
+    }
+}
+
+priv fn table_of(mut h: Heap, move entries: Vec<Vec<Held>>, width: u64) -> Table {
+    let outer = heap_enter(mut h)
+    let t = no_entries()
+    for x in move entries { t = grow_table(mut h, t, move x, width) }
+    heap_leave(mut h, outer)
+    t
+}
+
+priv fn take_out(h: Heap, v: Held) -> Val {
+    match v {
+        .Nil => Val.Nil,
+        .Bool(x) => Val.Bool(x),
+        .Int(x) => Val.Int(x),
+        .Float(x) => Val.Float(x),
+        .Text(x) => Val.Text(x.clone()),
+        .Key(x) => Val.Key(x.clone()),
+        .Sym(x) => Val.Sym(x.clone()),
+        .List(p) => Val.List([take_out(h, item_at(h, p, p.len - 1 - i)) for i in 0..p.len]),
+        .Vector(p) => Val.Vector([take_out(h, item_at(h, p, i)) for i in 0..p.len]),
+        .Set(t) => set_from([take_out(h, x) for x in entries(h, t, 1)]),
+        .Map(t) => table([take_out(h, x) for x in entries(h, t, 2)]),
+    }
+}
+
+/// The same answers as `==` on normal data.
+priv fn is_same(h: Heap, a: Held, b: Held) -> bool {
+    match (a, b) {
+        (.Nil, .Nil) => true,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.Int(x), .Int(y)) => x == y,
+        (.Float(x), .Float(y)) => x == y,
+        (.Text(x), .Text(y)) => x == y,
+        (.Key(x), .Key(y)) => x == y,
+        (.Sym(x), .Sym(y)) => x == y,
+        (.List(x), .List(y)) | (.Vector(x), .Vector(y)) => same_items(h, x, y, false),
+        (.List(x), .Vector(y)) | (.Vector(x), .List(y)) => same_items(h, x, y, true),
+        (.Set(x), .Set(y)) => same_table(h, x, y, 1),
+        (.Map(x), .Map(y)) => same_table(h, x, y, 2),
+        _ => false,
+    }
+}
+
+priv fn same_items(h: Heap, x: Trie, y: Trie, is_turned: bool) -> bool {
+    if x.len != y.len { return false }
+    for i in 0..x.len {
+        if !is_same(h, item_at(h, x, i), item_at(h, y, if is_turned { y.len - 1 - i } else { i })) { return false }
+    }
+    true
+}
+
+priv fn same_table(h: Heap, x: Table, y: Table, width: u64) -> bool {
+    if x.len != y.len { return false }
+    let xs = entries(h, x, width)
+    for i in 0..x.len {
+        let at = i * width
+        let .Some(spot) = find_entry(h, y, xs[at], width) else { return false }
+        if width == 2 && !is_same(h, xs[at + 1], h.leaves[leaf_at(h, spot.leaf)][spot.at + 1]) { return false }
+    }
+    true
+}
+
+/// Equal values have equal hashes.
+priv fn held_hash(h: Heap, v: Held) -> u64 { full_hash(h, v) & h.hash_bits }
+
+priv fn full_hash(h: Heap, v: Held) -> u64 {
+    match v {
+        .Nil => mix(1, 0),
+        .Bool(x) => mix(2, x.hash()),
+        .Int(x) => mix(3, x.hash()),
+        .Float(x) => mix(4, x.hash()),
+        .Text(x) => mix(5, x.hash()),
+        .Key(x) => mix(6, x.hash()),
+        .Sym(x) => mix(7, x.hash()),
+        .List(p) => {
+            let out: u64 = 8
+            for i in 0..p.len { out = mix(out, full_hash(h, item_at(h, p, p.len - 1 - i))) }
+            out
+        },
+        .Vector(p) => {
+            let out: u64 = 8
+            for i in 0..p.len { out = mix(out, full_hash(h, item_at(h, p, i))) }
+            out
+        },
+        // The order of a set or a map does not matter, so neither does the order of this sum.
+        .Set(t) => {
+            let out: u64 = 9
+            for x in entries(h, t, 1) { out = std.u64.wrapping_add(out, mix(9, full_hash(h, x))) }
+            out
+        },
+        .Map(t) => {
+            let out: u64 = 10
+            let xs = entries(h, t, 2)
+            for i in 0..t.len { out = std.u64.wrapping_add(out, mix(full_hash(h, xs[i * 2]), full_hash(h, xs[i * 2 + 1]))) }
+            out
+        },
+    }
+}
