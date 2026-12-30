@@ -16,8 +16,11 @@ const SIGNATURES: [(str, str); 12] = [
 ]
 
 /// Compiles `source` as `main` does, with the table in place of Blood.
-priv fn adapted(source: str) -> str fails { Error } {
-    let module = analyze(read("(ns t.a)\n${source}")?)?
+priv fn adapted(source: str) -> str fails { Error } { adapted_file("(ns t.a)\n${source}")? }
+
+/// The same for a whole file.
+priv fn adapted_file(text: str) -> str fails { Error } {
+    let module = analyze(read(text)?)?
     let known: Map<str, str> = Map.new()
     loop {
         let out = adapt(module, known)
@@ -42,8 +45,10 @@ priv fn body(text: str) -> str fails { Error } {
     out["pub fn f(s: str, c: bool) -> str {".len()..out.len() - 1].trim().replace("\n    ", " ")
 }
 
-priv fn refusal_of(source: str) -> str {
-    try { adapted(source)? } catch { Error { at, message } => "${at.line}:${at.col} ${message}" }
+priv fn refusal_of(source: str) -> str { refusal_of_file("(ns t.a)\n${source}") }
+
+priv fn refusal_of_file(text: str) -> str {
+    try { adapted_file(text)? } catch { Error { at, message } => "${at.line}:${at.col} ${message}" }
 }
 
 test "a parameter is copied when it leaves, and only then" {

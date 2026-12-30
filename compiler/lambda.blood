@@ -44,8 +44,10 @@ priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { 
     s.in_loop = false
     s.recurs_to_fn = false
     s.in_test = false
+    s.traffic = .None
     let body = sequence(mut s, at, open_body(at, opened.lets, items, from), 0, true)?
     if s.recurs_to_fn { body = loop_over(at, all, body) }
+    body = framed(s, body)
     s = move outer
     .Lambda { name: "fn:${at.line}:${at.col}", own: "", params: move params, rest: move rest, returns: move returns, body: move body }
 }

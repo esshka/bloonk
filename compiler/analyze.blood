@@ -24,6 +24,7 @@ priv struct Scope {
     parts: u64
     /// How many `(mut x)` came so far.
     muts: u64
+    traffic: Traffic
 }
 
 priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.clone() } }
@@ -35,6 +36,7 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
         let bound = top_name(forms[i])?
         check_free(top, bound, forms[i].at, "this file")?
         if referred(head.aliases, bound.name) is .Some(_) { fail problem(forms[i].at, "`${bound.name}` is in the `:refer` of this file already") }
+        if bound.name == "Chan" && head.needed.contains(ASYNC) { fail problem(forms[i].at, "`Chan` is the type of a channel in this file: use a different name") }
         top.push(move bound)
     }
     let macros = macro_names(forms)?
@@ -46,7 +48,7 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
         let .List(parts) = form.kind else { continue }
         let s = Scope {
             top: top.clone(), aliases: head.aliases.clone(), locals: [],
-            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0, muts: 0,
+            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0, muts: 0, traffic: .None,
         }
         let .Sym(kind) = parts[0].kind else { continue }
         match kind {
@@ -103,8 +105,8 @@ priv fn read_require(mut head: Head, f: Form) fails { Error } {
             if !is_known { fail problem(at, "Bloonk has only `deftest` and `is` of `clojure.test`: write `[clojure.test :refer [deftest is]]`") }
             continue
         }
-        if full.starts_with("clojure.") && full != "clojure.string" && full != "clojure.edn" {
-            fail problem(xs[0].at, "`${full}` is not in Bloonk yet: it has `clojure.string`, `clojure.edn` and `clojure.test`")
+        if full.starts_with("clojure.") && full != "clojure.string" && full != "clojure.edn" && full != ASYNC {
+            fail problem(xs[0].at, "`${full}` is not in Bloonk yet: it has `clojure.string`, `clojure.edn`, `clojure.core.async` and `clojure.test`")
         }
         let out = path(full, xs[0].at)?
         head.needed.push(full.clone())
@@ -115,7 +117,8 @@ priv fn read_require(mut head: Head, f: Form) fails { Error } {
             } else if xs[j * 2 + 1].kind is .Key(k) && k == "refer" && value.kind is .Vector(names) {
                 for n in names {
                     let .Sym(name) = n.kind else { fail problem(n.at, "this must be a name") }
-                    add_alias(mut head, n.at, name, string_home("${out}.${munge(name, n.at)?}"), true)?
+                    if full == ASYNC { check_async(n.at, name)? }
+                    add_alias(mut head, n.at, name, if full == ASYNC { "${out}.${name}" } else { string_home("${out}.${munge(name, n.at)?}") }, true)?
                 }
             } else {
                 fail problem(at, shape)
@@ -167,7 +170,7 @@ priv fn check_free(taken: Vec<Bound>, new: Bound, at: Pos, place: str) fails { E
 priv fn analyze_test(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
     let .Sym(title) = parts[1].kind else { fail problem(at, "this must be a name") }
     s.in_test = true
-    Item.Test { at, title: title.clone(), fails: [], body: sequence(mut s, at, parts, 2, false)? }
+    Item.Test { at, title: title.clone(), fails: [], body: framed(s, sequence(mut s, at, parts, 2, false)?) }
 }
 
 priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
@@ -243,6 +246,7 @@ priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Erro
         }
         body = loop_over(at, params, body)
     }
+    body = if name == LINE { framed_line(s, body) } else { framed(s, body) }
     Item.Fn(Defn {
         at, name: munge(name, parts[1].at)?, doc: move doc, types: move types, params: move params, returns: move returns,
         needs: move needs, fails: move fails_, pre: move pre, post: move post, body: move body,
@@ -388,6 +392,7 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
                 if core_path(name) is .Some(path) { return name_node(at, path) }
             }
             if is_value(s, name) { return call(at, munge(name, at)?, []) }
+            if find_local(s, name) is .None && async_name(s.aliases, name) is .Some(_) { fail problem(at, "`${name}` is a form, not a value: call it") }
             .Name(resolve(s, name, at)?)
         },
         .Key(name) => .Key(name.clone()),
@@ -491,6 +496,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         _ if is_core_macro(head) || s.macros.contains(head) => fail problem(at, "`${head}` is a macro, not a value"),
         _ => (),
     }
+    if find_local(s, head) is .None && channel_form(mut s, at, head, items)? is .Some(expr) { return expr }
     if head.starts_with(".") {
         let is_field = head.starts_with(".-")
         let name = head[if is_field { 2 } else { 1 }..]

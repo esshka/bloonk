@@ -130,6 +130,7 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | `try`, `catch`, `finally`, and failures with types | |
 | services, layers, `provide`, `defer` | |
 | tasks: `pmap`, `pvalues`, `race`, `with-timeout` | |
+| [channels](GUIDE.md#channels), as in `core.async`: `go`, `chan`, `alts!` | `mult`, `pub`, `pipeline` |
 | structs, enums, `match`, types with rules | |
 | vectors, maps, sets, keywords, EDN | |
 | `deftest`, contracts, models, properties | |
@@ -156,6 +157,7 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [failures](examples/failures.bloonk) | `throw`, `try`, `catch`, `finally` |
 | [services](examples/services.bloonk) | one program with files, and with memory in its tests |
 | [tasks](examples/tasks.bloonk) | work that runs at the same time |
+| [channels](examples/channels.bloonk) | tasks that send values to each other |
 | [lines](examples/lines.bloonk) | files, and calls to Blood code |
 | [airlock](examples/airlock.bloonk) | a model and its proof |
 
@@ -167,13 +169,15 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 |---|---|---|
 | Commands at the same time on one package never build wrong files, also when one crashes | [a model](verify/at-once.bloonk) with three commands, in Bloonk itself | **proved**, for all states of the model |
 | An editor stops only its own line, also when others send lines at the same time | [a model](verify/stop-line.bloonk) with three editors, in Bloonk itself | **proved**, for all states of the model |
+| A function never hangs on its own channels | [a model](verify/channels.bloonk) with three tasks that do everything in every order, in Bloonk itself | **proved**, for all states of the model |
+| Channels do the same as in `core.async` | [random programs](test/channels.clj) run in both | tested |
 | A REPL session gives the same answers as in Clojure, also after a crash | [random sessions](test/repl.clj) run in both | tested |
 | The REPL of the website gives the same answers as Clojure | [random sessions](test/repl.clj) and [expressions](test/random.clj) run in both | tested |
 | An editor gets the same answers as from the nREPL server of Clojure | [the same messages](test/nrepl.clj) go to both | tested |
 | A program means the same in Bloonk and in Clojure | more than 500 [fixed forms](test/forms.clj), and random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [thirty-one breaks on purpose](verify/mutants.blood), and all are found | tested |
+| These checks can find mistakes | [thirty-five breaks on purpose](verify/mutants.blood), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 
@@ -187,7 +191,7 @@ Bloonk is written in Blood.
 - `verify/`: the proofs, and the breaks on purpose. After a change in the core, run `blood run verify/mutants.blood`.
 - `examples/`, `test/`, and `docs/` for the website. Its REPL is `docs/play.wasm`: after a change in `compiler/` or `runtime/`, run `docs/build.sh`.
 
-`test/all.sh` runs every check. It also runs eleven of the examples on real Clojure, which must agree, so it needs `clojure`. For the website and WebAssembly it needs `node` and `wasm-ld`.
+`test/all.sh` runs every check. It also runs twelve of the examples on real Clojure, which must agree, so it needs `clojure`. For the website and WebAssembly it needs `node` and `wasm-ld`.
 
 ## License
 

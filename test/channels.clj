@@ -1,0 +1,113 @@
+;; Random programs with channels must mean the same in Bloonk and with the real `core.async`.
+;; Makes COUNT programs from the number SEED. Each one gives the same answer in each order of its tasks.
+;; Usage: clojure -Sdeps '{:deps {org.clojure/core.async {:mvn/version "1.6.681"}}}' -M test/channels.clj BLOONK SEED COUNT
+(require '[clojure.edn :as edn]
+         '[clojure.java.io :as io]
+         '[clojure.java.shell :refer [sh]]
+         '[clojure.string :as str])
+
+(def bloonk (.getAbsolutePath (io/file (first *command-line-args*))))
+(def seed (parse-long (second *command-line-args*)))
+(def total (parse-long (nth *command-line-args* 2)))
+(def random (java.util.Random. seed))
+
+(defn pick [xs] (nth xs (.nextInt random (count xs))))
+(defn upto [n] (.nextInt random n))
+(defn chance [n] (zero? (upto n)))
+(defn chan-form [] (pick ['(chan) '(chan) '(chan 1) '(chan 2) '(chan 7)]))
+(defn values [n] (vec (repeatedly n #(pick [1 2 3 -4 7 "a" :k [1 2] {:a 1}]))))
+
+(defn from-list
+  "A task that puts `xs` into `c`, one after another."
+  [c xs ends?]
+  (let [end (when ends? [(list 'close! c)])]
+    (pick [`(~'go (~'doseq [~'x ~xs] (~'>! ~c ~'x)) ~@end)
+           `(~'go ~@(map (fn [x] (list '>! c x)) xs) ~@end)
+           `(~'go-loop [~'xs ~xs] (~'if (~'empty? ~'xs) ~(if ends? (list 'close! c) nil) (~'do (~'>! ~c (~'first ~'xs)) (~'recur (~'rest ~'xs)))))])))
+
+(defn stage
+  "A task that takes from `in` until it is closed, and puts what `step` says into `out`. With `keeps-all?`, each
+  value goes on, so that a reader gets some from a source that never ends."
+  [in out keeps-all?]
+  (let [step (pick [`(~'>! ~out ~'x) `(~'>! ~out [~'x ~'x]) `(~'do (~'>! ~out ~'x) (~'>! ~out :more))
+                    (if keeps-all? `(~'>! ~out [:one ~'x]) `(~'when (~'number? ~'x) (~'>! ~out ~'x))) `(~'>! ~out (~'str ~'x))
+                    `(~'let [~'r (~'go [~'x 1])] (~'>! ~out (~'<! ~'r)))])
+        take-one (pick [`(~'<! ~in) `(~'first (~'alts! [~in])) `(~'let [~'t (~'timeout 60000)] (~'first (~'alts! [~in ~'t] :priority true)))])]
+    `(~'go-loop [] (~'let [~'x ~take-one] (~'if (~'nil? ~'x) (~'close! ~out) (~'do ~step (~'recur)))))))
+
+(defn read-all [c] `(~'loop [~'all []] (~'let [~'x (~'<!! ~c)] (~'if (~'nil? ~'x) ~'all (~'recur (~'conj ~'all ~'x))))))
+(defn read-some [c n] (vec (repeat n (list '<!! c))))
+
+(defn pipeline []
+  (let [names (mapv #(symbol (str "c" %)) (range (inc (upto 4))))
+        for-ever? (chance 4)
+        source (if for-ever? `(~'go-loop [~'i 0] (~'>! ~(first names) ~'i) (~'recur (~'inc ~'i))) (from-list (first names) (values (upto 9)) true))
+        reads-all? (and (not for-ever?) (not (chance 4)))
+        steps (shuffle (cons source (map #(stage %1 %2 for-ever?) names (rest names))))]
+    `(~'let [~@(mapcat (fn [n] [n (chan-form)]) names)]
+       ~@steps
+       ~(if reads-all? (read-all (last names)) (read-some (last names) (upto 4))))))
+
+(defn many-to-one []
+  (let [parts (vec (repeatedly (inc (upto 5)) #(values (upto 4))))
+        n (count (apply concat parts))]
+    `(~'let [~'c ~(chan-form)]
+       ~@(map #(from-list 'c % false) parts)
+       (~'frequencies ~(read-some 'c n)))))
+
+(defn results []
+  (let [n (inc (upto 4)) names (mapv #(symbol (str "r" %)) (range n))
+        body #(pick [`(~'+ 1 ~(upto 9)) nil :k `(~'do (~'<! (~'timeout ~(upto 4))) ~(upto 9)) `(~'<! (~'go (~'<! (~'go ~(upto 9)))))
+                     `(~'let [~'c (~'chan 1)] (~'>! ~'c 5) (~'close! ~'c) [(~'<! ~'c) (~'<! ~'c) (~'>! ~'c 1)])])]
+    `(~'let [~@(mapcat (fn [n] [n (let [b (body)] (list (if (re-find #"[<>]!" (pr-str b)) 'go (pick ['go 'thread])) b))]) names)]
+       ~(vec (mapcat (fn [n] [(list '<!! n) (list '<!! n)]) names)))))
+
+(defn choices []
+  (pick [`(~'let [~'c (~'chan) ~'d (~'chan 1) [~'v ~'p] (~'alts!! [~'c [~'d ~(upto 9)]])] [~'v (~'= ~'p ~'d) (~'= ~'p ~'c) (~'<!! ~'d)])
+         `(~'let [~'c (~'chan 1) ~'d (~'chan 1)] (~'>!! ~'c 1) (~'>!! ~'d 2) [(~'first (~'alts!! [~'d ~'c] :priority true)) (~'first (~'alts!! [~'d ~'c] :priority true))])
+         `(~'let [~'c (~'chan)] (~'alts!! [~'c] :default ~(upto 9)))
+         `(~'let [~'c ~(chan-form)] (~'close! ~'c) (~'close! ~'c) [(~'>!! ~'c 1) (~'<!! ~'c) (~'first (~'alts!! [~'c] :default 3)) (~'first (~'alts!! [[~'c 1]]))])
+         `(~'let [~'c (~'chan) ~'t (~'timeout ~(upto 9)) [~'v ~'p] (~'alts!! [~'c ~'t])] [~'v (~'= ~'p ~'t)])
+         ;; What waits in a channel comes out after the end.
+         `(~'let [~'c (~'chan 3)] (~'>!! ~'c 1) (~'>!! ~'c 2) (~'close! ~'c) ~(read-all 'c))
+         ;; A question with its answer.
+         `(~'let [~'ask (~'chan) ~'answer (~'chan)]
+            (~'go-loop [~'n ~(upto 9)] (~'when-let [~'q (~'<! ~'ask)] (~'>! ~'answer (~'+ ~'n ~'q)) (~'recur (~'inc ~'n))))
+            (~'mapv (~'fn [~'i] (~'>!! ~'ask ~'i) (~'<!! ~'answer)) [1 2 3]))]))
+
+(def programs (vec (repeatedly total #((pick [pipeline pipeline pipeline many-to-one results choices])))))
+
+(def lib '[clojure.core.async :refer [chan go go-loop thread >! <! >!! <!! close! timeout alts! alts!!]])
+
+;; Only once, because the programs run at the same time.
+(binding [*ns* (create-ns 'random.channels)]
+  (refer-clojure)
+  (require lib))
+
+(defn in-clojure [x]
+  (binding [*ns* (create-ns 'random.channels)]
+    (let [out (deref (future (try (eval x) (catch Throwable e [:failed (str e)]))) 20000 :hangs)]
+      (if (and (vector? out) (= :default (second out))) [(first out) :default] out))))
+
+(def folder (.toFile (java.nio.file.Files/createTempDirectory "bloonk-channels" (make-array java.nio.file.attribute.FileAttribute 0))))
+
+(defn in-bloonk [xs]
+  (let [file (io/file folder "channels.bloonk")
+        code (map-indexed (fn [i x] (str "(defn p" i " [] {:needs [std.tasks.Tasks]}\n  " (pr-str x) ")\n")) xs)
+        lines (map (fn [i] (str "  (println (pr-str (try (p" i ") (catch Exception e [:failed (ex-message e)]))))\n")) (range (count xs)))]
+    (spit (io/file folder "package.blood") "Package { name: \"random\" }")
+    (spit file (str "(ns random.main (:require " (pr-str lib) "))\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
+    (sh bloonk "run" (.getPath file))))
+
+(let [{:keys [exit out err]} (in-bloonk programs)
+      want (vec (pmap in-clojure programs))
+      got (if (zero? exit) (mapv edn/read-string (str/split-lines out)) [])
+      wrong (when (zero? exit) (remove (fn [i] (= (want i) (get got i ::nothing))) (range total)))]
+  (when-not (zero? exit) (println "Bloonk refused the program in" (str folder)) (println out err))
+  (doseq [i (take 5 wrong)]
+    (println "DIFFERENT, seed" seed "number" i)
+    (println "  " (pr-str (programs i)))
+    (println "   Clojure:" (pr-str (want i)) " Bloonk:" (pr-str (get got i ::nothing))))
+  (println total "random programs with channels," (count wrong) "are different")
+  (shutdown-agents)
+  (System/exit (if (and (zero? exit) (empty? wrong)) 0 1)))

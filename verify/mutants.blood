@@ -13,6 +13,8 @@ enum Check {
     Session(u64),
     /// The fixed forms with the functions and macros of Clojure.
     Forms,
+    /// The same for random programs with channels.
+    Channels(u64),
     /// The editor server against the real one of Clojure.
     Editor,
 }
@@ -76,14 +78,17 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
             std.sys.IoError { kind: .TimedOut, .. } => return "found, it never ends",
             _ => ?,
         }
-        // A copy that does not compile says nothing about the laws.
-        return if !is_ok && !said.contains("failed=0") && said.contains("refused=0") { "found" } else { "NOT FOUND" }
+        // A copy that does not compile says nothing about the laws. Blood also refuses a test that uses too much memory, and
+        // a break can make a loop that never ends.
+        let compiles = said.contains("refused=0") || said.contains("byte cap spent")
+        return if !is_ok && !said.contains("failed=0") && compiles { "found" } else { "NOT FOUND" }
     }
     let (is_built, _) = run(copy, [blood.clone(), "build", "bloonk.main", "-o", "bloonk"], 0)?
     if !is_built { return "NOT FOUND, this copy does not compile" }
     let words: Vec<str> = match b.check {
         .Programs(seed) => ["clojure", "-M", "test/programs.clj", "./bloonk", "${seed}", "12"],
         .Forms => ["clojure", "-M", "test/random.clj", "./bloonk", "test/forms.clj"],
+        .Channels(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "25"],
         .Session(seed) => ["clojure", "-M", "test/repl.clj", "./bloonk", "${seed}", "25"],
         _ => ["clojure", "-J-Djdk.attach.allowAttachSelf", "-Sdeps", "{:deps {nrepl/nrepl {:mvn/version \"1.3.1\"}}}", "-M", "test/nrepl.clj", "./bloonk"],
     }
@@ -261,6 +266,27 @@ fn breaks() -> Vec<Break> { [
     for i in end"#,
         broken: r#"    forget(mut l, kept)
     for i in end"#,
+    },
+    Break {
+        what: "the end of a channel wakes nobody", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
+        right: r#"let .Some((i, k)) = find_wait(h, { op => op is .Take(x) && x == id }) else { break }"#,
+        broken: r#"let .Some((i, k)) = find_wait(h, { op => op is .Take(x) && x == id + 1000 }) else { break }"#,
+    },
+    Break {
+        what: "a channel takes one value too many", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
+        right: r#"if c.items.len() >= c.room { return .None }"#,
+        broken: r#"if c.items.len() > c.room { return .None }"#,
+    },
+    Break {
+        what: "nobody looks if all tasks wait", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
+        right: r#"            settle(mut h)
+            .None"#,
+        broken: r#"            .None"#,
+    },
+    Break {
+        what: "alts! puts where it must take", file: "compiler/channel.blood", check: .Channels(1),
+        right: r#"expr: .Bool(is_put)"#,
+        broken: r#"expr: .Bool(!is_put)"#,
     },
     Break {
         what: "a mistake is one line too low in the editor", file: "compiler/nrepl.blood", check: .Editor,

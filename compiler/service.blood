@@ -199,7 +199,7 @@ priv fn layer_op(mut s: Scope, f: Form) -> Defn fails { Error } {
     let opened = open_params(mut s, forms)?
     if opened.has_rest { fail problem(xs[1].at, "a function of a service cannot have `& more` yet") }
     let params = [Param { ty: "", ..p.clone() } for p in analyze_params(mut s, opened.params)?]
-    let body = sequence(mut s, f.at, open_body(f.at, opened.lets, xs, 2), 0, false)?
+    let body = inner_frame(mut s, { mut s => try sequence(mut s, f.at, open_body(f.at, opened.lets, xs, 2), 0, false) })?
     s.locals.truncate(kept)
     Defn {
         at: f.at, name: munge(name, xs[0].at)?, doc: "", types: [], params: move params, returns: "",
@@ -228,7 +228,7 @@ priv fn analyze_provide(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails {
         if call.is_empty() || !(call[0].kind is .Sym(name) && is_type_path(name)) { fail problem(f.at, shape) }
         layers.push(Provided { at: f.at, path: type_name(s.aliases, call[0])?.replace("/", "."), args: arguments(mut s, call)? })
     }
-    .Provide { layers: move layers, body: sequence(mut s, at, items, 2, false)? }
+    .Provide { layers: move layers, body: inner_frame(mut s, { mut s => try sequence(mut s, at, items, 2, false) })? }
 }
 
 /// The signature of each function of `v`, for calls from its own file.

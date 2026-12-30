@@ -193,11 +193,12 @@ priv fn work(args: Vec<str>, source: str, program: str) -> u8
 /// Blood's name for WebAssembly with text in and out.
 priv const WASM: str = "wasm32-wasip1"
 
-/// WebAssembly has one thread, so these two would give a wrong answer and say nothing.
+/// WebAssembly has one thread, so these would give a wrong answer or wait for ever.
 priv fn refuse_threads(s: Source, f: Form) needs { std.sys.Stdio } fails { Shown } {
     if is_quoted(f) { return }
     let head = head_name(f)
-    if head == "race" || head == "with-timeout" { fail show_error(s, f.at, "`${head}` needs more than one thread, and WebAssembly has only one") }
+    let is_go = async_name(s.head.aliases, head) is .Some(name) && (name == "go" || name == "go-loop" || name == "thread")
+    if is_go || head == "race" || head == "with-timeout" { fail show_error(s, f.at, "`${head}` needs more than one thread, and WebAssembly has only one") }
     if f.kind is .List(items) | .Vector(items) | .Map(items) | .Set(items) { for x in items { refuse_threads(s, x)? } }
 }
 

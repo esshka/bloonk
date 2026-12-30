@@ -111,6 +111,7 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 - `try`, `catch`, `finally`, `throw`, `ex-info`, `ex-message`, `ex-data`
 - `defservice`, `deflayer`, `provide`, `defer`, `errdefer`
 - `pmap`, `pvalues`, `race`, `with-timeout`, `Thread/sleep`
+- [channels](#channels): `chan`, `go`, `>!`, `<!`, `alts!`, `timeout`
 
 ## Parameters and patterns
 
@@ -391,6 +392,56 @@ Work that runs at the same time:
 - A layer that tasks use can have typed parameters and atoms, but no parameters of plain data.
 - Only `Thread/sleep` and waiting for files or the network can stop early. A pure calculation runs to its end.
 - `(Thread/sleep 100)` works everywhere, not only in tasks.
+
+## Channels
+
+Tasks that send values to each other, as in `clojure.core.async`:
+
+```clojure
+(ns app.main
+  (:require [clojure.core.async :refer [chan go go-loop >! <! close! timeout alts!]]))
+
+(defn squares [xs]
+  {:needs [std.tasks.Tasks]}
+  (let [in (chan 10) out (chan)]                ; room for 10 values, and for none
+    (go (doseq [x xs] (>! in x))                ; a task
+        (close! in))
+    (go-loop []
+      (let [x (<! in)]                          ; nil when `in` is closed and empty
+        (if (nil? x) (close! out) (do (>! out (* x x)) (recur)))))
+    [(<! out) (<! out)]))
+
+(let [[x from] (alts! [c (timeout 100)])]       ; the first one that has a value
+  (if (= from c) x :too-late))
+
+(<! (go (f 1)))                                 ; a `go` gives a channel with its result
+```
+
+- There are `chan`, `go`, `go-loop`, `thread`, `>!`, `<!`, `close!`, `timeout` and `alts!` with `:priority` and `:default`. `>!!`, `<!!`, `alts!!` and `thread` do the same as `>!`, `<!`, `alts!` and `go`: all of them work in a `go` and outside of it.
+- **A `go` ends with its function, or with the `provide` around it.** At its end, the function waits for each task that does something for others: it prints, uses files or another service, or has a channel that comes from outside. All other tasks are stopped, because nobody can get their values. So a slow task does not hold up `(alts! [c (timeout 100)])`, and a `go` that makes numbers for ever is fine.
+- A function with a `go` says `{:needs [std.tasks.Tasks]}`. `main` and tests get the threads by themselves.
+- A channel goes into a function as `[c :- Chan]`. It cannot go into a map or a vector of plain data, and it cannot leave the function that made it. So make the channel first, and pass it on:
+
+```clojure
+(defn numbers [c :- Chan, n]                    ; not: a function that makes `c` and gives it back
+  (dotimes [i n] (>! c i))
+  (close! c))
+
+(let [c (chan)]
+  (go (numbers c 5))
+  (<! c))
+```
+
+- **No program hangs in silence.** When all tasks wait for each other, each step that waits fails: `all tasks wait for each other, so the one at line 12 waits for ever`. This does not see a wait inside a `pmap`, a `pvalues` or a `race`.
+- When a `go` fails, the step that waits for it gets the failure. If nobody waits, the function fails at its end. In Clojure, the failure is only printed.
+- A `go` that prints a tick for ever holds its function for ever. Give it a channel that ends it: `(alts! [stop (timeout 1000)])`.
+- A task stops only where it waits: at a channel, a timer or `Thread/sleep`. A pure calculation runs to its end.
+- The values go in as copies, and a function cannot be one of them. `nil` cannot either.
+- Each task that waits needs a thread. On most computers about 240 can wait at the same time, and a new `go` waits for a free place.
+- Not here yet: `put!`, `take!`, `offer!`, `poll!`, sliding and dropping buffers, transducers, `mult`, `pub`, `merge` and `pipeline`. There is no `go` in WebAssembly.
+- The rules for waiting are [proved in a model](verify/channels.bloonk).
+
+The full example is `examples/channels.bloonk`.
 
 ## Clean up with defer
 

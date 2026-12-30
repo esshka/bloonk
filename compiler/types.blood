@@ -270,3 +270,11 @@ priv fn emit_type(mut w: Writer, t: TypeDef) {
     }
     leave(mut w)
 }
+
+/// True for a value that Blood copies by itself.
+priv fn is_plain(a: Adapter, ty: str) -> bool {
+    if is_scalar(ty) || ty == CHAN { return true }
+    let .Some(def) = find_type(a, ty) else { return false }
+    if def.shape is .Rule { base, .. } { return is_scalar(base) }
+    def.derive.contains("Copy") || def.derive.contains("std.Copy")
+}

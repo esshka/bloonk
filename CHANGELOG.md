@@ -7,6 +7,10 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Send values between tasks with channels, as in `clojure.core.async`: `chan`, `go`, `go-loop`, `thread`, `>!`, `<!`, `close!`, `timeout` and `alts!`. A `go` ends with its function, and when all tasks wait for each other, you get a failure and not a program that hangs. The [guide](GUIDE.md#channels) says what is different from Clojure.
+
 ## [0.18.0] - 2026-12-30
 
 ### Added

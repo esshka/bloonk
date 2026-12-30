@@ -68,10 +68,14 @@ pub enum Expr {
     /// `(pmap f xs)`, `(pvalues a b)`, `(race a b)` and `(with-timeout ms ..)`, by `word`. `from` is the list or the time,
     /// and `item` is the name for one item of the list.
     Tasks { word: str, item: str, from: Vec<Node>, arms: Vec<Node> },
+    /// `(go ..)`
+    Go(Node),
+    /// The body of a function that makes channels, or tasks with `has_go`.
+    Frame { has_go: bool, body: Node },
     /// `(defer ..)` and `(errdefer ..)`, by `word`: a step for the end of the block. It is never the last step.
     /// With `is_safe`, it drops its own failure.
     Defer { word: str, step: Node, is_safe: bool },
-    // Only `adapt` makes the last seven.
+    // Only `adapt` makes the last nine.
     /// `all { a(), b() }`, and `with_timeout(limit) { a() }`
     Concurrent { head: str, limit: Vec<Node>, calls: Vec<Node> },
     /// A `Try` with patterns. With `passes_on`, all other failures go up.
@@ -83,6 +87,10 @@ pub enum Expr {
     /// The callee gets the local for good.
     Give(str),
     Clone(Node),
+    /// Lines in Blood's own words.
+    Code(str),
+    /// The body of a function that starts tasks. `starter` is a call.
+    Scoped { starter: str, body: Node },
     /// A view made into a value of its own.
     Owned(Node),
 }
@@ -208,7 +216,7 @@ pub const UNIT: str = "()"
 // ponytail: collected again at each level, one shared pass if big functions get slow
 priv fn free(n: Node) -> Vec<str> {
     match n.expr {
-        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) => [],
+        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) | .Code(_) => [],
         .Name(x) | .Mut(x) | .Give(x) => [x.clone()],
         .Call { target, args } => join_names([target.clone()], free_all(args)),
         .Infix { args, .. } | .Method { args, .. } | .Core { args, .. } => free_all(args),
@@ -237,7 +245,7 @@ priv fn free(n: Node) -> Vec<str> {
             out
         },
         .Handled { body, arms, .. } => join_names(free(body), free_arms(arms)),
-        .Fail(x) | .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) => free(x),
+        .Fail(x) | .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) | .Go(x) | .Frame { body: x, .. } | .Scoped { body: x, .. } => free(x),
         .As { value, .. } | .Spread(value) | .Defer { step: value, .. } => free(value),
         .Provide { layers, body } => {
             let out = free(body)

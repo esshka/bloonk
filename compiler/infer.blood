@@ -389,7 +389,9 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
             if ty == "?" { .None } else { .Some(move ty) }
         },
         .Tasks { word, item, from, arms } => tasks_type(mut a, word, item, from, arms),
-        .Recur(_) | .Fail(_) | .Handled { .. } | .Concurrent { .. } | .Assert(_) | .Defer { .. } | .Give(_) | .Clone(_) | .Owned(_) => .None,
+        .Go(_) => .Some(CHAN),
+        .Frame { body, .. } => type_of(mut a, body),
+        .Recur(_) | .Fail(_) | .Handled { .. } | .Concurrent { .. } | .Assert(_) | .Defer { .. } | .Give(_) | .Clone(_) | .Owned(_) | .Code(_) | .Scoped { .. } => .None,
     }
 }
 

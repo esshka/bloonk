@@ -1,0 +1,404 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_CHANNEL: str = r###"
+
+@derive(std.Copy)
+pub struct Chan { pub hub: view std.sync.Mutex<Hub>, pub id: u64 }
+
+/// Each function with channels or a `go` is a frame. A frame, a channel, a task and a wait have numbers from `made`.
+pub linear struct Hub {
+    priv made: u64
+    priv cells: Map<u64, Cell>
+    priv frames: Map<u64, Frame>
+    /// The first one is the function that made the hub, and each other one is a `go` that runs.
+    priv tasks: Map<u64, Task>
+    /// The one that waits longest comes first.
+    priv waits: Vec<Wait>
+    priv answers: Map<u64, Answer>
+}
+
+priv struct Cell { frame: u64, room: u64, items: Vec<Kept>, is_closed: bool, ends_at: Option<u64> }
+
+/// `job` is the number that Blood gives to the task that runs the function. With `is_over`, no task can start any more.
+priv struct Frame { job: u64, is_over: bool, failure: Option<Bad> }
+
+/// `job` is 0 until the task runs. `out` is the channel for its result. With `has_work`, somebody outside of the function
+/// can see what the task does.
+priv struct Task { frame: u64, job: u64, out: Option<u64>, has_work: bool, is_stopped: bool }
+
+priv enum Op {
+    Take(u64),
+    Put(u64, Kept),
+    /// The end of a frame waits until its tasks have no work.
+    Join(u64),
+    /// A new `go` waits until fewer than so many threads are in use.
+    Room(u64),
+}
+
+priv linear struct Wait { id: u64, job: u64, ops: Vec<Op>, ends_at: Option<u64>, flag: std.sync.Shared<std.sync.WaitFlag> }
+
+priv enum Answer {
+    /// The number of the step that is done, and what it gave. `.None` is a closed channel.
+    Done(u64, Option<Kept>),
+    Stopped,
+    Failed(Bad),
+}
+
+pub fn hub() -> std.sync.Mutex<Hub> {
+    let tasks: Map<u64, Task> = Map.new()
+    tasks.insert(0, Task { frame: 0, job: std.tasks.job_id(), out: .None, has_work: true, is_stopped: false })
+    std.sync.Mutex.new(Hub { made: 0, cells: Map.new(), frames: Map.new(), tasks: move tasks, waits: [], answers: Map.new() })
+}
+
+/// All tasks have ended, so nobody waits.
+pub fn free(move hub: std.sync.Mutex<Hub>) {
+    let Hub { waits, .. } = std.sync.Mutex.into_inner(move hub)
+    std.Vec.drain_with(move waits) { move w => drop_wait(move w) }
+}
+
+priv fn drop_wait(move w: Wait) {
+    let Wait { flag, .. } = move w
+    std.sync.Shared.release(move flag)
+}
+
+priv fn next(mut h: Hub) -> u64 {
+    h.made += 1
+    h.made
+}
+
+/// The start of a function with channels.
+pub fn enter(hub: std.sync.Mutex<Hub>) -> u64 {
+    hub.with { h =>
+        let me = next(mut h)
+        h.frames.insert(me, Frame { job: std.tasks.job_id(), is_over: false, failure: .None })
+        me
+    }
+}
+
+/// The end of a function with a `go`. It waits for the tasks that have work for somebody outside. All others end when they
+/// wait the next time, because nobody can get their values. `places` tells the starter where a `go` starts.
+pub fn leave(hub: std.sync.Mutex<Hub>, me: u64, places: std.sync.Channel<u64>, all: std.tasks.CancelToken, move starter: std.tasks.Task<(), std.tasks.NoError>) needs { std.tasks.Tasks } {
+    std.sync.Channel.close(places)
+    let _ = try wait(hub, [.Join(me)], "")
+    all.cancel()
+    std.tasks.Task.join_ok(move starter)
+    forget(hub, me)
+}
+
+/// The end of the starter. A task that was stopped before it could run does not count any more.
+pub fn no_more(hub: std.sync.Mutex<Hub>, me: u64) {
+    hub.with { h =>
+        for id in h.tasks.keys() { if h.tasks.lookup(id) is .Some(t) && t.frame == me { let _ = h.tasks.shift_remove(id) } }
+        if h.frames.lookup(me) is .Some(f) { h.frames.insert(me, Frame { is_over: true, ..f }) }
+        end_join(mut h, me)
+        settle(mut h)
+    }
+}
+
+priv fn end_join(mut h: Hub, frame: u64) {
+    if has_work(h, frame) { return }
+    for i in 0..h.waits.len() { if h.waits[i].ops[0] is .Join(f) && f == frame { return answer(mut h, i, .Done(0, .None)) } }
+}
+
+/// The end of a function with channels and no `go`.
+pub fn forget(hub: std.sync.Mutex<Hub>, me: u64) {
+    hub.with { h =>
+        for id in h.cells.keys() { if (h.cells.lookup(id) ?? continue).frame == me { let _ = h.cells.shift_remove(id) } }
+        if !(h.frames.lookup(me) is .Some(f) && f.failure is .Some(_)) { let _ = h.frames.shift_remove(me) }
+    }
+}
+
+/// The first failure of a `go` is a failure of its function.
+pub fn check(hub: std.sync.Mutex<Hub>, me: u64) fails { Bad } {
+    let found = hub.with { h => h.frames.shift_remove(me) }
+    if found is .Some(f) && f.failure is .Some(e) { fail e.clone() }
+}
+
+/// True for a task with work, and for one that did not run yet: it can still fail.
+priv fn has_work(h: Hub, frame: u64) -> bool { h.tasks.values().any({ t => t.frame == frame && (t.has_work || t.job == 0) }) }
+
+priv fn add_cell(mut h: Hub, frame: u64, room: u64, ends_at: Option<u64>) -> u64 {
+    let id = next(mut h)
+    h.cells.insert(id, Cell { frame, room, items: [], is_closed: false, ends_at })
+    id
+}
+
+/// `(chan)` and `(chan 10)`
+pub fn chan(hub: std.sync.Mutex<Hub>, me: u64, room: i64) -> Chan fails { Bad } {
+    if room < 0 { fail bad("a channel cannot have room for ${room} values") }
+    chan_at(hub, hub.with { h => add_cell(mut h, me, room.to_u64(), .None) })
+}
+
+/// `(timeout ms)`: a channel that closes by itself.
+pub fn timer(hub: std.sync.Mutex<Hub>, me: u64, ms: i64) -> Chan {
+    let end = std.sync.wait_clock_ns() + std.num.max(ms, 0).to_u64() * 1_000_000
+    chan_at(hub, hub.with { h => add_cell(mut h, me, 0, .Some(end)) })
+}
+
+/// The channel with the number `id`.
+pub fn chan_at(hub: std.sync.Mutex<Hub>, id: u64) -> Chan { Chan { hub, id } }
+
+/// A channel as plain data. It is good only for `=`.
+pub fn mark(c: Chan) -> Val { .Sym("chan-${c.id}") }
+
+pub fn close(c: Chan) { c.hub.with { h => close_cell(mut h, c.id) } }
+
+/// `(<! c)` gives `nil` when the channel is closed and empty.
+pub fn take(c: Chan, place: str) -> Val fails { Bad } { shown(wait(c.hub, [.Take(c.id)], place)?.1) }
+
+/// `(>! c x)` gives `false` when the channel is closed.
+pub fn put(c: Chan, x: Val, place: str) -> bool fails { Bad } { wait(c.hub, [.Put(c.id, given_value(x)?)], place)?.1 == .Some(Kept.Bool(true)) }
+
+priv fn shown(x: Option<Kept>) -> Val { if x is .Some(k) { kept(k) } else { .Nil } }
+
+priv fn given_value(x: Val) -> Kept fails { Bad } {
+    if x is .Nil { fail bad("a channel cannot carry `nil`, because `<!` gives `nil` for a closed channel") }
+    keep(x)?
+}
+
+/// `(alts! [c [d x]])`: the first step that can be done. `gives` has the `x` of each step that puts, and `nil` for the
+/// others. `other` is empty, or has the value for `:default`.
+pub fn alts(chans: [Chan], gives: Vec<Val>, puts: Vec<bool>, is_in_order: bool, other: Vec<Val>, place: str) -> Val fails { Bad } {
+    let hub = chans[0].hub
+    let n = chans.len()
+    // No channel can keep the others from their turn.
+    let first = if is_in_order { 0 } else { hub.with { h => next(mut h) } % n }
+    let ops: Vec<Op> = []
+    for i in 0..n {
+        let k = (first + i) % n
+        ops.push(if puts[k] { .Put(chans[k].id, given_value(gives[k])?) } else { .Take(chans[k].id) })
+    }
+    if !other.is_empty() {
+        let now = hub.with { h =>
+            close_ended(mut h)
+            try_all(mut h, ops)
+        }
+        return if now is .Some((i, x)) { .Vector([shown(x), mark(chans[(first + i) % n])]) } else { .Vector([other[0].clone(), .Key("default")]) }
+    }
+    let (i, x) = wait(hub, ops, place)?
+    .Vector([shown(x), mark(chans[(first + i) % n])])
+}
+
+/// The number for a new `go`. It counts from now on, also when it does not run yet. `needs_more` is true for a task that
+/// uses services, and `chans` are the channels that it uses.
+pub fn start(hub: std.sync.Mutex<Hub>, me: u64, wants: bool, needs_more: bool, chans: Vec<u64>) -> u64 needs { std.tasks.Tasks } fails { Bad } {
+    // Each task that waits holds a thread, and so does each starter. A task that gets none would never start.
+    let most = std.tasks.Tasks.carrier_limit()
+    if most < 12 { fail bad("`go` needs threads, and this program has only one") }
+    let is_full = hub.with { h => threads(h) > most }
+    if is_full && (try wait(hub, [.Room(most)], "")) is .Err(_) { fail bad("there are too many `go` that wait: this computer can run about ${most - 10} at the same time") }
+    let id = hub.with { h =>
+        if !(h.frames.lookup(me) is .Some(f) && !f.is_over) { 0 } else {
+            let out: Option<u64> = if wants { .Some(add_cell(mut h, me, 1, .None)) } else { .None }
+            let id = next(mut h)
+            let has_work = needs_more || chans.any({ c => !(h.cells.lookup(c) is .Some(cell) && cell.frame == me) })
+            h.tasks.insert(id, Task { frame: me, job: 0, out, has_work, is_stopped: false })
+            id
+        }
+    }
+    if id == 0 { fail bad(STOPPED) }
+    id
+}
+
+/// How many threads are in use, and some more for the rest of the program.
+priv fn threads(h: Hub) -> u64 { h.tasks.len() + h.frames.len() + 8 }
+
+/// The channel with the result of a `go`.
+pub fn result_of(hub: std.sync.Mutex<Hub>, id: u64) -> Chan {
+    // A task that has ended is not in the list any more, and its channel is the one that was made before it.
+    chan_at(hub, id - 1)
+}
+
+pub fn begin(hub: std.sync.Mutex<Hub>, id: u64) {
+    hub.with { h =>
+        let t = h.tasks.lookup(id) ?? Task { frame: 0, job: 0, out: .None, has_work: false, is_stopped: false }
+        h.tasks.insert(id, Task { job: std.tasks.job_id(), ..t })
+        end_join(mut h, t.frame)
+    }
+}
+
+/// The end of a `go`.
+pub fn finish(hub: std.sync.Mutex<Hub>, id: u64, result: Result<Kept, Bad>) {
+    hub.with { h =>
+        let t = h.tasks.shift_remove(id) ?? Task { frame: 0, job: 0, out: .None, has_work: false, is_stopped: true }
+        if t.out is .Some(c) {
+            if result is .Ok(x) && !(x is .Nil) { let _ = try_op(mut h, .Put(c, x.clone())) }
+            close_cell(mut h, c)
+        }
+        if result is .Err(e) && !t.is_stopped && e.message != STOPPED {
+            if h.frames.lookup(t.frame) is .Some(f) && f.failure is .None { h.frames.insert(t.frame, Frame { failure: .Some(e.clone()), ..f }) }
+        }
+        end_join(mut h, t.frame)
+        let used = threads(h)
+        if find_wait(h, { op => op is .Room(most) && used <= most }) is .Some((i, k)) { answer(mut h, i, .Done(k, .None)) }
+        settle(mut h)
+    }
+}
+
+/// Ends the wait number `i`.
+priv fn answer(mut h: Hub, i: u64, move a: Answer) {
+    let w = h.waits.remove(i) ?? return
+    h.answers.insert(w.id, move a)
+    w.flag.with { f => f.notify_all() }
+    drop_wait(move w)
+}
+
+/// The first wait with a step that `fits`, and the number of the step.
+priv fn find_wait(h: Hub, fits: (Op) -> bool) -> Option<(u64, u64)> {
+    for i in 0..h.waits.len() {
+        for k in 0..h.waits[i].ops.len() { if fits(h.waits[i].ops[k]) { return .Some((i, k)) } }
+    }
+    .None
+}
+
+/// Closes a channel. The values in it stay.
+priv fn close_cell(mut h: Hub, id: u64) {
+    let c = h.cells.lookup(id) ?? return
+    if c.is_closed { return }
+    h.cells.insert(id, Cell { is_closed: true, ..c })
+    loop {
+        let .Some((i, k)) = find_wait(h, { op => op is .Take(x) && x == id }) else { break }
+        answer(mut h, i, .Done(k, .None))
+    }
+}
+
+priv fn close_ended(mut h: Hub) {
+    let now = std.sync.wait_clock_ns()
+    for id in h.cells.keys() { if h.cells.lookup(id) is .Some(c) && c.ends_at is .Some(end) && end <= now { close_cell(mut h, id) } }
+}
+
+/// What the step gives, or `.None` when it must wait. It answers the wait on the other side.
+priv fn try_op(mut h: Hub, op: Op) -> Option<Option<Kept>> {
+    match op {
+        .Take(id) => {
+            let c = h.cells.lookup(id) ?? return .Some(.None)
+            let from = find_wait(h, { op => op is .Put(x, _) && x == id })
+            if from is .Some((i, k)) {
+                if h.waits[i].ops[k] is .Put(_, x) { c.items.push(x.clone()) }
+                answer(mut h, i, .Done(k, .Some(.Bool(true))))
+            }
+            if c.items.is_empty() { return if c.is_closed { .Some(.None) } else { .None } }
+            // ponytail: this moves all other values, a ring if somebody makes channels with much room
+            let x = c.items.remove(0) ?? Kept.Nil
+            h.cells.insert(id, move c)
+            .Some(.Some(x))
+        },
+        .Put(id, x) => {
+            let c = h.cells.lookup(id) ?? return .Some(.Some(.Bool(false)))
+            if c.is_closed { return .Some(.Some(.Bool(false))) }
+            if find_wait(h, { op => op is .Take(t) && t == id }) is .Some((i, k)) { answer(mut h, i, .Done(k, .Some(x.clone()))) } else {
+                if c.items.len() >= c.room { return .None }
+                c.items.push(x.clone())
+                h.cells.insert(id, move c)
+            }
+            .Some(.Some(.Bool(true)))
+        },
+        .Join(frame) => if has_work(h, frame) { .None } else { .Some(.None) },
+        .Room(most) => if threads(h) > most { .None } else { .Some(.None) },
+    }
+}
+
+priv fn try_all(mut h: Hub, ops: Vec<Op>) -> Option<(u64, Option<Kept>)> {
+    for i in 0..ops.len() { if try_op(mut h, ops[i]) is .Some(x) { return .Some((i, x.clone())) } }
+    .None
+}
+
+/// Does the first of `ops` that can be done, and waits for it if necessary.
+priv fn wait(hub: std.sync.Mutex<Hub>, ops: Vec<Op>, place: str) -> (u64, Option<Kept>) fails { Bad } {
+    let flag = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let id: u64 = 0
+    let end: Option<u64> = .None
+    let got: Option<Answer> = hub.with { h =>
+        close_ended(mut h)
+        if try_all(mut h, ops) is .Some((i, x)) { .Some(.Done(i, x.clone())) } else {
+            for op in ops {
+                if op is .Take(c) | .Put(c, _) && h.cells.lookup(c) is .Some(cell) && cell.ends_at is .Some(t) && !cell.is_closed { end = .Some(std.num.min(t, end ?? t)) }
+            }
+            id = next(mut h)
+            h.waits.push(Wait { id, job: std.tasks.job_id(), ops: ops.clone(), ends_at: end, flag: flag.share() })
+            settle(mut h)
+            .None
+        }
+    }
+    while got is .None {
+        let left: Option<u64> = if end is .Some(t) { .Some(std.u64.saturating_sub(t, std.sync.wait_clock_ns())) } else { .None }
+        let is_set = flag.with { f => f.wait_cancel(left) }
+        got = hub.with { h =>
+            if !is_set { close_ended(mut h) }
+            let a = h.answers.shift_remove(id)
+            // Only a stop from outside ends a wait with no answer.
+            if a is .None && (std.tasks.scope_cancelled() || end is .None) {
+                for i in 0..h.waits.len() { if h.waits[i].id == id { answer(mut h, i, .Stopped); break } }
+                h.answers.shift_remove(id)
+            } else { a }
+        }
+    }
+    std.sync.Shared.release(move flag)
+    match got ?? .Stopped {
+        .Done(i, x) => (i, x.clone()),
+        .Stopped => fail bad(STOPPED),
+        .Failed(e) => fail reason(e, place),
+    }
+}
+
+/// When each task waits, nobody can go on by itself.
+///
+/// A function at its end stops its tasks when they wait only for channels that nobody else has. This is usual: a `go` that
+/// makes numbers for ever, for a reader that wants three. All other cases are a mistake. Then each step fails with the first
+/// failure of a `go`, if there is one. It counts only once: a function that catches it goes on.
+priv fn settle(mut h: Hub) {
+    if h.tasks.values().any({ t => !h.waits.any({ w => w.job == t.job }) }) || h.waits.any({ w => w.ends_at is .Some(_) }) { return }
+    for i in 0..h.waits.len() {
+        let .Join(frame) = h.waits[i].ops[0] else { continue }
+        let jobs = jobs_in(h, frame)
+        let is_own = h.waits.all({ w => !jobs.contains(w.job) || w.ops.all({ op => match op {
+            .Join(_) => true,
+            .Room(_) => false,
+            .Take(c) | .Put(c, _) => h.cells.lookup(c) is .Some(cell) && (cell.frame == frame || h.frames.lookup(cell.frame) is .Some(f) && jobs.contains(f.job)),
+        } }) })
+        if is_own { return end_steps(mut h, jobs, .Stopped) }
+    }
+    let why = bad("")
+    for id in h.frames.keys() {
+        if why.message.is_empty() && h.frames.lookup(id) is .Some(f) && f.failure is .Some(e) {
+            why = e.clone()
+            h.frames.insert(id, Frame { failure: .None, ..f })
+        }
+    }
+    // A function that waits for its tasks fails when they have ended.
+    for i in 0..h.waits.len() {
+        if h.waits[i].ops[0] is .Join(id) && h.frames.lookup(id) is .Some(f) && f.failure is .None {
+            h.frames.insert(id, Frame { failure: .Some(reason(why, "the end of a function")), ..f })
+        }
+    }
+    end_steps(mut h, [t.job for t in h.tasks.values()], .Failed(why))
+}
+
+priv fn reason(why: Bad, place: str) -> Bad {
+    if why.message.is_empty() { bad("all tasks wait for each other, so the one at ${place} waits for ever. A `go` ends with its function") } else { why.clone() }
+}
+
+/// The jobs of all tasks that started in `frame`, or in one of them.
+priv fn jobs_in(h: Hub, frame: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    loop {
+        let size = out.len()
+        for t in h.tasks.values() {
+            let is_in = t.frame == frame || h.frames.lookup(t.frame) is .Some(f) && out.contains(f.job)
+            if is_in && !out.contains(t.job) { out.push(t.job) }
+        }
+        if out.len() == size { return out }
+    }
+}
+
+/// Answers each step of `jobs`, but not the end of a function: that one still waits for its tasks. What a `go` says after
+/// this is no news.
+priv fn end_steps(mut h: Hub, jobs: Vec<u64>, a: Answer) {
+    for id in h.tasks.keys() { if h.tasks.lookup(id) is .Some(t) && jobs.contains(t.job) { h.tasks.insert(id, Task { is_stopped: true, ..t }) } }
+    let i: u64 = 0
+    while i < h.waits.len() {
+        if h.waits[i].ops[0] is .Join(_) || !jobs.contains(h.waits[i].job) { i += 1 } else { answer(mut h, i, a.clone()) }
+    }
+}
+"###;

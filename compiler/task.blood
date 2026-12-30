@@ -61,13 +61,16 @@ priv fn concurrent(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
                 let x = part_name(mut s, f.at)
                 list(f.at, [sym(f.at, "fn"), Form { at: f.at, kind: .Vector([x.clone()]) }, list(f.at, [f.clone(), x])])
             }
+            let traffic = std.mem.replace(mut s.traffic, .None)
             let (names, body) = inline_fn(mut s, inline, 1, head)?
+            let arm = framed(s, body)
+            s.traffic = traffic
             s.locals.truncate(kept)
-            .Tasks { word: "pmap", item: names[0].clone(), from: [move source], arms: [move body] }
+            .Tasks { word: "pmap", item: names[0].clone(), from: [move source], arms: [move arm] }
         },
-        "with-timeout" => .Tasks { word: "with-timeout", item: "", from: [node(mut s, items[1], false)?], arms: [sequence(mut s, at, items, 2, false)?] },
+        "with-timeout" => .Tasks { word: "with-timeout", item: "", from: [node(mut s, items[1], false)?], arms: [inner_frame(mut s, { mut s => try sequence(mut s, at, items, 2, false) })?] },
         "pvalues" if n == 1 => .Vector(arguments(mut s, items)?),
-        _ => .Tasks { word: head.clone(), item: "", from: [], arms: arguments(mut s, items)? },
+        _ => .Tasks { word: head.clone(), item: "", from: [], arms: [inner_frame(mut s, { mut s => try node(mut s, items[i], false) })? for i in 1..items.len()] },
     }
     s.in_test = was_test
     s.target = target
@@ -169,11 +172,7 @@ priv fn own_task(mut a: Adapter, body: Node, ty: str, item: Option<Binding>, is_
 
     // The code is in a function of its own, so nothing from around it counts.
     let own_locals = [Local { name: p.name.clone(), is_borrowed: true, can_change: false, ty: .Some(p.ty.clone()) } for p in params]
-    let locals = std.mem.replace(mut a.locals, move own_locals)
-    let outer_needs = std.mem.replace(mut a.needs, [])
-    let outer_fails = std.mem.replace(mut a.fails, [])
-    let next_types = std.mem.replace(mut a.next_types, [])
-    let held = std.mem.replace(mut a.held, [])
+    let around = go_inside(mut a, move own_locals)
     let done = a.done.len()
     let lifted = a.lifted.len()
     let new = own_slot(mut a, opened_task(opens, code), .Some(returns.clone()), .Keep, [])
@@ -193,11 +192,9 @@ priv fn own_task(mut a: Adapter, body: Node, ty: str, item: Option<Binding>, is_
         at, name: name.clone(), doc: "", types: [], params: params.clone(), returns: returns.clone(),
         needs: needs.clone(), fails: a.fails.clone(), pre: [], post: [], body: move new,
     }))
-    a.locals = move locals
-    a.next_types = move next_types
-    a.held = move held
-    a.needs = join_names(outer_needs, needs)
-    a.fails = join_names(outer_fails, failures)
+    let _ = go_back(mut a, move around)
+    // With a type of its own for failures, the caller gets the first ones again.
+    a.fails = join_names(without_all(a.fails, if is_forked && failures.len() > 1 { [stop.clone()] } else { [] }), failures)
     Made { name, params: move params, returns: move returns, ty: ty.clone(), needs, fails: move failures, stop, lets: move lets }
 }
 

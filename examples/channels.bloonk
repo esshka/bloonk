@@ -1,0 +1,58 @@
+(ns examples.channels
+  (:require [clojure.core.async :refer [chan go go-loop thread >! <! >!! <!! close! timeout alts!!]]))
+
+; Tasks that talk through channels. The tests here also run with the real `core.async`.
+
+(defn total [n]
+  {:needs [std.tasks.Tasks]}
+  (let [numbers (chan)]
+    (go (dotimes [i n] (>! numbers i))
+        (close! numbers))
+    (loop [sum 0]
+      (if-let [x (<!! numbers)] (recur (+ sum x)) sum))))
+
+(deftest one-task-makes-numbers
+  (is (= (total 5) 10))
+  (is (= (total 0) 0)))
+
+; A function that uses a channel gets it as a parameter.
+(defn collect [from :- Chan]
+  (loop [all []]
+    (let [x (<!! from)]
+      (if (nil? x) all (recur (conj all x))))))
+
+(defn squares [xs]
+  {:needs [std.tasks.Tasks]}
+  (let [in (chan 2) out (chan)]
+    (go (doseq [x xs] (>! in x))
+        (close! in))
+    (go-loop []
+      (let [x (<! in)]
+        (if (nil? x) (close! out) (do (>! out (* x x)) (recur)))))
+    (collect out)))
+
+(deftest from-task-to-task
+  (is (= (squares [1 2 3]) [1 4 9])))
+
+(defn both []
+  {:needs [std.tasks.Tasks]}
+  (let [a (go (+ 1 2)) b (thread {:n 4})]
+    [(<!! a) (:n (<!! b))]))
+
+(deftest a-task-gives-its-result
+  (is (= (both) [3 4])))
+
+(defn answer-in [ms]
+  {:needs [std.tasks.Tasks]}
+  (let [c (chan) late (timeout 60)]
+    (go (<! (timeout ms)) (>! c :answer))
+    (let [[x from] (alts!! [c late])]
+      (if (= from late) :too-late x))))
+
+(deftest the-first-one-wins
+  (is (= (answer-in 1) :answer))
+  (is (= (answer-in 5000) :too-late)))
+
+(defn main []
+  (println (total 100) (squares [1 2 3]))
+  (println (answer-in 1) (answer-in 5000)))

@@ -7,7 +7,7 @@ priv fn needs_type(n: Node) -> bool {
     match n.expr {
         .Vector(_) | .Tasks { .. } => true,
         .Call { target, args } if is_option(target, "Some") => args.any { x => lacks_type(x) },
-        .Each { body, .. } | .Provide { body, .. } | .Let { body, .. } | .Loop { body, .. } => lacks_type(body),
+        .Each { body, .. } | .Provide { body, .. } | .Let { body, .. } | .Loop { body, .. } | .Frame { body, .. } => lacks_type(body),
         .Do(xs) => lacks_type(xs[xs.len() - 1]),
         // `pin` is enough for two numbers.
         .If { yes, no, .. } | .IfSome { yes, no, .. } => needs_type(yes) || needs_type(no),
@@ -61,7 +61,7 @@ priv fn is_open_field(a: Adapter, path: str, field: str) -> bool {
 priv fn is_block_number(n: Node) -> bool {
     match n.expr {
         .If { yes, no, .. } | .IfSome { yes, no, .. } => lacks_type(yes) || lacks_type(no) || is_block_number(yes) || is_block_number(no),
-        .Let { body, .. } | .Loop { body, .. } | .Provide { body, .. } => lacks_type(body) || is_block_number(body),
+        .Let { body, .. } | .Loop { body, .. } | .Provide { body, .. } | .Frame { body, .. } => lacks_type(body) || is_block_number(body),
         .Do(xs) => lacks_type(xs[xs.len() - 1]) || is_block_number(xs[xs.len() - 1]),
         .Infix { op, args } => is_number_operator(op) && args.all({ x => lacks_type(x) || is_block_number(x) }) && args.any({ x => is_block_number(x) }),
         .Prefix { op, arg } => op == "-" && (is_block_number(arg) || arg.expr is .Infix { .. } && lacks_type(arg)),

@@ -1,0 +1,130 @@
+(ns examples.channels-too
+  (:require [clojure.core.async :as a :refer [chan go go-loop thread >! <! >!! <!! close! timeout alts!]]))
+
+; What is special in Bloonk: a `go` ends with its function, and nothing waits for ever.
+
+(defn why [f :- str]
+  {:needs [std.tasks.Tasks]}
+  (try
+    (case f
+      "nobody puts" (let [c (chan)] (<! c))
+      "nobody takes" (let [c (chan 1)] (>! c 1) (>! c 2))
+      "two wait" (let [c (chan) d (chan)] (go (<! d) (>! c 1)) (<! c) (>! d 1))
+      "a go fails" (let [c (chan)] (go (>! c (+ 1 (get {:a "a"} :a)))) (<! c))
+      "nil" (let [c (chan 1)] (>! c nil))
+      "typed" (let [c (chan)] (go (throw-low 3)) (<! c)))
+    (catch Exception e (ex-message e))))
+
+(defstruct Low [n :- i64])
+(defn throw-low [n :- i64] {:fails [Low]} (throw (Low {:n n})))
+
+(deftest a-wait-with-no-end-is-a-failure
+  (is (= (why "nobody puts") "all tasks wait for each other, so the one at line 10 waits for ever. A `go` ends with its function"))
+  (is (= (why "nobody takes") "all tasks wait for each other, so the one at line 11 waits for ever. A `go` ends with its function"))
+  (is (= (why "two wait") "all tasks wait for each other, so the one at line 12 waits for ever. A `go` ends with its function"))
+  (is (= (why "a go fails") "wanted a number, found `\"a\"`"))
+  (is (= (why "nil") "a channel cannot carry `nil`, because `<!` gives `nil` for a closed channel"))
+  (is (= (why "typed") "Low")))
+
+(defn lost [] {:needs [std.tasks.Tasks]} (go (throw (ex-info "lost" {}))) :end)
+(defn caught [] {:needs [std.tasks.Tasks]}
+  (let [c (chan)]
+    (go (throw (ex-info "once" {})))
+    (try (<! c) (catch Exception e (ex-message e)))))
+
+(deftest a-failure-of-a-go-counts-once
+  (is (thrown? Exception (lost)))
+  (is (= (caught) "once")))
+
+; The channel comes from outside, so stopping this `go` in silence would hide a mistake.
+(defn too-early [in :- Chan] {:needs [std.tasks.Tasks]} (go (<! in)) nil)
+(deftest a-go-that-waits-for-the-caller
+  (is (thrown? Exception (let [c (chan)] (too-early c) (>! c 1)))))
+
+(defn first-three [n :- i64] {:needs [std.tasks.Tasks]}
+  (let [c (chan) ended (chan 1)]
+    (go (try (loop [i n] (>! c i) (recur (inc i))) (finally (>! ended :yes))))
+    [(<! c) (<! c) (<! c)]))
+(deftest a-go-for-ever-stops-with-its-function
+  (is (= (first-three 5) [5 6 7])))
+
+; Nobody can get the value of the slow task, so the function does not wait for it.
+(defn in-time [] {:needs [std.tasks.Tasks]}
+  (let [c (chan)]
+    (go (Thread/sleep 20000) (>! c 1))
+    (go (<! (timeout 20000)) (>! c 2))
+    (first (alts! [c] :default (first (alts! [c (timeout 5)]))))))
+(deftest a-slow-task-holds-nobody
+  (provide [std.sys.Clock.Live]
+    (let [before (std.sys.Clock/now)]
+      (is (nil? (in-time)))
+      (is (< (quot (- (std.sys.Clock/now) before) 1000000) 10000)))))
+
+; Here somebody outside can see the work, so it is done.
+(defn later [out :- Chan] {:needs [std.tasks.Tasks]} (go (Thread/sleep 20) (>! out :done)) nil)
+(deftest work-for-others-is-done
+  (let [c (chan 1)]
+    (later c)
+    (is (= (<! c) :done)))
+  (is (= (count (filter (fn [_] (try (= (lost) 1) (catch Exception _ true))) (range 100))) 100)))
+
+(defn each-kind [] {:needs [std.tasks.Tasks]}
+  (let [c (chan) s "txt" v [1 2] m {:k v} x 1.5]
+    (go (>! c [s v m x (count s)]))
+    (<! c)))
+(deftest values-go-in-as-copies
+  (is (= (each-kind) ["txt" [1 2] {:k [1 2]} 1.5 3])))
+
+(deftest each-go-gives-its-own-result
+  (let [cs (map (fn [x] (go (Thread/sleep (- 9 x)) (* x x))) [1 2 3 4 5 6 7 8])]
+    (is (= (map (fn [c] (<! c)) cs) [1 4 9 16 25 36 49 64])))
+  (is (= (reduce + (map (fn [i] (<! (go i))) (range 300))) 44850)))
+
+(deftest more-tasks-than-threads
+  (let [out (chan 1000)]
+    (dotimes [i 600] (go (Thread/sleep 1) (>! out i)))
+    (is (= (reduce + (map (fn [_] (<! out)) (range 600))) 179700))))
+
+(deftest nested-tasks
+  (let [c (chan 5)]
+    (go (go (>! c 1)) (go (go (>! c 3))) (>! c 2))
+    (is (= (sort [(<! c) (<! c) (<! c)]) [1 2 3]))))
+
+; A `go` in a `provide` can use its layers, and ends with it.
+(defservice Names (name-of [id]))
+(deflayer Fixed [last-one :- str] :- Names
+  (name-of [id] (if (= id 1) "Ann" last-one)))
+(defn names [] {:needs [Names std.tasks.Tasks]}
+  (let [c (chan)] (go (>! c (Names/name-of 1)) (>! c (Names/name-of 2))) [(<! c) (<! c)]))
+(deftest services-in-a-go
+  (is (= (provide [(Fixed "Bo")] (names)) ["Ann" "Bo"]))
+  (let [c (chan 2)]
+    (provide [(Fixed "Cy")] (go (>! c (Names/name-of 2))) nil)
+    (is (= (<! c) "Cy"))))
+
+(deftest with-other-tasks
+  (is (= (try (with-timeout 20 (let [c (chan)] (go (Thread/sleep 9000) (>! c 1)) (<! c))) (catch std.tasks.Timeout _ :late)) :late))
+  (is (= (pmap (fn [x] (let [c (chan)] (go (>! c (* 2 x))) (<! c))) [1 2 3]) [2 4 6]))
+  (let [c (chan 3)]
+    (is (= (count (pvalues (>! c 1) (>! c 2))) 2))
+    (is (= (+ (<! c) (<! c)) 3))))
+
+(deftest channels-as-values
+  (let [c (chan) d (chan 1) t (timeout 5)]
+    (is (= c c))
+    (is (not= c d))
+    (let [[v p] (alts! [c [d 7]])] (is (= [v (= p d) (= p c)] [true true false])))
+    (is (= (first (alts! [c] :default 3)) 3))
+    (is (= (second (alts! [c t])) t))
+    (is (nil? (<! t)))))
+
+; A linear value goes into the function as before.
+(defstruct Ticket [n :- i64] {:linear true})
+(defn closed [(move t) :- Ticket] :- i64 (let [{:keys [n]} t] n))
+(defn used [(move t) :- Ticket] :- i64 {:needs [std.tasks.Tasks]}
+  (let [n (closed t) c (chan)] (go (>! c n)) (<! c)))
+(defn grown [(mut xs) :- (Vec i64)] {:needs [std.tasks.Tasks]}
+  (let [c (chan)] (go (>! c 1)) (.push (mut xs) (<! c)) nil))
+(deftest parameters-of-each-kind
+  (is (= (used (Ticket {:n 4})) 4))
+  (let [xs :- (Vec i64) [0]] (grown (mut xs)) (is (= xs [0 1]))))

@@ -145,6 +145,16 @@ core_model() {
 # An editor gets the same answers as from the real nREPL server of Clojure.
 editor() { clojure -J-Djdk.attach.allowAttachSelf -Sdeps '{:deps {nrepl/nrepl {:mvn/version "1.3.1"}}}' -M test/nrepl.clj ./bloonk; }
 
+# Channels mean the same as in the real `core.async`.
+core_async='{:deps {org.clojure/core.async {:mvn/version "1.6.681"}}}'
+random_channels() { clojure -Sdeps "$core_async" -M test/channels.clj ./bloonk "$1" 25; }
+
+# What a channel of Bloonk does and one of Clojure does not: no function waits for ever.
+channels() {
+    folder=$(own_folder test/channels.bloonk)
+    ./bloonk test "$folder/channels.bloonk"
+}
+
 # The program behind the REPL of the web page is the one that `docs/build.sh` makes from this code.
 page_program() { docs/build.sh "$logs/play.wasm" && cmp "$logs/play.wasm" docs/play.wasm; }
 
@@ -160,6 +170,9 @@ as_wasm() {
     done
     if got=$(./bloonk build "$folder/tasks.bloonk" --target wasm 2>&1); then echo "race was accepted"; return 1; fi
     case $got in *'`race` needs more than one thread'*'tasks.bloonk:38:12'*) ;; *) echo "$got"; return 1 ;; esac
+    cp examples/channels.bloonk "$folder/"
+    if got=$(./bloonk build "$folder/channels.bloonk" --target wasm 2>&1); then echo "go was accepted"; return 1; fi
+    case $got in *'`go` needs more than one thread'*) ;; *) echo "$got"; return 1 ;; esac
     if got=$(./bloonk build "$folder/lines.bloonk" --target wasm -o "$folder/lines.wasm" 2>&1); then echo "files were accepted"; return 1; fi
     case $got in *'undefined symbol'*'in WebAssembly, a program has text in and out'*) ;; *) echo "$got"; return 1 ;; esac
 }
@@ -197,6 +210,7 @@ job build blood build bloonk.main -o bloonk
 for name in sum numbers collections edn functions macros daily failures tasks text orders; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
+job clojure-channels clojure -Sdeps "$core_async" -M test/clojure.clj examples/channels.bloonk
 finish
 
 printf ' x \n\n y\n' >"$logs/note"
@@ -235,7 +249,11 @@ job bad-data bad_data
 job at-once at_once
 job model-of-the-lock core_model at-once commands-at-once 2
 job model-of-the-editors core_model stop-line stop-line 1
+job model-of-the-channels core_model channels channels 6
 job found found
+job channels-too channels
+job channels example channels '4950 [1 4 9]
+:answer :too-late'
 job editor editor
 job repl repl_session
 job page-program page_program
@@ -246,6 +264,7 @@ for seed in ${SEEDS:-1 2 3}; do
     job "expressions-$seed" random_expressions "$seed"
     job "programs-$seed" random_programs "$seed"
     job "session-$seed" random_session "$seed"
+    job "channels-$seed" random_channels "$seed"
     job "page-session-$seed" page_session "$seed"
     job "page-expressions-$seed" page_expressions "$seed"
 done

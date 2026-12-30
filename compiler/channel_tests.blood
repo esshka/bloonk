@@ -1,0 +1,33 @@
+/// Tests for `compiler/channel.blood`. `test/channels.bloonk` and `test/channels.clj` run programs with channels.
+namespace bloonk
+
+priv fn with_channels(source: str) -> str { "(ns t.a (:require [clojure.core.async :as a :refer [chan go >! <! close! alts!]]))\n${source}" }
+
+priv fn channel_refusal(source: str) -> str { refusal_of_file(with_channels(source)) }
+
+test "the starter is the only fork near the code of the user" {
+    let out = adapted_file(with_channels("(defn f [xs] {:needs [std.tasks.Tasks]} (let [c (chan)] (go (>! c xs)) (<! c)))"))?
+    assert out.split("fork {").len() == 3 && out.contains("let bloonk_starter = fork { bloonk_starter_")
+    assert out.contains("defer bloonk.data.leave(bloonk_hub, bloonk_frame, bloonk_places, std.tasks.scope_token(), move bloonk_starter);")
+}
+
+test "a function that only uses a channel needs no hub" {
+    let out = adapted_file(with_channels("(defn f [c :- Chan] (<! c))"))?
+    assert !out.contains("hub()") && out.contains("bloonk.data.take(c, \"line 2\")?")
+    // With a channel of its own, it takes the hub of the first one.
+    assert adapted_file(with_channels("(defn f [c :- Chan] (let [d (chan 1)] (>! d 1) (<! c)))"))?.contains("let bloonk_hub = c.hub;")
+}
+
+test "what channels refuse" {
+    assert channel_refusal("(defn f [] (chan 1 2))") == "2:12 write this as `(chan)` or `(chan 10)`"
+    assert channel_refusal("(defn f [c :- Chan] (alts! c))").contains("with the channels in `[ ]`")
+    assert channel_refusal("(defn f [c :- Chan] (alts! [c] :when 1))").contains("only `:priority true` and `:default value`")
+    assert channel_refusal("(defn f [] (a/mult 1))").contains("has no `mult` in Bloonk yet")
+    assert channel_refusal("(defn f [] close!)").contains("is a form, not a value")
+    assert channel_refusal("(defn f [c] (<! c))").contains("make it first, and pass it on as `[c :- Chan]`")
+    assert channel_refusal("(defn f [] {:c (chan)})").contains("a channel is not plain data")
+    assert channel_refusal("(defn f [] (let [c (chan)] c))").contains("or out of the function that made it")
+    assert channel_refusal("(defn f [] :- Chan (let [c (chan)] c))").contains("a function cannot give back a channel that it made")
+    assert channel_refusal("(defn f [] (go 1))").contains("add `{:needs [std.tasks.Tasks]}`")
+    assert channel_refusal("(defstruct Chan [n :- i64])").contains("use a different name")
+}

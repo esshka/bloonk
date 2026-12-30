@@ -1,5 +1,5 @@
 ;; Runs the tests of a .bloonk file on real Clojure: the same tests must pass in both.
-;; Usage: clojure -M test/clojure.clj FILE.bloonk
+;; Usage: clojure -M test/clojure.clj FILE.bloonk, and for channels with `-Sdeps`, as in `all.sh`
 (require '[clojure.string :as str]
          '[clojure.test :as t])
 

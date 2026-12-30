@@ -410,6 +410,15 @@ priv fn emit_expr(mut w: Writer, n: Node) {
         .Lambda { .. } | .IfSome { .. } | .Spread(_) => put(mut w, "()"),
         // This is always a step, see `statement`.
         .Defer { .. } | .Try { .. } | .Tasks { .. } => put(mut w, "()"),
+        .Go(_) | .Frame { .. } => put(mut w, "()"),
+        .Code(text) => {
+            let lines = text.lines()
+            for i in 0..lines.len() {
+                if i > 0 { start_line(mut w) }
+                put(mut w, lines[i])
+            }
+        },
+        .Scoped { starter, body } => emit_scoped(mut w, starter, body),
         .Concurrent { head, limit, calls } => emit_concurrent(mut w, head, limit, calls),
         .Handled { body, arms, passes_on } => emit_try(mut w, body, arms, passes_on, .Value),
         .Fail(x) => {

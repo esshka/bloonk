@@ -1,0 +1,123 @@
+/// Tests for channels. `test/channels.clj` runs random programs with channels here and in real `core.async`.
+namespace bloonk.data
+
+/// A function with the channels `(chan room)` and `(chan)`, a `go` for each of `jobs`, and `body` as the rest of it.
+priv fn with_go(room: i64, jobs: Vec<str>, body: str) -> str needs { std.tasks.Tasks } fails { Bad } {
+    let all = hub()
+    defer free(move all)
+    let me = enter(all)
+    let a = chan(all, me, room)?
+    let b = chan(all, me, 0)?
+    let places: std.sync.Channel<u64> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move places)
+    let out = in_scope(all, me, places, a, b, jobs, body)?
+    check(all, me)?
+    edn(out)
+}
+
+priv fn in_scope(all: std.sync.Mutex<Hub>, me: u64, places: std.sync.Channel<u64>, a: Chan, b: Chan, jobs: Vec<str>, body: str) -> Val needs { std.tasks.Tasks } fails { Bad } {
+    scope {
+        let starter = fork { start_all(all, me, places, a.id, b.id, jobs) }
+        defer leave(all, me, places, std.tasks.scope_token(), move starter)
+        for _ in jobs { let _ = places.send(start(all, me, false, false, [])?) }
+        rest(body, a, b)?
+    }
+}
+
+priv fn start_all(all: std.sync.Mutex<Hub>, me: u64, places: std.sync.Channel<u64>, a: u64, b: u64, jobs: Vec<str>) needs { std.tasks.Tasks } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        loop {
+            let t = places.recv() ?? break
+            let i = tasks.len()
+            tasks.push(fork {
+                begin(all, t)
+                finish(all, t, try job(jobs[i], chan_at(all, a), chan_at(all, b)))
+            })
+        }
+        std.Vec.drain_with(move tasks) { move t => std.tasks.Task.join_ok(move t) }
+    }
+    no_more(all, me)
+}
+
+priv fn job(name: str, a: Chan, b: Chan) -> Kept needs { std.tasks.Tasks } fails { Bad } {
+    match name {
+        "five" => {
+            for i in 0i64..5i64 { let _ = put(a, .Int(i), "")? }
+            close(a)
+        },
+        // By then, the other side waits.
+        "close late" => {
+            sleep(200)?
+            close(a)
+        },
+        "for ever" => for i in 0i64..1_000_000i64 { let _ = put(a, .Int(i), "")? },
+        // From one channel to the other, until the first one is closed.
+        "pass on" => {
+            loop {
+                let x = take(a, "")?
+                if x is .Nil { break }
+                let _ = put(b, x, "")?
+            }
+            close(b)
+        },
+        _ => fail bad("no luck"),
+    }
+    .Nil
+}
+
+priv fn rest(name: str, a: Chan, b: Chan) -> Val fails { Bad } {
+    let out: Vec<Val> = []
+    let from = if name == "all of b" { b } else { a }
+    if name == "two" { return .Vector([take(a, "")?, take(a, "")?]) }
+    loop {
+        let x = take(from, "line 1")?
+        if x is .Nil { break }
+        out.push(move x)
+    }
+    .Vector(move out)
+}
+
+test "values go through in order, with room and without" {
+    provide { std.tasks.PoolTasks } {
+        for room in 0i64..7i64 {
+            assert with_go(room, ["five"], "all")? == "[0 1 2 3 4]"
+            assert with_go(room, ["five", "pass on"], "all of b")? == "[0 1 2 3 4]"
+        }
+    }
+}
+
+test "the end of a channel wakes the one who waits" {
+    provide { std.tasks.PoolTasks } { assert with_go(0, ["close late"], "all")? == "[]" }
+}
+
+test "a task that nobody can wake is stopped at the end of its function" {
+    provide { std.tasks.PoolTasks } { for room in 0i64..3i64 { assert with_go(room, ["for ever", "pass on"], "two")?.starts_with("[") } }
+}
+
+test "when all wait for each other, it is a failure with the reason" {
+    provide { std.tasks.PoolTasks } {
+        assert (try with_go(0, [], "all")) is .Err(e) && e.message.contains("the one at line 1 waits for ever")
+        assert (try with_go(0, ["pass on"], "all")) is .Err(e) && e.message.contains("waits for ever")
+        assert (try with_go(0, ["fail"], "all")) is .Err(e) && e.message == "no luck"
+    }
+}
+
+test "alts takes the first step that can be done" {
+    provide { std.tasks.PoolTasks } {
+        let all = hub()
+        defer free(move all)
+        let me = enter(all)
+        let a = chan(all, me, 1)?
+        let b = chan(all, me, 1)?
+        let t = timer(all, me, 5)
+        assert alts([a, b, t], [.Nil, .Nil, .Nil], [false, false, false], false, [], "")? == .Vector([.Nil, mark(t)])
+        assert alts([a, b], [.Nil, .Int(7)], [false, true], false, [], "")? == .Vector([.Bool(true), mark(b)])
+        assert alts([a, b], [.Nil, .Nil], [false, false], true, [], "")? == .Vector([.Int(7), mark(b)])
+        assert alts([a, b], [.Nil, .Nil], [false, false], true, [.Int(1)], "")? == .Vector([.Int(1), .Key("default")])
+        assert put(a, .Int(3), "")? && alts([a], [.Int(4)], [true], false, [.Nil], "")? == .Vector([.Nil, .Key("default")])
+        close(b)
+        assert put(b, .Int(1), "")? == false && take(b, "")? == .Nil && (try put(a, .Nil, "")) is .Err(_)
+        forget(all, me)
+    }
+}
