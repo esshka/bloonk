@@ -72,6 +72,10 @@ pub enum Expr {
     Go(Node),
     /// The body of a function that makes channels, or tasks with `has_go`.
     Frame { has_go: bool, body: Node },
+    /// `(dosync ..)`
+    Sync(Node),
+    /// The body of a function that makes refs.
+    Store(Node),
     /// `(defer ..)` and `(errdefer ..)`, by `word`: a step for the end of the block. It is never the last step.
     /// With `is_safe`, it drops its own failure.
     Defer { word: str, step: Node, is_safe: bool },
@@ -245,7 +249,7 @@ priv fn free(n: Node) -> Vec<str> {
             out
         },
         .Handled { body, arms, .. } => join_names(free(body), free_arms(arms)),
-        .Fail(x) | .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) | .Go(x) | .Frame { body: x, .. } | .Scoped { body: x, .. } => free(x),
+        .Fail(x) | .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) | .Go(x) | .Sync(x) | .Store(x) | .Frame { body: x, .. } | .Scoped { body: x, .. } => free(x),
         .As { value, .. } | .Spread(value) | .Defer { step: value, .. } => free(value),
         .Provide { layers, body } => {
             let out = free(body)

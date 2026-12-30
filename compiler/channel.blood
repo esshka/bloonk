@@ -37,6 +37,7 @@ priv fn check_async(at: Pos, name: str) fails { Error } {
 priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
     let name = async_name(s.aliases, head) ?? return .None
     check_async(at, name)?
+    if s.in_sync { fail problem(at, "a `dosync` cannot use channels, because all other transactions wait for it: do this before or after it") }
     let n = items.len() - 1
     let shape: str = match name {
         "chan" => if n < 2 { "" } else { "`(chan)` or `(chan 10)`" },
@@ -61,6 +62,7 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
         s.traffic = .Tasks
         let outer = s.clone()
         s.traffic = .None
+        s.makes_refs = false
         s.in_test = false
         s.in_loop = false
         s.target = .None
@@ -109,9 +111,10 @@ priv fn alts_form(mut s: Scope, at: Pos, items: Vec<Form>, place: Node) -> Expr 
     .Call { target: "bloonk.data.alts", args: [Node { at, expr: .Vector(move chans) }, Node { at, expr: .Vector(move gives) }, Node { at, expr: .Vector(move puts) }, move is_in_order, Node { at, expr: .Vector(move other) }, place.clone()] }
 }
 
-/// `body` of a function, with what its channels and tasks need around it.
+/// `body` of a function, with what its refs, channels and tasks need around it.
 priv fn framed(s: Scope, body: Node) -> Node {
-    if s.traffic is .None { body.clone() } else { Node { at: body.at, expr: .Frame { has_go: s.traffic is .Tasks, body: body.clone() } } }
+    let out = if s.traffic is .None { body.clone() } else { Node { at: body.at, expr: .Frame { has_go: s.traffic is .Tasks, body: body.clone() } } }
+    if s.makes_refs { Node { at: body.at, expr: .Store(out) } } else { out }
 }
 
 /// A line of a REPL is a `try` that shows each failure, so the frame goes inside of it.
@@ -128,9 +131,11 @@ priv fn framed_line(s: Scope, body: Node) -> Node {
 priv fn inner_frame(mut s: Scope, make: (mut Scope) -> Result<Node, Error>) -> Node fails { Error } {
     let traffic = s.traffic
     s.traffic = .None
+    let makes_refs = std.mem.replace(mut s.makes_refs, false)
     let body = make(mut s)?
     let out = framed(s, body)
     s.traffic = traffic
+    s.makes_refs = makes_refs
     out
 }
 
@@ -145,14 +150,16 @@ priv struct Around {
     next_types: Vec<Option<str>>
     held: Vec<str>
     hub: Option<str>
+    store: Option<str>
 }
 
 /// Goes into a new function with these locals. Nothing from around it counts there.
 priv fn go_inside(mut a: Adapter, move locals: Vec<Local>) -> Around {
     let hub = hub_of(locals)
+    let store = store_of(locals)
     Around {
         locals: std.mem.replace(mut a.locals, move locals), needs: std.mem.replace(mut a.needs, []), fails: std.mem.replace(mut a.fails, []),
-        next_types: std.mem.replace(mut a.next_types, []), held: std.mem.replace(mut a.held, []), hub: std.mem.replace(mut a.hub, move hub),
+        next_types: std.mem.replace(mut a.next_types, []), held: std.mem.replace(mut a.held, []), hub: std.mem.replace(mut a.hub, move hub), store: std.mem.replace(mut a.store, move store),
     }
 }
 
@@ -160,11 +167,12 @@ priv fn go_inside(mut a: Adapter, move locals: Vec<Local>) -> Around {
 priv fn go_back(mut a: Adapter, move around: Around) -> (Vec<str>, Vec<str>) {
     let needs = a.needs.clone()
     let failures = a.fails.clone()
-    let Around { locals, needs: outer_needs, fails: outer_fails, next_types, held, hub } = move around
+    let Around { locals, needs: outer_needs, fails: outer_fails, next_types, held, hub, store } = move around
     a.locals = move locals
     a.next_types = move next_types
     a.held = move held
     a.hub = move hub
+    a.store = move store
     a.needs = join_names(outer_needs, needs)
     a.fails = join_names(outer_fails, failures)
     (move needs, move failures)
@@ -246,12 +254,15 @@ priv fn scoped(mut a: Adapter, at: Pos, body: Node, ty: Option<str>, end: Want, 
         params.push(Param { at, name: x.clone(), ty: move full, mode })
     }
     let returns: str = if end is .Drop { UNIT } else { bare(complete(ty) ?? complete(type_of(mut a, body)) ?? VAL) }
+    let store = a.store.clone()
     let around = go_inside(mut a, move locals)
     a.hub = .Some(HUB)
+    if store is .Some(_) { a.store = .Some(STORE) }
     let code = own_slot(mut a, body, if end is .Drop { .None } else { .Some(returns.clone()) }, if end is .Drop { .Drop } else { .Keep }, [])
     let (needs, failures) = go_back(mut a, move around)
     let own = [Param { at, name: HUB, ty: "std.sync.Mutex<bloonk.data.Hub>", mode: .Borrow }, Param { at, name: FRAME, ty: "u64", mode: .Borrow }].to_vec()
     for p in from_outside(at, a.starts) { own.push(p.clone()) }
+    if store is .Some(_) { own.push(Param { at, name: STORE, ty: "std.sync.Mutex<bloonk.data.Store>", mode: .Borrow }) }
     let given = std.text.join([p.name.clone() for p in own], ", ")
 
     let starter = fresh(mut a, "starter")
@@ -278,7 +289,8 @@ priv fn scoped(mut a: Adapter, at: Pos, body: Node, ty: Option<str>, end: Want, 
         body: Node { at, expr: .Code(lines) },
     }))
     let name = fresh(mut a, "scope")
-    let first = [name_node(at, p.name) for p in own]
+    let around_store: str = store ?? STORE
+    let first = [name_node(at, if p.name == STORE { around_store } else { p.name }) for p in own]
     a.done.push(.Fn(Defn {
         at, name: name.clone(), doc: "", types: [], params: both(own, params), returns: move returns, needs: join_names(needs, [TASKS]), fails: failures.clone(),
         pre: [], post: [], body: Node { at, expr: .Scoped { starter: "${starter}(${given})", body: move code } },
@@ -314,10 +326,10 @@ priv fn own_go(mut a: Adapter, at: Pos, body: Node, wants: bool, live: Vec<str>)
     let chans = [name_node(at, "${p.name}.id") for p in task.params if p.ty == CHAN]
     for p in task.params {
         let name = "part${args.len()}"
-        // Blood lends a channel only from the function, so its number goes in.
-        let is_chan = p.ty == CHAN
+        // Blood lends a channel or a ref only from the function, so its number goes in.
+        let is_chan = p.ty == CHAN || p.ty == REF
         gives.push("${name}: ${p.name}${if is_chan { ".id" } else if p.ty == KEPT || is_plain(a, p.ty) { "" } else { ".clone()" }}")
-        args.push(if is_chan { "bloonk.data.chan_at(${HUB}, it.${name})" } else { "it.${name}" })
+        args.push(if p.ty == CHAN { "bloonk.data.chan_at(${HUB}, it.${name})" } else if is_chan { "bloonk.data.ref_at(${STORE}, it.${name})" } else { "it.${name}" })
         fields.push(Field { at, name: move name, ty: if is_chan { "u64" } else { p.ty.clone() } })
     }
     let ty = fresh(mut a, "Given").replace("bloonk_Given", "BloonkGiven")

@@ -112,6 +112,7 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 - `defservice`, `deflayer`, `provide`, `defer`, `errdefer`
 - `pmap`, `pvalues`, `race`, `with-timeout`, `Thread/sleep`
 - [channels](#channels): `chan`, `go`, `>!`, `<!`, `alts!`, `timeout`
+- [transactions](#transactions): `ref`, `dosync`, `alter`, `ref-set`
 
 ## Parameters and patterns
 
@@ -387,7 +388,7 @@ Work that runs at the same time:
 - In `pvalues`, `race` and `with-timeout`, a failure stops the other tasks.
 - No task outlives its form, so nothing runs on in secret.
 - A function that starts tasks says `{:needs [std.tasks.Tasks]}`. `main` and tests get the threads by themselves.
-- Plain data goes into a task and comes out as a copy. So two tasks never change the same value. For a shared value, use an atom in a layer.
+- Plain data goes into a task and comes out as a copy. So two tasks never change the same value. For a shared value, use a [ref](#transactions), or an atom in a layer.
 - A function that is a value cannot go into a task: `(pmap (fn [x] ..) xs)` is fine, but `(let [f (adder 1)] (pmap f xs))` fails. Write `(pmap (adder 1) xs)`.
 - A layer that tasks use can have typed parameters and atoms, but no parameters of plain data.
 - Only `Thread/sleep` and waiting for files or the network can stop early. A pure calculation runs to its end.
@@ -442,6 +443,35 @@ Tasks that send values to each other, as in `clojure.core.async`:
 - The rules for waiting are [proved in a model](verify/channels.bloonk).
 
 The full example is `examples/channels.bloonk`.
+
+## Transactions
+
+Values that change together, as in Clojure:
+
+```clojure
+(defn transfer [accounts :- Ref log :- Ref from to n]
+  (dosync
+    (alter accounts update from - n)
+    (alter accounts update to + n)
+    (alter log conj [from to n])
+    (when (neg? (get @accounts from))
+      (throw (ex-info "not enough money" {:who from})))))   ; puts back both refs
+
+(let [accounts (ref {:ann 100 :bob 50}) log (ref [])]
+  (transfer accounts log :ann :bob 30)
+  @accounts)                                                ; {:ann 70 :bob 80}
+```
+
+- There are `ref`, `dosync`, `alter`, `ref-set`, `@r` and `ensure`. `commute` does the same as `alter`.
+- **All or nothing.** After a failure, each ref has its old value again. A `dosync` in another one is a part of it.
+- **A body runs once.** Clojure can run it again, so there it must not print. In Bloonk it can.
+- One transaction runs at a time, and the others wait. A task that only reads does not wait: it gets the values from before the transaction. So keep a `dosync` short. It cannot start tasks, sleep or use channels.
+- A ref ends with the function that made it. So make it first, and pass it on as `[r :- Ref]`. It cannot go into a map or into a function value. In `pmap` and `go` it works.
+- Like an atom, a ref holds all plain data but functions.
+
+**Refs share their parts.** The old and the new value of a ref have most of their parts in common, so a change of a big map is cheap. This is so for `alter` with `assoc`, `dissoc`, `conj`, `disj`, `into`, `update`, `assoc-in` and `update-in`, and for `(get @r k)`, `(:k @r)` and `(count @r)`. All other functions work too, but on a copy of the whole value: `(alter r (fn [m] ..))`, `(reduce f 0 @r)`. A map in a ref with more than 8 entries does not keep the order of its keys.
+
+The rules are [proved in a model](verify/refs.bloonk). The full example is `examples/refs.bloonk`.
 
 ## Clean up with defer
 
@@ -516,7 +546,7 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 ## Limits
 
 - An empty `[]` or `{}`, or `Option/None`, is plain data when nothing around it tells its type. Write `(let [xs :- (Vec i64) []] ..)` for a typed one.
-- A changed copy of a big collection is a full copy. Clojure shares the old parts.
+- A changed copy of a big collection is a full copy, but not in a [ref](#transactions). Clojure always shares the old parts.
 - The text for wrong data does not say which line of your code asked for it.
 - A function of a service cannot have `& more`, contracts or type parameters.
 - A stop at run time in `bloonk run` shows the line of the `.blood` file.

@@ -1,0 +1,57 @@
+(ns test.refs
+  (:require [clojure.core.async :refer [go chan >! <!]]))
+
+; What `examples/refs.bloonk` does not show, and what Bloonk does and Clojure does not.
+
+(defn bump [r :- Ref] (alter r inc))
+(defn change [r :- Ref f x] (dosync (alter r (fn [m] (assoc m :k (f (:k m) x)))) (:k @r)))
+(defn sum-to [r :- Ref n] (dosync (loop [i 0] (when (< i n) (alter r + i) (recur (inc i)))) @r))
+(defn typed [r :- Ref] :- i64 (dosync (let [n :- i64 (count @r)] (+ n 1))))
+(defn silent [r :- Ref] :- unit (dosync (alter r inc)))
+(defn own-and-given [r :- Ref] (let [t (ref 5)] (dosync (alter r + @t) (ref-set t 0) [@r @t])))
+
+(deftest functions-with-refs
+  (let [r (ref 1) m (ref {:k 10}) v (ref [1 2])]
+    (dosync (bump r) (bump r))
+    (is (= @r 3))
+    (is (= (change m + 5) 15))
+    (is (= (sum-to r 5) 13))
+    (is (= (typed v) 3))
+    (silent r)
+    (is (= (own-and-given r) [19 0]))
+    (is (= (dosync (ensure r)) 19))
+    (is (= (dosync 7) 7))))
+
+(deftest parts-of-a-value
+  (let [r (ref {:a {:b 1} [1 2] :key :none nil})]
+    (is (= [(:a @r) (get @r [1 2]) (get @r :x 5) (:none @r 6) (:none @r) (count @r) (get-in @r [:a :b])] [{:b 1} :key 5 nil nil 3 1]))
+    (dosync (alter r update-in [:a :b] + 4) (alter r assoc-in [:a :c] 2) (alter r dissoc :none [1 2]))
+    (is (= @r {:a {:b 5 :c 2}}))))
+
+(deftest failures
+  (let [r (ref 1)]
+    ; As in Clojure, a failure that the outer one catches does not undo the inner one.
+    (dosync (alter r inc) (try (dosync (alter r + 10) (throw (ex-info "x" {}))) (catch Exception _ nil)))
+    (is (= @r 12))
+    (is (= (try (dosync (alter r inc) (quot 1 (- @r @r))) (catch Exception _ :no)) :no))
+    (is (= @r 12))
+    (is (= (try (bump r) (catch Exception e (ex-message e))) "`alter` works only inside of `dosync`"))
+    (is (thrown? Exception (dosync (ref-set r inc))))
+    ; The next transaction does not wait for one that failed.
+    (dosync (bump r))
+    (is (= @r 13))))
+
+(defn with-go [n]
+  {:needs [std.tasks.Tasks]}
+  (let [r (ref 0) done (chan 100)]
+    (doseq [i (range n)] (go (dosync (alter r + i)) (>! done i)))
+    (dotimes [_ n] (<! done))
+    @r))
+
+(deftest refs-in-a-go (is (= (with-go 20) 190)))
+
+; A body runs once, so it can print or count.
+(deftest runs-once
+  (let [r (ref 0) runs (ref 0)]
+    (pmap (fn [_] (dosync (alter runs inc) (alter r + 2) nil)) (range 100))
+    (is (= [@r @runs] [200 100]))))

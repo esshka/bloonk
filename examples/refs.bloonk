@@ -1,0 +1,56 @@
+(ns examples.refs)
+
+; Values that change together. The tests here also run with the real refs of Clojure.
+
+; Nobody sees the money on its way: other tasks see both accounts before the transfer, or both after it.
+(defn transfer [accounts :- Ref log :- Ref from to n]
+  (dosync
+    (alter accounts update from - n)
+    (alter accounts update to + n)
+    (alter log conj [from to n])
+    ; A failure puts back everything.
+    (when (neg? (get @accounts from))
+      (throw (ex-info "not enough money" {:who from})))))
+
+(defn try-transfer [accounts :- Ref log :- Ref from to n]
+  (try
+    (transfer accounts log from to n)
+    :done
+    (catch Exception e (ex-message e))))
+
+(deftest all-or-nothing
+  (let [accounts (ref {:ann 100 :bob 50})
+        log (ref [])]
+    (is (= (try-transfer accounts log :ann :bob 30) :done))
+    (is (= (try-transfer accounts log :ann :bob 300) "not enough money"))
+    (is (= @accounts {:ann 70 :bob 80}))
+    (is (= @log [[:ann :bob 30]]))))
+
+(deftest many-tasks
+  (let [accounts (ref {0 100 1 100 2 100})
+        log (ref [])
+        sums (pmap (fn [i]
+                     (do (try-transfer accounts log (mod i 3) (mod (+ i 1) 3) 7)
+                         (reduce + (vals @accounts))))
+                   (range 60))]
+    (is (= (distinct sums) [300]))
+    (is (= (count @log) 60))))
+
+; A `dosync` in another one is a part of it.
+(defn add-both [a :- Ref b :- Ref n]
+  (dosync (alter a + n) (alter b + n)))
+
+(deftest one-in-another
+  (let [a (ref 1) b (ref 2)]
+    (try
+      (dosync (add-both a b 10) (throw (ex-info "no" {})))
+      (catch Exception _ nil))
+    (is (= [@a @b] [1 2]))
+    (dosync (add-both a b 10) (ref-set a (* 2 @a)) (commute b inc))
+    (is (= [@a @b] [22 13]))))
+
+(defn main []
+  (let [accounts (ref {:ann 100 :bob 50}) log (ref [])]
+    (println (try-transfer accounts log :ann :bob 30))
+    (println (try-transfer accounts log :bob :ann 500))
+    (println @accounts)))

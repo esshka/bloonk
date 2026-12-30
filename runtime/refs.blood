@@ -1,0 +1,222 @@
+/// `ref`, `dosync` and `alter`. All refs that can meet are in one store, and one transaction runs at a time.
+///
+/// So a transaction runs once, and nobody sees half of it: other tasks read the values from before it, and do not wait.
+namespace bloonk.data
+
+@derive(std.Copy)
+pub struct Ref { pub db: view std.sync.Mutex<Store>, pub id: u64 }
+
+/// `owner` is the task with the transaction that runs, or 0. `old` has the values from before it. The other
+/// transactions wait at `gate`, and not at the lock of the store, so that tasks can read.
+pub linear struct Store {
+    priv heap: Heap, priv refs: Vec<Held>, priv old: Vec<Held>, priv owner: u64, priv start: HeapMark, priv outer: HeapMark
+    priv gate: std.sync.Shared<std.sync.Semaphore>
+}
+
+pub fn refs() -> std.sync.Mutex<Store> { refs_on(new_heap()) }
+
+priv fn refs_on(move heap: Heap) -> std.sync.Mutex<Store> {
+    let mark = heap.floor
+    let gate = std.sync.Shared.new(std.sync.Semaphore.new(1))
+    std.sync.Mutex.new(Store { heap: move heap, refs: [], old: [], owner: 0, start: mark, outer: mark, gate: move gate })
+}
+
+pub fn free_refs(move db: std.sync.Mutex<Store>) {
+    let Store { gate, .. } = std.sync.Mutex.into_inner(move db)
+    std.sync.Shared.release(move gate)
+}
+
+/// The start of `dosync`. It is false for a `dosync` in another one, which is a part of that one.
+pub fn sync_begin(db: std.sync.Mutex<Store>) -> bool {
+    let me = std.tasks.job_id()
+    if db.with({ s => s.owner == me }) { return false }
+    let gate = db.with { s => s.gate.share() }
+    gate.with { g => g.acquire(1) }
+    std.sync.Shared.release(move gate)
+    db.with { s =>
+        s.old = s.refs.clone()
+        // The nodes from before stay as they are, so there is nothing to undo in them.
+        s.outer = heap_enter(mut s.heap)
+        s.start = s.heap.floor
+        s.owner = me
+    }
+    true
+}
+
+/// The body failed: each ref has its old value again.
+pub fn sync_undo(db: std.sync.Mutex<Store>, is_new: bool) {
+    if !is_new { return }
+    db.with { s =>
+        heap_leave(mut s.heap, s.outer)
+        s.refs = s.old.clone()
+        s.owner = 0
+        heap_forget(mut s.heap, s.start)
+        s.gate.with { g => g.release(1) }
+    }
+}
+
+/// The end of `dosync`, also after `sync_undo`.
+pub fn sync_end(db: std.sync.Mutex<Store>, is_new: bool) {
+    let me = std.tasks.job_id()
+    if !is_new || !db.with({ s => s.owner == me }) { return }
+    db.with { s =>
+        heap_leave(mut s.heap, s.outer)
+        s.old = []
+        s.owner = 0
+        heap_turn(mut s.heap, mut s.refs)
+        s.gate.with { g => g.release(1) }
+    }
+}
+
+/// `(ref x)`
+pub fn ref(db: std.sync.Mutex<Store>, x: Val) -> Ref fails { Bad } {
+    let is_new = sync_begin(db)
+    let id = db.with { s => try add_ref(mut s, x) }
+    if id is .Err(_) { sync_undo(db, is_new) } else { sync_end(db, is_new) }
+    ref_at(db, id?)
+}
+
+priv fn add_ref(mut s: Store, x: Val) -> u64 fails { Bad } {
+    let v = put_in(mut s.heap, x)?
+    s.refs.push(move v)
+    s.refs.len() - 1
+}
+
+pub fn ref_at(db: std.sync.Mutex<Store>, id: u64) -> Ref { Ref { db, id } }
+
+/// What this task sees: its own changes, or the values from before the transaction of another task.
+priv fn seen(s: Store, id: u64) -> Held {
+    let is_mine = s.owner == 0 || s.owner == std.tasks.job_id()
+    (if is_mine { s.refs.get_cloned(id) } else { s.old.get_cloned(id) }) ?? Held.Nil
+}
+
+/// `@r`
+pub fn read_ref(r: Ref) -> Val { r.db.with { s => take_out(s.heap, seen(s, r.id)) } }
+
+// These read a part of a value without a copy of all of it.
+
+/// `(get @r k)`
+pub fn ref_get(r: Ref, k: Val, other: Val) -> Val {
+    r.db.with { s =>
+        let from = heap_mark(s.heap)
+        let key = try put_in(mut s.heap, k)
+        let found: Option<Held> = if key is .Ok(held) { held_find(s.heap, seen(s, r.id), held) } else { .None }
+        let out = if found is .Some(x) { take_out(s.heap, x) } else { other.clone() }
+        // A key that is a collection made nodes, and nobody else has them.
+        if heap_mark(s.heap) != from { heap_forget(mut s.heap, from) }
+        out
+    }
+}
+
+/// `(count @r)`
+pub fn ref_count(r: Ref) -> i64 fails { Bad } {
+    let n = r.db.with { s => try held_count(s.heap, seen(s, r.id)) }
+    n?
+}
+
+priv fn need_sync(r: Ref, name: str) fails { Bad } {
+    let me = std.tasks.job_id()
+    if !r.db.with({ s => s.owner == me }) { fail bad("`${name}` works only inside of `dosync`") }
+}
+
+/// `(ref-set r x)`
+pub fn ref_set(r: Ref, x: Val) -> Val fails { Bad } {
+    need_sync(r, "ref-set")?
+    let done = r.db.with { s => try set_ref(mut s, r.id, x) }
+    done?
+    x.clone()
+}
+
+priv fn set_ref(mut s: Store, id: u64, x: Val) fails { Bad } { s.refs[id] = put_in(mut s.heap, x)? }
+
+/// `(alter r f a b)`: the new value is `(f old a b)`.
+pub fn alter(r: Ref, f: Val, args: Vec<Val>) -> Val fails { Bad } {
+    alter_only(r, f, args)?
+    read_ref(r)
+}
+
+/// `alter` when nobody uses its result, which would be a copy.
+pub fn alter_only(r: Ref, f: Val, args: Vec<Val>) fails { Bad } {
+    need_sync(r, "alter")?
+    let name = core_name(f)
+    let is_done = r.db.with { s => try alter_quick(mut s, r.id, name, args) }
+    if is_done? { return }
+    let n = args.len()
+    if n > 1 && (name == "update" || name == "update-in" && args[0] is .Vector(ks) && !ks.is_empty()) {
+        let ks: Vec<Val> = if name == "update-in" && args[0] is .Vector(xs) { xs.clone() } else { [args[0].clone()] }
+        let old = r.db.with { s => try value_in(mut s, r.id, ks) }
+        let all: Vec<Val> = [old?]
+        for i in 2..n { all.push(args[i].clone()) }
+        // The function runs with no lock, so other tasks can read.
+        let new = call(args[1], all)?
+        let done = r.db.with { s => try set_in(mut s, r.id, ks, new) }
+        return done?
+    }
+    let all: Vec<Val> = [read_ref(r)]
+    for x in args { all.push(x.clone()) }
+    let new = if name == "update-in" && n > 1 { core_update_in(all[0], args[0], args[1], rest_from(args, 2))? } else { call(f, all)? }
+    let done = r.db.with { s => try set_ref(mut s, r.id, new) }
+    done?
+}
+
+/// The name of a function from `core`, or an empty text.
+priv fn core_name(f: Val) -> str {
+    if f is .Fn(it) && it.has_rest && it.takes == 0 && it.held.len() == 1 && it.held[0] is .Text(t) && t == it.name { it.name.clone() } else { "" }
+}
+
+/// Changes only a part of the value, when the function is one of these. False for all others.
+priv fn alter_quick(mut s: Store, id: u64, name: str, args: Vec<Val>) -> bool fails { Bad } {
+    let n = args.len()
+    let is_quick = match name {
+        "assoc" => n > 1 && n % 2 == 0,
+        "dissoc" | "disj" | "conj" => n > 0,
+        "into" => n == 1,
+        "assoc-in" => n == 2 && args[0] is .Vector(ks) && !ks.is_empty(),
+        _ => false,
+    }
+    if !is_quick { return false }
+    if name == "assoc-in" {
+        if args[0] is .Vector(ks) { set_in(mut s, id, ks, args[1])? }
+        return true
+    }
+    let xs = if name == "into" { items(args[0])? } else { args.clone() }
+    let v = s.refs[id].clone()
+    let i: u64 = 0
+    while i < xs.len() {
+        let x = put_in(mut s.heap, xs[i])?
+        i += 1
+        if name == "assoc" {
+            let y = put_in(mut s.heap, xs[i])?
+            i += 1
+            v = held_assoc(mut s.heap, v, x, y)?
+        } else if name == "dissoc" { v = held_dissoc(mut s.heap, v, x)? } else if name == "disj" { v = held_disj(mut s.heap, v, x)? } else { v = held_conj(mut s.heap, v, x)? }
+    }
+    s.refs[id] = move v
+    true
+}
+
+/// `(get-in value ks)`
+priv fn value_in(mut s: Store, id: u64, ks: Vec<Val>) -> Val fails { Bad } {
+    let v = s.refs[id].clone()
+    for k in ks {
+        let held = put_in(mut s.heap, k)?
+        v = held_get(s.heap, v, held)
+    }
+    take_out(s.heap, v)
+}
+
+/// `(assoc-in value ks x)`
+priv fn set_in(mut s: Store, id: u64, ks: Vec<Val>, x: Val) fails { Bad } {
+    let keys: Vec<Held> = []
+    let wholes: Vec<Held> = [s.refs[id].clone()]
+    for i in 0..ks.len() {
+        keys.push(put_in(mut s.heap, ks[i])?)
+        if i + 1 < ks.len() { wholes.push(held_get(s.heap, wholes[i], keys[i])) }
+    }
+    let new = put_in(mut s.heap, x)?
+    for i in 0..ks.len() {
+        let at = ks.len() - 1 - i
+        new = held_assoc(mut s.heap, wholes[at], keys[at], new)?
+    }
+    s.refs[id] = move new
+}

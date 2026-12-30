@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 out=${1:-text}
 mkdir -p "$out"
-for name in data derive edn function atom pattern string core channel; do
+for name in data derive edn function atom pattern string core channel held heap trie table grow held_core refs; do
     {
         echo '/// Made by `runtime/embed.sh`: do not change it here.'
         echo 'namespace bloonk'

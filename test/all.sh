@@ -155,6 +155,14 @@ channels() {
     ./bloonk test "$folder/channels.bloonk"
 }
 
+# Transactions mean the same as in Clojure.
+random_refs() { clojure -M test/refs.clj ./bloonk "$1" 25; }
+
+refs() {
+    folder=$(own_folder test/refs.bloonk)
+    ./bloonk test "$folder/refs.bloonk"
+}
+
 # The program behind the REPL of the web page is the one that `docs/build.sh` makes from this code.
 page_program() { docs/build.sh "$logs/play.wasm" && cmp "$logs/play.wasm" docs/play.wasm; }
 
@@ -207,7 +215,7 @@ job embedded embedded
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
-for name in sum numbers collections edn functions macros daily failures tasks text orders; do
+for name in sum numbers collections edn functions macros daily failures tasks text orders refs; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
 job clojure-channels clojure -Sdeps "$core_async" -M test/clojure.clj examples/channels.bloonk
@@ -250,7 +258,12 @@ job at-once at_once
 job model-of-the-lock core_model at-once commands-at-once 2
 job model-of-the-editors core_model stop-line stop-line 1
 job model-of-the-channels core_model channels channels 6
+job model-of-the-refs core_model refs refs 3
 job found found
+job refs-too refs
+job refs example refs ':done
+not enough money
+{:ann 70, :bob 80}'
 job channels-too channels
 job channels example channels '4950 [1 4 9]
 :answer :too-late'
@@ -265,6 +278,7 @@ for seed in ${SEEDS:-1 2 3}; do
     job "programs-$seed" random_programs "$seed"
     job "session-$seed" random_session "$seed"
     job "channels-$seed" random_channels "$seed"
+    job "refs-$seed" random_refs "$seed"
     job "page-session-$seed" page_session "$seed"
     job "page-expressions-$seed" page_expressions "$seed"
 done

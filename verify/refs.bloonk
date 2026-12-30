@@ -1,0 +1,60 @@
+(ns verified.refs)
+
+; `runtime/refs.blood`: two tasks that each move 1 from `x` to `y` in a `dosync`, step by step, and readers that can come
+; at any time. A transaction can fail after each step. The question: can a reader see money that is lost or made?
+
+(defenum At Before Started Took Gave Ended {:derive [Copy Eq Hash Show]})
+
+; `owner` is the task with the transaction that runs, or 0. `old-x` and `old-y` are from before it.
+(defstruct State
+  [x :- i64
+   y :- i64
+   old-x :- i64
+   old-y :- i64
+   owner :- i64
+   first :- At
+   second :- At]
+  {:derive [Eq Hash Show]})
+
+(defenum Action
+  (Begin [n :- i64])
+  (Step [n :- i64])
+  (Fail [n :- i64])
+  Rest
+  {:derive [Show]})
+
+(defn at-of [s :- State n :- i64] :- At (if (= n 1) (:first s) (:second s)))
+(defn go-to [s :- State n :- i64 at :- At] :- State (if (= n 1) (assoc s :first at) (assoc s :second at)))
+(defn runs [s :- State n :- i64] :- bool
+  (and (not= (at-of s n) At/Before) (not= (at-of s n) At/Ended)))
+
+(defn begin [s :- State n :- i64] :- State
+  (go-to (assoc s :old-x (:x s) :old-y (:y s) :owner n) n At/Started))
+
+(defn step [s :- State n :- i64] :- State
+  (cond (= (at-of s n) At/Started) (go-to (assoc s :x (- (:x s) 1)) n At/Took)
+        (= (at-of s n) At/Took) (go-to (assoc s :y (+ (:y s) 1)) n At/Gave)
+        :else (go-to (assoc s :owner 0) n At/Ended)))
+
+(defn undo [s :- State n :- i64 puts-back :- bool] :- State
+  (go-to (if puts-back (assoc s :x (:old-x s) :y (:old-y s) :owner 0) (assoc s :owner 0)) n At/Ended))
+
+; What a task sees that has no transaction.
+(defn seen [s :- State reads-old :- bool] :- i64
+  (if (and reads-old (not= (:owner s) 0)) (+ (:old-x s) (:old-y s)) (+ (:x s) (:y s))))
+
+; `waits`: a transaction starts only when no other one runs. `puts-back`: a failure puts back the old values.
+; `reads-old`: a reader gets the values from before the transaction that runs.
+(defmodel refs [waits puts-back reads-old]
+  (start (State {:x 2 :y 0 :old-x 2 :old-y 0 :owner 0 :first At/Before :second At/Before}))
+  (actions (Action/Begin 1) (Action/Begin 2) (Action/Step 1) (Action/Step 2) (Action/Fail 1) (Action/Fail 2) Action/Rest)
+  (step [s :- State a :- Action]
+    (match a
+      (Action/Begin n) (if (and (= (at-of s n) At/Before) (or (= (:owner s) 0) (not waits))) (Option/Some (begin s n)) Option/None)
+      (Action/Step n) (if (runs s n) (Option/Some (step s n)) Option/None)
+      (Action/Fail n) (if (runs s n) (Option/Some (undo s n puts-back)) Option/None)
+      Action/Rest (if (and (= (:first s) At/Ended) (= (:second s) At/Ended)) (Option/Some s) Option/None)))
+  (never "a reader sees half of a transaction" [s] (not= (seen s reads-old) 2))
+  (never "a transaction is lost" [s]
+    (and (= (:owner s) 0) (= (:first s) At/Ended) (= (:second s) At/Ended) (not= (+ (:x s) (:y s)) 2)))
+  {:deadlock true})

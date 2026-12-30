@@ -1,0 +1,182 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_HEAP: str = r###"
+
+
+priv struct Heap {
+    inner: Vec<Vec<u64>>, leaves: Vec<Vec<Held>>, inner_ages: Vec<u64>, leaf_ages: Vec<u64>
+    age: u64, floor: HeapMark, limit: u64
+    /// All ones. The tests use fewer bits, to get keys with equal hashes.
+    hash_bits: u64
+}
+
+/// The number of nodes when a transaction started. Nodes below it are old.
+@derive(Copy, Eq)
+priv struct HeapMark { inner: u64, leaves: u64, limit: u64 }
+
+/// New nodes that can come before `heap_turn` looks at them.
+priv const FIRST_NODES: u64 = 1024
+
+/// A node number has the place in the low bits and the age in the high bits. A place gets a new age when it is used
+/// again, so a value that left its transaction stops the program and never reads other data.
+priv const PLACE_BITS: u64 = 40
+priv const PLACE_MASK: u64 = (1 << 40) - 1
+priv const AGE_MASK: u64 = (1 << 24) - 1
+
+priv fn new_heap() -> Heap { with_hash_bits(0xffff_ffff_ffff_ffff) }
+
+/// Node 0 of each kind is empty and always there.
+priv fn with_hash_bits(hash_bits: u64) -> Heap {
+    let floor = HeapMark { inner: 1, leaves: 1, limit: FIRST_NODES }
+    Heap { inner: [[]], leaves: [[]], inner_ages: [0], leaf_ages: [0], age: 0, floor, limit: FIRST_NODES, hash_bits }
+}
+
+priv fn heap_size(h: Heap) -> u64 { h.inner.len() + h.leaves.len() }
+
+priv fn add_inner(mut h: Heap, move xs: Vec<u64>) -> u64 {
+    h.inner.push(move xs)
+    h.inner_ages.push(h.age)
+    (h.age << PLACE_BITS) | (h.inner.len() - 1)
+}
+
+priv fn add_leaf(mut h: Heap, move xs: Vec<Held>) -> u64 {
+    h.leaves.push(move xs)
+    h.leaf_ages.push(h.age)
+    (h.age << PLACE_BITS) | (h.leaves.len() - 1)
+}
+
+/// The place of an inner node. It traps when the node was dropped.
+priv fn inner_at(h: Heap, id: u64) -> u64 { live_place(h.inner_ages, id) }
+priv fn leaf_at(h: Heap, id: u64) -> u64 { live_place(h.leaf_ages, id) }
+
+priv fn live_place(ages: Vec<u64>, id: u64) -> u64 {
+    assert is_live(ages, id)
+    id & PLACE_MASK
+}
+
+priv fn is_live(ages: Vec<u64>, id: u64) -> bool { (id & PLACE_MASK) < ages.len() && ages[id & PLACE_MASK] == id >> PLACE_BITS }
+
+/// True when `leaf` has a free place at `used` that no other version can see. An old leaf is never changed: it would
+/// point to a new node.
+priv fn is_open(h: Heap, leaf: u64, used: u64) -> bool {
+    let i = leaf_at(h, leaf)
+    i >= h.floor.leaves && h.leaves[i].len() == used
+}
+
+priv fn heap_mark(h: Heap) -> HeapMark { HeapMark { inner: h.inner.len(), leaves: h.leaves.len(), limit: 0 } }
+
+/// A transaction starts, or a function that makes a table in place. `heap_leave` ends it, also after a failure.
+priv fn heap_enter(mut h: Heap) -> HeapMark {
+    let outer = HeapMark { limit: h.limit, ..h.floor }
+    h.floor = heap_mark(h)
+    h.limit = heap_size(h) + FIRST_NODES
+    outer
+}
+
+priv fn heap_leave(mut h: Heap, outer: HeapMark) {
+    h.limit = outer.limit
+    h.floor = outer
+}
+
+/// `roots` must have each value that can hold a new node.
+priv fn heap_turn(mut h: Heap, mut roots: Vec<Held>) { if heap_size(h) >= h.limit { collect_heap(mut h, mut roots) } }
+
+priv struct Moves { inner: Vec<Vec<u64>>, leaves: Vec<Vec<Held>>, inner_ages: Vec<u64>, leaf_ages: Vec<u64>, seen_inner: Vec<u64>, seen_leaves: Vec<u64> }
+
+priv fn collect_heap(mut h: Heap, mut roots: Vec<Held>) {
+    let from = h.floor
+    let inner = cut_off(mut h.inner, from.inner)
+    let leaves = cut_off(mut h.leaves, from.leaves)
+    let m = Moves {
+        seen_inner: Vec.filled(inner.len(), 0), seen_leaves: Vec.filled(leaves.len(), 0), inner: move inner, leaves: move leaves
+        inner_ages: cut_off(mut h.inner_ages, from.inner), leaf_ages: cut_off(mut h.leaf_ages, from.leaves)
+    }
+    h.age = (h.age + 1) & AGE_MASK
+    for i in 0..roots.len() { roots[i] = moved_value(mut h, mut m, roots[i]) }
+    let kept = heap_size(h) - from.inner - from.leaves
+    h.limit = heap_size(h) + kept + FIRST_NODES
+}
+
+/// Takes the items from number `n` on.
+priv fn cut_off<A>(mut xs: Vec<A>, n: u64) -> Vec<A> {
+    let out: Vec<A> = Vec.with_capacity(xs.len() - n)
+    while xs.len() > n { out.push(xs.pop() ?? break) }
+    out.reverse()
+    out
+}
+
+priv fn moved_value(mut h: Heap, mut m: Moves, v: Held) -> Held {
+    match v {
+        .Vector(p) => Held.Vector(move_vector(mut h, mut m, p)),
+        .List(p) => Held.List(move_vector(mut h, mut m, p)),
+        .Map(t) => Held.Map(move_table(mut h, mut m, t)),
+        .Set(t) => Held.Set(move_table(mut h, mut m, t)),
+        other => other.clone(),
+    }
+}
+
+priv fn move_vector(mut h: Heap, mut m: Moves, p: Trie) -> Trie {
+    let root = if p.root == 0 { 0u64 } else { move_inner(mut h, mut m, p.root, p.shift) }
+    Trie { root, tail: move_leaf(mut h, mut m, p.tail), ..p }
+}
+
+priv fn move_leaf(mut h: Heap, mut m: Moves, id: u64) -> u64 {
+    if (id & PLACE_MASK) < h.floor.leaves {
+        let _ = leaf_at(h, id)
+        return id
+    }
+    let k = live_place(m.leaf_ages, id - h.floor.leaves)
+    if m.seen_leaves[k] != 0 { return m.seen_leaves[k] }
+    let xs = m.leaves[k].clone()
+    for i in 0..xs.len() { if xs[i] is .List(_) | .Vector(_) | .Set(_) | .Map(_) { xs[i] = moved_value(mut h, mut m, xs[i]) } }
+    let new = add_leaf(mut h, move xs)
+    m.seen_leaves[k] = new
+    new
+}
+
+/// A node of a vector. Below `shift` 5 there are leaves.
+priv fn move_inner(mut h: Heap, mut m: Moves, id: u64, shift: u64) -> u64 {
+    if shift == 0 { return move_leaf(mut h, mut m, id) }
+    if (id & PLACE_MASK) < h.floor.inner {
+        let _ = inner_at(h, id)
+        return id
+    }
+    let k = live_place(m.inner_ages, id - h.floor.inner)
+    if m.seen_inner[k] != 0 { return m.seen_inner[k] }
+    let xs = m.inner[k].clone()
+    for i in 0..xs.len() { xs[i] = move_inner(mut h, mut m, xs[i], shift - 5) }
+    let new = add_inner(mut h, move xs)
+    m.seen_inner[k] = new
+    new
+}
+
+priv fn move_table(mut h: Heap, mut m: Moves, t: Table) -> Table {
+    Table { node: if t.is_tree { move_branch(mut h, mut m, t.node) } else { move_leaf(mut h, mut m, t.node) }, ..t }
+}
+
+/// A node of a map or a set.
+priv fn move_branch(mut h: Heap, mut m: Moves, id: u64) -> u64 {
+    if (id & PLACE_MASK) < h.floor.inner {
+        let _ = inner_at(h, id)
+        return id
+    }
+    let k = live_place(m.inner_ages, id - h.floor.inner)
+    if m.seen_inner[k] != 0 { return m.seen_inner[k] }
+    let xs = m.inner[k].clone()
+    xs[NODE_LEAF] = move_leaf(mut h, mut m, xs[NODE_LEAF])
+    for i in KIDS_FROM..xs.len() { xs[i] = move_branch(mut h, mut m, xs[i]) }
+    let new = add_inner(mut h, move xs)
+    m.seen_inner[k] = new
+    new
+}
+
+/// Drops all nodes from `from` on. No older node points to them.
+priv fn heap_forget(mut h: Heap, from: HeapMark) {
+    h.inner.truncate(from.inner)
+    h.leaves.truncate(from.leaves)
+    h.inner_ages.truncate(from.inner)
+    h.leaf_ages.truncate(from.leaves)
+    h.age = (h.age + 1) & AGE_MASK
+}
+"###;

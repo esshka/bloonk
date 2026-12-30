@@ -58,6 +58,8 @@ priv struct Adapter {
     in_layer: bool
     /// The hub of the channels that the function around has.
     hub: Option<str>
+    /// The store of the refs that the function around has.
+    store: Option<str>
     /// Each `go` of the function around.
     starts: Vec<Start>
 }
@@ -98,7 +100,7 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
     }
     let a = Adapter {
         known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
-        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, starts: [],
+        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, starts: [],
     }
     add_outside(mut a)
     let items = adapt_items(mut a, m.items)
@@ -169,6 +171,7 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
     a.fails = []
     a.next_types = []
     a.hub = .None
+    a.store = .None
     a.starts = []
     a.open_types = if item is .Fn(d) { [t.name.clone() for t in d.types] } else { [] }
     match item {
@@ -190,6 +193,7 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
                 })
             }
             a.hub = hub_of(a.locals)
+            a.store = store_of(a.locals)
             let pre = [adapt_contract(mut a, p) for p in d.pre]
             push_local(mut a, RESULT, true, .Some(d.returns.clone()))
             let post = [adapt_contract(mut a, p) for p in d.post]
@@ -347,7 +351,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         },
         .Core { name, args } => {
             let .Some(calls) = core_call(mut a, at, name, args) else { return n.clone() }
-            return own(mut a, calls, want, live)
+            return own(mut a, if want is .Drop { unread(calls) } else { calls }, want, live)
         },
         .Each { item, source, keep, body } => own_each(mut a, item, source, keep, body, ty, live),
         .Fold { acc, item, source, body } => own_fold(mut a, acc, item, source, body, live),
@@ -450,6 +454,8 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         .Provide { layers, body } => own_provide(mut a, layers, body, ty, end, live),
         .Fail(x) => own_fail(mut a, at, x, live),
         .Go(body) => return own_go(mut a, at, body, !(want is .Drop), live),
+        .Sync(body) => return own_sync(mut a, at, body, ty, end, live),
+        .Store(body) => return own_store(mut a, at, body, ty, end, live),
         .Frame { has_go, body } => return own_frame(mut a, at, has_go, body, ty, end, live),
         .Tasks { word, item, from, arms } => return own_tasks(mut a, at, word, item, from, arms, ty, end, live),
         .Try { body, catches } => own_try(mut a, body, catches, ty, end, live),
@@ -472,14 +478,6 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
     }
     let new = Node { at, expr: move expr }
     if want is .Drop && ty is .None && n.expr is .Vector(_) | .Each { .. } { with_type(mut a, n, new) } else { new }
-}
-
-priv fn find_local_type(a: Adapter, name: str) -> Option<Local> {
-    let found: Option<Local> = .None
-    for l in a.locals {
-        if l.name == name { found = .Some(l.clone()) }
-    }
-    found
 }
 
 priv fn own_name(a: Adapter, at: Pos, x: str, want: Want, live: Vec<str>) -> Expr {

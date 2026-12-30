@@ -1,0 +1,112 @@
+/// `ref`, `dosync`, `alter` and `ref-set`. `runtime/refs.blood` has the code behind them.
+///
+/// A function that makes refs has a store for them, and a function that gets a ref uses the store of that one. So all refs
+/// that a function can see are in one store, and `dosync` needs no list of them.
+namespace bloonk
+
+priv const REF: str = "bloonk.data.Ref"
+/// The local with the store.
+priv const STORE: str = "bloonk_refs"
+
+/// `.None` when `head` is not one of these forms.
+priv fn ref_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
+    let n = items.len() - 1
+    let shape: str = match head {
+        "ref" => if n == 1 { "" } else { "`(ref 0)`" },
+        "ensure" => if n == 1 { "" } else { "`(ensure r)`" },
+        "ref-set" => if n == 2 { "" } else { "`(ref-set r value)`" },
+        "alter" | "commute" => if n > 1 { "" } else { "`(${head} r f)`, with more values after `f` if it needs them" },
+        "dosync" => if n > 0 { "" } else { "`(dosync body ..)`" },
+        _ => return .None,
+    }
+    if !shape.is_empty() { fail problem(at, "write this as ${shape}") }
+    if head == "dosync" {
+        // The body is a part of its own: a `recur` cannot leave it.
+        let target = std.mem.replace(mut s.target, .None)
+        let was_in = std.mem.replace(mut s.in_sync, true)
+        let body = sequence(mut s, at, items, 1, false)?
+        s.target = target
+        s.in_sync = was_in
+        return .Some(.Sync(body))
+    }
+    if head == "ref" { s.makes_refs = true }
+    let args = arguments(mut s, items)?
+    if n > 1 && items[2].kind is .Sym(f) && (f == "update" || f == "update-in") && find_local(s, f) is .None && !is_known(s, f) {
+        // With this one, `alter` changes only a part of the value.
+        args[1] = call(at, "bloonk.data.core", [Node { at, expr: .Text(f.clone()) }])
+    }
+    .Some(.Core { name: match head { "ensure" => "deref", "commute" => "alter", _ => head.clone() }, args: move args })
+}
+
+/// The store of the first ref that a function can see.
+priv fn store_of(locals: Vec<Local>) -> Option<str> {
+    for l in locals { if l.ty is .Some(t) && bare(t) == REF { return .Some("${l.name}.db") } }
+    .None
+}
+
+priv fn is_ref(mut a: Adapter, n: Node) -> bool { type_of(mut a, n) is .Some(t) && bare(t) == REF }
+
+/// `.None` when this is a call for an atom.
+priv fn ref_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
+    if name == "ref" { return .Some(call(at, "bloonk.data.ref", [name_node(at, a.store ?? STORE), args[0].clone()])) }
+    if !is_ref(mut a, args[0]) {
+        if name == "alter" || name == "ref-set" { fault(mut a, at, "`${name}` needs a ref: make it with `(ref value)`, or take it as a parameter `[r :- Ref]`") }
+        return .None
+    }
+    match name {
+        "deref" => .Some(call(at, "bloonk.data.read_ref", args.clone())),
+        "ref-set" => .Some(call(at, "bloonk.data.ref_set", args.clone())),
+        "alter" => .Some(call(at, "bloonk.data.alter", [args[0].clone(), args[1].clone(), Node { at, expr: .Vector([args[i].clone() for i in 2..args.len()]) }])),
+        _ => .None,
+    }
+}
+
+/// An `alter` whose result nobody uses. The result would be a copy of the whole value.
+priv fn unread(n: Node) -> Node {
+    if n.expr is .Call { target, args } && target == "bloonk.data.alter" { call(n.at, "bloonk.data.alter_only", args.clone()) } else { n.clone() }
+}
+
+/// `(get @r k)`, `(:k @r)` and `(count @r)` without a copy of the whole value.
+priv fn ref_part(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
+    let .Core { name: inner, args: refs } = args[0].expr else { return .None }
+    if inner != "deref" || !is_ref(mut a, refs[0]) { return .None }
+    match name {
+        "count" => .Some(call(at, "bloonk.data.ref_count", refs.clone())),
+        "get" => .Some(call(at, "bloonk.data.ref_get", [refs[0].clone(), args[1].clone(), if args.len() == 3 { args[2].clone() } else { Node { at, expr: .Unit } }])),
+        _ => .None,
+    }
+}
+
+/// `body` of a function that makes refs, with the store around it.
+priv fn own_store(mut a: Adapter, at: Pos, body: Node, ty: Option<str>, end: Want, live: Vec<str>) -> Node {
+    let outer = a.store.clone()
+    if outer is .None && ty is .Some(t) && bare(t) == REF {
+        fault(mut a, at, "a function cannot give back a ref that it made, because its refs end with it: make the ref first, and pass it in as `[r :- Ref]`")
+    }
+    a.store = .Some(STORE)
+    let code = own_slot(mut a, body, ty, end, live)
+    a.store = outer.clone()
+    match outer {
+        .Some(name) if name == STORE => code,
+        .Some(name) => with_local(at, STORE, .None, name_node(at, name), [code]),
+        .None => with_local(at, STORE, .None, call(at, "bloonk.data.refs", []), [at_end(at, "bloonk.data.free_refs", [Node { at, expr: .Give(STORE) }]), code]),
+    }
+}
+
+/// `(dosync ..)`
+priv fn own_sync(mut a: Adapter, at: Pos, body: Node, ty: Option<str>, end: Want, live: Vec<str>) -> Node {
+    let .Some(store) = a.store.clone() else {
+        fault(mut a, at, "`dosync` needs a ref that this function can see: make it with `(ref value)`, or take it as a parameter `[r :- Ref]`")
+        return body.clone()
+    }
+    let outer = std.mem.replace(mut a.needs, [])
+    let code = own_slot(mut a, body, ty, end, live)
+    if a.needs.contains(TASKS) {
+        fault(mut a, at, "a `dosync` cannot start tasks or sleep, because all other transactions wait for it: do this before or after it")
+    }
+    a.needs = join_names(outer, a.needs)
+    let is_new = fresh(mut a, "sync")
+    let given = [name_node(at, store), name_node(at, is_new)]
+    let undo = Node { at, expr: .Defer { word: "errdefer", step: call(at, "bloonk.data.sync_undo", given.to_vec()), is_safe: false } }
+    with_local(at, is_new, .None, call(at, "bloonk.data.sync_begin", [name_node(at, store)]), [at_end(at, "bloonk.data.sync_end", given.to_vec()), undo, code])
+}

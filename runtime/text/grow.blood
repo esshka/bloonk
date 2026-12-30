@@ -1,0 +1,94 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_GROW: str = r###"
+
+priv fn grow_table(mut h: Heap, t: Table, move entry: Vec<Held>, width: u64) -> Table {
+    if t.is_tree {
+        let code = held_hash(h, entry[0])
+        let (node, is_new) = grow_node(mut h, t.node, 0, code, move entry, width)
+        return Table { len: if is_new { t.len + 1 } else { t.len }, node, ..t }
+    }
+    if width == 2 && (t.node & PLACE_MASK) >= h.floor.leaves && find_entry(h, t, entry[0], width) is .Some(spot) {
+        h.leaves[leaf_at(h, spot.leaf)][spot.at + 1] = entry[1].clone()
+        return t
+    }
+    put_entry(mut h, t, move entry, width)
+}
+
+/// The node itself when it is from after `heap_enter`, and a copy if not.
+priv fn own_inner(mut h: Heap, id: u64) -> u64 {
+    let i = inner_at(h, id)
+    if i >= h.floor.inner { return id }
+    let xs = h.inner[i].clone()
+    add_inner(mut h, move xs)
+}
+priv fn own_leaf(mut h: Heap, id: u64) -> u64 {
+    let i = leaf_at(h, id)
+    if i >= h.floor.leaves { return id }
+    let xs = h.leaves[i].clone()
+    add_leaf(mut h, move xs)
+}
+
+/// The node with the entry in it, and true when its key is new.
+priv fn grow_node(mut h: Heap, id: u64, shift: u64, code: u64, move entry: Vec<Held>, width: u64) -> (u64, bool) {
+    let node = own_inner(mut h, id)
+    let i = inner_at(h, node)
+    let bit = if shift < HASH_END { bit_of(code, shift) } else { 0u64 }
+    if h.inner[i][NODE_KIDS] & bit != 0 {
+        let c = KIDS_FROM + before(h.inner[i][NODE_KIDS], bit)
+        let old = h.inner[i][c]
+        let (child, is_new) = grow_node(mut h, old, shift + 5, code, move entry, width)
+        h.inner[i][c] = child
+        return (node, is_new)
+    }
+    let old_leaf = h.inner[i][NODE_LEAF]
+    let leaf = own_leaf(mut h, old_leaf)
+    h.inner[i][NODE_LEAF] = leaf
+    let l = leaf_at(h, leaf)
+    if shift >= HASH_END {
+        if scan_leaf(h, leaf, entry[0], width, h.leaves[l].len()) is .Some(spot) {
+            if width == 2 { h.leaves[l][spot.at + 1] = entry[1].clone() }
+            return (node, false)
+        }
+        h.leaves[l].append_move(move entry)
+        return (node, true)
+    }
+    let at = before(h.inner[i][NODE_DATA], bit) * width
+    if h.inner[i][NODE_DATA] & bit == 0 {
+        h.inner[i][NODE_DATA] = h.inner[i][NODE_DATA] | bit
+        insert_at(mut h.leaves[l], at, move entry)
+        return (node, true)
+    }
+    if is_same(h, h.leaves[l][at], entry[0]) {
+        if width == 2 { h.leaves[l][at + 1] = entry[1].clone() }
+        return (node, false)
+    }
+    // Another key has this place, so both go one level down.
+    let other = remove_at(mut h.leaves[l], at, width)
+    let other_code = held_hash(h, other[0])
+    let start = add_inner(mut h, [0, 0, 0])
+    let (half, _) = grow_node(mut h, start, shift + 5, other_code, move other, width)
+    let (child, _) = grow_node(mut h, half, shift + 5, code, move entry, width)
+    h.inner[i][NODE_DATA] = h.inner[i][NODE_DATA] ^ bit
+    h.inner[i][NODE_KIDS] = h.inner[i][NODE_KIDS] | bit
+    insert_at(mut h.inner[i], KIDS_FROM + before(h.inner[i][NODE_KIDS], bit), [child])
+    (node, true)
+}
+
+/// `more` goes before item `at`.
+priv fn insert_at<A>(mut xs: Vec<A>, at: u64, move more: Vec<A>) {
+    let old_end = xs.len()
+    xs.append_move(move more)
+    let end = xs.len()
+    std.slice.rotate(mut xs, at, old_end, end)
+}
+
+priv fn remove_at<A: std.Clone>(mut xs: Vec<A>, at: u64, n: u64) -> Vec<A> {
+    let out: Vec<A> = [xs[at + j].clone() for j in 0..n]
+    let end = xs.len()
+    std.slice.rotate(mut xs, at, at + n, end)
+    xs.truncate(end - n)
+    out
+}
+"###;

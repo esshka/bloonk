@@ -460,6 +460,8 @@ priv fn adapt_op(mut a: Adapter, l: Layer, o: Defn) -> Defn {
 
 /// `@a`, `(swap! a f ..)` and `(reset! a x)`.
 priv fn atom_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
+    if ref_call(mut a, at, name, args) is .Some(out) { return .Some(out.clone()) }
+    if name == "alter" || name == "ref-set" { return .None }
     if name == "atom" {
         fault(mut a, at, "only a layer can have an atom: `(deflayer Name :- Service {:let [x (atom 0)]} ..)`")
         return .None
@@ -473,7 +475,7 @@ priv fn atom_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option
     .Some(call(at, path, [args[0].clone(), args[1].clone(), Node { at, expr: .Vector([args[i].clone() for i in 2..args.len()]) }]))
 }
 
-priv fn is_atom_form(name: str) -> bool { name == "atom" || name == "deref" || name == "swap!" || name == "reset!" }
+priv fn is_atom_form(name: str) -> bool { name == "ref" || name == "alter" || name == "ref-set" || name == "atom" || name == "deref" || name == "swap!" || name == "reset!" }
 
 priv fn emit_service(mut w: Writer, v: Service) {
     enter(mut w, v.at)

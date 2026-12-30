@@ -1,0 +1,209 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_TABLE: str = r###"
+
+@derive(Copy)
+priv struct Table { len: u64, is_tree: bool, node: u64 }
+
+priv const SMALL_TABLE: u64 = 8
+
+/// A node of the tree is `[places of entries, places of children, leaf with the entries, children..]`.
+/// Below the last bits of the hash, a node has only entries, and all of them have the same hash.
+priv const NODE_DATA: u64 = 0
+priv const NODE_KIDS: u64 = 1
+priv const NODE_LEAF: u64 = 2
+priv const KIDS_FROM: u64 = 3
+priv const HASH_END: u64 = 65
+
+/// Entry in `leaf`, from item `at` on.
+@derive(Copy)
+priv struct Spot { leaf: u64, at: u64 }
+
+priv fn no_entries() -> Table { Table { len: 0, is_tree: false, node: 0 } }
+
+/// All entries, one after another: `k v k v` for a map.
+priv fn entries(h: Heap, t: Table, width: u64) -> Vec<Held> {
+    if !t.is_tree { return first_items(h, t.node, t.len * width) }
+    let out: Vec<Held> = Vec.with_capacity(t.len * width)
+    gather(h, t.node, mut out)
+    out
+}
+
+priv fn gather(h: Heap, node: u64, mut out: Vec<Held>) {
+    let xs = h.inner[inner_at(h, node)].clone()
+    out.append_cloned(h.leaves[leaf_at(h, xs[NODE_LEAF])])
+    for i in KIDS_FROM..xs.len() { gather(h, xs[i], mut out) }
+}
+
+priv fn bit_of(hash: u64, shift: u64) -> u64 { 1u64 << ((hash >> shift) & 31) }
+/// How many places of `bits` come before `bit`.
+priv fn before(bits: u64, bit: u64) -> u64 { std.u64.popcount(bits & (bit - 1)) }
+
+priv fn find_entry(h: Heap, t: Table, k: Held, width: u64) -> Option<Spot> {
+    if !t.is_tree { return scan_leaf(h, t.node, k, width, t.len * width) }
+    let code = held_hash(h, k)
+    let node = t.node
+    let shift = 0u64
+    while shift < HASH_END {
+        let i = inner_at(h, node)
+        let bit = bit_of(code, shift)
+        let leaf = h.inner[i][NODE_LEAF]
+        if h.inner[i][NODE_DATA] & bit != 0 {
+            let at = before(h.inner[i][NODE_DATA], bit) * width
+            return if is_same(h, h.leaves[leaf_at(h, leaf)][at], k) { .Some(Spot { leaf, at }) } else { .None }
+        }
+        if h.inner[i][NODE_KIDS] & bit == 0 { return .None }
+        node = h.inner[i][KIDS_FROM + before(h.inner[i][NODE_KIDS], bit)]
+        shift += 5
+    }
+    let leaf = h.inner[inner_at(h, node)][NODE_LEAF]
+    scan_leaf(h, leaf, k, width, h.leaves[leaf_at(h, leaf)].len())
+}
+
+/// `end`: a small table sees only its own entries, because a newer version can have more in the same leaf.
+priv fn scan_leaf(h: Heap, leaf: u64, k: Held, width: u64, end: u64) -> Option<Spot> {
+    let i = leaf_at(h, leaf)
+    let at = 0u64
+    while at < end {
+        if is_same(h, h.leaves[i][at], k) { return .Some(Spot { leaf, at }) }
+        at += width
+    }
+    .None
+}
+
+/// As in Clojure, a key that is there already stays, and only its value changes.
+priv fn put_entry(mut h: Heap, t: Table, move entry: Vec<Held>, width: u64) -> Table {
+    if find_entry(h, t, entry[0], width) is .Some(spot) {
+        if width == 1 { return t }
+        if t.is_tree { return Table { node: replace_value(mut h, t.node, 0, held_hash(h, entry[0]), spot, move entry), ..t } }
+        return Table { node: with_value(mut h, spot, t.len * width, entry), ..t }
+    }
+    if t.is_tree {
+        let code = held_hash(h, entry[0])
+        return Table { len: t.len + 1, node: add_entry(mut h, t.node, 0, code, move entry, width), ..t }
+    }
+    if t.len < SMALL_TABLE {
+        if is_open(h, t.node, t.len * width) {
+            h.leaves[leaf_at(h, t.node)].append_move(move entry)
+            return Table { len: t.len + 1, ..t }
+        }
+        let xs = first_items(h, t.node, t.len * width)
+        xs.append_move(move entry)
+        return Table { len: t.len + 1, node: add_leaf(mut h, move xs), ..t }
+    }
+    let node = add_inner(mut h, [0, 0, 0])
+    let old = first_items(h, t.node, t.len * width)
+    for i in 0..t.len {
+        let one = [old[i * width + j].clone() for j in 0..width]
+        let code = held_hash(h, one[0])
+        node = add_entry(mut h, node, 0, code, move one, width)
+    }
+    let code = held_hash(h, entry[0])
+    Table { len: t.len + 1, is_tree: true, node: add_entry(mut h, node, 0, code, move entry, width) }
+}
+
+priv fn first_items(h: Heap, leaf: u64, n: u64) -> Vec<Held> {
+    let i = leaf_at(h, leaf)
+    let out: Vec<Held> = Vec.with_capacity(n + 2)
+    for j in 0..n { out.push(h.leaves[i][j].clone()) }
+    out
+}
+
+priv fn with_value(mut h: Heap, spot: Spot, n: u64, entry: Vec<Held>) -> u64 {
+    let xs = first_items(h, spot.leaf, n)
+    xs[spot.at + 1] = entry[1].clone()
+    add_leaf(mut h, move xs)
+}
+
+/// A new value for a key that is in the tree.
+priv fn replace_value(mut h: Heap, node: u64, shift: u64, code: u64, spot: Spot, move entry: Vec<Held>) -> u64 {
+    let xs = h.inner[inner_at(h, node)].clone()
+    if xs[NODE_LEAF] == spot.leaf {
+        xs[NODE_LEAF] = with_value(mut h, spot, h.leaves[leaf_at(h, spot.leaf)].len(), entry)
+        return add_inner(mut h, move xs)
+    }
+    let c = KIDS_FROM + before(xs[NODE_KIDS], bit_of(code, shift))
+    xs[c] = replace_value(mut h, xs[c], shift + 5, code, spot, move entry)
+    add_inner(mut h, move xs)
+}
+
+/// A copy of `node` with one more entry. Its key is not there yet.
+priv fn add_entry(mut h: Heap, node: u64, shift: u64, code: u64, move entry: Vec<Held>, width: u64) -> u64 {
+    let xs = h.inner[inner_at(h, node)].clone()
+    let leaf = leaf_at(h, xs[NODE_LEAF])
+    if shift >= HASH_END {
+        let items = h.leaves[leaf].clone()
+        items.append_move(move entry)
+        xs[NODE_LEAF] = add_leaf(mut h, move items)
+        return add_inner(mut h, move xs)
+    }
+    let bit = bit_of(code, shift)
+    let at = before(xs[NODE_DATA], bit) * width
+    let c = KIDS_FROM + before(xs[NODE_KIDS], bit)
+    if xs[NODE_KIDS] & bit != 0 {
+        xs[c] = add_entry(mut h, xs[c], shift + 5, code, move entry, width)
+        return add_inner(mut h, move xs)
+    }
+    if xs[NODE_DATA] & bit == 0 {
+        xs[NODE_DATA] = xs[NODE_DATA] | bit
+        let items = spliced(h.leaves[leaf], at, 0, entry)
+        xs[NODE_LEAF] = add_leaf(mut h, move items)
+        return add_inner(mut h, move xs)
+    }
+    // Another key has this place, so both go one level down.
+    let other = [h.leaves[leaf][at + j].clone() for j in 0..width]
+    let rest = spliced(h.leaves[leaf], at, width, [])
+    let other_code = held_hash(h, other[0])
+    let child = add_inner(mut h, [0, 0, 0])
+    child = add_entry(mut h, child, shift + 5, other_code, move other, width)
+    child = add_entry(mut h, child, shift + 5, code, move entry, width)
+    xs[NODE_DATA] = xs[NODE_DATA] ^ bit
+    xs[NODE_KIDS] = xs[NODE_KIDS] | bit
+    xs[NODE_LEAF] = if xs[NODE_DATA] == 0 { 0u64 } else { add_leaf(mut h, move rest) }
+    add_inner(mut h, spliced(xs, c, 0, [child]))
+}
+
+/// `xs` without `gone` items from `at` on, and with `more` there.
+priv fn spliced<A: std.Clone>(xs: Vec<A>, at: u64, gone: u64, more: Vec<A>) -> Vec<A> {
+    let out: Vec<A> = Vec.with_capacity(xs.len() + more.len() - gone)
+    for i in 0..at { out.push(xs[i].clone()) }
+    for x in more { out.push(x.clone()) }
+    for i in at + gone..xs.len() { out.push(xs[i].clone()) }
+    out
+}
+
+priv fn drop_key(mut h: Heap, t: Table, k: Held, width: u64) -> Table {
+    let .Some(spot) = find_entry(h, t, k, width) else { return t }
+    if t.len == 1 { return no_entries() }
+    if t.is_tree { return Table { len: t.len - 1, node: remove_entry(mut h, t.node, 0, held_hash(h, k), spot, width), ..t } }
+    let xs = first_items(h, t.node, t.len * width)
+    Table { len: t.len - 1, node: add_leaf(mut h, spliced(xs, spot.at, width, [])), ..t }
+}
+
+/// A copy of `node` without the entry at `spot`. A child with one entry goes back into its parent, so the form of a
+/// tree does not depend on the keys that were there before.
+priv fn remove_entry(mut h: Heap, node: u64, shift: u64, code: u64, spot: Spot, width: u64) -> u64 {
+    let xs = h.inner[inner_at(h, node)].clone()
+    if xs[NODE_LEAF] == spot.leaf {
+        let items = spliced(h.leaves[leaf_at(h, spot.leaf)], spot.at, width, [])
+        if shift < HASH_END { xs[NODE_DATA] = xs[NODE_DATA] ^ bit_of(code, shift) }
+        xs[NODE_LEAF] = if items.is_empty() { 0u64 } else { add_leaf(mut h, move items) }
+        return add_inner(mut h, move xs)
+    }
+    let bit = bit_of(code, shift)
+    let c = KIDS_FROM + before(xs[NODE_KIDS], bit)
+    let child = remove_entry(mut h, xs[c], shift + 5, code, spot, width)
+    let i = inner_at(h, child)
+    let rest = h.leaves[leaf_at(h, h.inner[i][NODE_LEAF])].clone()
+    if h.inner[i][NODE_KIDS] != 0 || rest.len() != width {
+        xs[c] = child
+        return add_inner(mut h, move xs)
+    }
+    let items = h.leaves[leaf_at(h, xs[NODE_LEAF])].clone()
+    xs[NODE_LEAF] = add_leaf(mut h, spliced(items, before(xs[NODE_DATA], bit) * width, 0, rest))
+    xs[NODE_DATA] = xs[NODE_DATA] | bit
+    xs[NODE_KIDS] = xs[NODE_KIDS] ^ bit
+    add_inner(mut h, spliced(xs, c, 1, []))
+}
+"###;

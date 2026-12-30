@@ -6,12 +6,12 @@ namespace bloonk
 /// The first lines of the runtime file in the user's package.
 priv const RUNTIME_HEAD: str = "${HEADER}. This is what values with no type can do. Do not change it.\nnamespace bloonk.data\n"
 
-pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_CORE}${RUNTIME_CHANNEL}${RUNTIME_FUNCTIONS}" }
+pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_CORE}${RUNTIME_CHANNEL}${RUNTIME_HELD}${RUNTIME_HEAP}${RUNTIME_TRIE}${RUNTIME_TABLE}${RUNTIME_GROW}${RUNTIME_HELD_CORE}${RUNTIME_REFS}${RUNTIME_FUNCTIONS}" }
 
 /// The line that defines `path` in the runtime. Empty when it has no such name.
 priv fn runtime_signature(path: str) -> str {
     let name = path["bloonk.data.".len()..].clone()
-    for text in [RUNTIME_DATA, RUNTIME_DERIVE, RUNTIME_EDN, RUNTIME_FUNCTION, RUNTIME_ATOM, RUNTIME_PATTERN, RUNTIME_STRING, RUNTIME_CORE, RUNTIME_CHANNEL, RUNTIME_FUNCTIONS] {
+    for text in [RUNTIME_DATA, RUNTIME_DERIVE, RUNTIME_EDN, RUNTIME_FUNCTION, RUNTIME_ATOM, RUNTIME_PATTERN, RUNTIME_STRING, RUNTIME_CORE, RUNTIME_CHANNEL, RUNTIME_REFS, RUNTIME_FUNCTIONS] {
         for start in ["pub fn ${name}(", "pub fn ${name}<", "pub enum ${name} ", "pub struct ${name} "] {
             let at = text.find("\n${start}") ?? continue
             let line = text[at + 1..text.find_from("\n", at + 1) ?? text.len()]
@@ -40,6 +40,7 @@ priv fn gives_val(mut a: Adapter, xs: Vec<Node>) -> bool { has_val(mut a, xs) ||
 /// Reports the first of the user's own types in `ty` that cannot be plain data.
 priv fn need_data(mut a: Adapter, at: Pos, ty: str) {
     if ty == CHAN { return fault(mut a, at, "a channel is not plain data, so it cannot go into a map, into a parameter with no type, or out of the function that made it: make it first, and pass it on as `[c :- Chan]`") }
+    if ty == REF { return fault(mut a, at, "a ref is not plain data, so it cannot go into a map, into a parameter with no type, or out of the function that made it: pass it on as `[r :- Ref]`, or read it with `@`") }
     for arg in type_args(ty) { need_data(mut a, at, arg) }
     let .Some(def) = find_type(a, ty) else { return }
     if def.is_linear { return fault(mut a, at, "`${def.name}` is linear, so it cannot be plain data") }
@@ -215,7 +216,7 @@ priv fn as_data(n: Node) -> Node {
 /// True for a form that can be a `Val` because its parts differ.
 priv fn has_parts(n: Node) -> bool {
     match n.expr {
-        .Key(_) | .Vector(_) | .Table(_) | .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Provide { .. } | .Try { .. } | .Tasks { .. } | .Frame { .. } => true,
+        .Key(_) | .Vector(_) | .Table(_) | .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Provide { .. } | .Try { .. } | .Tasks { .. } | .Frame { .. } | .Sync(_) | .Store(_) => true,
         _ => false,
     }
 }
@@ -223,7 +224,7 @@ priv fn has_parts(n: Node) -> bool {
 /// `n` made to fit a place of type `slot`. `.None` when it fits already, or when only its last values must fit.
 priv fn fitted(mut a: Adapter, n: Node, slot: str) -> Option<Node> {
     let at = n.at
-    if n.expr is .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Recur(_) | .Assert(_) | .Provide { .. } | .Try { .. } | .Fail(_) | .Tasks { .. } | .Frame { .. } { return .None }
+    if n.expr is .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Recur(_) | .Assert(_) | .Provide { .. } | .Try { .. } | .Fail(_) | .Tasks { .. } | .Frame { .. } | .Sync(_) | .Store(_) { return .None }
     // Nobody can read the result of this `go`.
     if n.expr is .Go(_) && bare(slot) == VAL { return .Some(Node { at, expr: .Do([n.clone(), Node { at, expr: .Unit }]) }) }
     if bare(slot) != VAL {
@@ -382,7 +383,9 @@ priv fn val_form(mut a: Adapter, n: Node) -> Option<Node> {
         },
         .Field { base, key, .. } => {
             if key.is_empty() || !is_val(type_of(mut a, base)) { return .None }
-            .Some(call(at, "bloonk.data.get", [base.clone(), Node { at, expr: .Key(key.clone()) }]))
+            let word = Node { at, expr: .Key(key.clone()) }
+            if ref_part(mut a, at, "get", [base.clone(), word.clone()]) is .Some(part) { return .Some(part.clone()) }
+            .Some(call(at, "bloonk.data.get", [base.clone(), word]))
         },
         .Build { fields, base, .. } => {
             if base.is_empty() || !is_val(type_of(mut a, base[0])) { return .None }

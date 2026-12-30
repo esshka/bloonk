@@ -390,7 +390,7 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
         },
         .Tasks { word, item, from, arms } => tasks_type(mut a, word, item, from, arms),
         .Go(_) => .Some(CHAN),
-        .Frame { body, .. } => type_of(mut a, body),
+        .Frame { body, .. } | .Sync(body) | .Store(body) => type_of(mut a, body),
         .Recur(_) | .Fail(_) | .Handled { .. } | .Concurrent { .. } | .Assert(_) | .Defer { .. } | .Give(_) | .Clone(_) | .Owned(_) | .Code(_) | .Scoped { .. } => .None,
     }
 }
@@ -400,7 +400,8 @@ priv fn core_type(mut a: Adapter, name: str, args: Vec<Node>) -> Option<str> {
         "count" => return .Some("i64"),
         "contains?" | "nil?" => return .Some("bool"),
         "pr-str" | "ex-message" => return .Some("str"),
-        "call" | "partial" | "comp" | "apply" | "deref" | "swap!" | "reset!" | "ex-data" => return .Some(VAL),
+        "call" | "partial" | "comp" | "apply" | "deref" | "swap!" | "reset!" | "alter" | "ref-set" | "ex-data" => return .Some(VAL),
+        "ref" => return .Some(REF),
         _ => (),
     }
     let .Some(ty) = type_of(mut a, args[0]) else { return .None }
@@ -428,4 +429,12 @@ priv fn core_type(mut a: Adapter, name: str, args: Vec<Node>) -> Option<str> {
             if item == "?" { type_of(mut a, args[2]) } else { .Some(item.clone()) }
         },
     }
+}
+
+priv fn find_local_type(a: Adapter, name: str) -> Option<Local> {
+    let found: Option<Local> = .None
+    for l in a.locals {
+        if l.name == name { found = .Some(l.clone()) }
+    }
+    found
 }

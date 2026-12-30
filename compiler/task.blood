@@ -62,9 +62,11 @@ priv fn concurrent(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
                 list(f.at, [sym(f.at, "fn"), Form { at: f.at, kind: .Vector([x.clone()]) }, list(f.at, [f.clone(), x])])
             }
             let traffic = std.mem.replace(mut s.traffic, .None)
+            let makes_refs = std.mem.replace(mut s.makes_refs, false)
             let (names, body) = inline_fn(mut s, inline, 1, head)?
             let arm = framed(s, body)
             s.traffic = traffic
+            s.makes_refs = makes_refs
             s.locals.truncate(kept)
             .Tasks { word: "pmap", item: names[0].clone(), from: [move source], arms: [move arm] }
         },

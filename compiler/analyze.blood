@@ -25,6 +25,10 @@ priv struct Scope {
     /// How many `(mut x)` came so far.
     muts: u64
     traffic: Traffic
+    /// The function around makes refs.
+    makes_refs: bool
+    /// Inside of a `dosync`.
+    in_sync: bool
 }
 
 priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.clone() } }
@@ -39,6 +43,8 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
         if bound.name == "Chan" && head.needed.contains(ASYNC) { fail problem(forms[i].at, "`Chan` is the type of a channel in this file: use a different name") }
         top.push(move bound)
     }
+    // A type `Ref` of the user wins, so old programs keep their meaning.
+    if !top.any({ b => b.name == "Ref" }) && referred(head.aliases, "Ref") is .None { head.aliases.push(Alias { name: "Ref", out: REF, is_name: true }) }
     let macros = macro_names(forms)?
     let values = [top[i - 1].name.clone() for i in 1..forms.len() if head_name(forms[i]) == VALUE]
     let items: Vec<Item> = []
@@ -48,7 +54,7 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
         let .List(parts) = form.kind else { continue }
         let s = Scope {
             top: top.clone(), aliases: head.aliases.clone(), locals: [],
-            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0, muts: 0, traffic: .None,
+            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0, muts: 0, traffic: .None, makes_refs: false, in_sync: false,
         }
         let .Sym(kind) = parts[0].kind else { continue }
         match kind {
@@ -511,6 +517,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
     }
     if is_value(s, head) { return .Core { name: "call", args: nodes(mut s, items, 0)? } }
     if find_local(s, head) is .None && !is_known(s, head) {
+        if ref_form(mut s, at, head, items)? is .Some(expr) { return expr }
         if collection(mut s, at, head, items)? is .Some(expr) { return expr }
         if operator(mut s, at, head, items)? is .Some(expr) { return expr }
         if head == "throw" {

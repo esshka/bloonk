@@ -289,6 +289,40 @@ fn breaks() -> Vec<Break> { [
         broken: r#"expr: .Bool(!is_put)"#,
     },
     Break {
+        what: "an old part of a ref points to a new one", file: "runtime/heap.blood", check: .Laws("runtime/held_tests.blood"),
+        right: r#"i >= h.floor.leaves && h.leaves[i].len() == used"#,
+        broken: r#"h.leaves[i].len() == used"#,
+    },
+    Break {
+        what: "a ref is forgotten when parts are dropped", file: "runtime/heap.blood", check: .Laws("runtime/held_tests.blood"),
+        right: r#"for i in 0..roots.len() { roots[i] = moved_value"#,
+        broken: r#"for i in 1..roots.len() { roots[i] = moved_value"#,
+    },
+    Break {
+        what: "a map with equal hashes loses a key", file: "runtime/table.blood", check: .Laws("runtime/held_tests.blood"),
+        right: r#"while shift < HASH_END"#,
+        broken: r#"while shift < 60"#,
+    },
+    Break {
+        what: "a failure does not put back a ref", file: "runtime/refs.blood", check: .Laws("runtime/refs_tests.blood"),
+        right: r#"        s.refs = s.old.clone()
+"#,
+        broken: "",
+    },
+    Break {
+        what: "a reader sees half of a transaction", file: "runtime/refs.blood", check: .Laws("runtime/refs_tests.blood"),
+        right: r#"let is_mine = s.owner == 0 || s.owner == std.tasks.job_id()"#,
+        broken: r#"let is_mine = s.owner < std.u64.MAX"#,
+    },
+    Break {
+        what: "a failed transaction keeps the others out", file: "runtime/refs.blood", check: .Laws("runtime/refs_tests.blood"),
+        right: r#"        heap_forget(mut s.heap, s.start)
+        s.gate.with { g => g.release(1) }
+"#,
+        broken: r#"        heap_forget(mut s.heap, s.start)
+"#,
+    },
+    Break {
         what: "a mistake is one line too low in the editor", file: "compiler/nrepl.blood", check: .Editor,
         right: r#"std.text.repeat("\n", job.line - 1)"#,
         broken: r#"std.text.repeat("\n", job.line)"#,

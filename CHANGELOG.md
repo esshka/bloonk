@@ -7,6 +7,10 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Change values together with `ref`, `dosync`, `alter` and `ref-set`, as in Clojure. After a failure all refs have their old values, and no other task sees half of a transaction. A change of a big value in a ref copies only a small part of it. The [guide](GUIDE.md#transactions) says what is different from Clojure.
+
 ## [0.19.0] - 2026-12-30
 
 ### Added

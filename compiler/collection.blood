@@ -259,6 +259,7 @@ priv fn settled(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<N
 priv fn core_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
     if (name == "assoc" || name == "conj") && settled(mut a, at, name, args) is .Some(out) { return .Some(out.clone()) }
     if name == "ex-message" || name == "ex-data" { return failure_part(mut a, at, name, args[0]) }
+    if (name == "get" || name == "count") && ref_part(mut a, at, name, args) is .Some(out) { return .Some(out.clone()) }
     if is_atom_form(name) { return atom_call(mut a, at, name, args) }
     if name == "call" { return .Some(call_value(at, args[0], [args[i].clone() for i in 1..args.len()])) }
     let .Some(ty) = type_of(mut a, args[0]) else {

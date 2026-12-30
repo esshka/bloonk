@@ -1,0 +1,70 @@
+namespace bloonk.data
+
+/// Writes first and checks later, so a failure has something to undo.
+priv fn transfer(all: Ref, log: Ref, from: i64, to: i64) fails { Bad } {
+    let is_new = sync_begin(all.db)
+    defer sync_end(all.db, is_new)
+    errdefer sync_undo(all.db, is_new)
+    alter_only(log, core("conj"), [.Int(from)])?
+    alter_only(all, core("update"), [.Int(to), core("+"), .Int(60)])?
+    alter_only(all, core("update"), [.Int(from), core("-"), .Int(60)])?
+    if less(ref_get(all, .Int(from), .Nil), .Int(0))? { fail bad("no money") }
+}
+
+priv fn sum(v: Val) -> i64 {
+    let total = 0i64
+    if v is .Map(m) { for x in m.values() { if x is .Int(n) { total += n } } }
+    total
+}
+
+test "tasks move money, some fail, and no reader sees half of a transaction" {
+    provide { std.tasks.PoolTasks } {
+        let db = refs()
+        defer free_refs(move db)
+        let all = ref(db, table([Val.Int(if i % 2 == 0 { i / 2 } else { 100 }) for i in 0..100i64]))?
+        let log = ref(db, .Vector([]))?
+        let done = std.tasks.par_map([1i64, 2, 3, 4, 5, 6, 7, 8]) { (k: i64) -> i64 =>
+            let good = 0i64
+            for i in 0..1000i64 {
+                let is_good = if k > 6 { sum(read_ref(all)) == 5000 } else { (try transfer(all, log, (i * 7) % 50, (i * 13 + k) % 50)).is_ok() }
+                if is_good { good += 1 }
+            }
+            good
+        }
+        let sent = 0i64
+        for j in 0..6u64 { sent += done[j] }
+        assert done[6] == 1000 && done[7] == 1000 && sent > 0 && sent < 6000
+        assert sum(read_ref(all)) == 5000 && ref_count(log)? == sent
+    }
+}
+
+test "a dosync in a dosync is a part of it" {
+    let db = refs()
+    defer free_refs(move db)
+    let r = ref(db, .Int(1))?
+    let outer = sync_begin(db)
+    let inner = sync_begin(db)
+    let _ = ref_set(r, .Int(2))?
+    sync_end(db, inner)
+    assert outer && !inner && read_ref(r) == .Int(2)
+    sync_undo(db, outer)
+    sync_end(db, outer)
+    assert read_ref(r) == .Int(1)
+}
+
+test "a ref changes only inside of dosync" {
+    let db = refs()
+    defer free_refs(move db)
+    let r = ref(db, .Int(1))?
+    let a = try alter(r, core("inc"), [])
+    let b = try ref_set(r, .Int(5))
+    assert a is .Err(e) && e.message == "`alter` works only inside of `dosync`"
+    assert b.is_err() && read_ref(r) == .Int(1)
+    let bad_value = try ref(db, .Vector([core("inc")]))
+    assert bad_value.is_err()
+    // The store is free again.
+    let is_new = sync_begin(db)
+    let _ = ref_set(r, .Int(6))?
+    sync_end(db, is_new)
+    assert read_ref(r) == .Int(6)
+}

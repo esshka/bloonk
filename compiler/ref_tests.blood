@@ -1,0 +1,39 @@
+/// Tests for `compiler/ref.blood`. `test/refs.bloonk` and `test/refs.clj` run programs with refs.
+namespace bloonk
+
+priv fn in_file(source: str) -> str { "(ns t.a)\n${source}" }
+
+priv fn ref_refusal(source: str) -> str { refusal_of_file(in_file(source)) }
+
+test "a dosync has its undo and its end before its body" {
+    let out = adapted_file(in_file("(defn f [r :- Ref] (dosync (alter r assoc :a 1) nil))"))?
+    assert out.contains("sync_begin(r.db);") && out.contains("defer bloonk.data.sync_end(r.db, ") && out.contains("errdefer bloonk.data.sync_undo(r.db, ")
+    // Nobody uses the result of this `alter`, so there is no copy of it.
+    assert out.contains("bloonk.data.alter_only(r, bloonk.data.core(\"assoc\")")
+}
+
+test "a function that gets a ref needs no store" {
+    assert !adapted_file(in_file("(defn f [r :- Ref] @r)"))?.contains("refs()")
+    // A ref of its own goes into the store of the first one.
+    assert adapted_file(in_file("(defn f [r :- Ref] (let [t (ref 1)] (dosync (alter r + @t))))"))?.contains("let bloonk_refs = r.db;")
+}
+
+test "a part of a ref is read without a copy of the whole" {
+    let out = adapted_file(in_file("(defn f [r :- Ref] [(:a @r) (get @r 1 2) (count @r)])"))?
+    assert !out.contains("read_ref") && out.split("ref_get(r, ").len() == 3 && out.contains("ref_count(r)")
+}
+
+test "names of the user win" {
+    let out = adapted_file(in_file("(defstruct Ref [n :- i64]) (defn alter [a b c] c) (defn f [r :- Ref] (alter 1 2 (:n r)))"))?
+    assert !out.contains("bloonk.data.alter") && !out.contains("bloonk.data.Ref")
+}
+
+test "what refs refuse" {
+    assert ref_refusal("(defn f [r :- Ref] (alter r))") == "2:20 write this as `(alter r f)`, with more values after `f` if it needs them"
+    assert ref_refusal("(defn f [] (dosync 1))").contains("needs a ref that this function can see")
+    assert ref_refusal("(defn f [r] (alter r inc))").contains("take it as a parameter `[r :- Ref]`")
+    assert ref_refusal("(defn f [] :- Ref (ref 1))").contains("a function cannot give back a ref that it made")
+    assert ref_refusal("(defn f [] {:a (ref 1)})").contains("a ref is not plain data")
+    assert ref_refusal("(defn f [r :- Ref] {:needs [std.tasks.Tasks]} (dosync (pmap inc [1 2])))").contains("cannot start tasks or sleep")
+    assert refusal_of_file("(ns t.a (:require [clojure.core.async :refer [<!]]))\n(defn f [r :- Ref c :- Chan] (dosync (<! c)))").contains("cannot use channels")
+}
