@@ -159,3 +159,17 @@ priv fn is_scalar(ty: str) -> bool {
         _ => false,
     }
 }
+
+/// The module with empty function bodies. Blood can load it when the bodies are still wrong.
+pub fn outline(m: Module) -> Module {
+    let items: Vec<Item> = []
+    for item in m.items {
+        match item {
+            .Fn(d) => items.push(.Fn(Defn { pre: [], post: [], body: Node { at: d.at, expr: .Unit }, ..d.clone() })),
+            .Type(_) | .Service(_) => items.push(item.clone()),
+            .Layer(l) => items.push(.Layer(Layer { lets: [], ends: [], ops: [], ..l.clone() })),
+            .Test { .. } | .Model(_) | .Property(_) | .Split(_) => (),
+        }
+    }
+    Module { at: m.at, name: m.name.clone(), items: move items }
+}

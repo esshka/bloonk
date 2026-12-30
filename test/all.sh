@@ -148,6 +148,8 @@ editor() { clojure -J-Djdk.attach.allowAttachSelf -Sdeps '{:deps {nrepl/nrepl {:
 # Channels mean the same as in the real `core.async`.
 core_async='{:deps {org.clojure/core.async {:mvn/version "1.6.681"}}}'
 random_channels() { clojure -Sdeps "$core_async" -M test/channels.clj ./bloonk "$1" 25; }
+page_channels() { clojure -Sdeps "$core_async" -M test/channels.clj test/play.mjs "$1" 40; }
+wasm_channels() { clojure -Sdeps "$core_async" -M test/channels.clj ./bloonk "$1" 25 wasm; }
 
 # What a channel of Bloonk does and one of Clojure does not: no function waits for ever.
 channels() {
@@ -170,19 +172,27 @@ page_program() { docs/build.sh "$logs/play.wasm" && cmp "$logs/play.wasm" docs/p
 as_wasm() {
     folder=$(mktemp -d "$logs/XXXXXX")
     echo 'Package { name: "examples" }' >"$folder/package.blood"
-    for name in daily failures services tasks lines; do cp "examples/$name.bloonk" "$folder/"; done
-    for name in daily failures services; do
+    for name in daily failures services channels tasks lines; do cp "examples/$name.bloonk" "$folder/"; done
+    for name in daily failures services channels; do
         ./bloonk build "$folder/$name.bloonk" --target wasm -o "$folder/$name.wasm" || return 1
         got=$(node test/wasm.mjs "$folder/$name.wasm" </dev/null 2>&1)
         [ "$got" = "$(./bloonk run "$folder/$name.bloonk" 2>/dev/null </dev/null)" ] || { echo "$name: $got"; return 1; }
     done
     if got=$(./bloonk build "$folder/tasks.bloonk" --target wasm 2>&1); then echo "race was accepted"; return 1; fi
     case $got in *'`race` needs more than one thread'*'tasks.bloonk:38:12'*) ;; *) echo "$got"; return 1 ;; esac
-    cp examples/channels.bloonk "$folder/"
-    if got=$(./bloonk build "$folder/channels.bloonk" --target wasm 2>&1); then echo "go was accepted"; return 1; fi
-    case $got in *'`go` needs more than one thread'*) ;; *) echo "$got"; return 1 ;; esac
     if got=$(./bloonk build "$folder/lines.bloonk" --target wasm -o "$folder/lines.wasm" 2>&1); then echo "files were accepted"; return 1; fi
     case $got in *'undefined symbol'*'in WebAssembly, a program has text in and out'*) ;; *) echo "$got"; return 1 ;; esac
+}
+
+# Each kind of code around a wait does the same with one thread.
+one_thread() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    cp test/machine/*.bloonk "$folder/"
+    echo 'Package { name: "machine" }' >"$folder/package.blood"
+    want=$(./bloonk run "$folder/main.bloonk") && ./bloonk build "$folder/main.bloonk" --target wasm -o "$folder/main.wasm" || return 1
+    got=$(node test/wasm.mjs "$folder/main.wasm" </dev/null 2>&1)
+    case $want in *'the last word') ;; *) echo "$want"; return 1 ;; esac
+    [ "$got" = "$want" ] || { echo "want: $want"; echo "got: $got"; return 1; }
 }
 
 # The REPL of the web page means the same as real Clojure too.
@@ -273,6 +283,7 @@ job page-program page_program
 job forms clojure -M test/random.clj ./bloonk test/forms.clj
 job page-forms clojure -M test/random.clj test/play.mjs test/forms.clj
 job as-wasm as_wasm
+job one-thread one_thread
 for seed in ${SEEDS:-1 2 3}; do
     job "expressions-$seed" random_expressions "$seed"
     job "programs-$seed" random_programs "$seed"
@@ -281,6 +292,9 @@ for seed in ${SEEDS:-1 2 3}; do
     job "refs-$seed" random_refs "$seed"
     job "page-session-$seed" page_session "$seed"
     job "page-expressions-$seed" page_expressions "$seed"
+    job "page-channels-$seed" page_channels "$seed"
+    job "page-lines-$seed" node test/page_lines.mjs "$seed" 2000
+    job "wasm-channels-$seed" wasm_channels "$seed"
 done
 job proved proved
 job wrong-model wrong_model

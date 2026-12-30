@@ -1,0 +1,671 @@
+/// Functions that wait, for a program with one thread: `runtime/machine.blood` runs them there.
+///
+/// All that has no wait in it stays Blood code: such a piece becomes a function of its own, a leaf. Only the rest becomes
+/// steps. A function runs in the machine when it needs tasks or takes a channel.
+namespace bloonk
+
+/// A piece of Blood code that a step calls.
+pub struct Leaf { name: str, count: u64, can_fail: bool }
+
+/// Makes the steps of one function. The places have the names of the locals in Blood's spelling.
+priv struct Walk {
+    maker: Maker
+    types: Vec<Option<str>>
+}
+
+/// True for a function that runs in the machine.
+priv fn is_for_machine(f: Signature) -> bool { f.needs.any({ n => n == TASKS || n.ends_with(".Tasks") }) || f.types.any({ t => last_part(bare(t)) == "Chan" }) }
+
+/// All parts of `n`.
+priv fn inner_nodes(n: Node) -> Vec<Node> {
+    match n.expr {
+        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) | .Name(_) | .Mut(_) | .Give(_) | .Code(_) => [],
+        .Call { args, .. } | .Infix { args, .. } | .Method { args, .. } | .Core { args, .. } => args.clone(),
+        .Join(xs) | .Do(xs) | .Recur(xs) | .Vector(xs) | .Table(xs) => xs.clone(),
+        .Prefix { arg: x, .. } | .Pass(x) | .Assert(x) | .Shown(x) | .Fail(x) | .Clone(x) | .Owned(x) | .Go(x) | .Spread(x) | .Sync(x) | .Store(x)
+        | .Frame { body: x, .. } | .Scoped { body: x, .. } | .As { value: x, .. } | .Defer { step: x, .. } | .Lambda { body: x, .. } | .Field { base: x, .. } => [x.clone()],
+        .If { cond, yes, no } => [cond.clone(), yes.clone(), no.clone()],
+        .IfSome { value, yes, no, .. } => [value.clone(), yes.clone(), no.clone()],
+        .Let { bindings, body } | .Loop { bindings, body } => both([b.init.clone() for b in bindings], [body.clone()]),
+        .Build { fields, base, .. } => both(base, [f.value.clone() for f in fields]),
+        .Match { value, arms } => both([value.clone()], [arm.body.clone() for arm in arms]),
+        .Each { source, keep, body, .. } => [source.clone(), keep.clone(), body.clone()],
+        .Fold { acc, source, body, .. } => [acc.init.clone(), source.clone(), body.clone()],
+        .Provide { layers, body } => {
+            let out = [body.clone()].to_vec()
+            for l in layers { for x in l.args { out.push(x.clone()) } }
+            out
+        },
+        .Try { body, catches } => both([body.clone()], [c.body.clone() for c in catches]),
+        .Tasks { from, arms, .. } => both(from, arms),
+        .Concurrent { limit, calls, .. } => both(limit, calls),
+        .Handled { body, arms, .. } => both([body.clone()], [arm.body.clone() for arm in arms]),
+        .Function { held, .. } => held.clone(),
+    }
+}
+
+/// The work of `target` in the machine. `.None` for a function that needs no channel.
+priv fn traffic_of(target: str) -> Option<bloonk.data.Traffic> {
+    .Some(match target {
+        "bloonk.data.take" => .Take, "bloonk.data.put" => .Put, "bloonk.data.close" => .Close, "bloonk.data.offer" => .Offer, "bloonk.data.poll" => .Poll,
+        "bloonk.data.sleep" => .Sleep, "bloonk.data.timer" => .Timer, "bloonk.data.chan" | "bloonk.data.chan_that" => .Chan(.Waits), "bloonk.data.chans" => .Chans,
+        "bloonk.data.beside" => .Beside, "bloonk.data.alts" => .Any,
+        _ => return .None,
+    })
+}
+
+priv const LOOPS: [str; 5] = ["pass_on", "put_all", "take_all", "deal", "collect"]
+
+/// True for code that the machine must run: it waits, or it works with channels.
+priv fn waits(mut a: Adapter, n: Node) -> bool {
+    // A function value cannot wait, and says so itself.
+    if n.expr is .Lambda { .. } { return false }
+    let is_one = match n.expr { .Go(_) => true, .Call { target, .. } => is_wait(mut a, target), _ => false }
+    let xs = inner_nodes(n)
+    for i in 0..xs.len() { is_one = is_one || waits(mut a, xs[i]) }
+    is_one
+}
+
+priv fn is_wait(mut a: Adapter, target: str) -> bool {
+    if traffic_of(target) is .Some(_) || LOOPS.any({ l => target == "bloonk.data.${l}" }) { return true }
+    if find_local_type(a, target) is .Some(_) { return false }
+    let f = find_function(mut a, target, a.ns)
+    f is .Some(found) && is_for_machine(found)
+}
+
+/// True for code with a `recur` to a loop around it.
+priv fn has_recur(n: Node) -> bool {
+    match n.expr {
+        .Recur(_) => true,
+        .Lambda { .. } | .Go(_) => false,
+        .Loop { bindings, .. } => bindings.any({ b => has_recur(b.init) }),
+        _ => inner_nodes(n).any({ x => has_recur(x) }),
+    }
+}
+
+priv fn has_mut(n: Node) -> bool { n.expr is .Mut(_) || inner_nodes(n).any({ x => has_mut(x) }) }
+
+/// The function `d` as code for the machine.
+priv fn machine_code(mut a: Adapter, d: Defn) {
+    let w = Walk { maker: new_maker(false), types: [] }
+    for p in d.params {
+        if p.mode is .Change { fault(mut a, p.at, "in WebAssembly, a function that waits cannot change its parameter `${p.name}`: give the new value back") }
+        w.maker.targets.push(new_place(mut w.maker, p.name))
+        w.types.push(.Some(p.ty.clone()))
+    }
+    if has_mut(d.body) { fault(mut a, d.at, "in WebAssembly, a function that waits cannot use `(mut ..)`: put this part in a function of its own") }
+    if !d.pre.is_empty() || !d.post.is_empty() { fault(mut a, d.at, "in WebAssembly, a function that waits cannot have `:pre` or `:post`: put them on a function that it calls") }
+    let is_unit = d.returns == UNIT
+    walk(mut a, mut w, d.body, if is_unit { .None } else { .Some(d.returns.clone()) }, !is_unit)
+    if is_unit {
+        put_step(mut w.maker, .Drop)
+        push_value(mut w.maker, .Nil)
+    }
+    add_machine_code(mut a, "${a.ns}.${d.name}", d.params.len(), w.maker)
+}
+
+priv fn add_machine_code(mut a: Adapter, name: str, takes: u64, m: Maker) {
+    a.codes.push(code_text([], bloonk.data.Code { name: name.clone(), takes, has_rest: false, knows_itself: false, places: m.most, is_part: false, steps: m.steps.clone() }))
+}
+
+priv fn add_step(mut w: Walk, move s: bloonk.data.Step) { put_step(mut w.maker, move s) }
+
+/// The steps that put the value of `n` on the stack, as a value of the type `slot` when there is one.
+priv fn walk(mut a: Adapter, mut w: Walk, n: Node, slot: Option<str>, wants: bool) {
+    if !waits(mut a, n) && !has_recur(n) { return walk_leaf(mut a, mut w, n, slot) }
+    let at = n.at
+    match n.expr {
+        .Frame { body, .. } => walk(mut a, mut w, body, slot, wants),
+        .Pass(x) => walk(mut a, mut w, x, slot, wants),
+        .Do(xs) => walk_do(mut a, mut w, xs, 0, slot, wants),
+        .Let { bindings, body } => {
+            let kept = a.locals.len()
+            let names = w.maker.names.len()
+            let next = w.maker.next
+            for b in open_keys(mut a, bindings) {
+                let ty = local_type(mut a, b)
+                walk(mut a, mut w, b.init, ty, true)
+                push_binding(mut a, Binding { ty: ty.clone(), is_guess: false, ..b.clone() })
+                if b.keys.is_empty() { add_step(mut w, .Put(new_place(mut w.maker, b.name))) } else { fault(mut a, b.at, "in WebAssembly, give this struct a name first, and take it apart in a second step") }
+            }
+            walk(mut a, mut w, body, slot, wants)
+            a.locals.truncate(kept)
+            w.maker.names.truncate(names)
+            w.maker.next = next
+        },
+        .If { cond, yes, no } => {
+            walk(mut a, mut w, cond, .None, true)
+            let to_no = leap(mut w.maker, .JumpUnless(0))
+            walk(mut a, mut w, yes, slot, wants)
+            let to_end = leap(mut w.maker, .Jump(0))
+            land(mut w.maker, to_no)
+            walk(mut a, mut w, no, slot, wants)
+            land(mut w.maker, to_end)
+        },
+        .IfSome { .. } => walk(mut a, mut w, opened_if(mut a, n), slot, wants),
+        .Infix { op, args } if op == "&&" || op == "||" => {
+            let ends: Vec<u64> = []
+            for i in 0..args.len() {
+                walk(mut a, mut w, args[i], .None, true)
+                if i + 1 < args.len() { ends.push(leap(mut w.maker, if op == "||" { .JumpIf(0) } else { .JumpIfNot(0) })) }
+            }
+            for e in ends { land(mut w.maker, e) }
+        },
+        .Loop { bindings, body } => walk_loop(mut a, mut w, bindings, body, slot, wants),
+        .Recur(xs) => {
+            for i in 0..xs.len() { walk(mut a, mut w, xs[i], w.types.get_cloned(i) ?? .None, true) }
+            for i in 0..xs.len() { add_step(mut w, .Put(w.maker.targets[xs.len() - 1 - i])) }
+            add_step(mut w, .Jump(w.maker.start))
+        },
+        .Match { value, arms } => walk_match(mut a, mut w, at, value, arms, slot, wants),
+        .Each { item, source, keep, body } => walk_each(mut a, mut w, item, source, keep, body),
+        .Fold { acc, item, source, body } => walk_fold(mut a, mut w, acc, item, source, body, wants),
+        .Try { body, catches } => walk_try(mut a, mut w, body, catches, slot, wants),
+        .Go(body) => walk_go(mut a, mut w, at, body, wants),
+        .Call { target, args } => walk_call(mut a, mut w, n, target, args, slot),
+        .Provide { .. } => fault(mut a, at, "in WebAssembly, no code in a `provide` can wait: put the `provide` around the part that needs it, without a channel in it"),
+        .Tasks { word, .. } => fault(mut a, at, "in WebAssembly, the steps of a `${word}` cannot wait: use `go` for them"),
+        .Sync(_) | .Store(_) => fault(mut a, at, "in WebAssembly, refs do not work together with channels yet"),
+        _ => walk(mut a, mut w, hoisted(mut a, n), slot, wants),
+    }
+}
+
+/// A `defer` in the middle is a `finally` for the steps after it.
+priv fn walk_do(mut a: Adapter, mut w: Walk, xs: Vec<Node>, from: u64, slot: Option<str>, wants: bool) {
+    for i in from..xs.len() {
+        let is_last = i + 1 == xs.len()
+        if xs[i].expr is .Defer { word, step: end, .. } {
+            let guard = leap(mut w.maker, .Guard(0))
+            walk_do(mut a, mut w, xs, i + 1, slot, wants)
+            add_step(mut w, .EndGuard)
+            if word == "defer" {
+                walk(mut a, mut w, end, .None, false)
+                add_step(mut w, .Drop)
+            }
+            let over = leap(mut w.maker, .Jump(0))
+            land(mut w.maker, guard)
+            let failure = new_place(mut w.maker, "")
+            add_step(mut w, .Put(failure))
+            // The first failure counts for an `errdefer`.
+            let inner = if word == "errdefer" { leap(mut w.maker, .Guard(0)) } else { 0 }
+            walk(mut a, mut w, end, .None, false)
+            if word == "errdefer" {
+                add_step(mut w, .EndGuard)
+                land(mut w.maker, inner)
+            }
+            add_step(mut w, .Drop)
+            add_step(mut w, .Get(failure))
+            add_step(mut w, .Fail)
+            land(mut w.maker, over)
+            return
+        }
+        walk(mut a, mut w, xs[i], if is_last { slot.clone() } else { .None }, is_last && wants)
+        if !is_last { add_step(mut w, .Drop) }
+    }
+}
+
+priv fn walk_loop(mut a: Adapter, mut w: Walk, bindings: Vec<Binding>, body: Node, slot: Option<str>, wants: bool) {
+    let types = loop_types(mut a, bindings, body)
+    let kept = a.locals.len()
+    let names = w.maker.names.len()
+    let next = w.maker.next
+    let targets: Vec<u64> = []
+    for i in 0..bindings.len() {
+        walk(mut a, mut w, bindings[i].init, types[i], true)
+        push_local(mut a, bindings[i].name, false, types[i].clone())
+        targets.push(new_place(mut w.maker, bindings[i].name))
+        add_step(mut w, .Put(targets[i]))
+    }
+    let start = w.maker.start
+    let outer = std.mem.replace(mut w.maker.targets, move targets)
+    let outer_types = std.mem.replace(mut w.types, types.clone())
+    w.maker.start = w.maker.steps.len()
+    walk(mut a, mut w, body, slot, wants)
+    w.maker.start = start
+    w.maker.targets = move outer
+    w.types = move outer_types
+    a.locals.truncate(kept)
+    w.maker.names.truncate(names)
+    w.maker.next = next
+}
+
+/// A leaf finds the arm that fits. It gives the number of the arm, and the values of its names.
+priv fn walk_match(mut a: Adapter, mut w: Walk, at: Pos, value: Node, arms: Vec<Arm>, slot: Option<str>, wants: bool) {
+    let kept = a.locals.len()
+    let names = w.maker.names.len()
+    let next = w.maker.next
+    let ty = known_type(mut a, value)
+    let whole = fresh(mut a, "v")
+    walk(mut a, mut w, value, ty, true)
+    push_local(mut a, whole, false, ty.clone())
+    add_step(mut w, .Put(new_place(mut w.maker, whole)))
+    let picks = [Arm { body: Node { at, expr: .Vector(both([Node { at, expr: .Call { target: "${VAL}.Int", args: [Node { at, expr: .Int("${i}") }] } }], [name_node(at, x.name) for x in arms[i].names])) }, ..arms[i].clone() } for i in 0..arms.len()]
+    walk_leaf(mut a, mut w, Node { at, expr: .Match { value: name_node(at, whole), arms: picks } }, .Some(VAL))
+    let found = new_place(mut w.maker, "")
+    add_step(mut w, .Put(found))
+    let ends: Vec<u64> = []
+    for i in 0..arms.len() {
+        add_step(mut w, .Get(found))
+        push_value(mut w.maker, .Int(0))
+        add_step(mut w, .Plain("item", 2))
+        push_value(mut w.maker, .Int(i.to_i64()))
+        add_step(mut w, .Plain("same", 2))
+        let no = leap(mut w.maker, .JumpUnless(0))
+        let inner = a.locals.len()
+        let inner_names = w.maker.names.len()
+        push_pattern(mut a, ty, arms[i])
+        for k in 0..arms[i].names.len() {
+            add_step(mut w, .Get(found))
+            push_value(mut w.maker, .Int(k.to_i64() + 1))
+            add_step(mut w, .Plain("item", 2))
+            add_step(mut w, .Put(new_place(mut w.maker, arms[i].names[k].name)))
+        }
+        walk(mut a, mut w, arms[i].body, slot, wants)
+        a.locals.truncate(inner)
+        w.maker.names.truncate(inner_names)
+        ends.push(leap(mut w.maker, .Jump(0)))
+        land(mut w.maker, no)
+    }
+    push_value(mut w.maker, .Nil)
+    for e in ends { land(mut w.maker, e) }
+    a.locals.truncate(kept)
+    w.maker.names.truncate(names)
+    w.maker.next = next
+}
+
+/// The start of a loop over the items of `source`: the place of the number, the first step, and the jump at its end.
+priv fn begin_items(mut a: Adapter, mut w: Walk, item: str, source: Node) -> (u64, u64, u64) {
+    walk(mut a, mut w, source, .None, true)
+    add_step(mut w, .Plain("items", 1))
+    let xs = new_place(mut w.maker, "")
+    add_step(mut w, .Put(xs))
+    push_value(mut w.maker, .Int(0))
+    let i = new_place(mut w.maker, "")
+    add_step(mut w, .Put(i))
+    let start = w.maker.steps.len()
+    add_step(mut w, .Get(i))
+    add_step(mut w, .Get(xs))
+    add_step(mut w, .Plain("in", 2))
+    let end = leap(mut w.maker, .JumpUnless(0))
+    add_step(mut w, .Get(xs))
+    add_step(mut w, .Get(i))
+    add_step(mut w, .Plain("item", 2))
+    let ty = item_type(mut a, source)
+    push_local(mut a, item, true, move ty)
+    add_step(mut w, .Put(new_place(mut w.maker, item)))
+    (i, start, end)
+}
+
+priv fn end_items(mut w: Walk, i: u64, start: u64, end: u64) {
+    add_step(mut w, .Get(i))
+    add_step(mut w, .Plain("after-this", 1))
+    add_step(mut w, .Put(i))
+    add_step(mut w, .Jump(start))
+    land(mut w.maker, end)
+}
+
+priv fn walk_each(mut a: Adapter, mut w: Walk, item: str, source: Node, keep: Node, body: Node) {
+    let kept = a.locals.len()
+    let names = w.maker.names.len()
+    let next = w.maker.next
+    push_value(mut w.maker, .Vector([]))
+    let out = new_place(mut w.maker, "")
+    add_step(mut w, .Put(out))
+    let (i, start, end) = begin_items(mut a, mut w, item, source)
+    walk(mut a, mut w, keep, .None, true)
+    let no = leap(mut w.maker, .JumpUnless(0))
+    add_step(mut w, .Get(out))
+    walk(mut a, mut w, body, .None, true)
+    add_step(mut w, .Plain("conj", 2))
+    add_step(mut w, .Put(out))
+    land(mut w.maker, no)
+    end_items(mut w, i, start, end)
+    add_step(mut w, .Get(out))
+    a.locals.truncate(kept)
+    w.maker.names.truncate(names)
+    w.maker.next = next
+}
+
+priv fn walk_fold(mut a: Adapter, mut w: Walk, acc: Binding, item: str, source: Node, body: Node, wants: bool) {
+    let kept = a.locals.len()
+    let names = w.maker.names.len()
+    let next = w.maker.next
+    let ty = fold_type(mut a, acc, item, source, body)
+    walk(mut a, mut w, acc.init, ty, true)
+    let sum = new_place(mut w.maker, "")
+    add_step(mut w, .Put(sum))
+    let (i, start, end) = begin_items(mut a, mut w, item, source)
+    push_local(mut a, acc.name, false, ty.clone())
+    w.maker.names.push((acc.name.clone(), sum))
+    walk(mut a, mut w, body, ty, wants)
+    add_step(mut w, .Put(sum))
+    end_items(mut w, i, start, end)
+    add_step(mut w, .Get(sum))
+    a.locals.truncate(kept)
+    w.maker.names.truncate(names)
+    w.maker.next = next
+}
+
+priv fn walk_try(mut a: Adapter, mut w: Walk, body: Node, catches: Vec<Catch>, slot: Option<str>, wants: bool) {
+    let c = catches[0]
+    if !(c.path.is_empty() || c.path == BAD) || catches.len() > 1 { fault(mut a, c.at, "in WebAssembly, a `try` around code that waits can only have one `(catch Exception e ..)`") }
+    let guard = leap(mut w.maker, .Guard(0))
+    walk(mut a, mut w, body, slot, wants)
+    add_step(mut w, .EndGuard)
+    let over = leap(mut w.maker, .Jump(0))
+    land(mut w.maker, guard)
+    let kept = a.locals.len()
+    let names = w.maker.names.len()
+    let next = w.maker.next
+    push_local(mut a, c.name, false, .Some(BAD.clone()))
+    add_step(mut w, .Put(new_place(mut w.maker, c.name)))
+    walk(mut a, mut w, c.body, slot, wants)
+    a.locals.truncate(kept)
+    w.maker.names.truncate(names)
+    w.maker.next = next
+    land(mut w.maker, over)
+}
+
+/// The code of a `go` is a function that holds the values around it.
+priv fn walk_go(mut a: Adapter, mut w: Walk, at: Pos, body: Node, wants: bool) {
+    let inner = Walk { maker: new_maker(false), types: [] }
+    let from: Vec<u64> = []
+    for x in free(body) {
+        if find_local_type(a, x) is .None { continue }
+        if place_of_name(w.maker, x) is .Some(place) {
+            let _ = new_place(mut inner.maker, x)
+            from.push(place)
+        }
+    }
+    walk(mut a, mut inner, body, .None, wants)
+    if !wants {
+        add_step(mut inner, .Drop)
+        push_value(mut inner.maker, .Nil)
+    }
+    let name = "${a.ns}/go:${at.line}:${at.col}:${a.codes.len()}"
+    add_machine_code(mut a, name, 0, inner.maker)
+    add_step(mut w, .TrafficNamed(name, from, wants, "line ${at.line}"))
+}
+
+priv fn walk_call(mut a: Adapter, mut w: Walk, n: Node, target: str, args: Vec<Node>, slot: Option<str>) {
+    let place = "line ${n.at.line}"
+    if target == "bloonk.data.alts" { return walk_alts(mut a, mut w, args, place) }
+    if target.starts_with("bloonk.data.") && LOOPS.any({ l => target.ends_with(".${l}") }) {
+        add_step(mut w, .Named("${target["bloonk.data.".len()..]}'"))
+        for i in 0..args.len() - 1 { walk(mut a, mut w, args[i], .None, true) }
+        return add_step(mut w, .Call(args.len() - 1))
+    }
+    if traffic_of(target) is .Some(what) {
+        let full: bloonk.data.Full = if target == "bloonk.data.chan_that" && args[0].expr is .Name(kind) { if kind.ends_with("DropsOld") { .DropsOld } else if kind.ends_with("DropsNew") { .DropsNew } else { .Waits } } else { .Waits }
+        // Some start with the hub and the frame, and `take` and `put` end with the place.
+        let from: u64 = match target { "bloonk.data.chan" | "bloonk.data.timer" | "bloonk.data.chans" => 2, "bloonk.data.chan_that" => 3, _ => 0 }
+        let to = if target == "bloonk.data.take" || target == "bloonk.data.put" { args.len() - 1 } else { args.len() }
+        for i in from..to { walk(mut a, mut w, args[i], if (target == "bloonk.data.put" || target == "bloonk.data.offer") && i == 1 { .Some(VAL) } else if from > 0 || target == "bloonk.data.sleep" { .Some("i64") } else { .None }, true) }
+        return add_step(mut w, .Traffic(if from > 1 && what is .Chan(_) { .Chan(full) } else { what.clone() }, place))
+    }
+    if find_function(mut a, target, a.ns) is .Some(f) && is_for_machine(f) {
+        add_step(mut w, .Named(f.path.clone()))
+        let all = packed(f, n.at, args)
+        for i in 0..all.len() { walk(mut a, mut w, all[i], if i < f.types.len() && last_part(bare(f.types[i])) != "Chan" { .Some(absolute_type(mut a, f, i)) } else { .None }, true) }
+        for x in f.needs { if x != TASKS { a.needs = join_names(a.needs, [x.clone()]) } }
+        return add_step(mut w, .Call(all.len()))
+    }
+    walk(mut a, mut w, hoisted(mut a, n), slot, true)
+}
+
+priv fn absolute_type(mut a: Adapter, f: Signature, i: u64) -> str { bare(if is_own_function(a, f) { f.types[i].clone() } else { absolute(mut a, f.types[i], f.path, f.generics) }) }
+
+priv fn walk_alts(mut a: Adapter, mut w: Walk, args: Vec<Node>, place: str) {
+    let .Vector(chans) = args[0].expr else { return }
+    let .Vector(gives) = args[1].expr else { return }
+    let .Vector(puts) = args[2].expr else { return }
+    let .Vector(other) = args[4].expr else { return }
+    for i in 0..chans.len() {
+        walk(mut a, mut w, chans[i], .None, true)
+        walk(mut a, mut w, gives[i], .Some(VAL), true)
+    }
+    walk(mut a, mut w, args[3], .None, true)
+    if !other.is_empty() { walk(mut a, mut w, other[0], .Some(VAL), true) }
+    add_step(mut w, .Traffic(.Alts([p.expr is .Bool(true) for p in puts], !other.is_empty()), place.clone()))
+}
+
+/// `(f (g) (<! c))` as `(let [a (g) b (<! c)] (f a b))`.
+priv fn hoisted(mut a: Adapter, n: Node) -> Node {
+    let xs = inner_nodes(n)
+    let last: u64 = 0
+    for i in 0..xs.len() { if waits(mut a, xs[i]) { last = i } }
+    let bindings: Vec<Binding> = []
+    let same: Vec<Node> = []
+    for i in 0..xs.len() {
+        if i > last { same.push(xs[i].clone()); continue }
+        // The place of a list literal can want borrowed values, so only its parts get names.
+        same.push(if xs[i].expr is .Vector(parts) && !(n.expr is .Vector(_)) { Node { at: xs[i].at, expr: .Vector([named_part(mut a, mut bindings, p) for p in parts]) } } else { named_part(mut a, mut bindings, xs[i]) })
+    }
+    let expr: Expr = match n.expr {
+        .Call { target, .. } => .Call { target: target.clone(), args: move same },
+        .Infix { op, .. } => .Infix { op: op.clone(), args: move same },
+        .Method { name, .. } => .Method { name: name.clone(), args: move same },
+        .Core { name, .. } => .Core { name: name.clone(), args: move same },
+        .Join(_) => .Join(move same), .Vector(_) => .Vector(move same), .Table(_) => .Table(move same),
+        .Prefix { op, .. } => .Prefix { op: op.clone(), arg: same[0].clone() },
+        .Shown(_) => .Shown(same[0].clone()), .Fail(_) => .Fail(same[0].clone()), .Spread(_) => .Spread(same[0].clone()), .Assert(_) => .Assert(same[0].clone()),
+        .As { ty, .. } => .As { ty: ty.clone(), value: same[0].clone() },
+        .Field { name, key, .. } => .Field { base: same[0].clone(), name: name.clone(), key: key.clone() },
+        .Build { path, fields, base } => .Build { path: path.clone(), base: [same[i].clone() for i in 0..base.len()], fields: [FieldInit { value: same[base.len() + i].clone(), ..fields[i].clone() } for i in 0..fields.len()] },
+        _ => {
+            fault(mut a, n.at, "in WebAssembly, no channel can be used here: bind its value with `let` first")
+            return Node { at: n.at, expr: .Unit }
+        },
+    }
+    Node { at: n.at, expr: .Let { bindings: move bindings, body: Node { at: n.at, expr: move expr } } }
+}
+
+priv fn named_part(mut a: Adapter, mut bindings: Vec<Binding>, n: Node) -> Node {
+    if is_still(n) || n.expr is .Mut(_) { return n.clone() }
+    // `Shown` says only how a text shows the value.
+    if n.expr is .Shown(x) { return Node { at: n.at, expr: .Shown(named_part(mut a, mut bindings, x)) } }
+    let name = fresh(mut a, "v")
+    bindings.push(Binding { at: n.at, name: name.clone(), keys: [], labels: [], ty: .None, is_guess: true, init: n.clone() })
+    name_node(n.at, name)
+}
+
+/// Code with no wait in it, as a function of the file. Its locals come as plain data.
+priv fn walk_leaf(mut a: Adapter, mut w: Walk, n: Node, slot: Option<str>) {
+    let is_free = slot is .None || slot == .Some(VAL)
+    match n.expr {
+        .Unit => return push_value(mut w.maker, .Nil),
+        .Bool(b) if is_free || slot == .Some("bool") => return push_value(mut w.maker, .Bool(b)),
+        .Text(s) if is_free || slot == .Some("str") => return push_value(mut w.maker, .Text(s.clone())),
+        .Key(s) if is_free => return push_value(mut w.maker, .Key(s.clone())),
+        .Int(s) if is_free || slot == .Some("i64") => if (try std.num.parse_i64(s)).ok() is .Some(i) { return push_value(mut w.maker, .Int(i)) },
+        _ => (),
+    }
+    if n.expr is .Name(x) && place_of_name(w.maker, x) is .Some(place) && find_local_type(a, x) is .Some(l) && (is_free || l.ty == slot) { return add_step(mut w, .Get(place)) }
+    let params: Vec<Param> = []
+    let opens: Vec<Binding> = []
+    let from: Vec<u64> = []
+    for x in free(n) {
+        let .Some(place) = place_of_name(w.maker, x) else { continue }
+        let .Some(l) = find_local_type(a, x) else { continue }
+        let ty = bare(complete(l.ty) ?? VAL)
+        let is_plain_data = ty == VAL || ty == CHAN
+        let name = if is_plain_data { x.clone() } else { "bloonk_x${params.len()}" }
+        params.push(Param { at: n.at, name: name.clone(), ty: VAL, mode: .Borrow })
+        from.push(place)
+        if is_plain_data { continue }
+        if ty == BAD { opens.push(binding(n.at, x, .Some(BAD), call(n.at, "bloonk.data.failure_in", [name_node(n.at, name)]))) } else {
+            need_data(mut a, n.at, ty)
+            opens.push(binding(n.at, x, .Some(ty.clone()), Node { at: n.at, expr: .As { ty: move ty, value: name_node(n.at, name) } }))
+        }
+    }
+    let code = n.clone()
+    if !is_free {
+        let result = fresh(mut a, "v")
+        code = Node { at: n.at, expr: .Let { bindings: [binding(n.at, result, slot, n)], body: name_node(n.at, result) } }
+    }
+    let before = a.fails.clone()
+    let done = a.done.len()
+    let lifted = a.lifted.len()
+    let (needs, failures) = leaf_function(mut a, params, opened_task(opens, code))
+    if failures.any({ f => f != BAD }) {
+        // The machine keeps only one kind of failure.
+        a.done.truncate(done)
+        a.lifted.truncate(lifted)
+        let _ = try a.leaves.pop()
+        let e = "bloonk_e"
+        let same = Catch { at: n.at, path: "", name: e, keys: [], body: Node { at: n.at, expr: .Fail(name_node(n.at, e)) } }
+        let _ = leaf_function(mut a, params, Node { at: n.at, expr: .Try { body: opened_task(opens, code), catches: [move same] } })
+    }
+    a.fails = join_names(before, [BAD])
+    add_step(mut w, .Leaf(a.ns.clone(), a.leaves.len() - 1, from, !needs.is_empty()))
+}
+
+priv fn leaf_function(mut a: Adapter, params: Vec<Param>, code: Node) -> (Vec<str>, Vec<str>) {
+    let around = go_inside(mut a, [Local { name: p.name.clone(), is_borrowed: true, can_change: false, ty: .Some(VAL) } for p in params])
+    let body = own_slot(mut a, code, .Some(VAL), .Keep, [])
+    let (needs, failures) = go_back(mut a, move around)
+    let name = "bloonk_leaf_${a.leaves.len()}"
+    a.done.push(.Fn(Defn { at: code.at, name: name.clone(), doc: "", types: [], params: params.clone(), returns: VAL, needs: needs.clone(), fails: failures.clone(), pre: [], post: [], body: move body }))
+    a.leaves.push(Leaf { name: move name, count: params.len(), can_fail: !failures.is_empty() })
+    (needs, failures)
+}
+
+/// `done`, with code for the machine for each function in `items` that needs it. A `main` that waits runs in the machine too.
+priv fn with_machine(mut a: Adapter, items: Vec<Item>, done: Vec<Item>, others: Vec<str>) -> Vec<Item> {
+    a.done = []
+    let lifted = a.lifted.len()
+    let main: Option<Defn> = .None
+    for item in items {
+        let .Fn(d) = item else { continue }
+        let f = find_function(mut a, "${a.ns}.${d.name}", a.ns)
+        let is_main = d.name == "main" && waits(mut a, d.body)
+        if !is_main && !(f is .Some(found) && is_for_machine(found)) { continue }
+        a.locals = [Local { name: p.name.clone(), is_borrowed: true, can_change: false, ty: .Some(p.ty.clone()) } for p in d.params]
+        a.needs = []
+        a.fails = []
+        a.hub = .None
+        a.held = []
+        a.open_types = [t.name.clone() for t in d.types]
+        machine_code(mut a, d)
+        if is_main { main = .Some(d.clone()) }
+    }
+    let out = [x.clone() for x in done if !(x is .Fn(d) && d.name == "main" && main is .Some(_))]
+    let i = lifted
+    while i < a.lifted.len() {
+        let next = a.lifted[i].clone()
+        a.held = next.held.clone()
+        out.push(adapt_item(mut a, .Fn(next.item.clone())))
+        i += 1
+    }
+    let at = Pos { line: 1, col: 1 }
+    let more = machine_items(mut a, at)
+    for x in a.done { out.push(x.clone()) }
+    for x in more { out.push(x.clone()) }
+    if main is .Some(d) { out.push(.Fn(machine_main(mut a, d, others))) }
+    out
+}
+
+/// The `main` that starts the machine, with the codes of all files.
+priv fn machine_main(mut a: Adapter, d: Defn, others: Vec<str>) -> Defn {
+    let homes = both([a.ns.clone()].to_vec(), others)
+    let codes: Vec<str> = []
+    let arms: Vec<str> = []
+    a.needs = []
+    for item in machine_items(mut a, d.at) { if item is .Fn(f) { a.needs = join_names(a.needs, f.needs) } }
+    for h in homes {
+        let start: str = if h == a.ns { "" } else { "${h}." }
+        codes.push("${start}bloonk_codes()")
+        arms.push("${quoted(h)} => try ${start}bloonk_run_leaf(bloonk_n, bloonk_args)")
+        if h != a.ns && find_function(mut a, "${h}.bloonk_run_leaf", a.ns) is .Some(f) { note_effects(mut a, f) }
+    }
+    check_main(mut a, d.at, "`main`")
+    let run = "bloonk.data.play_main([${std.text.join(codes, ", ")}, ${traffic_codes()}], ${quoted("${a.ns}.main")}, { bloonk_home, bloonk_n, bloonk_args => match bloonk_home { ${std.text.join(arms, ", ")}, _ => .Err(bloonk.data.bad(\"there is no such file\")) } })?"
+    Defn { needs: a.needs.clone(), fails: [BAD.clone()], body: Node { at: d.at, expr: .Code(run) }, ..d.clone() }
+}
+
+/// The two functions that a file with code for the machine gives to the program: the codes, and the calls of the leaves.
+priv fn machine_items(mut a: Adapter, at: Pos) -> Vec<Item> {
+    if a.codes.is_empty() { return [] }
+    let needs: Vec<str> = []
+    for item in a.done { if item is .Fn(d) && d.name.starts_with("bloonk_leaf_") { needs = join_names(needs, d.needs) } }
+    let arms: Vec<str> = []
+    for i in 0..a.leaves.len() {
+        let l = a.leaves[i]
+        arms.push("    ${i} => ${l.name}(${std.text.join(["bloonk_args[${k}]" for k in 0..l.count], ", ")})${if l.can_fail { "?" } else { "" }},")
+    }
+    code_items(at, "[\n${std.text.join(a.codes, "\n")}\n]", move needs, "match bloonk_n {\n${std.text.join(arms, "\n")}\n    _ => fail bloonk.data.bad(\"there is no such leaf\"),\n}")
+}
+
+priv const CODES: str = "bloonk_codes"
+
+priv fn code_items(at: Pos, move codes: str, move needs: Vec<str>, move run: str) -> Vec<Item> {
+    [
+        .Fn(Defn { at, name: CODES, doc: "", types: [], params: [], returns: "Vec<bloonk.data.Code>", needs: [], fails: [], pre: [], post: [], body: Node { at, expr: .Code(move codes) } }),
+        .Fn(Defn {
+            at, name: "bloonk_run_leaf", doc: "", types: [], params: [Param { at, name: "bloonk_n", ty: "u64", mode: .Borrow }, Param { at, name: "bloonk_args", ty: "Vec<${VAL}>", mode: .Borrow }],
+            returns: VAL, needs: move needs, fails: [BAD.clone()], pre: [], post: [], body: Node { at, expr: .Code(move run) },
+        }),
+    ]
+}
+
+/// The outline of a file that had these functions before. In a circle, another file calls them already.
+priv fn outline_with_codes(m: Module) -> Module {
+    let out = outline(m)
+    for x in code_items(m.at, "[]", [], "${VAL}.Nil") { out.items.push(x.clone()) }
+    out
+}
+
+/// `all` has the codes whose numbers are in the steps.
+priv fn code_text(all: Vec<bloonk.data.Code>, c: bloonk.data.Code) -> str {
+    let out = ["    bloonk.data.Code { name: ${quoted(c.name)}, takes: ${c.takes}, has_rest: ${c.has_rest}, knows_itself: ${c.knows_itself}, places: ${c.places}, is_part: ${c.is_part}, steps: ["].to_vec()
+    for s in c.steps { out.push("        ${step_text(all, s)},") }
+    out.push("    ] },")
+    std.text.join(out, "\n")
+}
+
+priv fn numbers_text(xs: Vec<u64>) -> str { "[${std.text.join(["${x}" for x in xs], ", ")}]" }
+
+priv fn step_text(codes: Vec<bloonk.data.Code>, s: bloonk.data.Step) -> str {
+    match s {
+        .Push(v) => if bloonk.data.code_name(codes, v) is .Some(name) { ".Named(${quoted(name)})" } else { ".Push(${value_text(v)})" },
+        .Value(name) => ".Value(${quoted(name)})",
+        .Get(i) => ".Get(${i})", .Put(i) => ".Put(${i})", .Drop => ".Drop",
+        .Make(group, n) => ".Make(${match group { .Vector => ".Vector", .Map => ".Map", .Set => ".Set" }}, ${n})",
+        .Close(n, from) => ".Close(${n}, ${numbers_text(from)})",
+        .Jump(to) => ".Jump(${to})", .JumpUnless(to) => ".JumpUnless(${to})", .JumpIf(to) => ".JumpIf(${to})", .JumpIfNot(to) => ".JumpIfNot(${to})",
+        .Call(n) => ".Call(${n})",
+        .Plain(name, n) => ".Plain(${quoted(name)}, ${n})",
+        .Guard(to) => ".Guard(${to})", .EndGuard => ".EndGuard", .Fail => ".Fail",
+        .Leaf(module, n, from, has_work) => ".Leaf(${quoted(module)}, ${n}, ${numbers_text(from)}, ${has_work})",
+        .Named(name) => ".Named(${quoted(name)})",
+        .TrafficNamed(name, from, wants, place) => ".TrafficNamed(${quoted(name)}, ${numbers_text(from)}, ${wants}, ${quoted(place)})",
+        .Traffic(what, place) => ".Traffic(${match what {
+            .Chan(full) => ".Chan(${match full { .Waits => ".Waits", .DropsOld => ".DropsOld", .DropsNew => ".DropsNew" }})",
+            .Timer => ".Timer", .Close => ".Close", .Take => ".Take", .Put => ".Put", .Offer => ".Offer", .Poll => ".Poll", .Sleep => ".Sleep", .Any => ".Any", .Chans => ".Chans", .Beside => ".Beside",
+            .Alts(puts, has_other) => ".Alts([${std.text.join(["${p}" for p in puts], ", ")}], ${has_other})",
+            .Go(n, from, wants) => ".Go(${n}, ${numbers_text(from)}, ${wants})",
+        }}, ${quoted(place)})",
+    }
+}
+
+/// A value that code has as a literal.
+priv fn value_text(v: bloonk.data.Val) -> str {
+    match v {
+        .Nil => "${VAL}.Nil", .Bool(b) => "${VAL}.Bool(${b})", .Int(i) => "${VAL}.Int(${i})", .Float(x) => "${VAL}.Float(${x}f64)",
+        .Text(s) => "${VAL}.Text(${quoted(s)})", .Key(s) => "${VAL}.Key(${quoted(s)})", .Sym(s) => "${VAL}.Sym(${quoted(s)})",
+        .Vector(xs) => "${VAL}.Vector([${std.text.join([value_text(x) for x in xs], ", ")}])",
+        .Fn(f) => "bloonk.data.core(${quoted(f.name)})",
+        _ => "bloonk.data.read_edn(${quoted(bloonk.data.edn(v))}) ?? ${VAL}.Nil",
+    }
+}
+
+/// The functions of `TRAFFIC` in `lower.blood`, for a program that uses channels.
+priv fn traffic_codes() -> str {
+    let g = Program { codes: [], ready: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: [Alias { name: "a", out: ASYNC, is_name: false }] }
+    let made = try {
+        load_core(mut g, read("(ns user)")?)?
+        make_ready(mut g)?
+    }
+    let _ = made
+    "[\n${std.text.join([code_text(g.ready, c) for c in g.ready], "\n")}\n]"
+}

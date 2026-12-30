@@ -7,6 +7,16 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Use more functions for channels: `offer!`, `poll!`, `put!`, `pipe`, `merge`, `into`, `to-chan!`, `onto-chan!`, `pipeline`, `pipeline-blocking`, `sliding-buffer` and `dropping-buffer`. The [guide](GUIDE.md#more-functions-for-channels) shows them.
+- Use `go` and channels in the REPL of the website, and in programs for WebAssembly. The tasks share one thread there. The [guide](GUIDE.md#webassembly) says what is different.
+- Call functions up to 10,000 deep in the REPL of the website. Before, the depth was different in each browser.
+
+### Changed
+
+- When you take the result of a `go` that failed, you get its failure: `(try (<! (go (throw (ex-info "no" {})))) (catch Exception e ..))`. Before, you got `nil`, and the function failed at its end.
+
 ## [0.20.0] - 2026-12-30
 
 ### Added

@@ -18,12 +18,12 @@ const SIGNATURES: [(str, str); 12] = [
 /// Compiles `source` as `main` does, with the table in place of Blood.
 priv fn adapted(source: str) -> str fails { Error } { adapted_file("(ns t.a)\n${source}")? }
 
-/// The same for a whole file.
-priv fn adapted_file(text: str) -> str fails { Error } {
+/// The same for a whole file. `machine` as in `adapt`.
+priv fn adapted_file(text: str, machine: Option<Vec<str>> = .None) -> str fails { Error } {
     let module = analyze(read(text)?)?
     let known: Map<str, str> = Map.new()
     loop {
-        let out = adapt(module, known)
+        let out = adapt(module, known, machine)
         if out.asks.is_empty() {
             if out.problem is .Some(e) { fail e.clone() }
             let text = emit(out.module, "a").text

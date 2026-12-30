@@ -7,7 +7,7 @@ PATH="$HOME/.blood/bin:$PATH"
 out=${1:-docs/play.wasm}
 linker=${BLOOD_WASM_LD:-$(command -v wasm-ld || ls "$HOME"/.rustup/toolchains/*/lib/rustlib/*/bin/gcc-ld/wasm-ld 2>/dev/null | tail -1)}
 [ -n "$linker" ] || { echo "docs/build.sh: there is no wasm-ld" >&2; exit 1; }
-# Blood asks for 1 MB of stack, and an evaluator needs more. The last option wins.
+# Blood asks for 1 MB of stack, and code with many brackets in each other needs more. The last option wins.
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 printf '#!/bin/sh\nexec "%s" "$@" -z stack-size=16777216\n' "$linker" >"$work/wasm-ld"

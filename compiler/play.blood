@@ -32,12 +32,14 @@ pub fn answer_text(text: str) -> str fails { std.json.Bad } {
 
 /// The code of one `fn` or `defn`, with plain names for its parameters.
 /// `own` is the name that a `fn` has for itself, or empty.
-/// Code from `core/functions.bloonk` has `is_core`, and does not see the names of the session.
-priv struct Code { name: str, own: str, params: Vec<str>, has_rest: bool, body: Form, is_core: bool }
+/// Code from `core/functions.bloonk` has `is_core`, and does not see the names of the session. A `fn` has `is_inner`.
+priv struct Code { name: str, own: str, params: Vec<str>, has_rest: bool, body: Form, is_core: bool, is_inner: bool }
 
 /// The code and the values of a session.
 priv struct Program {
     codes: Vec<Code>
+    /// The same functions as steps for the machine.
+    ready: Vec<bloonk.data.Code>
     /// The number of the code for each `defn`.
     functions: Map<str, u64>
     /// The same for the functions of `core/functions.bloonk` that the code needs.
@@ -47,28 +49,13 @@ priv struct Program {
     aliases: Vec<Alias>
 }
 
-/// What changes while a line runs.
-priv struct Machine {
-    out: str
-    /// How many brackets are open now, in all calls together.
-    depth: u64
-}
-
-/// The names in a function, and their values. The last one of a name counts.
-priv struct Locals { names: Vec<str>, values: Vec<bloonk.data.Val>, is_core: bool }
-
-/// The value of a form, or the arguments of a `recur`.
-priv enum Went { Value(bloonk.data.Val), Again(Vec<bloonk.data.Val>) }
-
 /// `(bloonk-fn 3)` stands for a `fn` whose code has the number 3.
 priv const CODE: str = "bloonk-fn"
-/// The browser gives a program a small stack. More open brackets than this, in all calls together, could be too much for it.
-priv const DEEPEST: u64 = 1200
 
 priv fn answer_line(asked: Asked) -> Answered {
     let session: str = if asked.session.is_empty() { "(ns user)\n" } else { asked.session.clone() }
-    let g = Program { codes: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: [] }
-    let m = Machine { out: "", depth: 0 }
+    let g = Program { codes: [], ready: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: [] }
+    let out = ""
     if (try bloonk.data.read_edn(if asked.values.is_empty() { "{}" } else { asked.values })).ok() is .Some(.Map(all)) {
         for (k, v) in all.entries() { if k is .Text(name) { g.values.insert(name.clone(), v.clone()) } }
     }
@@ -76,24 +63,24 @@ priv fn answer_line(asked: Asked) -> Answered {
     let is_ok = true
     let is_open = false
     while is_ok && !is_open {
-        try { if !play_part(mut g, mut m, mut session, asked.line, part)? { break } } catch {
+        try { if !play_part(mut g, mut out, mut session, asked.line, part)? { break } } catch {
             Error { at, message } => {
                 let error = Error { at, message: message.clone() }
                 if part == 0 && is_unfinished(error) && (try read(asked.line)) is .Err(_) { is_open = true } else {
                     let below: Vec<Below> = [Below { shown: "an earlier line", above: (asked.line.split("\n").len()).to_u32() }]
-                    m.out.push("${report_below("repl", "${asked.line}\n${session}", below, at, message)}\n")
+                    out.push("${report_below("repl", "${asked.line}\n${session}", below, at, message)}\n")
                     is_ok = false
                 }
             },
             bloonk.data.Bad { message, data } => {
                 let shown = bloonk.data.kept(data)
-                m.out.push(if shown is .Nil { "failed: ${message}\n" } else { "failed: ${message} ${bloonk.data.edn(shown)}\n" })
+                out.push(if shown is .Nil { "failed: ${message}\n" } else { "failed: ${message} ${bloonk.data.edn(shown)}\n" })
                 is_ok = false
             },
         }
         part += 1
     }
-    Answered { session, values: bloonk.data.edn(table_of(g.values)), out: m.out.clone(), is_ok, is_open }
+    Answered { session, values: bloonk.data.edn(table_of(g.values)), out, is_ok, is_open }
 }
 
 priv fn table_of(values: Map<str, bloonk.data.Val>) -> bloonk.data.Val {
@@ -106,7 +93,7 @@ priv fn table_of(values: Map<str, bloonk.data.Val>) -> bloonk.data.Val {
 }
 
 /// Runs part `part` of `line`, as `compile` does in the other REPL. False when there is no such part.
-priv fn play_part(mut g: Program, mut m: Machine, mut session: str, line: str, part: u64) -> bool fails { Error, bloonk.data.Bad } {
+priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, part: u64) -> bool fails { Error, bloonk.data.Bad } {
     let mine = read(line)?
     let all = read("${line}\n${session}")?
     let old = [all[i].clone() for i in mine.len()..all.len()]
@@ -135,43 +122,55 @@ priv fn play_part(mut g: Program, mut m: Machine, mut session: str, line: str, p
     load_functions(mut g, top)?
     g.aliases = aliases.clone()
     let scope = part_scope()
-    let none = Locals { names: [], values: [], is_core: false }
     load_core(mut g, checked)?
     for i in 0..steps.len() {
         let ready = lowered(mut g, mut scope, steps[i])?
         if ready.kind is .List(xs) && head_name(ready) == "bloonk.session/put" && xs[1].kind is .Text(name) && xs[3].kind is .Text(shown) {
-            let v = value_of(g, mut m, mut none, xs[2])?
+            let v = play_step(mut g, xs[2], mut out)?
             if (try bloonk.data.keep(v)) is .Err(_) { fail bloonk.data.bad("the REPL cannot keep a function inside a value: write `(defn ${name} [..] ..)`") }
             g.values.insert(name.clone(), move v)
-            m.out.push("${shown}\n")
+            out.push("${shown}\n")
         } else {
-            let v = value_of(g, mut m, mut none, ready)?
-            if i + 1 == steps.len() { m.out.push("${bloonk.data.edn(v)}\n") }
+            let v = play_step(mut g, ready, mut out)?
+            if i + 1 == steps.len() { out.push("${bloonk.data.edn(v)}\n") }
         }
     }
     if !names.is_empty() || group.any({ f => head_name(f) == "def" || is_require(f) }) { session = "${session.trim_end()}\n${group_text(line, mine, group)}" }
-    for name in names { m.out.push("#'user/${name}\n") }
-    if names.is_empty() && steps.is_empty() { m.out.push("nil\n") }
+    for name in names { out.push("#'user/${name}\n") }
+    if names.is_empty() && steps.is_empty() { out.push("nil\n") }
     true
+}
+
+/// The page has no code of Blood.
+priv fn no_leaf() -> Result<bloonk.data.Val, bloonk.data.Bad> { .Err(bloonk.data.bad("this needs the compiler")) }
+
+/// Runs one form as a function of its own.
+priv fn play_step(mut g: Program, f: Form, mut out: str) -> bloonk.data.Val fails { Error, bloonk.data.Bad } {
+    g.codes.push(Code { name: "line", own: "", params: [], has_rest: false, body: f.clone(), is_core: false, is_inner: false })
+    let n = g.codes.len() - 1
+    make_ready(mut g)?
+    bloonk.data.play(g.ready, g.values, { _, _, _ => no_leaf() }, bloonk.data.code_value(g.ready, n, []), [], mut out)?
 }
 
 /// Says no to all that needs Blood, before any other check can say something less clear.
 priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>) fails { Error } {
     let why = "needs the compiler, and this page has none: install Bloonk for this"
     match f.kind {
+        .Vector(items) if is_channel_params(items) => (),
         .Key(k) if k == "-" => fail problem(f.at, "a type ${why}"),
         // A `` ` `` becomes calls of `bloonk.data`.
-        .Sym(name) if name.len() > 1 && name != "clojure.lang.ExceptionInfo" && !name.starts_with("bloonk.data/") && !unalias(aliases, name).starts_with(STRING_HOME) && (name.contains("/") || name.contains(".")) => fail problem(f.at, "`${name}` ${why}"),
+        .Sym(name) if name.len() > 1 && name != "clojure.lang.ExceptionInfo" && !name.starts_with("bloonk.data/") && !is_task_word(name) && async_name(aliases, name) is .None && !unalias(aliases, name).starts_with(STRING_HOME) && (name.contains("/") || name.contains(".")) => fail problem(f.at, "`${name}` ${why}"),
         .List(items) => {
             if is_quoted(f) { return }
             let head = head_name(f)
             if is_top && head == "require" && require_clause(f)?.kind is .List(libs) {
-                let is_text = for i in 1..libs.len() { if !(libs[i].kind is .Vector(xs) && !xs.is_empty() && is_sym(xs[0], "clojure.string")) { break false } } else { true }
+                let is_text = for i in 1..libs.len() { if !(libs[i].kind is .Vector(xs) && !xs.is_empty() && (is_sym(xs[0], "clojure.string") || is_sym(xs[0], ASYNC))) { break false } } else { true }
                 if is_text { return }
             }
             match head {
                 "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "deftest" | "defproperty" | "defmodel" | "require" | "ns" | "provide" | "defer"
-                | "errdefer" | "mut" | "?" | "pmap" | "pvalues" | "race" | "with-timeout" | "atom" | "deref" | "swap!" | "reset!" => fail problem(f.at, "`${head}` ${why}"),
+                | "errdefer" | "mut" | "?" | "pmap" | "pvalues" | "race" | "with-timeout" | "atom" | "deref" | "swap!" | "reset!"
+                | "ref" | "dosync" | "alter" | "commute" | "ref-set" | "ensure" => fail problem(f.at, "`${head}` ${why}"),
                 _ => (),
             }
             if head == "catch" && items.len() > 1 && items[1].kind is .Sym(kind) && !["Exception", "Throwable", "ExceptionInfo", "clojure.lang.ExceptionInfo"].any({ x => x == kind }) {
@@ -181,13 +180,34 @@ priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>) fails { Error } {
             for i in 0..items.len() {
                 let x = items[i]
                 // `{:needs [..]}` and `{:pre [..]}`. A map at the end is the value of the function.
-                if head == "defn" && i + 1 < items.len() && x.kind is .Map(options) && !options.is_empty() { fail problem(x.at, "an option of a function ${why}") }
+                if head == "defn" && i + 1 < items.len() && x.kind is .Map(options) && !options.is_empty() && !is_tasks_option(options) { fail problem(x.at, "an option of a function ${why}") }
                 refuse(x, false, aliases)?
             }
         },
         .Vector(items) | .Map(items) | .Set(items) => { for x in items { refuse(x, false, aliases)? } },
         _ => (),
     }
+}
+
+/// The names of Blood that code with tasks needs.
+priv fn is_task_word(name: str) -> bool { name == "Thread/sleep" || name == TASKS || name == "std.sys.Stdio" || name == "std.sys.IoError" }
+
+/// `[c :- Chan n]`: the only type that the page knows, because a channel needs it in the other REPL.
+priv fn is_channel_params(items: Vec<Form>) -> bool {
+    let has_type = false
+    for i in 0..items.len() {
+        if items[i].kind is .Key(k) && k == "-" {
+            if i + 1 >= items.len() || !is_sym(items[i + 1], "Chan") { return false }
+            has_type = true
+        } else if !(items[i].kind is .Sym(_)) { return false }
+    }
+    has_type
+}
+
+/// `{:needs [std.tasks.Tasks]}`, which a function with a `go` must have.
+priv fn is_tasks_option(options: Vec<Form>) -> bool {
+    options.len() == 2 && options[0].kind is .Key(k) && k == "needs" && options[1].kind is .Vector(xs) && xs.all({ x => is_sym(x, TASKS) || is_sym(x, "std.sys.Stdio") })
+        || options.len() == 4 && options[2].kind is .Key(k) && k == "fails" && options[3].kind is .Vector(xs) && xs.all({ x => is_sym(x, "std.sys.IoError") }) && is_tasks_option([options[0].clone(), options[1].clone()])
 }
 
 /// `analyze` finds the mistakes in each form. Names that nobody defines are Blood's work elsewhere, so this looks for them too.
@@ -198,7 +218,7 @@ priv fn check_defined(forms: Vec<Form>) fails { Error } {
     for item in module.items {
         let .Fn(d) = item else { continue }
         for name in without_all(free(d.body), [q.name.clone() for q in d.params]) {
-            if name.contains(".") || known.contains(name) || name.is_empty() { continue }
+            if name.contains(".") || name.starts_with("bloonk_") || known.contains(name) || name.is_empty() { continue }
             for f in forms { if place_of(f, name) is .Some((at, written)) { fail problem(at, "`${written}` is not defined") } }
         }
     }
@@ -229,11 +249,12 @@ priv fn expand_here(forms: Vec<Form>) -> Vec<Form> fails { Error } {
     if state.asks.is_empty() { return state.forms }
     let part = expand_all(macro_file(forms, own)?, names, known)?
     if !part.asks.is_empty() { fail problem(part.asks[0].at, "a macro cannot run another macro of its own file, only make code that uses it: write a function for the shared part") }
-    let g = Program { codes: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: read_head(forms)?.aliases }
-    let m = Machine { out: "", depth: 0 }
+    let g = Program { codes: [], ready: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: read_head(forms)?.aliases }
+    let out = ""
     load_functions(mut g, part.forms)?
     load_core(mut g, part.forms)?
-    let macros = (try call_function(g, mut m, TABLE, [])).ok() ?? .Nil
+    make_ready(mut g)?
+    let macros = (try bloonk.data.play(g.ready, g.values, { _, _, _ => no_leaf() }, bloonk.data.code_value(g.ready, g.functions.lookup(TABLE) ?? 0, []), [], mut out)).ok() ?? .Nil
     let rounds: u64 = 0
     while !state.asks.is_empty() {
         rounds += 1
@@ -242,7 +263,7 @@ priv fn expand_here(forms: Vec<Form>) -> Vec<Form> fails { Error } {
         for ask in state.asks {
             let result = try {
                 let parts = bloonk.data.items(bloonk.data.read_edn(form_text(ask))?)?
-                bloonk.data.edn(apply_value(g, mut m, bloonk.data.get(macros, .Text("${parts[0]}")), [parts[i].clone() for i in 1..parts.len()])?)
+                bloonk.data.edn(bloonk.data.play(g.ready, g.values, { _, _, _ => no_leaf() }, bloonk.data.get(macros, .Text("${parts[0]}")), [parts[i].clone() for i in 1..parts.len()], mut out)?)
             }
             made.push(match result { .Ok(text) => "[true ${text}]", .Err(e) => "[false ${bloonk.data.edn(.Text(e.message.clone()))}]" })
         }
@@ -261,6 +282,7 @@ priv fn part_scope() -> Scope {
 /// Makes the code of each `defn` in `forms`.
 priv fn load_functions(mut g: Program, forms: Vec<Form>) fails { Error } {
     g.codes = []
+    g.ready = []
     g.functions = Map.new()
     g.core = Map.new()
     for f in forms {
@@ -274,20 +296,22 @@ priv fn load_functions(mut g: Program, forms: Vec<Form>) fails { Error } {
     }
 }
 
-/// `(map f xs ys)`, `(reduce f xs)` and `(sort f xs)`, which `evaluate.blood` calls by these names.
+/// `(map f xs ys)`, `(reduce f xs)` and `(sort f xs)`, which `runtime/machine.blood` calls by these names.
 priv const MANY: str = "map-many'"
 priv const FIRST: str = "reduce-first'"
 priv const WITH: str = "sort-with'"
 
 /// Makes the code of each function of `core/functions.bloonk` that `forms` need, and of the ones that these need.
 priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
-    let all = read(CORE_FUNCTIONS)?
-    let used: Vec<str> = [MANY.clone(), FIRST.clone(), WITH.clone()]
+    let all = read(if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { "${CORE_FUNCTIONS}${TRAFFIC}" } else { CORE_FUNCTIONS })?
+    let used: Vec<str> = []
     for f in forms { note_names(f, mut used) }
+    if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { for name in ["pass_on'", "put_all'", "take_all'", "deal'", "collect'"] { used.push(name.clone()) } }
     let is_in = [false for _ in all]
     let is_done = false
     while !is_done {
         is_done = true
+        for (name, helper) in [("map", MANY), ("reduce", FIRST), ("sort", WITH)] { if used.contains(name) && !used.contains(helper) { used.push(helper.clone()) } }
         for i in 1..all.len() {
             let .List(items) = all[i].kind else { continue }
             if is_in[i] || !(items[1].kind is .Sym(name) && used.contains(name)) { continue }
@@ -310,13 +334,15 @@ priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
 
 /// `items[from]` are the parameters, and then comes the body.
 priv fn add_code(mut g: Program, mut s: Scope, at: Pos, name: str, items: Vec<Form>, from: u64) -> u64 fails { Error } {
-    let .Vector(params) = items[from].kind else { fail problem(items[from].at, "expected the parameters in `[ ]` here") }
+    let .Vector(typed) = items[from].kind else { fail problem(items[from].at, "expected the parameters in `[ ]` here") }
+    let params = [typed[i].clone() for i in 0..typed.len() if !(typed[i].kind is .Key(k) && k == "-") && !(i > 0 && typed[i - 1].kind is .Key(k) && k == "-")]
     let opened = open_params(mut s, params)?
     let body = [sym(at, "do")].to_vec()
-    for x in open_body(at, opened.lets, items, from + 1) { body.push(lowered(mut g, mut s, x)?) }
+    let has_option = from + 2 < items.len() && items[from + 1].kind is .Map(options) && is_tasks_option(options)
+    for x in open_body(at, opened.lets, items, from + if has_option { 2 } else { 1 }) { body.push(lowered(mut g, mut s, x)?) }
     let names = [if q.kind is .Sym(n) { n.clone() } else { "_" } for q in opened.params]
     if opened.has_rest { names.push(REST.clone()) }
-    g.codes.push(Code { name: name.clone(), own: "", params: move names, has_rest: opened.has_rest, body: list(at, move body), is_core: false })
+    g.codes.push(Code { name: name.clone(), own: "", params: move names, has_rest: opened.has_rest, body: list(at, move body), is_core: false, is_inner: name == "fn" })
     g.codes.len() - 1
 }
 

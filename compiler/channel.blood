@@ -18,10 +18,14 @@ priv const PLACES: str = "bloonk_places"
 @derive(std.Copy, std.Eq)
 priv enum Traffic { None, Channels, Tasks }
 
-priv const ASYNC_NAMES: [str; 13] = ["chan", "go", "go-loop", "thread", "<!", "<!!", ">!", ">!!", "close!", "timeout", "alts!", "alts!!", "Chan"]
+priv const ASYNC_NAMES: [str; 26] = [
+    "chan", "go", "go-loop", "thread", "<!", "<!!", ">!", ">!!", "close!", "timeout", "alts!", "alts!!", "Chan", "offer!", "poll!",
+    "merge", "pipe", "pipeline", "pipeline-blocking", "onto-chan!", "to-chan!", "into", "buffer", "sliding-buffer", "dropping-buffer", "put!",
+]
 
-/// `go` for `a/go`, and for `go` from `:refer`.
+/// `go` for `a/go`, for `go` from `:refer`, and for the full name.
 priv fn async_name(aliases: Vec<Alias>, head: str) -> Option<str> {
+    if head.starts_with("${ASYNC}/") { return .Some(head[ASYNC.len() + 1..].clone()) }
     for a in aliases {
         if a.is_name && a.name == head && a.out.starts_with("${ASYNC}.") { return .Some(a.out[ASYNC.len() + 1..].clone()) }
         if !a.is_name && a.out == ASYNC && head.starts_with("${a.name}/") { return .Some(head[a.name.len() + 1..].clone()) }
@@ -33,29 +37,47 @@ priv fn check_async(at: Pos, name: str) fails { Error } {
     if !ASYNC_NAMES.any({ x => x == name }) { fail problem(at, "`clojure.core.async` has no `${name}` in Bloonk yet: it has `${std.text.join([x.clone() for x in ASYNC_NAMES if x != "Chan"], "`, `")}`") }
 }
 
+/// How a form of `clojure.core.async` with `n` parts is written, or nothing when it is right.
+priv fn async_shape(name: str, n: u64, items: Vec<Form>) -> str {
+    match name {
+        "chan" => if n < 2 { "" } else { "`(chan)` or `(chan 10)`" },
+        "timeout" => if n == 1 { "" } else { "`(timeout 100)`, with the time in milliseconds" },
+        "<!" | "<!!" | "close!" | "poll!" => if n == 1 { "" } else { "`(${name} c)`" },
+        ">!" | ">!!" | "offer!" | "put!" => if n == 2 { "" } else { "`(${name} c value)`" },
+        "alts!" | "alts!!" => if n > 0 && items[1].kind is .Vector(xs) && !xs.is_empty() { "" } else { "`(${name} [c d (timeout 100)])`, with the channels in `[ ]`" },
+        "merge" => if (n == 1 || n == 2) && items[1].kind is .Vector(xs) && !xs.is_empty() { "" } else { "`(merge [c d])`, with the channels in `[ ]`" },
+        "pipe" => if n == 2 || n == 3 { "" } else { "`(pipe from to)`" },
+        "pipeline" | "pipeline-blocking" => if n == 4 || n == 5 { "" } else { "`(${name} 4 to (map f) from)`" },
+        "onto-chan!" => if n == 2 || n == 3 { "" } else { "`(onto-chan! c values)`" },
+        "to-chan!" => if n == 1 { "" } else { "`(to-chan! values)`" },
+        "into" => if n == 2 { "" } else { "`(into [] c)`" },
+        "go-loop" => if n > 1 { "" } else { "`(go-loop [x 1] body ..)`" },
+        "go" | "thread" => "",
+        "buffer" | "sliding-buffer" | "dropping-buffer" => "`(chan (${name} 10))`: a buffer can only be in a `chan`",
+        _ => "`[c :- Chan]`, because it is a type",
+    }
+}
+
 /// `.None` when `head` is not from `clojure.core.async`.
 priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
     let name = async_name(s.aliases, head) ?? return .None
     check_async(at, name)?
     if s.in_sync { fail problem(at, "a `dosync` cannot use channels, because all other transactions wait for it: do this before or after it") }
     let n = items.len() - 1
-    let shape: str = match name {
-        "chan" => if n < 2 { "" } else { "`(chan)` or `(chan 10)`" },
-        "timeout" => if n == 1 { "" } else { "`(timeout 100)`, with the time in milliseconds" },
-        "<!" | "<!!" | "close!" => if n == 1 { "" } else { "`(${name} c)`" },
-        ">!" | ">!!" => if n == 2 { "" } else { "`(${name} c value)`" },
-        "alts!" | "alts!!" => if n > 0 && items[1].kind is .Vector(xs) && !xs.is_empty() { "" } else { "`(${name} [c d (timeout 100)])`, with the channels in `[ ]`" },
-        "go-loop" => if n > 1 { "" } else { "`(go-loop [x 1] body ..)`" },
-        "go" | "thread" => "",
-        _ => "`[c :- Chan]`, because it is a type",
-    }
+    let shape = async_shape(name, n, items)
     if !shape.is_empty() { fail problem(at, "write this as ${shape}") }
     let place = Node { at, expr: .Text("line ${at.line}") }
     let hub = name_node(at, HUB)
     let me = name_node(at, FRAME)
     if name == "chan" || name == "timeout" {
         if s.traffic is .None { s.traffic = .Channels }
-        let given = if n == 0 { Node { at, expr: .Int("0") } } else { node(mut s, items[1], false)? }
+        let kind: str = if n == 1 && items[1].kind is .List(xs) && xs.len() == 2 { async_name(s.aliases, head_name(items[1])) ?? "" } else { "" }
+        let is_buffer = kind == "buffer" || kind == "sliding-buffer" || kind == "dropping-buffer"
+        let given = if n == 0 { Node { at, expr: .Int("0") } } else if is_buffer && items[1].kind is .List(xs) { node(mut s, xs[1], false)? } else { node(mut s, items[1], false)? }
+        if is_buffer {
+            let full = name_node(at, "bloonk.data.Full.${match kind { "buffer" => "Waits", "sliding-buffer" => "DropsOld", _ => "DropsNew" }}")
+            return .Some(.Call { target: "bloonk.data.chan_that", args: [move full, hub, me, given] })
+        }
         return .Some(.Call { target: if name == "chan" { "bloonk.data.chan" } else { "bloonk.data.timer" }, args: [hub, me, given] })
     }
     if name == "go" || name == "thread" || name == "go-loop" {
@@ -76,9 +98,82 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
         return .Some(.Go(code))
     }
     if name.starts_with("alts!") { return .Some(alts_form(mut s, at, items, place)?) }
+    if !["<!", "<!!", ">!", ">!!", "close!", "poll!", "offer!"].any({ x => x == name }) { return .Some(node(mut s, traffic_form(mut s, at, name, items)?, false)?.expr) }
     let args = still_arguments(mut s, items)?
-    if name != "close!" { args.push(place) }
-    .Some(.Call { target: match name { "<!" | "<!!" => "bloonk.data.take", "close!" => "bloonk.data.close", _ => "bloonk.data.put" }, args: move args })
+    if name.starts_with("<!") || name.starts_with(">!") { args.push(place) }
+    .Some(.Call {
+        target: match name { "<!" | "<!!" => "bloonk.data.take", "close!" => "bloonk.data.close", "poll!" => "bloonk.data.poll", "offer!" => "bloonk.data.offer", _ => "bloonk.data.put" },
+        args: move args,
+    })
+}
+
+/// `merge`, `pipe`, `pipeline` and others as code with a `go`. In it, `<1>` is the first part of the form, `<v1>` the first
+/// value of a vector in that place, `<line>` the place in the file, and each other `<name>` is a new local.
+priv fn traffic_form(mut s: Scope, at: Pos, name: str, items: Vec<Form>) -> Form fails { Error } {
+    let n = items.len() - 1
+    let ends: str = if name == "pipeline" || name == "pipeline-blocking" { if n == 5 { "<5>" } else { "true" } } else if n == 3 { "<3>" } else { "true" }
+    let code: str = match name {
+        "put!" => "(let [<c> <1> <x> <2>] (GO (bloonk.data.put <c> <x> <line>)) true)",
+        "pipe" => "(let [<a> <1> <b> <2> <ends> ${ends}] (GO (bloonk.data.pass_on [<a>] <b> <ends> <line>)) <b>)",
+        "onto-chan!" => "(let [<c> <1> <xs> <2> <ends> ${ends}] (GO (bloonk.data.put_all <c> <xs> <ends> <line>)))",
+        "to-chan!" => "(let [<xs> <1> <c> (clojure.core.async/chan 100)] (GO (bloonk.data.put_all <c> <xs> true <line>)) <c>)",
+        "into" => "(let [<to> <1> <c> <2>] (GO (bloonk.data.take_all <to> <c> <line>)))",
+        "merge" => {
+            let count = if items[1].kind is .Vector(xs) { xs.len() } else { 0 }
+            let names = std.text.join(["<c${i}>" for i in 1..count + 1], " ")
+            let bindings = std.text.join(["<c${i}> <v${i}>" for i in 1..count + 1], " ")
+            "(let [${bindings} <out> (clojure.core.async/chan ${if n == 2 { "<2>" } else { "" }})] (GO (bloonk.data.pass_on [${names}] <out> true <line>)) <out>)"
+        },
+        _ => """
+            (let [<n> :- i64 <1> <to> <2> <from> <4> <ends> ${ends}
+                  <in> (bloonk.data.chans bloonk_hub bloonk_frame <n>) <out> (bloonk.data.chans bloonk_hub bloonk_frame <n>)]
+              (GO (bloonk.data.deal <from> <in> <n> <line>))
+              (loop [<k> :- i64 0]
+                (if (< <k> <n>)
+                  (do (let [<a> (bloonk.data.beside <in> <k>) <b> (bloonk.data.beside <out> <k>)]
+                        (GO (loop []
+                              (let [<x> (bloonk.data.take <a> <line>)]
+                                (if (= <x> nil) (bloonk.data.close <b>) (do (bloonk.data.put <b> <step> <line>) (recur)))))))
+                      (recur (+ <k> 1)))
+                  nil))
+              (GO (bloonk.data.collect <out> <n> <to> <ends> <line>)))
+            """,
+    }
+    let made: Vec<Bound> = []
+    let form = filled(mut s, mut made, at, items, read(code.replace("GO", "${ASYNC}/go"))?[0])?
+    form
+}
+
+priv fn filled(mut s: Scope, mut made: Vec<Bound>, at: Pos, items: Vec<Form>, f: Form) -> Form fails { Error } {
+    match f.kind {
+        .Sym(name) if name.len() > 2 && name.starts_with("<") && name.ends_with(">") => {
+            let word = name[1..name.len() - 1]
+            if (try std.num.parse_u64(word)).ok() is .Some(i) { return items[i].clone() }
+            if word.starts_with("v") && (try std.num.parse_u64(word[1..])).ok() is .Some(i) && items[1].kind is .Vector(xs) { return xs[i - 1].clone() }
+            if word == "line" { return Form { at, kind: .Text("line ${at.line}") } }
+            if word == "step" { return step_of(items[3], filled(mut s, mut made, at, items, sym(at, "<x>"))?)? }
+            for b in made { if b.name == word { return sym(at, b.out) } }
+            s.parts += 1
+            made.push(Bound { name: word.clone(), out: "bloonk-part${s.parts}" })
+            sym(at, "bloonk-part${s.parts}")
+        },
+        .List(xs) => list(at, [filled(mut s, mut made, at, items, x)? for x in xs]),
+        .Vector(xs) => Form { at, kind: .Vector([filled(mut s, mut made, at, items, x)? for x in xs]) },
+        _ => Form { at, kind: f.kind.clone() },
+    }
+}
+
+/// `(filter g (map f [x]))` for `(comp (map f) (filter g))`: what a step of `pipeline` makes from one value.
+priv fn step_of(f: Form, x: Form) -> Form fails { Error } {
+    let steps: Vec<Form> = if head_name(f) == "comp" && f.kind is .List(xs) { [xs[i].clone() for i in 1..xs.len()] } else { [f.clone()] }
+    let out = Form { at: f.at, kind: .Vector([x.clone()]) }
+    for one in steps {
+        let is_known = ["map", "filter", "remove", "keep", "mapcat"].any({ w => w == head_name(one) })
+        let .List(xs) = one.kind else { fail problem(one.at, "a step of `pipeline` is `(map f)`, `(filter f)`, `(remove f)`, `(keep f)` or `(mapcat f)`, or some of them in a `comp`") }
+        if !is_known || xs.len() != 2 { fail problem(one.at, "a step of `pipeline` is `(map f)`, `(filter f)`, `(remove f)`, `(keep f)` or `(mapcat f)`, or some of them in a `comp`") }
+        out = list(one.at, [xs[0].clone(), xs[1].clone(), out])
+    }
+    out
 }
 
 /// `(alts! [c [d value]] :priority true :default x)`

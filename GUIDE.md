@@ -98,9 +98,12 @@ const { out, err, code } = await run(program, "text for the program")
 
 - The program has text in and out. It has no files, no network, no other programs, no random numbers and no arguments.
 - There is only one thread. `pmap` and `pvalues` run their steps one after another. `race` and `with-timeout` are refused.
+- [Channels](#channels) and `go` work. The tasks take turns: when one waits, another one goes on.
+- There is no clock for them. When all tasks wait, the time jumps to the end of the next timer. So `(<! (timeout 5000))` ends at once, but all timers still end in the right order.
+- A function that waits runs as steps, and not as Blood code. This is slower, so put long calculations into functions with no channel. Such a function cannot have `(mut x)`, `:pre`, `:post`, a ref, a `provide` around a wait, or a `catch` for one type of failure. Bloonk tells you when you need a function of its own for this.
 - It needs `wasm-ld`: `brew install lld`, or a new Rust, which has one too.
 
-The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like this. It has no compiler, so it runs plain data only: `defn`, `let`, `loop`, `fn`, `try`, macros and patterns, but no types and no Blood code. A line can take 5 seconds, and the depth of calls depends on the browser.
+The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like this. It has no compiler, so it runs plain data only: `defn`, `let`, `loop`, `fn`, `try`, macros, patterns and [channels](#channels), but no types and no Blood code. Write `(require '[clojure.core.async :refer [chan go >! <!]])` first. A `go` ends with its line, or with its function. A line can take 5 seconds, and calls can be 10,000 deep.
 
 ## What works now
 
@@ -111,7 +114,7 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 - `try`, `catch`, `finally`, `throw`, `ex-info`, `ex-message`, `ex-data`
 - `defservice`, `deflayer`, `provide`, `defer`, `errdefer`
 - `pmap`, `pvalues`, `race`, `with-timeout`, `Thread/sleep`
-- [channels](#channels): `chan`, `go`, `>!`, `<!`, `alts!`, `timeout`
+- [channels](#channels): `chan`, `go`, `>!`, `<!`, `alts!`, `timeout`, `merge`, `pipeline`
 - [transactions](#transactions): `ref`, `dosync`, `alter`, `ref-set`
 
 ## Parameters and patterns
@@ -418,7 +421,7 @@ Tasks that send values to each other, as in `clojure.core.async`:
 (<! (go (f 1)))                                 ; a `go` gives a channel with its result
 ```
 
-- There are `chan`, `go`, `go-loop`, `thread`, `>!`, `<!`, `close!`, `timeout` and `alts!` with `:priority` and `:default`. `>!!`, `<!!`, `alts!!` and `thread` do the same as `>!`, `<!`, `alts!` and `go`: all of them work in a `go` and outside of it.
+- There are `chan`, `go`, `go-loop`, `thread`, `>!`, `<!`, `close!`, `timeout` and `alts!` with `:priority` and `:default`, and [more functions](#more-functions-for-channels). `>!!`, `<!!`, `alts!!` and `thread` do the same as `>!`, `<!`, `alts!` and `go`: all of them work in a `go` and outside of it.
 - **A `go` ends with its function, or with the `provide` around it.** At its end, the function waits for each task that does something for others: it prints, uses files or another service, or has a channel that comes from outside. All other tasks are stopped, because nobody can get their values. So a slow task does not hold up `(alts! [c (timeout 100)])`, and a `go` that makes numbers for ever is fine.
 - A function with a `go` says `{:needs [std.tasks.Tasks]}`. `main` and tests get the threads by themselves.
 - A channel goes into a function as `[c :- Chan]`. It cannot go into a map or a vector of plain data, and it cannot leave the function that made it. So make the channel first, and pass it on:
@@ -434,13 +437,40 @@ Tasks that send values to each other, as in `clojure.core.async`:
 ```
 
 - **No program hangs in silence.** When all tasks wait for each other, each step that waits fails: `all tasks wait for each other, so the one at line 12 waits for ever`. This does not see a wait inside a `pmap`, a `pvalues` or a `race`.
-- When a `go` fails, the step that waits for it gets the failure. If nobody waits, the function fails at its end. In Clojure, the failure is only printed.
+- When a `go` fails, the step that takes its result gets the failure, or a step that waits for the task. If there is none, the function fails at its end. In Clojure, the failure is only printed.
 - A `go` that prints a tick for ever holds its function for ever. Give it a channel that ends it: `(alts! [stop (timeout 1000)])`.
 - A task stops only where it waits: at a channel, a timer or `Thread/sleep`. A pure calculation runs to its end.
 - The values go in as copies, and a function cannot be one of them. `nil` cannot either.
 - Each task that waits needs a thread. On most computers about 240 can wait at the same time, and a new `go` waits for a free place.
-- Not here yet: `put!`, `take!`, `offer!`, `poll!`, sliding and dropping buffers, transducers, `mult`, `pub`, `merge` and `pipeline`. There is no `go` in WebAssembly.
+- Not here yet: `take!`, `mult`, `pub`, `mix`, `split`, `pipeline-async`, `promise-chan` and transducers.
+- In [WebAssembly](#webassembly), all tasks share one thread.
 - The rules for waiting are [proved in a model](verify/channels.bloonk).
+
+### More functions for channels
+
+```clojure
+(require '[clojure.core.async :as a :refer [chan >! <!]])
+
+(chan (a/sliding-buffer 10))                    ; full: the oldest value goes away. `>!` never waits
+(chan (a/dropping-buffer 10))                   ; full: the new value goes away
+(a/offer! c 1)                                  ; puts only when it need not wait: `true`, or `nil`
+(a/poll! c)                                     ; takes only when it need not wait: a value, or `nil`
+(a/put! c 1)                                    ; puts in a task of its own
+
+(a/to-chan! [1 2 3])                            ; a channel with these values
+(a/onto-chan! c [1 2 3])                        ; puts them all, and closes `c`
+(<! (a/into [] c))                              ; all values of `c`, when it closes
+(a/pipe from to)                                ; from one channel to another
+(a/merge [c d])                                 ; one channel with the values of both
+
+(a/pipeline 4 out (comp (map f) (filter ok?)) in)   ; 4 tasks work on the values. The order stays
+```
+
+- A step of `pipeline` is `(map f)`, `(filter f)`, `(remove f)`, `(keep f)`, `(mapcat f)`, or some of them in a `comp`. `pipeline-blocking` does the same as `pipeline`.
+- `merge` needs its channels in `[ ]`.
+- `pipe`, `onto-chan!` and `pipeline` close their last channel at the end. With `false` as the last argument, they do not.
+- All of them start tasks, so they end with their function too, and it says `{:needs [std.tasks.Tasks]}`. `offer!` and `poll!` start none.
+- `put!` takes no function that runs after it.
 
 The full example is `examples/channels.bloonk`.
 

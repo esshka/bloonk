@@ -1,0 +1,17 @@
+(ns machine.parts
+  (:require [machine.turns :as t]
+            [clojure.core.async :refer [chan go >! <! close!]]))
+
+(defenum Shape Empty (Circle [r :- i64]) (Named [label :- str]) {:derive [Data Eq]})
+
+(defn send-all [c :- Chan, xs] (doseq [x xs] (if (nil? x) (>! c :nil) (>! c x))))
+
+; A function of another file that starts tasks.
+(defn through [xs, room :- i64] {:needs [std.tasks.Tasks]}
+  (let [in (chan room) out (chan room)]
+    (go (send-all in xs) (close! in))
+    (go (loop [] (let [x (<! in)] (if (nil? x) (close! out) (do (>! out [x x]) (recur))))))
+    (loop [all []] (let [x (<! out)] (if (nil? x) all (recur (conj all x)))))))
+
+(defn ping [c :- Chan, d :- Chan, n]
+  (if (= n 0) (close! d) (do (>! d [:ping (<! c)]) (t/pong c d (- n 1)))))

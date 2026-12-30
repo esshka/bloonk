@@ -38,6 +38,7 @@ test "macros of the page" {
 
 test "a failure, and what comes after it" {
     assert on_page(["(try (+ 1 (try (throw (ex-info \"a\" {:b 1})) (finally (println 1)))) (catch Exception e (println (ex-message e) (ex-data e)) 5) (finally (println 2)))"]) == "1\na {:b 1}\n2\n5\n"
+    assert on_page(["(+ 1 (try (+ 10 (throw (ex-info \"a\" {}))) (catch Exception _ 2)))"]) == "3\n"
     assert on_page(["(try 1 (catch Exception _ 2) (finally (throw (ex-info \"last\" {}))))"]) == "failed: last {}\n"
     assert on_page(["(throw (ex-info \"no\" {:a 1})) 5", "(+ 1 2)"]) == "failed: no {:a 1}\n3\n"
     assert on_page(["(def x 1) (throw (ex-info \"no\" {}))", "x"]) == "#'user/x\nfailed: no {}\n1\n"
@@ -45,6 +46,21 @@ test "a failure, and what comes after it" {
     assert on_page(["(try (try (/ 1 0) (catch ExceptionInfo e (throw e))) (catch Throwable e (ex-message e)))"]) == "\"a number cannot be divided by zero\"\n"
     // A call inside a `try` that went too deep does not make the next one fail.
     assert on_page(["(defn deep [n] (deep (+ n 1)))", "(defn try-deep [] (try (deep 0) (catch Exception _ :deep)))", "[(try-deep) (try-deep)]"]) == "#'user/deep\n#'user/try-deep\n[:deep :deep]\n"
+}
+
+priv fn with_channels_on_page(lines: Vec<str>) -> str {
+    let start = "(require '[clojure.core.async :as a :refer [chan go >! <! close! timeout alts!]])"
+    on_page(both([start].to_vec(), lines))["nil\n".len()..].clone()
+}
+
+test "channels on the page" {
+    // A function waits for its tasks. Nobody can see the last one, so it is stopped.
+    assert with_channels_on_page(["(defn f [] {:needs [std.tasks.Tasks]} (go (<! (timeout 5)) (println \"late\")) (go (<! (timeout 60000))) :end)", "(f)"]) == "#'user/f\nlate\n:end\n"
+    assert with_channels_on_page(["(defn give [c :- Chan xs] (doseq [x xs] (>! c x)) (close! c))", "(let [c (chan) out (chan 9)] (go (give c [1 2 3])) (a/pipeline 2 out (map inc) c) (<! (a/into [] out)))"]) == "#'user/give\n[2 3 4]\n"
+    assert with_channels_on_page(["(let [c (chan)] (first (alts! [c (timeout 60000)])))", "(<! (go (throw (ex-info \"no\" {:a 1}))))", "(<! (chan))"])
+        == "nil\nfailed: no {:a 1}\nfailed: all tasks wait for each other, so the one at line 1 waits for ever. A `go` ends with its function\n"
+    // The code around a wait goes on where it was.
+    assert with_channels_on_page(["(let [c (chan 9)] (doseq [i (range 5)] (>! c i)) [(+ 1 (* 10 (<! c)) (<! c)) (map (fn [x] (+ x (<! c))) [100 200])])"]) == "[2 [102 203]]\n"
 }
 
 test "functions as values" {
@@ -79,7 +95,7 @@ test "text on the page" {
 }
 
 test "what needs the compiler says so" {
-    for line in ["(defn f [n :- i64] n)", "(std.text/trim \" a \")", "(defstruct A [b :- i64])", "(pmap inc [1])", "(.push xs 1)", "(defn main [] 1)", "(defn f [x] {:needs [a]} x)", "(ns b)", "(atom 1)", "(try 1 (catch Low e 2))"] {
+    for line in ["(defn f [n :- i64] n)", "(std.text/trim \" a \")", "(defstruct A [b :- i64])", "(pmap inc [1])", "(.push xs 1)", "(defn main [] 1)", "(defn f [x] {:needs [a]} x)", "(ns b)", "(atom 1)", "(ref 1)", "(dosync 1)", "(try 1 (catch Low e 2))"] {
         assert on_page([line.clone()]).contains("needs the compiler")
     }
     // Quoted code is only data, and a map at the end is the value.
@@ -93,9 +109,10 @@ test "an open line waits for more" {
     assert answer_line(Asked { session: "", values: "", line: "" }).out.is_empty()
 }
 
-test "law: no text can break the page" {
+/// `test/page_lines.mjs` does the same with thousands of lines in the real program. This engine is slow with tasks.
+test "no text can break the page" {
     let parts = ["(", ")", "[", "]", "{", "}", "let", "fn", "if", "loop", "recur", "x", "1", "\"", "`", "~", "~@", "'", ":a", "&", "def", "defn", "defmacro", "case", "try", "catch", "Exception", "nil", "map", "->", "{:keys [x]}", "\n", ";", "#", "(inc x)", "[x 1]"]
-    for round in 0..3000 {
+    for round in 0..150 {
         let random = std.tape.fresh(round)
         let line = std.text.join([parts[random.pick(parts.len())].clone() for _ in 0..1 + random.pick(9)], " ")
         let said = answer_line(Asked { session: "(ns user)\n(defn f [x] x)\n", values: "{\"x\" 1}", line })

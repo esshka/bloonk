@@ -1,6 +1,7 @@
 ;; Random programs with channels must mean the same in Bloonk and with the real `core.async`.
 ;; Makes COUNT programs from the number SEED. Each one gives the same answer in each order of its tasks.
-;; Usage: clojure -Sdeps '{:deps {org.clojure/core.async {:mvn/version "1.6.681"}}}' -M test/channels.clj BLOONK SEED COUNT
+;; Usage: clojure -Sdeps '{:deps {org.clojure/core.async {:mvn/version "1.6.681"}}}' -M test/channels.clj BLOONK SEED COUNT,
+;; or test/play.mjs in place of BLOONK for the REPL of the web page. With `wasm` at the end, it builds for WebAssembly.
 (require '[clojure.edn :as edn]
          '[clojure.java.io :as io]
          '[clojure.java.shell :refer [sh]]
@@ -15,6 +16,7 @@
 (defn upto [n] (.nextInt random n))
 (defn chance [n] (zero? (upto n)))
 (defn chan-form [] (pick ['(chan) '(chan) '(chan 1) '(chan 2) '(chan 7)]))
+(defn chan-form-closed [] '(let [c (chan 2)] (close! c) c))
 (defn values [n] (vec (repeatedly n #(pick [1 2 3 -4 7 "a" :k [1 2] {:a 1}]))))
 
 (defn from-list
@@ -35,7 +37,10 @@
         take-one (pick [`(~'<! ~in) `(~'first (~'alts! [~in])) `(~'let [~'t (~'timeout 60000)] (~'first (~'alts! [~in ~'t] :priority true)))])]
     `(~'go-loop [] (~'let [~'x ~take-one] (~'if (~'nil? ~'x) (~'close! ~out) (~'do ~step (~'recur)))))))
 
-(defn read-all [c] `(~'loop [~'all []] (~'let [~'x (~'<!! ~c)] (~'if (~'nil? ~'x) ~'all (~'recur (~'conj ~'all ~'x))))))
+(defn read-all
+  "All values of `c`, and how many there are."
+  [c]
+  `(~'loop [~'all [] ~'n 0] (~'let [~'x (~'<!! ~c)] (~'if (~'nil? ~'x) [~'all ~'n] (~'recur (~'conj ~'all ~'x) (~'inc ~'n))))))
 (defn read-some [c n] (vec (repeat n (list '<!! c))))
 
 (defn pipeline []
@@ -75,9 +80,29 @@
             (~'go-loop [~'n ~(upto 9)] (~'when-let [~'q (~'<! ~'ask)] (~'>! ~'answer (~'+ ~'n ~'q)) (~'recur (~'inc ~'n))))
             (~'mapv (~'fn [~'i] (~'>!! ~'ask ~'i) (~'<!! ~'answer)) [1 2 3]))]))
 
-(def programs (vec (repeatedly total #((pick [pipeline pipeline pipeline many-to-one results choices])))))
+(defn step-form []
+  (pick ['(map (fn [x] [x x])) '(map str) '(filter number?) '(remove number?) '(keep #{1 2 "a" 7}) '(mapcat (fn [x] [x 1 x]))
+         '(comp (filter number?) (map inc) (remove even?)) '(comp (map str) (mapcat (fn [s] [s :then])))]))
 
-(def lib '[clojure.core.async :refer [chan go go-loop thread >! <! >!! <!! close! timeout alts! alts!!]])
+(defn helpers
+  "The functions that make tasks of their own."
+  []
+  (let [xs (values (upto 9)) n (inc (upto 4))]
+    (pick [`(~'let [~'c (~'chan (~(pick ['a/sliding-buffer 'a/dropping-buffer 'a/buffer]) 9))] ~@(map (fn [x] (list '>!! 'c x)) xs) (~'close! ~'c) ~(read-all 'c))
+           `(~'let [~'c (~'chan (~(pick ['a/sliding-buffer 'a/dropping-buffer]) ~n))] ~@(map (fn [x] (list '>!! 'c x)) xs) (~'close! ~'c) ~(read-all 'c))
+           `(~'let [~'c (~'chan ~n)]
+              [~@(repeatedly (upto 9) #(pick ['(a/offer! c 1) '(a/offer! c :k) '(a/poll! c)])) (~'close! ~'c) (~'a/offer! ~'c 5) (~'a/poll! ~'c)])
+           `(~'let [~'from (~'a/to-chan! ~xs) ~'to ~(chan-form)] (~'a/pipe ~'from ~'to) ~(read-all 'to))
+           `(~'<!! (~'a/into ~(pick [[] #{} [:first]]) (~'a/to-chan! ~xs)))
+           `(~'frequencies (~'<!! (~'a/into [] (~'a/merge [(~'a/to-chan! ~xs) (~'a/to-chan! ~(values (upto 5))) ~(chan-form-closed)] ~@(when (chance 2) [n])))))
+           `(~'let [~'to ~(chan-form)] (~(pick ['a/pipeline 'a/pipeline-blocking]) ~n ~'to ~(step-form) (~'a/to-chan! ~xs)) ~(read-all 'to))
+           `(~'let [~'to (~'chan 99)] (~'<!! (~'a/pipeline ~n ~'to ~(step-form) (~'a/to-chan! ~xs) false)) (~'>!! ~'to :last) (~'close! ~'to) ~(read-all 'to))
+           `(~'let [~'c ~(chan-form)] (~'a/onto-chan! ~'c ~xs) ~(read-all 'c))
+           `(~'let [~'c (~'chan 99)] (~'<!! (~'a/onto-chan! ~'c ~xs false)) (~'a/put! ~'c :last) (~'<!! (~'timeout 5)) (~'close! ~'c) ~(read-all 'c))])))
+
+(def programs (vec (repeatedly total #((pick [pipeline pipeline pipeline many-to-one results choices helpers helpers helpers])))))
+
+(def lib '[clojure.core.async :as a :refer [chan go go-loop thread >! <! >!! <!! close! timeout alts! alts!!]])
 
 ;; Only once, because the programs run at the same time.
 (binding [*ns* (create-ns 'random.channels)]
@@ -97,9 +122,16 @@
         lines (map (fn [i] (str "  (println (pr-str (try (p" i ") (catch Exception e [:failed (ex-message e)]))))\n")) (range (count xs)))]
     (spit (io/file folder "package.blood") "Package { name: \"random\" }")
     (spit file (str "(ns random.main (:require " (pr-str lib) "))\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
-    (sh bloonk "run" (.getPath file))))
+    (if (= "wasm" (nth *command-line-args* 3 nil))
+      (let [built (sh bloonk "build" (.getPath file) "--target" "wasm" "-o" (str folder "/out.wasm"))]
+        (if (zero? (:exit built)) (sh "node" "test/wasm.mjs" (str folder "/out.wasm")) built))
+      (sh bloonk "run" (.getPath file)))))
 
-(let [{:keys [exit out err]} (in-bloonk programs)
+(defn on-the-page [xs]
+  (let [line (fn [x] (pr-str (list 'try x '(catch Exception e [:failed (ex-message e)]))))]
+    (update (sh bloonk "repl" :in (str/join "\n" (list* (str "(require '" (pr-str lib) ")") (map line xs)))) :out str/replace-first "nil\n" "")))
+
+(let [{:keys [exit out err]} ((if (str/ends-with? bloonk "play.mjs") on-the-page in-bloonk) programs)
       want (vec (pmap in-clojure programs))
       got (if (zero? exit) (mapv edn/read-string (str/split-lines out)) [])
       wrong (when (zero? exit) (remove (fn [i] (= (want i) (get got i ::nothing))) (range total)))]

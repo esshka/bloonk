@@ -65,23 +65,13 @@ priv struct Adapter {
     versions: Map<str, str>
     /// Each `go` of the function around.
     starts: Vec<Start>
+    /// For a program with one thread: the codes for the machine, and the leaves that they call.
+    codes: Vec<str>
+    leaves: Vec<Leaf>
 }
 
-/// The module with empty function bodies. Blood can load it when the bodies are still wrong.
-pub fn outline(m: Module) -> Module {
-    let items: Vec<Item> = []
-    for item in m.items {
-        match item {
-            .Fn(d) => items.push(.Fn(Defn { pre: [], post: [], body: Node { at: d.at, expr: .Unit }, ..d.clone() })),
-            .Type(_) | .Service(_) => items.push(item.clone()),
-            .Layer(l) => items.push(.Layer(Layer { lets: [], ends: [], ops: [], ..l.clone() })),
-            .Test { .. } | .Model(_) | .Property(_) | .Split(_) => (),
-        }
-    }
-    Module { at: m.at, name: m.name.clone(), items: move items }
-}
-
-pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
+/// `machine` is for a program with one thread. It has the names of the other files with code for the machine.
+pub fn adapt(m: Module, known: Map<str, str>, machine: Option<Vec<str>> = .None) -> Adapted {
     let own: Vec<Signature> = []
     let types: Vec<TypeDef> = []
     let with_default: Map<str, str> = Map.new()
@@ -103,7 +93,7 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
     }
     let a = Adapter {
         known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
-        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, fns: [d.clone() for item in m.items if item is .Fn(d)], versions: Map.new(), starts: [],
+        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, fns: [d.clone() for item in m.items if item is .Fn(d)], versions: Map.new(), starts: [], codes: [], leaves: [],
     }
     add_outside(mut a)
     let items = adapt_items(mut a, m.items)
@@ -112,6 +102,7 @@ pub fn adapt(m: Module, known: Map<str, str>) -> Adapted {
         a.problem = .None
         items = adapt_items(mut a, m.items)
     }
+    if machine is .Some(others) { items = with_machine(mut a, m.items, items, others) }
     Adapted {
         module: Module { at: m.at, name: m.name.clone(), items: move items },
         asks: a.asks.clone(), problem: a.problem.clone(),
@@ -125,6 +116,8 @@ priv fn adapt_items(mut a: Adapter, items: Vec<Item>) -> Vec<Item> {
     a.done = []
     a.versions = Map.new()
     a.own = [f.clone() for f in a.own if !f.path.contains(SHARED)]
+    a.codes = []
+    a.leaves = []
     a.types = [t.clone() for t in a.types if !t.name.starts_with("Bloonk")]
     a.held = []
     let out = [adapt_item(mut a, item) for item in items]

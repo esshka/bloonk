@@ -130,7 +130,7 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | `try`, `catch`, `finally`, and failures with types | |
 | services, layers, `provide`, `defer` | |
 | tasks: `pmap`, `pvalues`, `race`, `with-timeout` | |
-| [channels](GUIDE.md#channels), as in `core.async`: `go`, `chan`, `alts!` | `mult`, `pub`, `pipeline` |
+| [channels](GUIDE.md#channels), as in `core.async`: `go`, `chan`, `alts!`, `pipeline`, also in WebAssembly | `mult`, `pub` |
 | [transactions](GUIDE.md#transactions): `ref`, `dosync`, `alter` | `agent`, watches |
 | structs, enums, `match`, types with rules | |
 | vectors, maps, sets, keywords, EDN | |
@@ -172,7 +172,8 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | Commands at the same time on one package never build wrong files, also when one crashes | [a model](verify/at-once.bloonk) with three commands, in Bloonk itself | **proved**, for all states of the model |
 | An editor stops only its own line, also when others send lines at the same time | [a model](verify/stop-line.bloonk) with three editors, in Bloonk itself | **proved**, for all states of the model |
 | A function never hangs on its own channels | [a model](verify/channels.bloonk) with three tasks that do everything in every order, in Bloonk itself | **proved**, for all states of the model |
-| Channels do the same as in `core.async` | [random programs](test/channels.clj) run in both | tested |
+| Channels do the same as in `core.async`, also in WebAssembly and in the REPL of the website | [random programs](test/channels.clj) run in both | tested |
+| No text can break the REPL of the website | [thousands of broken lines](test/page_lines.mjs) | tested |
 | No task sees half of a transaction | [a model](verify/refs.bloonk) with two transactions that can fail at each step, in Bloonk itself | **proved**, for all states of the model |
 | Transactions do the same as in Clojure | [random transactions](test/refs.clj) run in both | tested |
 | A REPL session gives the same answers as in Clojure, also after a crash | [random sessions](test/repl.clj) run in both | tested |
@@ -181,7 +182,7 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | A program means the same in Bloonk and in Clojure | more than 500 [fixed forms](test/forms.clj), and random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [forty-three breaks on purpose](verify/mutants.blood), and all are found | tested |
+| These checks can find mistakes | [forty-six breaks on purpose](verify/mutants.blood), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 

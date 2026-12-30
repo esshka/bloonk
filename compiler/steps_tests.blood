@@ -1,0 +1,42 @@
+/// Tests for `compiler/steps.blood`. `test/machine` and `test/channels.clj` run such programs.
+namespace bloonk
+
+priv fn for_one_thread(source: str) -> str fails { Error } {
+    adapted_file("(ns t.a (:require [clojure.core.async :as a :refer [chan go >! <! close! alts!]]))\n${source}", .Some([]))?
+}
+
+priv fn one_thread_refusal(source: str) -> str {
+    try { for_one_thread(source)? } catch { Error { at, message } => "${at.line}:${at.col} ${message}" }
+}
+
+test "code between two waits stays Blood code" {
+    let out = for_one_thread("(defn f [c :- Chan n :- i64] :- i64 (let [x :- i64 (<! c)] (>! c 1) (+ (* n 2) x)))")?
+    // One leaf for the sum, and none for the parts that only move values.
+    assert out.contains("bloonk_leaf_0(") && !out.contains("bloonk_leaf_1(")
+    assert out.contains(".Traffic(.Take, \"line 2\")") && out.contains("fn bloonk_codes()") && out.contains("name: \"t.a.f\"")
+}
+
+test "only a program that waits needs the machine" {
+    assert !for_one_thread("(defn f [n :- i64] :- i64 (+ n 1)) (defn main [] (f 1))")?.contains("bloonk_codes")
+    let out = for_one_thread("(defn f [c :- Chan] (<! c)) (defn main [] (f (chan)))")?
+    assert out.contains("bloonk.data.play_main([bloonk_codes(), ")
+}
+
+test "what a function that waits cannot have with one thread" {
+    let wants = [
+        ("(defn f [(mut xs) :- (Vec i64) c :- Chan] (<! c))", "cannot change its parameter `xs`"),
+        ("(defn g [(mut n) :- i64] :- unit nil) (defn f [c :- Chan] (let [n 1] (g (mut n)) (<! c)))", "cannot use `(mut ..)`"),
+        ("(defn f [n :- i64 c :- Chan] {:pre [(> n 0)]} (<! c))", "cannot have `:pre` or `:post`"),
+        ("(defstruct Low [n :- i64]) (defn low [] {:fails [Low]} (throw (Low {:n 1}))) (defn f [c :- Chan] (try (low) (<! c) (catch Low _ 1)))", "can only have one `(catch Exception e ..)`"),
+        ("(defn f [c :- Chan] {:needs [std.tasks.Tasks]} (pvalues (<! c) 1))", "the steps of a `pvalues` cannot wait"),
+        ("(defn f [c :- Chan] (let [r (ref 1)] (>! c (dosync (alter r inc)))))", "refs do not work together with channels yet"),
+        ("(defservice Names (name-of [id])) (deflayer Fixed :- Names (name-of [id] id)) (defn f [c :- Chan] (provide [(Fixed)] (<! c)))", "no code in a `provide` can wait"),
+        ("(defstruct P [n :- i64] {:derive [Data]}) (defn f [c :- Chan] (let [{:keys [n]} :- P (<! c)] n))", "give this struct a name first"),
+    ]
+    let wrong: Vec<str> = []
+    for (source, want) in wants {
+        let said = one_thread_refusal(source)
+        if !said.starts_with("2:") || !said.contains(want) { wrong.push("${source}: ${said}") }
+    }
+    assert wrong == []
+}

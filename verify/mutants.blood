@@ -17,6 +17,8 @@ enum Check {
     Refs(u64),
     /// The same for random programs with channels.
     Channels(u64),
+    /// The same programs, built for WebAssembly.
+    Wasm(u64),
     /// The editor server against the real one of Clojure.
     Editor,
 }
@@ -69,7 +71,7 @@ fn run(folder: str, words: Vec<str>, time: u64) -> (bool, str) needs { std.sys.P
 
 fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.Malformed, std.sys.IoError } {
     std.sys.Fs.make_dir_all(copy)?
-    let _ = run(".", ["cp", "-R", "compiler", "core", "runtime", "test", "package.blood", copy.clone()], 0)?
+    let _ = run(".", ["cp", "-R", "compiler", "core", "runtime", "test", "docs", "package.blood", copy.clone()], 0)?
     let path = std.path.join(copy, b.file)
     let code = std.sys.Fs.read_text(path)?
     if code.split(b.right).len() != 2 { return "NOT FOUND, the code for this break changed" }
@@ -82,7 +84,7 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
         }
         // A copy that does not compile says nothing about the laws. Blood also refuses a test that uses too much memory, and
         // a break can make a loop that never ends.
-        let compiles = said.contains("refused=0") || said.contains("byte cap spent")
+        let compiles = said.contains("refused=0") || said.contains("byte cap spent") || said.contains("stopped without a verdict")
         return if !is_ok && !said.contains("failed=0") && compiles { "found" } else { "NOT FOUND" }
     }
     let (is_built, _) = run(copy, [blood.clone(), "build", "bloonk.main", "-o", "bloonk"], 0)?
@@ -92,6 +94,7 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
         .Forms => ["clojure", "-M", "test/random.clj", "./bloonk", "test/forms.clj"],
         .Refs(seed) => ["clojure", "-M", "test/refs.clj", "./bloonk", "${seed}", "25"],
         .Channels(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "25"],
+        .Wasm(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "25", "wasm"],
         .Session(seed) => ["clojure", "-M", "test/repl.clj", "./bloonk", "${seed}", "25"],
         _ => ["clojure", "-J-Djdk.attach.allowAttachSelf", "-Sdeps", "{:deps {nrepl/nrepl {:mvn/version \"1.3.1\"}}}", "-M", "test/nrepl.clj", "./bloonk"],
     }
@@ -243,8 +246,8 @@ fn breaks() -> Vec<Break> { [
         broken: r#""odd?" => "==""#,
     },
     Break {
-        what: "a function of Clojure on the page calls one of the user", file: "compiler/evaluate.blood", check: .Laws("compiler/play_tests.blood"),
-        right: r#"    if !l.is_core && g.functions.lookup(name) is"#,
+        what: "a function of Clojure on the page calls one of the user", file: "compiler/lower.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"    if !m.is_core && g.functions.lookup(name) is"#,
         broken: r#"    if g.functions.lookup(name) is"#,
     },
     Break {
@@ -253,24 +256,25 @@ fn breaks() -> Vec<Break> { [
         broken: r#"let get = [sym(at, "get"), from.clone(), if others.is_empty() { key.clone() } else { Form { at, kind: .Nil } }].to_vec()"#,
     },
     Break {
-        what: "a loop on the page gives all names the first value", file: "compiler/evaluate.blood", check: .Laws("compiler/play_tests.blood"),
-        right: r#"bind_local(mut l, xs[i * 2], next[i])"#,
-        broken: r#"bind_local(mut l, xs[i * 2], next[0])"#,
+        what: "a loop on the page mixes its values", file: "compiler/lower.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#".Put(m.targets[items.len() - 1 - i])"#,
+        broken: r#".Put(m.targets[i - 1])"#,
     },
     Break {
-        what: "a function on the page sees the names of its caller", file: "compiler/evaluate.blood", check: .Laws("compiler/play_tests.blood"),
-        right: r#"    let kept = l.names.len()
-    let given"#,
-        broken: r#"    let kept: u64 = 0
-    let given"#,
+        what: "the machine keeps half of the work that failed", file: "runtime/machine.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"            t.stack.truncate(height)
+"#,
+        broken: "",
     },
     Break {
-        what: "the page counts the calls of a failure for ever", file: "compiler/evaluate.blood", check: .Laws("compiler/play_tests.blood"),
-        right: r#"    forget(mut l, kept)
-    m.depth = depth
-    for i in end"#,
-        broken: r#"    forget(mut l, kept)
-    for i in end"#,
+        what: "a function in the machine does not wait for its tasks", file: "runtime/machine.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"        0 => ask(mut m.hub, mut t, [.Join(frame)], .End, true)?,"#,
+        broken: r#"        0 => (),"#,
+    },
+    Break {
+        what: "a loop that waits mixes its values in WebAssembly", file: "compiler/steps.blood", check: .Wasm(1),
+        right: r#".Put(w.maker.targets[xs.len() - 1 - i])"#,
+        broken: r#".Put(w.maker.targets[i])"#,
     },
     Break {
         what: "the end of a channel wakes nobody", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
@@ -279,14 +283,26 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "a channel takes one value too many", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
-        right: r#"if c.items.len() >= c.room { return .None }"#,
-        broken: r#"if c.items.len() > c.room { return .None }"#,
+        right: r#"if c.items.len() >= c.room {"#,
+        broken: r#"if c.items.len() > c.room {"#,
     },
     Break {
         what: "nobody looks if all tasks wait", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
-        right: r#"            settle(mut h)
-            .None"#,
-        broken: r#"            .None"#,
+        right: r#"ends_at, flag: move flag })
+    settle(mut h)"#,
+        broken: r#"ends_at, flag: move flag })"#,
+    },
+    Break {
+        what: "a sliding buffer drops the last value", file: "runtime/channel.blood", check: .Channels(1),
+        right: r#"let _ = try c.items.remove(0)"#,
+        broken: r#"let _ = try c.items.pop()"#,
+    },
+    Break {
+        what: "pipeline mixes the values", file: "runtime/channel.blood", check: .Channels(3),
+        right: r#"        let _ = put(beside(to, i), x, place)?
+        i = (i + 1) % n"#,
+        broken: r#"        let _ = put(beside(to, n - 1 - i), x, place)?
+        i = (i + 1) % n"#,
     },
     Break {
         what: "alts! puts where it must take", file: "compiler/channel.blood", check: .Channels(1),

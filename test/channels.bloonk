@@ -32,7 +32,14 @@
     (go (throw (ex-info "once" {})))
     (try (<! c) (catch Exception e (ex-message e)))))
 
+(defn result [wait :- bool] {:needs [std.tasks.Tasks]}
+  (let [r (go (throw (ex-info "no result" {})))]
+    (if wait (Thread/sleep 20) nil)
+    [(try (<! r) (catch Exception e (ex-message e))) (<! r)]))
+
 (deftest a-failure-of-a-go-counts-once
+  (is (= (result false) ["no result" nil]))
+  (is (= (result true) ["no result" nil]))
   (is (thrown? Exception (lost)))
   (is (= (caught) "once")))
 
@@ -117,6 +124,19 @@
     (is (= (first (alts! [c] :default 3)) 3))
     (is (= (second (alts! [c t])) t))
     (is (nil? (<! t)))))
+
+; The code of a step of `pipeline` can use what is around it, and a service.
+(defn sizes [n] {:needs [Names std.tasks.Tasks]}
+  (let [out (chan) more 10]
+    (a/pipeline 3 out (comp (map (fn [i] (Names/name-of i))) (map count) (map (fn [k] (+ k more)))) (a/to-chan! (range n)))
+    (<! (a/into [] out))))
+(deftest a-pipeline-with-services
+  (is (= (provide [(Fixed "Bo")] (sizes 5)) [12 13 12 12 12])))
+
+; Nobody reads the rest, and nothing hangs.
+(deftest helpers-end-with-their-function
+  (is (= (let [c (a/merge [(a/to-chan! (range 1000)) (a/to-chan! (range 1000))])] (<! c)) 0))
+  (is (thrown? Exception (let [out (chan)] (a/pipeline 2 out (map (fn [x] (+ x 1))) (a/to-chan! [1 "a"])) (<! (a/into [] out))))))
 
 ; A linear value goes into the function as before.
 (defstruct Ticket [n :- i64] {:linear true})

@@ -106,7 +106,8 @@ priv fn find_source(files: Vec<str>, name: str) -> Option<Source>
 
 /// Translates all `sources`, and writes the Blood files. Gives `false`, and files with only the signatures,
 /// when Blood cannot load the package.
-pub fn translate(sources: Vec<Source>) -> (Vec<Translated>, bool)
+/// Without `has_threads`, functions that wait run in the machine.
+pub fn translate(sources: Vec<Source>, has_threads: bool = true) -> (Vec<Translated>, bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
@@ -122,7 +123,7 @@ pub fn translate(sources: Vec<Source>) -> (Vec<Translated>, bool)
     }
     let is_circle = has_circle(sources)
     if !is_circle {
-        let (done, is_complete) = generate_all(sources, modules)?
+        let (done, is_complete) = generate_all(sources, modules, has_threads)?
         if is_complete || sources.len() == 1 { return (move done, is_complete) }
     }
     // An old Blood file can call a name that another file does not have any more. With only the new
@@ -130,11 +131,11 @@ pub fn translate(sources: Vec<Source>) -> (Vec<Translated>, bool)
     let outlines = [outline_of(sources[i], modules[i]) for i in 0..sources.len()]
     if outlines.any({ t => t.emitted.text.contains("bloonk.data.") }) { write_runtime(sources[0].folder)? }
     for t in outlines { std.sys.Fs.write_atomic(t.made, t.emitted.text)? }
-    let (done, is_ok) = generate_all(sources, modules)?
+    let (done, is_ok) = generate_all(sources, modules, has_threads)?
     // In a circle, a function can fail because one in a later file can. Each round adds at least one such
     // function, or it changes nothing, and then all files agree.
     while is_ok && is_circle {
-        let (again, is_still_ok) = generate_all(sources, modules)?
+        let (again, is_still_ok) = generate_all(sources, modules, has_threads)?
         is_ok = is_still_ok
         let is_same = is_ok && [t.emitted.text.clone() for t in done] == [t.emitted.text.clone() for t in again]
         done = move again
@@ -159,7 +160,7 @@ priv fn outline_of(s: Source, m: Module) -> Translated {
 
 priv fn made_path(s: Source) -> str { std.path.join(s.folder, "${s.stem}.blood") }
 
-priv fn generate_all(sources: Vec<Source>, modules: Vec<Module>) -> (Vec<Translated>, bool)
+priv fn generate_all(sources: Vec<Source>, modules: Vec<Module>, has_threads: bool) -> (Vec<Translated>, bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
@@ -167,7 +168,7 @@ priv fn generate_all(sources: Vec<Source>, modules: Vec<Module>) -> (Vec<Transla
     for i in 0..sources.len() {
         let s = sources[i]
         let made = made_path(s)
-        let (emitted, is_complete) = try { generate(s.folder, made, "${s.stem}.bloonk", modules[i])? } catch {
+        let (emitted, is_complete) = try { generate(s.folder, made, "${s.stem}.bloonk", modules[i], if has_threads { .None } else { .Some([t.module.name.clone() for t in out if t.emitted.text.contains("fn ${CODES}()")]) })? } catch {
             Error { at, message } => fail show_error(s, at, message),
             _ => ?,
         }

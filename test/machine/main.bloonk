@@ -1,0 +1,92 @@
+(ns machine.main
+  (:require [clojure.core.async :as a :refer [chan go go-loop thread >! <! close! timeout alts!]]
+            [machine.parts :as p :refer [send-all Shape]]))
+
+; Each kind of code around a wait. `test/all.sh` runs it as a normal program and in WebAssembly, and both must say the same.
+
+(defstruct User [name :- str, age :- i64] {:derive [Data Eq]})
+(defstruct Low [n :- i64])
+
+(defservice Names (name-of [id :- i64] :- str) {:default Fixed})
+(deflayer Fixed :- Names (name-of [id] (if (= id 1) "Ann" "Bo")))
+
+(defn sum-typed [c :- Chan, n :- i64] :- i64
+  (loop [i 0, sum 0]
+    (if (>= i n) sum (recur (inc i) (+ sum (let [x :- i64 (<! c)] (* x x)))))))
+
+(defn describe [c :- Chan] :- str
+  (let [s :- Shape (<! c)]
+    (match s
+      Shape/Empty "empty"
+      (Shape/Circle r) (str "circle " r (<! c))
+      (Shape/Named {:label text}) (do (<! c) text))))
+
+(defn older [c :- Chan, u :- User] :- User
+  (assoc u :age (+ (:age u) (let [n :- i64 (<! c)] n)) :name (str (:name u) (<! c))))
+
+(defn guarded [c :- Chan]
+  (try
+    (let [x (<! c)]
+      (if (= x :bad) (throw (ex-info "bad value" {:x x})) (/ 10 x)))
+    (catch Exception e (str "caught " (ex-message e) (ex-data e)))
+    (finally (>! c :done))))
+
+(defn closing [c :- Chan] {:needs [std.sys.Stdio] :fails [std.sys.IoError]}
+  (defer (println "closed" (<! c)))
+  (println "open" (<! c))
+  :end)
+
+(defn picks [c :- Chan]
+  (case (<! c)
+    1 [:one (<! c)]
+    (2 3) [:some (<! c) (<! c)]
+    "text" :text
+    nil :nothing
+    [:other (<! c)]))
+
+(defn logic [c :- Chan]
+  [(and (<! c) (<! c)) (or (<! c) (<! c)) (if (and (= (<! c) 5) (not (<! c))) :yes :no)])
+
+(defn throws [n :- i64] :- i64 {:fails [Low]} (if (> n 3) (throw (Low {:n n})) n))
+
+(defn names [c :- Chan] {:needs [Names]}
+  (doseq [i [1 2]] (>! c (Names/name-of i)))
+  (str (<! c) "&" (<! c)))
+
+(defn count-down [c :- Chan n :- i64]
+  (if (= n 0) :zero (do (>! c n) (<! c) (count-down c (- n 1)))))
+
+(defn collected [n] {:needs [std.tasks.Tasks]}
+  (let [c (chan 100)]
+    (go (dotimes [i n] (>! c i)) (close! c))
+    (->> [1 2 3] (map (fn [k] (* k (<! c)))) (filter (fn [x] (or (> x 1) (nil? (<! c))))) (reduce (fn [sum x] (+ sum x (or (<! c) 100))) 0))))
+
+(defn main []
+  (let [c (chan 20)]
+    (send-all c [1 2 3])
+    (println (sum-typed c 3))
+    (send-all c [:Empty [:Circle {:r 4}] "!" [:Named {:label "box"}] nil])
+    (println (describe c) (describe c) (describe c))
+    (send-all c [1 "y"])
+    (let [u (older c (User {:name "Ann" :age 41}))] (println (:name u) (:age u)))
+    (doseq [x [5 :bad 0]] (>! c x) (println (guarded c) (<! c)))
+    (send-all c [1 2])
+    (println (closing c))
+    (send-all c [1 :a 3 :b :c "text" 9 :d])
+    (println (picks c) (picks c) (picks c) (picks c))
+    (send-all c [1 false nil 7 5 false])
+    (println (logic c))
+    (println (names c) (count-down c 50) (collected 6))
+    (println (try (<! (go (throws 9))) (catch Exception e (str "from a go: " (ex-message e)))))
+    (println (try (let [d (chan)] (<! d)) (catch Exception e (ex-message e))))
+    (println (p/through [1 2 3] 2))
+    (let [turns (chan 9)]
+      (send-all c [1 2 3])
+      (p/ping c turns 3)
+      (println (<! turns) (<! turns) (<! turns) (<! turns)))
+    (let [out (chan) more 10]
+      (a/pipeline 2 out (comp (map (fn [x] (+ x more))) (filter odd?)) (a/to-chan! (range 8)))
+      (println (<! (a/into [] out))))
+    (let [[x from] (alts! [c (timeout 50)])] (println x (= from c)))
+    (go (Thread/sleep 5) (println "the last word"))
+    (println "main ends")))
