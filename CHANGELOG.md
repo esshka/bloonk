@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-30
+
 ### Added
 
 - Use `clojure.string`: `split`, `join`, `replace`, `trim`, `upper-case` and the others, with patterns such as `#",\s*"`. The [guide](GUIDE.md#text) says what a pattern can have.
@@ -235,7 +237,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/esshka/bloonk/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/esshka/bloonk/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/esshka/bloonk/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/esshka/bloonk/compare/v0.13.0...v0.14.0
