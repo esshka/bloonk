@@ -9,6 +9,47 @@ priv struct Lifted {
     held: Vec<str>
 }
 
+/// `(fn [x y :- i64] :- i64 body ..)` as a value.
+priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
+    if items.len() < 2 { fail problem(at, "`fn` needs its parameters in `[ ]`") }
+    if items[1].kind is .Sym(name) {
+        // `(fn again [n] .. (again 1))`
+        let outer = s.clone()
+        let own = bind(mut s, name, items[1].at)?
+        let rest = [items[i].clone() for i in 0..items.len() if i != 1]
+        let made = analyze_lambda(mut s, at, rest)?
+        s = move outer
+        return if made is .Lambda { name: where_, params, rest: more, returns, body, .. } {
+            .Lambda { name: where_.clone(), own, params: params.clone(), rest: more.clone(), returns: returns.clone(), body: body.clone() }
+        } else { made }
+    }
+    let .Vector(forms) = items[1].kind else { fail problem(items[1].at, "expected the parameters in `[ ]` here, such as `(fn [x] ..)`") }
+    let outer = s.clone()
+    let opened = open_params(mut s, forms)?
+    let has_rest = opened.has_rest
+    let params = analyze_params(mut s, opened.params)?
+    let rest: str = if has_rest { bind(mut s, REST, at)? } else { "" }
+    for p in params {
+        if !(p.mode is .Borrow) { fail problem(p.at, "a function value cannot have a `(mut ..)` or `(move ..)` parameter: use `defn`") }
+    }
+    let from: u64 = 2
+    let returns: str = VAL
+    if items.len() > 3 && items[2].kind is .Key(k) && k == "-" {
+        returns = type_name(s.aliases, items[3])?
+        from = 4
+    }
+    let all = params.clone()
+    if has_rest { all.push(Param { at, name: rest.clone(), ty: VAL, mode: .Borrow }) }
+    s.target = .Some(all.len())
+    s.in_loop = false
+    s.recurs_to_fn = false
+    s.in_test = false
+    let body = sequence(mut s, at, open_body(at, opened.lets, items, from), 0, true)?
+    if s.recurs_to_fn { body = loop_over(at, all, body) }
+    s = move outer
+    .Lambda { name: "fn:${at.line}:${at.col}", own: "", params: move params, rest: move rest, returns: move returns, body: move body }
+}
+
 /// `(f a b)` where `f` is a value.
 priv fn call_value(at: Pos, f: Node, args: Vec<Node>) -> Node {
     call(at, "bloonk.data.call", [f.clone(), Node { at, expr: .Vector(args.clone()) }])
@@ -23,13 +64,13 @@ priv fn named_function(mut a: Adapter, at: Pos, path: str) -> Option<Node> {
     let args = [name_node(at, p.name) for p in params]
     let rest: str = if f.has_rest { "bloonk_more" } else { "" }
     if f.has_rest { args.push(Node { at, expr: .Spread(name_node(at, rest)) }) }
-    .Some(Node { at, expr: .Lambda { name: f.path.clone(), params: move params, rest: move rest, returns: VAL, body: call(at, path, move args) } })
+    .Some(Node { at, expr: .Lambda { name: f.path.clone(), own: "", params: move params, rest: move rest, returns: VAL, body: call(at, path, move args) } })
 }
 
 /// Adds the function to the file, and gives the value that stands for it.
 priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     let at = n.at
-    let .Lambda { name, params, rest, returns, body } = n.expr else { return n.expr.clone() }
+    let .Lambda { name, own: own_name, params, rest, returns, body } = n.expr else { return n.expr.clone() }
     let held: Vec<str> = []
     for x in free(n) {
         let .Some(l) = find_local_type(a, x) else { continue }
@@ -43,6 +84,8 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
         check_closed(mut a, at, found ?? VAL, "a function value")
         bindings.push(taken(at, held[i], bare(found ?? VAL), "bloonk_held", i))
     }
+    // `bloonk.data.call` puts the value of the function after the ones that it holds.
+    if !own_name.is_empty() { bindings.push(taken(at, own_name, VAL, "bloonk_held", held.len())) }
     for i in 0..params.len() { bindings.push(taken(params[i].at, params[i].name, params[i].ty, "bloonk_args", i)) }
     if !rest.is_empty() {
         let more = call(at, "bloonk.data.rest_from", [name_node(at, "bloonk_args"), Node { at, expr: .Int("${params.len()}") }])
@@ -66,7 +109,7 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     let values = own_parts(mut a, [name_node(at, x) for x in held], [Want.Keep for _ in held], slots, live)
     let shown: str = if name.starts_with("fn:") { "${a.ns}/${name}" } else { name.clone() }
     let made = Expr.Function { name: move shown, takes: params.len(), has_rest: !rest.is_empty(), code: code.clone(), held: values.clone() }
-    if !a.in_layer { return made }
+    if !a.in_layer { return knowing(at, own_name, made) }
     // Blood 0.0.24 refuses such a value in a function of a layer that gives a `str`, so another function makes it.
     let maker = "${code}_value"
     let given = [name_node(at, "bloonk_v${i}") for i in 0..held.len()]
@@ -74,13 +117,19 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     a.done.push(.Fn(Defn {
         at, name: maker.clone(), doc: "", types: [], needs: [], fails: [], pre: [], post: [], returns: VAL,
         params: [Param { at, name: "bloonk_v${i}", ty: VAL, mode: .Take } for i in 0..held.len()],
-        body: Node { at, expr: .Function { name: whole.clone(), takes, has_rest, code: move code, held: given } },
+        body: Node { at, expr: knowing(at, own_name, .Function { name: whole.clone(), takes, has_rest, code: move code, held: given }) },
     }))
     call(at, maker, values).expr
 }
 
+/// The function value `made`, which gets itself when its code has a name for it.
+priv fn knowing(at: Pos, own_name: str, made: Expr) -> Expr {
+    if own_name.is_empty() { made.clone() } else { call(at, "bloonk.data.named", [Node { at, expr: made.clone() }]).expr }
+}
+
 /// `name` as item `i` of the list `from`.
 priv fn taken(at: Pos, name: str, ty: str, from: str, i: u64) -> Binding {
-    let item = call(at, "bloonk.data.at", [name_node(at, from), Node { at, expr: .Int("${i}") }])
-    Binding { at, name: name.clone(), keys: [], labels: [], ty: .Some(ty.clone()), is_guess: false, init: move item }
+    Binding { at, name: name.clone(), keys: [], labels: [], ty: .Some(ty.clone()), is_guess: false, init: item_of(at, from, i) }
 }
+
+priv fn item_of(at: Pos, from: str, i: u64) -> Node { call(at, "bloonk.data.at", [name_node(at, from), Node { at, expr: .Int("${i}") }]) }

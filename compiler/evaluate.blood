@@ -23,6 +23,7 @@ priv fn go(g: Program, mut m: Machine, mut l: Locals, f: Form) -> Went fails { b
         .Sym(name) => .Value(name_value(g, l, name)?),
         .Vector(items) => .Value(.Vector(values_of(g, mut m, mut l, items, 0)?)),
         .Map(items) => .Value(bloonk.data.table(values_of(g, mut m, mut l, items, 0)?)),
+        .Set(items) => .Value(bloonk.data.set_from(values_of(g, mut m, mut l, items, 0)?)),
         .List(items) => {
             if m.depth >= DEEPEST { fail bloonk.data.bad("the calls go too deep for this page: use `loop`, or install Bloonk") }
             // After a failure, `go_try` puts the old number back.
@@ -55,6 +56,7 @@ priv fn name_value(g: Program, l: Locals, name: str) -> bloonk.data.Val fails { 
     }
     if g.functions.lookup(name) is .Some(n) { return code_value(g, n, Locals { names: [], values: [] }) }
     if g.values.lookup(name) is .Some(v) { return v.clone() }
+    if unalias(g.aliases, name).starts_with(STRING_HOME) { return bloonk.data.string_function(if (try name.find("/")) is .Ok(i) { name[i + 1..].clone() } else { name.clone() }) }
     if !is_core(name) { fail bloonk.data.bad("`${name}` is not defined") }
     bloonk.data.core(name)
 }
@@ -176,7 +178,9 @@ priv fn go_simple(g: Program, mut m: Machine, mut l: Locals, head: str, items: V
         "bloonk.data/list_of" => bloonk.data.list_of(bloonk.data.items(args[0])?)?,
         "bloonk.data/vector_of" => bloonk.data.vector_of(bloonk.data.items(args[0])?)?,
         "bloonk.data/map_of" => bloonk.data.map_of(bloonk.data.items(args[0])?)?,
+        "bloonk.data/set_of" => bloonk.data.set_of(bloonk.data.items(args[0])?)?,
         // `[a & b]` in a pattern.
+        "bloonk.data/pattern_of" => if args[0] is .Text(source) { bloonk.data.pattern_of(source) } else { .Nil },
         "bloonk.data/item" => bloonk.data.item(args[0], place_in(args[1]))?,
         "bloonk.data/after" => bloonk.data.after(args[0], place_in(args[1]))?,
         _ => return .None,
@@ -304,6 +308,10 @@ priv fn call_code(g: Program, mut m: Machine, it: bloonk.data.Function, args: Ve
     for i in 1..it.held.len() / 2 {
         if it.held[i * 2] is .Text(name) { l.names.push(name.clone()) }
         l.values.push(it.held[i * 2 + 1].clone())
+    }
+    if !g.codes[n].own.is_empty() {
+        l.names.push(g.codes[n].own.clone())
+        l.values.push(.Fn(it.clone()))
     }
     let kept = l.names.len()
     let given = [args[i].clone() for i in 0..it.takes]

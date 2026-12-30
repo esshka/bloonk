@@ -35,6 +35,7 @@ pub enum Kind {
     List(Vec<Form>),
     Vector(Vec<Form>),
     Map(Vec<Form>),
+    Set(Vec<Form>),
 }
 
 // Deeper input could overflow the stack, and Blood's own parser stops near this depth.
@@ -121,6 +122,17 @@ priv fn read_form(text: str, mut c: Cursor, depth: u64) -> Form fails { Error } 
         },
         ')' | ']' | '}' => fail Error { at, message: "this closing bracket has no opening bracket" },
         '"' => .Text(read_text(text, mut c)?),
+        '#' if next == '"' => {
+            step(text, mut c)
+            let source = read_raw(text, mut c)?
+            let checked = try bloonk.data.read_pattern(source)
+            if checked is .Err(e) { fail Error { at, message: e.message.clone() } }
+            .List([sym(at, "bloonk.data/pattern_of"), Form { at, kind: .Text(source) }])
+        },
+        '#' if next == '{' => {
+            step(text, mut c)
+            .Set(read_items(text, mut c, '}', depth)?)
+        },
         '#' if next == '(' => {
             step(text, mut c)
             short_fn(at, read_items(text, mut c, ')', depth)?)?
@@ -199,6 +211,7 @@ priv fn name_holes(f: Form, mut count: u32) -> Form fails { Error } {
         },
         .Vector(xs) => Form { at: f.at, kind: .Vector(all_holes(xs, mut count)?) },
         .Map(xs) => Form { at: f.at, kind: .Map(all_holes(xs, mut count)?) },
+        .Set(xs) => Form { at: f.at, kind: .Set(all_holes(xs, mut count)?) },
         _ => f.clone(),
     }
 }
@@ -229,6 +242,21 @@ priv fn read_token(text: str, mut c: Cursor) -> str {
     while c.i < text.len() && !ends_token(text.byte(c.i)) { step(text, mut c) }
     let token: view str = text[from..c.i]
     token.to_owned()
+}
+
+/// The text of a pattern: each `\` belongs to the pattern.
+priv fn read_raw(text: str, mut c: Cursor) -> str fails { Error } {
+    let at = c.at
+    step(text, mut c)
+    let from = c.i
+    while c.i < text.len() && text.byte(c.i) != '"' {
+        if text.byte(c.i) == '\\' && c.i + 1 < text.len() { step(text, mut c) }
+        step(text, mut c)
+    }
+    if c.i >= text.len() { fail Error { at, message: "this pattern is never closed" } }
+    let source = text[from..c.i].clone()
+    step(text, mut c)
+    source
 }
 
 priv fn read_text(text: str, mut c: Cursor) -> str fails { Error } {

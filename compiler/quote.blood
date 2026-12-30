@@ -18,6 +18,7 @@ priv fn template(f: Form, at: Pos) -> Form fails { Error } {
         },
         .Vector(items) => joined_parts("vector_of", items, at)?,
         .Map(items) => joined_parts("map_of", items, at)?,
+        .Set(items) => joined_parts("set_of", items, at)?,
     }
 }
 
@@ -84,5 +85,6 @@ priv fn quoted_node(f: Form) -> Node {
         .List(items) => call(at, "${VAL}.List", [Node { at, expr: .Vector([quoted_node(x) for x in items]) }]),
         .Vector(items) => call(at, "${VAL}.Vector", [Node { at, expr: .Vector([quoted_node(x) for x in items]) }]),
         .Map(items) => call(at, "bloonk.data.table", [Node { at, expr: .Vector([quoted_node(x) for x in items]) }]),
+        .Set(items) => call(at, "bloonk.data.set_from", [Node { at, expr: .Vector([quoted_node(x) for x in items]) }]),
     }
 }

@@ -73,7 +73,8 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
 priv fn is_inline(f: Form) -> bool {
     if f.kind is .Sym(_) | .Key(_) { return true }
     let .List(parts) = f.kind else { return false }
-    if parts.is_empty() || !is_sym(parts[0], "fn") { return false }
+    // A `fn` with a name can call itself, so it must be a value.
+    if parts.is_empty() || !is_sym(parts[0], "fn") || parts.len() > 1 && parts[1].kind is .Sym(_) { return false }
     // Parameters with types are the work of `analyze_lambda`.
     !(parts.len() > 1 && parts[1].kind is .Vector(params) && params.any({ p => p.kind is .Key(_) || is_sym(p, "&") }))
 }

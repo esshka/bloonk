@@ -226,6 +226,21 @@ pub fn table(move xs: Vec<Val>) -> Val {
     .Map(move out)
 }
 
+/// `#{a b}`. An item that comes twice is there once.
+pub fn set_from(xs: Vec<Val>) -> Val {
+    let out: Set<Val> = Set.new()
+    for x in xs { let _ = out.insert(x.clone()) }
+    .Set(move out)
+}
+
+pub fn disj(s: Val, gone: Vec<Val>) -> Val fails { Bad } {
+    match s {
+        .Nil => .Nil,
+        .Set(xs) => set_from([x.clone() for x in xs.items_view() if !gone.contains(x)]),
+        _ => fail wrong("a set", s),
+    }
+}
+
 /// `nil` when nothing is there, also when `m` has no places at all.
 pub fn get(m: Val, k: Val) -> Val { find(m, k) ?? .Nil }
 

@@ -119,6 +119,10 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 (defn dist [[x1 y1] [x2 y2]] ..)               ; (dist [0 0] [3 4])
 (defn total [start & more] ..)                 ; (total 1 2 3)
 (defn main [& args] ..)                        ; bloonk run FILE -- a b
+
+(let [{:keys [host port] :or {port 80} :as all} options] ..)
+(let [{id :id [x y] :point} thing] ..)         ; each name with its key
+(let [[first-one & more :as all] [1 2 3]] ..)
 ```
 
 - The same patterns work in `let`, `fn`, `defmacro` and `doseq`. A part that is not there is `nil`.
@@ -127,7 +131,8 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 - `(if-let [x v] a b)` and `(when-let [x v] ..)` take plain data, or an `Option`, and then `x` keeps its type.
 - `(case x 1 "one" (2 3) "few" :key "k" "else")` compares with fixed values. With no last value, all else is a failure.
 - `(doseq [x xs :when (> x 1) y ys :let [z (+ x y)]] ..)` walks through all of them.
-- There is no `:as`, no `:or` and no `{a :a}` yet.
+- `:or` gives a value when the key is not there, and `:as` names the whole value. On a struct, `{a :a}` and `:as` work too. `:or` is only for plain data.
+- `loop` takes only plain names.
 
 ## More than one file
 
@@ -179,6 +184,7 @@ A parameter or a result with no type is a `Val`: its kind is known only when the
 
 - Keywords, `nil`, `{:a 1}` and mixed vectors such as `[1 "a" :b]` are plain data. `[1 2]` and `{"a" 1}` have types, until they meet plain data.
 - More functions: `(:a m default)`, `contains?`, `dissoc`, `keys`, `vals`, `nil?`. In a test, only `nil` and `false` are false. `or` and `and` give a value.
+- Sets: `#{1 2}`, `(set xs)`, `(disj s 1)`, `(set? x)`, `conj`, `contains?`, and `(filter #{:a :b} xs)`. A set keeps the order in which its items came.
 - `(pr-str x)` writes EDN. `clojure.edn/read-string` reads it.
 - `match` works too: `nil`, `:red`, `1`, `"a"`, `(or 1 2)`, `(Val/Int n)`, `(Val/Text s)`, `(Val/Vector xs)`, and `:else` at the end.
 
@@ -194,6 +200,7 @@ A parameter or a result with no type is a `Val`: its kind is known only when the
 ```
 
 - `(fn [x] ..)`, `#(* 2 %)`, the name of a function, and names such as `+` or `inc` are values. So are keywords and maps: `({:a 1} :a)`.
+- A `fn` with a name can call itself: `(fn down [n] (if (= n 0) :end (down (- n 1))))`.
 - Parameters of `fn` can have types: `(fn [x :- i64] :- str ..)`. A call with wrong data is then a failure.
 - A function value holds copies of the locals that it uses. A struct among them needs `{:derive [Data]}`.
 - A function value cannot use the outside world yet. Call such a function by its name.
@@ -213,6 +220,23 @@ A parameter or a result with no type is a `Val`: its kind is known only when the
 - A variant with no fields is a keyword, such as `:Guest`. A variant with fields is `[:Admin {:level 2}]`.
 - Contracts and models work only on typed values, because they cannot fail.
 - Bloonk writes the code behind this to `bloonk_data.blood`, next to your `package.blood`.
+
+## Text
+
+`(:require [clojure.string :as str])` works as in Clojure:
+
+```clojure
+(str/split "a, b,c" #",\s*")                   ; ["a" "b" "c"]
+(str/join "-" (map str/upper-case ["a" "b"]))  ; "A-B"
+(str/replace "a  b" #" +" " ")                 ; "a b"
+```
+
+- All of it is there but `escape` and `re-quote-replacement`: `blank?`, `capitalize`, `ends-with?`, `includes?`, `index-of`, `join`, `last-index-of`, `lower-case`, `replace`, `replace-first`, `reverse`, `split`, `split-lines`, `starts-with?`, `trim`, `trim-newline`, `triml`, `trimr`, `upper-case`.
+- The results have types: `split` gives a `(Vec str)`, and `blank?` a `bool`.
+- A pattern such as `#"[a-z]+"` can have characters, `.`, `\s`, `\d`, `\w`, `\S`, `\D`, `\W`, `[a-c]`, `[^a-c]`, `*`, `+`, `?`, `*?`, `+?`, `??`, `^`, `$` and `|`. Groups `( )` and `{2}` are refused when Bloonk reads the file.
+- `split` and `replace` also take a plain string where Clojure wants a pattern. The new text of `replace` is always a string, and not a function.
+- `(re-find ..)` and its family are not here yet, and `clojure.set` and other libraries neither. `[clojure.test :refer [deftest is]]` is accepted, so a test file can also run on Clojure.
+- `upper-case` and `lower-case` change one letter into one letter, except `ß`. Java makes two letters from a few rare ones, such as `ŉ`.
 
 ## Macros
 
@@ -395,17 +419,15 @@ Bloonk reads the signature of each Blood function that you call, and makes the c
 
 - With types, `/` is only for floats, `quot` only for whole numbers, and `mod` only for `i64`. Blood refuses the other use.
 - There are no ratios. `(/ 7 4)` on plain data is a failure, and `(/ 8 4)` is `2`.
-- `=` and the other comparisons take exactly 2 values.
 - With types, `and`, `or` and tests in `if` take only `true` and `false`.
 - Very big and very small floats print as `1e21`, not `1.0E21`.
 - A typed whole number that is too big stops the program. In plain data it is a failure.
 - `map` and `filter` work at once, on vectors and plain data, and give a vector. So `conj` puts a new item at the end. There are no lazy sequences.
-- `fn` cannot have a name yet.
 - `` ` `` gives a namespace only to the names that its file defines. Another `` ` `` inside it needs a `~` between the two.
 - Two function values are equal when they come from the same place in the code and hold equal values.
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.
 - `assoc` on a vector fails with `std.NotFound` if the place is not there.
-- EDN has no characters, tags or big numbers here. `#{ }` works only in EDN, not in code.
+- EDN has no characters, tags or big numbers here.
 - `a-b` and `a_b` cannot be used together: they have the same name in Blood.
 
 ## Limits

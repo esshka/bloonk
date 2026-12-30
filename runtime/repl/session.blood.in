@@ -94,14 +94,14 @@ priv fn is_kept(name: str) -> bool {
 /// True when all of `v` can run directly: values, functions of the table and of Clojure, `if` and `do`.
 priv fn is_direct(names: bloonk.data.Val, v: bloonk.data.Val) -> bool {
     match v {
-        .Set(_) => false,
+        .Set(xs) => xs.items().all { x => is_direct(names, x) },
         .Vector(xs) => xs.all { x => is_direct(names, x) },
         .Map(m) => std.Map.keys(m).all { k => is_direct(names, k) && is_direct(names, m.lookup(k) ?? .Nil) },
         .Sym(name) => find(names, name) is .Some(_),
         .List(xs) => {
             if xs.is_empty() { return false }
             let is_form = xs[0] is .Sym(word) && find(names, word) is .None && (word == "if" && (xs.len() == 3 || xs.len() == 4) || word == "do" && xs.len() > 1)
-            let can_call = xs[0] is .Sym(_) | .Key(_) | .List(_) | .Vector(_) | .Map(_)
+            let can_call = xs[0] is .Sym(_) | .Key(_) | .List(_) | .Vector(_) | .Map(_) | .Set(_)
             if !is_form && !(can_call && is_direct(names, xs[0])) { return false }
             for i in 1..xs.len() { if !is_direct(names, xs[i]) { return false } }
             true
@@ -124,6 +124,7 @@ priv fn eval(names: bloonk.data.Val, v: bloonk.data.Val) -> bloonk.data.Val fail
     match v {
         .Sym(name) => find(names, name) ?? .Nil,
         .Vector(xs) => .Vector([eval(names, x)? for x in xs]),
+        .Set(xs) => bloonk.data.set_from([eval(names, x)? for x in xs.items()]),
         .Map(m) => {
             let out: Vec<bloonk.data.Val> = []
             for k in std.Map.keys(m) {

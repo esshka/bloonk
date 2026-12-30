@@ -6,12 +6,12 @@ namespace bloonk
 /// The first lines of the runtime file in the user's package.
 priv const RUNTIME_HEAD: str = "${HEADER}. This is what values with no type can do. Do not change it.\nnamespace bloonk.data\n"
 
-pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}" }
+pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}" }
 
 /// The line that defines `path` in the runtime. Empty when it has no such name.
 priv fn runtime_signature(path: str) -> str {
     let name = path["bloonk.data.".len()..].clone()
-    for text in [RUNTIME_DATA, RUNTIME_DERIVE, RUNTIME_EDN, RUNTIME_FUNCTION, RUNTIME_ATOM] {
+    for text in [RUNTIME_DATA, RUNTIME_DERIVE, RUNTIME_EDN, RUNTIME_FUNCTION, RUNTIME_ATOM, RUNTIME_PATTERN, RUNTIME_STRING] {
         for start in ["pub fn ${name}(", "pub fn ${name}<", "pub enum ${name} ", "pub struct ${name} "] {
             let at = text.find("\n${start}") ?? continue
             let line = text[at + 1..text.find_from("\n", at + 1) ?? text.len()]
@@ -186,6 +186,27 @@ priv fn is_empty_literal(n: Node) -> bool {
         .Name(x) => is_option(x, "None"),
         _ => false,
     }
+}
+
+/// True for a form such as `(when x "a")`, which can give `nil`.
+priv fn can_be_nil(n: Node) -> bool {
+    match n.expr {
+        .Unit => true,
+        .If { yes, no, .. } | .IfSome { yes, no, .. } => can_be_nil(yes) || can_be_nil(no),
+        .Do(xs) => !xs.is_empty() && can_be_nil(xs[xs.len() - 1]),
+        .Let { body, .. } | .Loop { body, .. } => can_be_nil(body),
+        .Match { arms, .. } => arms.any({ x => can_be_nil(x.body) }),
+        .Try { body, catches } => can_be_nil(body) || catches.any({ c => can_be_nil(c.body) }),
+        _ => false,
+    }
+}
+
+/// `n` as plain data when it can be `nil`. Then a function of Clojure can say at run time that it wants a string.
+priv fn as_data(n: Node) -> Node {
+    if n.expr is .Unit || !can_be_nil(n) { return n.clone() }
+    let name = "bloonk_v_${n.at.line}_${n.at.col}"
+    let binding = Binding { at: n.at, name: name.clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: n.clone() }
+    Node { at: n.at, expr: .Let { bindings: [move binding], body: name_node(n.at, name) } }
 }
 
 /// True for a form that can be a `Val` because its parts differ.

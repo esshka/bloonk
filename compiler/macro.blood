@@ -69,6 +69,7 @@ priv fn with_namespace(f: Form, head: Head, tops: Vec<str>) -> Form {
         .List(items) => Form { at: f.at, kind: .List([with_namespace(x, head, tops) for x in items]) },
         .Vector(items) => Form { at: f.at, kind: .Vector([with_namespace(x, head, tops) for x in items]) },
         .Map(items) => Form { at: f.at, kind: .Map([with_namespace(x, head, tops) for x in items]) },
+        .Set(items) => Form { at: f.at, kind: .Set([with_namespace(x, head, tops) for x in items]) },
         _ => f.clone(),
     }
 }
@@ -130,7 +131,7 @@ priv fn note_names(f: Form, mut out: Vec<str>) {
             let first = name[..name.find("/") ?? name.len()]
             if !out.contains(first) { out.push(first.clone()) }
         },
-        .List(items) | .Vector(items) | .Map(items) => { for x in items { note_names(x, mut out) } },
+        .List(items) | .Vector(items) | .Map(items) | .Set(items) => { for x in items { note_names(x, mut out) } },
         _ => (),
     }
 }

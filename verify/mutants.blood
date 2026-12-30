@@ -204,6 +204,22 @@ fn breaks() -> Vec<Break> { [
         broken: r#"return end"#,
     },
     Break {
+        what: "a pattern takes one more character after each match", file: "runtime/pattern.blood", check: .Laws("runtime/data_tests.blood"),
+        right: r#"i = if end == i { i + 1 } else { end }"#,
+        broken: r#"i = if end == i { i + 1 } else { end + 1 }"#,
+    },
+    Break {
+        what: "a function with a name does not get its own value", file: "runtime/function.blood", check: .Laws("runtime/data_tests.blood"),
+        right: r#"                held.push(f.clone())
+"#,
+        broken: "",
+    },
+    Break {
+        what: ":or counts also when the key is there", file: "compiler/pattern.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"let get = [sym(at, "get"), from.clone(), key.clone()].to_vec()"#,
+        broken: r#"let get = [sym(at, "get"), from.clone(), if others.is_empty() { key.clone() } else { Form { at, kind: .Nil } }].to_vec()"#,
+    },
+    Break {
         what: "a loop on the page gives all names the first value", file: "compiler/evaluate.blood", check: .Laws("compiler/play_tests.blood"),
         right: r#"bind_local(mut l, xs[i * 2], next[i])"#,
         broken: r#"bind_local(mut l, xs[i * 2], next[0])"#,

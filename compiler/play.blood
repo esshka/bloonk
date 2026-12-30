@@ -31,7 +31,8 @@ pub fn answer_text(text: str) -> str fails { std.json.Bad } {
 }
 
 /// The code of one `fn` or `defn`, with plain names for its parameters.
-priv struct Code { name: str, params: Vec<str>, has_rest: bool, body: Form }
+/// `own` is the name that a `fn` has for itself, or empty.
+priv struct Code { name: str, own: str, params: Vec<str>, has_rest: bool, body: Form }
 
 /// The code and the values of a session.
 priv struct Program {
@@ -39,6 +40,8 @@ priv struct Program {
     /// The number of the code for each `defn`.
     functions: Map<str, u64>
     values: Map<str, bloonk.data.Val>
+    /// The names from `(require '[clojure.string :as str])`.
+    aliases: Vec<Alias>
 }
 
 /// What changes while a line runs.
@@ -61,7 +64,7 @@ priv const DEEPEST: u64 = 1200
 
 priv fn answer_line(asked: Asked) -> Answered {
     let session: str = if asked.session.is_empty() { "(ns user)\n" } else { asked.session.clone() }
-    let g = Program { codes: [], functions: Map.new(), values: Map.new() }
+    let g = Program { codes: [], functions: Map.new(), values: Map.new(), aliases: [] }
     let m = Machine { out: "", depth: 0 }
     if (try bloonk.data.read_edn(if asked.values.is_empty() { "{}" } else { asked.values })).ok() is .Some(.Map(all)) {
         for (k, v) in all.entries() { if k is .Text(name) { g.values.insert(name.clone(), v.clone()) } }
@@ -107,8 +110,10 @@ priv fn play_part(mut g: Program, mut m: Machine, mut session: str, line: str, p
     let parts = line_parts(mine)
     if part >= parts.len() { return false }
     let group = parts[part].clone()
-    for f in group { refuse(f, true)? }
-    let expanded = expand_here(with_new(old, group, "user")?)?
+    let whole = with_new(old, group, "user")?
+    let aliases = read_head(whole)?.aliases
+    for f in group { refuse(f, true, aliases)? }
+    let expanded = expand_here(whole)?
     let is_after = false
     let top = [expanded[0].clone()].to_vec()
     let names: Vec<str> = []
@@ -125,6 +130,7 @@ priv fn play_part(mut g: Program, mut m: Machine, mut session: str, line: str, p
     if !steps.is_empty() { checked.push(line_function(steps[0].at, steps)) }
     check_defined(checked)?
     load_functions(mut g, top)?
+    g.aliases = aliases.clone()
     let scope = part_scope()
     let none = Locals { names: [], values: [] }
     for i in 0..steps.len() {
@@ -139,21 +145,26 @@ priv fn play_part(mut g: Program, mut m: Machine, mut session: str, line: str, p
             if i + 1 == steps.len() { m.out.push("${bloonk.data.edn(v)}\n") }
         }
     }
-    if !names.is_empty() || group.any({ f => head_name(f) == "def" }) { session = "${session.trim_end()}\n${group_text(line, mine, group)}" }
+    if !names.is_empty() || group.any({ f => head_name(f) == "def" || is_require(f) }) { session = "${session.trim_end()}\n${group_text(line, mine, group)}" }
     for name in names { m.out.push("#'user/${name}\n") }
+    if names.is_empty() && steps.is_empty() { m.out.push("nil\n") }
     true
 }
 
 /// Says no to all that needs Blood, before any other check can say something less clear.
-priv fn refuse(f: Form, is_top: bool) fails { Error } {
+priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>) fails { Error } {
     let why = "needs the compiler, and this page has none: install Bloonk for this"
     match f.kind {
         .Key(k) if k == "-" => fail problem(f.at, "a type ${why}"),
         // A `` ` `` becomes calls of `bloonk.data`.
-        .Sym(name) if name.len() > 1 && name != "clojure.lang.ExceptionInfo" && !name.starts_with("bloonk.data/") && (name.contains("/") || name.contains(".")) => fail problem(f.at, "`${name}` ${why}"),
+        .Sym(name) if name.len() > 1 && name != "clojure.lang.ExceptionInfo" && !name.starts_with("bloonk.data/") && !unalias(aliases, name).starts_with(STRING_HOME) && (name.contains("/") || name.contains(".")) => fail problem(f.at, "`${name}` ${why}"),
         .List(items) => {
             if is_quoted(f) { return }
             let head = head_name(f)
+            if is_top && head == "require" && require_clause(f)?.kind is .List(libs) {
+                let is_text = for i in 1..libs.len() { if !(libs[i].kind is .Vector(xs) && !xs.is_empty() && is_sym(xs[0], "clojure.string")) { break false } } else { true }
+                if is_text { return }
+            }
             match head {
                 "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "deftest" | "defproperty" | "defmodel" | "require" | "ns" | "provide" | "defer"
                 | "errdefer" | "mut" | "?" | "pmap" | "pvalues" | "race" | "with-timeout" | "atom" | "deref" | "swap!" | "reset!" => fail problem(f.at, "`${head}` ${why}"),
@@ -167,10 +178,10 @@ priv fn refuse(f: Form, is_top: bool) fails { Error } {
                 let x = items[i]
                 // `{:needs [..]}` and `{:pre [..]}`. A map at the end is the value of the function.
                 if head == "defn" && i + 1 < items.len() && x.kind is .Map(options) && !options.is_empty() { fail problem(x.at, "an option of a function ${why}") }
-                refuse(x, false)?
+                refuse(x, false, aliases)?
             }
         },
-        .Vector(items) | .Map(items) => { for x in items { refuse(x, false)? } },
+        .Vector(items) | .Map(items) | .Set(items) => { for x in items { refuse(x, false, aliases)? } },
         _ => (),
     }
 }
@@ -196,7 +207,7 @@ priv fn place_of(f: Form, out: str) -> Option<(Pos, str)> {
             let made: Option<str> = try munge(name, f.at)
             if made is .Some(m) && m == out { .Some((f.at, name.clone())) } else { .None }
         },
-        .List(items) | .Vector(items) | .Map(items) => {
+        .List(items) | .Vector(items) | .Map(items) | .Set(items) => {
             if is_quoted(f) { return .None }
             for x in items { if place_of(x, out) is .Some(found) { return .Some(found.clone()) } }
             .None
@@ -214,7 +225,7 @@ priv fn expand_here(forms: Vec<Form>) -> Vec<Form> fails { Error } {
     if state.asks.is_empty() { return state.forms }
     let part = expand_all(macro_file(forms, own)?, names, known)?
     if !part.asks.is_empty() { fail problem(part.asks[0].at, "a macro cannot run another macro of its own file, only make code that uses it: write a function for the shared part") }
-    let g = Program { codes: [], functions: Map.new(), values: Map.new() }
+    let g = Program { codes: [], functions: Map.new(), values: Map.new(), aliases: read_head(forms)?.aliases }
     let m = Machine { out: "", depth: 0 }
     load_functions(mut g, part.forms)?
     let macros = (try call_function(g, mut m, TABLE, [])).ok() ?? .Nil
@@ -265,7 +276,7 @@ priv fn add_code(mut g: Program, mut s: Scope, at: Pos, name: str, items: Vec<Fo
     for x in open_body(at, opened.lets, items, from + 1) { body.push(lowered(mut g, mut s, x)?) }
     let names = [if q.kind is .Sym(n) { n.clone() } else { "_" } for q in opened.params]
     if opened.has_rest { names.push(REST.clone()) }
-    g.codes.push(Code { name: name.clone(), params: move names, has_rest: opened.has_rest, body: list(at, move body) })
+    g.codes.push(Code { name: name.clone(), own: "", params: move names, has_rest: opened.has_rest, body: list(at, move body) })
     g.codes.len() - 1
 }
 
@@ -275,7 +286,12 @@ priv fn lowered(mut g: Program, mut s: Scope, f: Form) -> Form fails { Error } {
     match f.kind {
         .List(items) => {
             let head = head_name(f)
-            if head == "fn" { return list(f.at, [sym(f.at, CODE), Form { at: f.at, kind: .Int("${add_code(mut g, mut s, f.at, "fn", items, 1)?}") }]) }
+            if head == "fn" {
+                let own: str = if items[1].kind is .Sym(name) { name.clone() } else { "" }
+                let n = add_code(mut g, mut s, f.at, "fn", items, if own.is_empty() { 1 } else { 2 })?
+                g.codes[n].own = move own
+                return list(f.at, [sym(f.at, CODE), Form { at: f.at, kind: .Int("${n}") }])
+            }
             if head == "let" && items[1].kind is .Vector(xs) {
                 let bindings: Vec<Form> = []
                 let plain = open_bindings(mut s, xs)?
@@ -310,6 +326,7 @@ priv fn lowered(mut g: Program, mut s: Scope, f: Form) -> Form fails { Error } {
         },
         .Vector(items) => Form { at: f.at, kind: .Vector([lowered(mut g, mut s, x)? for x in items]) },
         .Map(items) => Form { at: f.at, kind: .Map([lowered(mut g, mut s, x)? for x in items]) },
+        .Set(items) => Form { at: f.at, kind: .Set([lowered(mut g, mut s, x)? for x in items]) },
         _ => f.clone(),
     }
 }

@@ -194,7 +194,7 @@ job embedded embedded
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
-for name in sum numbers collections edn functions macros daily failures tasks; do
+for name in sum numbers collections edn functions macros daily failures tasks text; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
 finish
@@ -225,6 +225,8 @@ job two-files two_files
 job daily example daily 'apple 3
 pear 5'
 job functions example functions '[11 12 13]'
+job text-example example text 'art-text
+Hi, friend Ann! You gave us 1 facts.'
 job users example users
 job bad-data bad_data
 job at-once at_once

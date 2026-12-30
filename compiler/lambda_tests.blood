@@ -26,8 +26,16 @@ test "a function in a loop stays in the loop" {
     assert !dynamic("(defn f [xs :- (Vec i64)] :- (Vec i64) (map (fn [x] (+ x 1)) xs))")?.contains("bloonk_fn")
 }
 
+test "a function with a name gets its own value after the ones that it holds" {
+    let out = dynamic("(defn f [k] (fn down [n] (if (= n 0) k (down (- n 1)))))")?
+    assert out.contains("named(function(\"t.a/fn:2:13\", 1, false, { held, args => try bloonk_fn_0(held, args) }, [k.clone()]))")
+    assert out.contains("let k: Val = at(bloonk_held, 0);") && out.contains("let down: Val = at(bloonk_held, 1);")
+    // Without a name, a function costs what it did before.
+    assert !dynamic("(defn f [k] (fn [n] k))")?.contains("named(")
+}
+
 test "what a function value refuses" {
-    assert refused("(defn f [] (fn self [x] x))") == "2:16 `fn` cannot have a name yet: use `defn`"
+    assert refused("(defn f [] (fn if [x] x))").contains("`if` is a built-in form")
     assert refused("(defn f [] (fn [(mut x)] x))").contains("a function value cannot have a `(mut ..)`")
     assert refused("(defn f [a & more b] a)").contains("`&` needs one name after it")
     assert refused("(defn f [] println)").contains("`println` needs the outside world")

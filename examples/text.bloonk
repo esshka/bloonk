@@ -1,0 +1,56 @@
+(ns demo.text
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is]]))
+
+; Text, sets, and patterns that take data apart. The tests here also run on real Clojure.
+
+(defn small-words []
+  #{"a" "the" "of" "and"})
+
+(defn words [text]
+  (filter (fn [w] (not (or (str/blank? w) (contains? (small-words) w))))
+          (str/split (str/lower-case text) #"[^a-z0-9]+")))
+
+(defn slug [title]
+  (str/join "-" (words title)))
+
+; "Host: a.org" is ["host" "a.org"].
+(defn header [line]
+  (let [[name value] (str/split line #":\s*" 2)]
+    [(str/lower-case name) value]))
+
+(defn headers [text]
+  (reduce (fn [all line] (let [[k v] (header line)] (assoc all k v)))
+          {}
+          (str/split-lines text)))
+
+(defn greeting [{:keys [title] name :name :or {title "friend"} :as person}]
+  (str "Hi, " title " " name "! You gave us " (count person) " facts."))
+
+; A function with a name can call itself.
+(defn depth [tree]
+  ((fn deep [t] (if (vector? t) (+ 1 (reduce (fn [most x] (if (< most (deep x)) (deep x) most)) 0 t)) 0)) tree))
+
+(deftest slugs
+  (is (= (slug "The Art of Text, and more") "art-text-more"))
+  (is (= (slug "  ") "")))
+
+(deftest headers-of-a-request
+  (is (= (headers "Host: a.org\r\nAccept: text/html: all\n") {"host" "a.org" "accept" "text/html: all"})))
+
+(deftest greetings
+  (is (= (greeting {:name "Ann" :title "Dr."}) "Hi, Dr. Ann! You gave us 2 facts."))
+  (is (= (greeting {:name "Bo"}) "Hi, friend Bo! You gave us 1 facts.")))
+
+(deftest sets
+  (is (= #{1 2 3} (set [3 2 1 2])))
+  (is (= (disj #{1 2} 2) #{1}))
+  (is (= (vec (filter #{:a :b} [:c :a])) [:a]))
+  (is (< 0 (count (small-words)) 10)))
+
+(deftest depths
+  (is (= (map depth [1 [] [1 [2 []]]]) [0 1 3])))
+
+(defn main []
+  (println (slug "The Art of Text"))
+  (println (greeting {:name "Ann"})))

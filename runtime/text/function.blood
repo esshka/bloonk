@@ -11,11 +11,16 @@ pub struct Function {
     pub has_rest: bool
     pub code: fn(Vec<Val>, Vec<Val>) -> Result<Val, Bad>
     pub held: Vec<Val>
+    /// For `(fn again [n] ..)`: the function gets its own value too, after the ones in `held`.
+    pub knows_itself: bool = false
 }
 
 pub fn function(name: str, takes: u64, has_rest: bool, code: fn(Vec<Val>, Vec<Val>) -> Result<Val, Bad>, move held: Vec<Val>) -> Val {
     .Fn(Function { name: name.clone(), takes, has_rest, code, held: move held })
 }
+
+/// `f` with a name for itself in its code.
+pub fn named(f: Val) -> Val { if f is .Fn(it) { .Fn(Function { knows_itself: true, ..it.clone() }) } else { f.clone() } }
 
 /// Item `i` of what a function holds or gets.
 pub fn at(xs: Vec<Val>, i: u64) -> Val { xs[i].clone() }
@@ -31,9 +36,19 @@ pub fn call(f: Val, args: Vec<Val>) -> Val fails { Bad } {
         .Fn(it) => {
             if args.len() < it.takes || (args.len() > it.takes && !it.has_rest) { fail wrong_count(it.name, args) }
             let code = it.code
+            if it.knows_itself {
+                let held = it.held.clone()
+                held.push(f.clone())
+                return match code(held, args) { .Ok(v) => v.clone(), .Err(e) => fail e.clone() }
+            }
             match code(it.held, args) { .Ok(v) => v.clone(), .Err(e) => fail e.clone() }
         },
-        .Key(_) | .Map(_) | .Set(_) | .Vector(_) => {
+        .Set(_) | .Vector(_) => {
+            if args.len() != 1 { fail wrong_count(edn(f), args) }
+            if f is .Vector(_) && !contains(f, args[0])? { fail bad("this vector has no place ${edn(args[0])}") }
+            get(f, args[0])
+        },
+        .Key(_) | .Map(_) => {
             if args.len() != 1 && args.len() != 2 { fail wrong_count(edn(f), args) }
             let other: Val = if args.len() == 2 { args[1].clone() } else { .Nil }
             if f is .Key(_) { get_or(args[0], f, other) } else { get_or(f, args[0], other) }
@@ -80,11 +95,12 @@ pub fn item(v: Val, i: u64) -> Val fails { Bad } {
 pub fn after(v: Val, i: u64) -> Val fails { Bad } { rest_from(items(v)?, i) }
 
 /// Clojure's functions that can be a value, such as `+` in `(partial + 1)`.
-pub const CORE: [str; 50] = [
+pub const CORE: [str; 53] = [
     "+", "-", "*", "/", "quot", "rem", "mod", "inc", "dec", "=", "not=", "<", ">", "<=", ">=", "not", "str", "pr-str",
     "count", "get", "contains?", "assoc", "dissoc", "conj", "keys", "vals", "nil?", "map", "filter", "reduce",
     "partial", "comp", "apply", "list", "first", "second", "rest", "next", "cons", "concat", "empty?", "vec", "symbol", "name",
     "seq?", "vector?", "map?", "symbol?", "keyword?", "string?",
+    "set", "disj", "set?",
 ]
 
 pub fn core(name: str) -> Val {
@@ -160,6 +176,9 @@ pub fn run(name: str, args: Vec<Val>) -> Val fails { Bad } {
         "symbol?" if n == 1 => .Bool(args[0] is .Sym(_)),
         "keyword?" if n == 1 => .Bool(args[0] is .Key(_)),
         "string?" if n == 1 => .Bool(args[0] is .Text(_)),
+        "set" if n == 1 => set_from(items(args[0])?),
+        "disj" if n > 0 => disj(args[0], rest_of(args))?,
+        "set?" if n == 1 => .Bool(args[0] is .Set(_)),
         _ => fail wrong_count(name, args),
     }
 }
@@ -168,10 +187,12 @@ priv fn name_of(v: Val) -> str fails { Bad } {
     match v { .Text(x) | .Key(x) | .Sym(x) => x.clone(), _ => fail wrong("a name", v) }
 }
 
-/// One list from the items of all `parts`. A `` ` `` in the code becomes this call, and the next two.
+/// One list from the items of all `parts`. A `` ` `` in the code becomes this call, or one of the next three.
 pub fn list_of(parts: Vec<Val>) -> Val fails { Bad } { .List(joined(parts)?) }
 
 pub fn vector_of(parts: Vec<Val>) -> Val fails { Bad } { .Vector(joined(parts)?) }
+
+pub fn set_of(parts: Vec<Val>) -> Val fails { Bad } { set_from(joined(parts)?) }
 
 pub fn map_of(parts: Vec<Val>) -> Val fails { Bad } {
     let xs = joined(parts)?

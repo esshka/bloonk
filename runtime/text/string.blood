@@ -1,0 +1,172 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_STRING: str = r###"
+
+priv fn chars_of(s: str) -> Vec<u32> { [c.to_u64().to_u32() for c in s.chars()] }
+
+priv fn text_of(cs: Vec<u32>, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { out.push(std.text.from_scalar(cs[i])) }
+    out
+}
+
+/// What Java calls a blank: not the ones that keep two words on one line.
+priv fn is_space(c: u32) -> bool {
+    if c >= 0x1C && c <= 0x1F { return true }
+    c != 0x85 && c != 0xA0 && c != 0x2007 && c != 0x202F && std.text.Char.check(c) is .Some(x) && std.text.is_whitespace(x)
+}
+
+priv fn trimmed(s: str, is_left: bool, is_right: bool, drops: (u32) -> bool) -> str {
+    let cs = chars_of(s)
+    let from: u64 = 0
+    let to = cs.len()
+    while is_left && from < to && drops(cs[from]) { from += 1 }
+    while is_right && to > from && drops(cs[to - 1]) { to -= 1 }
+    text_of(cs, from, to)
+}
+
+pub fn string_trim(s: str) -> str { trimmed(s, true, true) { c => is_space(c) } }
+pub fn string_triml(s: str) -> str { trimmed(s, true, false) { c => is_space(c) } }
+pub fn string_trimr(s: str) -> str { trimmed(s, false, true) { c => is_space(c) } }
+pub fn string_trim_newline(s: str) -> str { trimmed(s, false, true) { c => c == 10 || c == 13 } }
+
+/// Blood changes one letter into one letter, and Java makes two from this one.
+pub fn string_upper_case(s: str) -> str { std.text.upper(s).replace("ß", "SS") }
+pub fn string_lower_case(s: str) -> str { std.text.lower(s) }
+
+pub fn string_capitalize(s: str) -> str {
+    let cs = chars_of(s)
+    if cs.is_empty() { "" } else { "${string_upper_case(text_of(cs, 0, 1))}${std.text.lower(text_of(cs, 1, cs.len()))}" }
+}
+
+pub fn string_reverse(s: str) -> str {
+    let cs = chars_of(s)
+    let out = ""
+    for i in 0..cs.len() { out.push(std.text.from_scalar(cs[cs.len() - 1 - i])) }
+    out
+}
+
+/// `nil` is blank too.
+pub fn string_blank_QMARK_(s: Val) -> bool fails { Bad } {
+    match s { .Nil => true, .Text(t) => chars_of(t).all({ c => is_space(c) }), _ => fail wrong("a string", s) }
+}
+
+pub fn string_includes_QMARK_(s: str, part: str) -> bool { s.contains(part) }
+pub fn string_starts_with_QMARK_(s: str, part: str) -> bool { s.starts_with(part) }
+pub fn string_ends_with_QMARK_(s: str, part: str) -> bool { s.ends_with(part) }
+
+/// `(join xs)` or `(join ", " xs)`
+pub fn string_join(bloonk_rest: Val) -> str fails { Bad } {
+    let args = items(bloonk_rest)?
+    if args.len() != 1 && args.len() != 2 { fail wrong_count("clojure.string/join", args) }
+    std.text.join(["${x}" for x in items(args[args.len() - 1])?], if args.len() == 2 { "${args[0]}" } else { "" })
+}
+
+/// `(split s #",")`, and with a number at the end, the most parts. Without it, empty parts at the end are gone.
+pub fn string_split(s: str, by: Val, bloonk_rest: Val) -> Vec<str> fails { Bad } {
+    let more = items(bloonk_rest)?
+    if more.len() > 1 { fail wrong_count("clojure.string/split", more) }
+    let limit = if more.is_empty() { 0 } else { whole(more[0], std.i64.MIN, std.i64.MAX)? }
+    let cs = chars_of(s)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for (start, end) in matches(cs, ways_of(by)?) {
+        if limit > 0 && out.len().to_i64() == limit - 1 { break }
+        // An empty match at the start makes no part.
+        if start == 0 && end == 0 { continue }
+        out.push(text_of(cs, from, start))
+        from = end
+    }
+    if out.is_empty() { return [s.clone()] }
+    out.push(text_of(cs, from, cs.len()))
+    while limit == 0 && !out.is_empty() && out[out.len() - 1].is_empty() { out.truncate(out.len() - 1) }
+    out
+}
+
+pub fn string_split_lines(s: str) -> Vec<str> fails { Bad } { string_split(s, pattern_of("\\r?\\n"), .Nil)? }
+
+pub fn string_replace(s: str, from: Val, to: str) -> str fails { Bad } { replaced(s, from, to, std.u64.MAX)? }
+pub fn string_replace_first(s: str, from: Val, to: str) -> str fails { Bad } { replaced(s, from, to, 1)? }
+
+priv fn replaced(s: str, from: Val, to: str, most: u64) -> str fails { Bad } {
+    // In Java, `$1` is a group of the pattern.
+    if !(from is .Text(_)) && (to.contains("$$") || to.contains("\\")) { fail bad("the new text cannot have `$$` or `\\` when the old one is a pattern") }
+    let cs = chars_of(s)
+    let out = ""
+    let at: u64 = 0
+    let n: u64 = 0
+    for (start, end) in matches(cs, ways_of(from)?) {
+        if n == most { break }
+        n += 1
+        out.push(text_of(cs, at, start))
+        out.push(to)
+        at = end
+    }
+    out.push(text_of(cs, at, cs.len()))
+    out
+}
+
+/// `(index-of s part)` or `(index-of s part from)`: a place, or `nil`.
+pub fn string_index_of(s: str, part: str, bloonk_rest: Val) -> Val fails { Bad } {
+    let more = items(bloonk_rest)?
+    if more.len() > 1 { fail wrong_count("clojure.string/index-of", more) }
+    let from = if more.is_empty() { 0 } else { whole(more[0], std.i64.MIN, std.i64.MAX)? }
+    for i in places(s, part) { if i >= from { return .Int(i) } }
+    .Nil
+}
+
+pub fn string_last_index_of(s: str, part: str, bloonk_rest: Val) -> Val fails { Bad } {
+    let more = items(bloonk_rest)?
+    if more.len() > 1 { fail wrong_count("clojure.string/last-index-of", more) }
+    let from = if more.is_empty() { std.i64.MAX } else { whole(more[0], std.i64.MIN, std.i64.MAX)? }
+    let out: Val = .Nil
+    for i in places(s, part) { if i <= from { out = .Int(i) } }
+    out
+}
+
+/// Each place where `part` starts, also when two of them overlap.
+priv fn places(s: str, part: str) -> Vec<i64> {
+    let cs = chars_of(s)
+    let ps = chars_of(part)
+    let out: Vec<i64> = []
+    for i in 0..cs.len() + 1 {
+        if i + ps.len() > cs.len() { break }
+        let is_here = for k in 0..ps.len() { if cs[i + k] != ps[k] { break false } } else { true }
+        if is_here { out.push(i.to_i64()) }
+    }
+    out
+}
+
+/// The function `name` of `clojure.string` as a value, for code that has no compiler.
+pub fn string_function(name: str) -> Val {
+    .Fn(Function { name: "clojure.string/${name}", takes: 0, has_rest: true, held: [.Text(name.clone())], code: { held, args => try string_run("${held[0]}", args) } })
+}
+
+priv fn string_run(name: str, args: Vec<Val>) -> Val fails { Bad } {
+    let n = args.len()
+    let more: Val = if n > 2 { rest_from(args, 2) } else { .Nil }
+    match name {
+        "join" => .Text(string_join(.List(args.clone()))?),
+        "blank?" if n == 1 => .Bool(string_blank_QMARK_(args[0])?),
+        "split" if n > 1 => val(string_split(to<str>(args[0])?, args[1], more)?),
+        "split-lines" if n == 1 => val(string_split_lines(to<str>(args[0])?)?),
+        "replace" if n == 3 => .Text(string_replace(to<str>(args[0])?, args[1], to<str>(args[2])?)?),
+        "replace-first" if n == 3 => .Text(string_replace_first(to<str>(args[0])?, args[1], to<str>(args[2])?)?),
+        "index-of" if n > 1 => string_index_of(to<str>(args[0])?, to<str>(args[1])?, more)?,
+        "last-index-of" if n > 1 => string_last_index_of(to<str>(args[0])?, to<str>(args[1])?, more)?,
+        "includes?" if n == 2 => .Bool(string_includes_QMARK_(to<str>(args[0])?, to<str>(args[1])?)),
+        "starts-with?" if n == 2 => .Bool(string_starts_with_QMARK_(to<str>(args[0])?, to<str>(args[1])?)),
+        "ends-with?" if n == 2 => .Bool(string_ends_with_QMARK_(to<str>(args[0])?, to<str>(args[1])?)),
+        "trim" if n == 1 => .Text(string_trim(to<str>(args[0])?)),
+        "triml" if n == 1 => .Text(string_triml(to<str>(args[0])?)),
+        "trimr" if n == 1 => .Text(string_trimr(to<str>(args[0])?)),
+        "trim-newline" if n == 1 => .Text(string_trim_newline(to<str>(args[0])?)),
+        "upper-case" if n == 1 => .Text(string_upper_case(to<str>(args[0])?)),
+        "lower-case" if n == 1 => .Text(string_lower_case(to<str>(args[0])?)),
+        "capitalize" if n == 1 => .Text(string_capitalize(to<str>(args[0])?)),
+        "reverse" if n == 1 => .Text(string_reverse(to<str>(args[0])?)),
+        _ => fail wrong_count("clojure.string/${name}", args),
+    }
+}
+"###;

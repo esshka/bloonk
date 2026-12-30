@@ -11,7 +11,7 @@ priv fn draw_name(mut t: std.Tape) -> str {
 }
 
 priv fn draw_form(mut t: std.Tape, depth: u64) -> Form {
-    let kind: Kind = match t.pick(if depth > 3 { 7 } else { 10 }) {
+    let kind: Kind = match t.pick(if depth > 3 { 7 } else { 11 }) {
         0 => .Nil,
         1 => .Bool(t.bool()),
         2 => .Int("${t.draw<i64>()}"),
@@ -21,6 +21,7 @@ priv fn draw_form(mut t: std.Tape, depth: u64) -> Form {
         6 => .Key(draw_name(mut t)),
         7 => .List(draw_forms(mut t, depth, t.pick(4))),
         8 => .Vector(draw_forms(mut t, depth, t.pick(4))),
+        9 => .Set(draw_forms(mut t, depth, t.pick(4))),
         _ => .Map(draw_forms(mut t, depth, t.pick(3) * 2)),
     }
     Form { at: Pos { line: 1, col: 1 }, kind: move kind }
@@ -42,6 +43,7 @@ priv fn print(f: Form) -> str {
         .List(xs) => "(${print_all(xs)})",
         .Vector(xs) => "[${print_all(xs)}]",
         .Map(xs) => "{${print_all(xs)}}",
+        .Set(xs) => "#{${print_all(xs)}}",
     }
 }
 
@@ -66,6 +68,21 @@ test "blanks, comments and dropped forms disappear" {
 
 test "numbers get one spelling" {
     assert printed("1 -2 +3 0 0xfF 1.5 1. 1e3 -2.5E-7 1e+9")? == "1 -2 3 0 0xfF 1.5 1.0 1.0e3 -2.5e-7 1.0e9"
+}
+
+/// The text of a pattern, or why it is refused.
+priv fn pattern_in(text: str) -> str {
+    match (try read(text)) {
+        .Ok(forms) => if forms[0].kind is .List(xs) && xs[1].kind is .Text(source) { source.clone() } else { "" },
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "a pattern keeps its signs" {
+    assert pattern_in(r#"#"\s+\"[a-c]""#) == r#"\s+\"[a-c]"#
+    assert pattern_in(r#"#"(a)""#).contains("`(` in a pattern is not supported yet") && pattern_in(r#"#"\b""#).contains("is not supported yet")
+    assert pattern_in(r#"#"[a""#).contains("is never closed") && pattern_in(r#"#"a"#).contains("this pattern is never closed")
+    assert pattern_in(r#"#"*""#).contains("has nothing before it") && pattern_in(r#"#"[c-a]""#).contains("goes the wrong way")
 }
 
 test "signs alone and before letters are names" {

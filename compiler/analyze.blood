@@ -95,6 +95,15 @@ priv fn read_require(mut head: Head, f: Form) fails { Error } {
         let .Vector(xs) = parts[i].kind else { fail problem(at, shape) }
         if xs.len() % 2 != 1 { fail problem(at, shape) }
         let .Sym(full) = xs[0].kind else { fail problem(at, shape) }
+        if full == "clojure.test" {
+            // Its names are built in, so a test file of Clojure can keep this line.
+            let is_known = xs.len() == 3 && xs[1].kind is .Key(k) && k == "refer" && xs[2].kind is .Vector(names) && names.all({ n => is_sym(n, "deftest") || is_sym(n, "is") })
+            if !is_known { fail problem(at, "Bloonk has only `deftest` and `is` of `clojure.test`: write `[clojure.test :refer [deftest is]]`") }
+            continue
+        }
+        if full.starts_with("clojure.") && full != "clojure.string" && full != "clojure.edn" {
+            fail problem(xs[0].at, "`${full}` is not in Bloonk yet: it has `clojure.string`, `clojure.edn` and `clojure.test`")
+        }
         let out = path(full, xs[0].at)?
         head.needed.push(full.clone())
         for j in 0..xs.len() / 2 {
@@ -104,7 +113,7 @@ priv fn read_require(mut head: Head, f: Form) fails { Error } {
             } else if xs[j * 2 + 1].kind is .Key(k) && k == "refer" && value.kind is .Vector(names) {
                 for n in names {
                     let .Sym(name) = n.kind else { fail problem(n.at, "this must be a name") }
-                    add_alias(mut head, n.at, name, "${out}.${munge(name, n.at)?}", true)?
+                    add_alias(mut head, n.at, name, string_home("${out}.${munge(name, n.at)?}"), true)?
                 }
             } else {
                 fail problem(at, shape)
@@ -247,37 +256,6 @@ priv fn loop_over(at: Pos, params: Vec<Param>, body: Node) -> Node {
     Node { at, expr: .Loop { bindings: move bindings, body: body.clone() } }
 }
 
-/// `(fn [x y :- i64] :- i64 body ..)` as a value.
-priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
-    if items.len() > 1 && items[1].kind is .Sym(_) { fail problem(items[1].at, "`fn` cannot have a name yet: use `defn`") }
-    if items.len() < 2 { fail problem(at, "`fn` needs its parameters in `[ ]`") }
-    let .Vector(forms) = items[1].kind else { fail problem(items[1].at, "expected the parameters in `[ ]` here, such as `(fn [x] ..)`") }
-    let outer = s.clone()
-    let opened = open_params(mut s, forms)?
-    let has_rest = opened.has_rest
-    let params = analyze_params(mut s, opened.params)?
-    let rest: str = if has_rest { bind(mut s, REST, at)? } else { "" }
-    for p in params {
-        if !(p.mode is .Borrow) { fail problem(p.at, "a function value cannot have a `(mut ..)` or `(move ..)` parameter: use `defn`") }
-    }
-    let from: u64 = 2
-    let returns: str = VAL
-    if items.len() > 3 && items[2].kind is .Key(k) && k == "-" {
-        returns = type_name(s.aliases, items[3])?
-        from = 4
-    }
-    let all = params.clone()
-    if has_rest { all.push(Param { at, name: rest.clone(), ty: VAL, mode: .Borrow }) }
-    s.target = .Some(all.len())
-    s.in_loop = false
-    s.recurs_to_fn = false
-    s.in_test = false
-    let body = sequence(mut s, at, open_body(at, opened.lets, items, from), 0, true)?
-    if s.recurs_to_fn { body = loop_over(at, all, body) }
-    s = move outer
-    .Lambda { name: "fn:${at.line}:${at.col}", params: move params, rest: move rest, returns: move returns, body: move body }
-}
-
 priv const RESULT: str = "_PERCENT_"
 
 priv fn analyze_params(mut s: Scope, forms: Vec<Form>) -> Vec<Param> fails { Error } {
@@ -354,6 +332,7 @@ priv fn resolve(s: Scope, name: str, at: Pos) -> str fails { Error } {
     if name.len() > 1 && (name.contains(".") || name.contains("/")) {
         if name.starts_with(".") { fail problem(at, "`${name}` must be the first name in a call") }
         let full = path(unalias(s.aliases, name), at)?
+        if full.starts_with(STRING_HOME) && runtime_signature(full).is_empty() { fail problem(at, "`clojure.string` has no `${name[(name.find("/") ?? 0) + 1..]}` in Bloonk yet") }
         for b in s.locals {
             if full.starts_with("${b.out}.") {
                 fail problem(at, "`${b.name}` is a local name here, so `${name}` is not clear")
@@ -411,6 +390,7 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
         .Key(name) => .Key(name.clone()),
         .Vector(xs) => .Vector(nodes(mut s, xs, 0)?),
         .Map(xs) => .Table(nodes(mut s, xs, 0)?),
+        .Set(xs) => return call(at, "bloonk.data.set_from", [Node { at, expr: .Vector(nodes(mut s, xs, 0)?) }]),
         .List(items) => {
             if items.is_empty() { return quoted_node(f) }
             match items[0].kind {
@@ -424,7 +404,7 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
                         .Field { base: move base, name: field_name(field), key: field.clone() }
                     }
                 },
-                .List(_) | .Vector(_) | .Map(_) => .Core { name: "call", args: nodes(mut s, items, 0)? },
+                .List(_) | .Vector(_) | .Map(_) | .Set(_) => .Core { name: "call", args: nodes(mut s, items, 0)? },
                 _ => fail problem(items[0].at, "this is not a function"),
             }
         },
@@ -532,7 +512,9 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         }
     }
     let target = resolve(s, head, items[0].at)?
-    .Call { target: move target, args: arguments(mut s, items)? }
+    let args = arguments(mut s, items)?
+    if target.starts_with(STRING_HOME) { args = [as_data(x) for x in args] }
+    .Call { target: move target, args: move args }
 }
 
 /// The names in `{:keys [a b]}`, or nothing for a plain name.
@@ -549,7 +531,7 @@ priv fn binding_keys(f: Form) -> Vec<str> fails { Error } {
         }
         if !out.is_empty() { return out }
     }
-    fail problem(f.at, "a binding starts with a name, `[a b]` or `{:keys [field ..]}`")
+    fail problem(f.at, "a binding starts with a name, `[a b]`, `{a :a}` or `{:keys [a b]}`")
 }
 
 priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail: bool) -> Expr fails { Error } {
@@ -633,6 +615,8 @@ priv fn operator(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
         "str" | "println" => true,
         "inc" | "dec" | "not" => n == 1,
         "+" | "-" | "*" | "and" | "or" => n >= 1,
+        // `is_core` has the function for the other numbers of values.
+        "=" | "not=" | "<" | ">" | "<=" | ">=" if n > 0 && n != 2 => return .None,
         _ => n == 2,
     }
     if !is_ok { fail problem(at, "`${head}` cannot take ${n} values here") }

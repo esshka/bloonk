@@ -25,6 +25,14 @@
   [x]
   (if (chance 2) (list 'same x) x))
 
+(defn pattern
+  "A random pattern such as `#\"[a-c]+?|^x\"`, with the signs that Bloonk knows."
+  []
+  (let [sign #(pick ["a" "b" "c" " " "\\." "-" "é" "1" "_" "\\n" "\\|" "\\$" "." "\\s" "\\d" "\\w" "\\S" "\\D" "\\W"])
+        set #(str "[" (pick ["" "" "^"]) (str/join (repeatedly (inc (.nextInt random 3)) (fn [] (pick ["a" "b" "a-c" "0-9" "\\s" "\\w" "." "é" "|" "\\]"])))) "]")
+        piece #(if (chance 8) (pick ["^" "$"]) (str (if (chance 4) (set) (sign)) (pick ["" "" "" "*" "+" "?" "*?" "+?" "??"])))]
+    (re-pattern (str/join "|" (repeatedly (if (chance 4) 2 1) (fn [] (str/join (repeatedly (inc (.nextInt random 3)) piece))))))))
+
 (defn names [env kind] (keep (fn [[n k]] (when (= k kind) n)) env))
 
 (defn number [env d]
@@ -39,6 +47,11 @@
              (list 'reduce '+ (n) (expr :vec env (dec d)))
              (let [a (gensym "a") b (gensym "b")]
                (list 'reduce (list 'fn [a b] (expr :int (assoc env a :int b :int) (dec d))) (n) (expr :vec env (dec d))))
+             (list 'count (list 'set (expr :vec env (dec d)))) (list 'reduce '+ 0 #{(n)}) (list 'count (list 'disj (list 'set (expr :vec env (dec d))) (n)))
+             (list 'count (list 'str/split (expr :str env (dec d)) (pattern) (- (.nextInt random 5) 1)))
+             (list 'get (list 'same {:a (n)}) :a 0)
+             (let [go (gensym "go") i (gensym "i") acc (gensym "acc")]
+               (list (list 'fn go [i acc] (list 'if (list '< i 1) acc (list go (list 'dec i) (expr :int (assoc env i :int acc :int) (dec d))))) (.nextInt random 4) (n)))
              (list 'get (expr :vec env (dec d)) (.nextInt random 4) (n))
              (list 'get (expr :map env (dec d)) (pick [:a :b :c]) (n))
              (let [i (gensym "i") acc (gensym "acc")]
@@ -49,7 +62,9 @@
   (if (zero? d)
     (plain (chance 2))
     (let [n #(expr :int env (dec d)) b #(expr :bool env (dec d)) x #(expr (pick [:int :str :vec :map :key]) env (dec d))]
-      (one-of (list (pick '[< > <= >=]) (n) (n)) (list '= (n) (n)) (list 'not= (n) (n)) (list 'not (b))
+      (one-of (list (pick '[< > <= >= = not=]) (n) (n) (n)) (list 'contains? (list 'set (expr :vec env (dec d))) (n)) (list '= (list 'set (expr :vec env (dec d))) #{(n)})
+             (list (pick '[str/includes? str/starts-with? str/ends-with?]) (expr :str env (dec d)) (expr :str env (dec d))) (list 'str/blank? (expr :str env (dec d)))
+             (list (pick '[< > <= >=]) (n) (n)) (list '= (n) (n)) (list 'not= (n) (n)) (list 'not (b))
              (list 'and (b) (b)) (list 'or (b) (b)) (list '= (list 'same (x)) (list 'same (x)))
              (list 'contains? (expr :map env (dec d)) (pick [:a :b :c]))
              (list 'nil? (list 'same (x))) (list 'nil? (list 'get (list 'same (expr :map env (dec d))) :c))))))
@@ -58,7 +73,11 @@
   (if (zero? d)
     (plain (pick ["" "a" "b c" "é\"" "$x" "{y}"]))
     (one-of (list 'str (expr :any env (dec d)) (expr :str env (dec d))) (list 'str (expr :int env (dec d)))
-           (list 'pr-str (expr :any env (dec d))))))
+           (list 'pr-str (expr :any env (dec d)))
+           (list (pick '[str/upper-case str/lower-case str/capitalize str/trim str/triml str/trimr str/reverse str/trim-newline]) (expr :str env (dec d)))
+           (list 'str/join (pick ["" ", " 1]) (expr :vec env (dec d)))
+           (list 'str/join "|" (list 'str/split (expr :str env (dec d)) (pattern)))
+           (list (pick '[str/replace str/replace-first]) (expr :str env (dec d)) (if (chance 3) (pick ["a" "" "b c"]) (pattern)) (pick ["" "x" "-é"])))))
 
 (defn numbers [env d]
   (if (zero? d)
@@ -83,6 +102,12 @@
   (let [x #(expr kind env (dec d)) n (gensym "n") e (gensym "e") other (pick [:int :str :bool :vec :map])]
     (one-of (list 'if (expr :bool env (dec d)) (x) (x))
            (list 'let [n (expr other env (dec d))] (expr kind (assoc env n other) (dec d)))
+           (let [a (gensym "a") b (gensym "b") m (gensym "m") inner (assoc env a :int b :int m :map)]
+             (list 'let [(pick [{:keys [a b] :or {a (.nextInt random 9) b 1} :as m} {a :a b :b :or {b (.nextInt random 9) a 2} :as m}])
+                         (list 'same {(keyword (str (if (chance 2) a "z"))) 5 (pick [:a :c]) (expr :int env (dec d))})]
+                   (expr kind inner (dec d))))
+           (let [a (gensym "a") all (gensym "all")]
+             (list 'let [[a :as all] (list 'same [(expr :int env (dec d)) 2])] (expr kind (assoc env a :int all :vec) (dec d))))
            (list 'do (expr other env (dec d)) (x))
            (list 'cond (expr :bool env (dec d)) (x) :else (x))
            (list 'when-let [n (list 'same (expr other env (dec d)))] (expr kind (assoc env n other) (dec d)))
@@ -112,6 +137,7 @@
 (defn in-clojure [x]
   (binding [*ns* (create-ns 'random.clojure)]
     (refer-clojure)
+    (require '[clojure.string :as str])
     (eval '(defn same [x] x))
     (try (let [out (eval x)] (if (seq? out) (vec out) out))
          (catch Exception _ :failed))))
@@ -123,12 +149,12 @@
         code (map-indexed (fn [i x] (str "(defn e" i " []\n  " (pr-str x) ")\n")) xs)
         lines (map (fn [i] (str "  (println (pr-str (try (e" i ") (catch Exception _ :failed))))\n")) (range (count xs)))]
     (spit (io/file folder "package.blood") "Package { name: \"random\" }")
-    (spit file (str "(ns random.main)\n(defn same [x] x)\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
+    (spit file (str "(ns random.main (:require [clojure.string :as str]))\n(defn same [x] x)\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
     (sh bloonk "run" (.getPath file))))
 
 (defn on-the-page [xs]
   (let [line (fn [x] (pr-str (list 'try x '(catch Exception _ :failed))))]
-    (update (sh bloonk "repl" :in (str/join "\n" (cons "(defn same [x] x)" (map line xs)))) :out str/replace-first "#'user/same\n" "")))
+    (update (sh bloonk "repl" :in (str/join "\n" (list* "(require '[clojure.string :as str])" "(defn same [x] x)" (map line xs)))) :out str/replace-first "nil\n#'user/same\n" "")))
 
 (let [{:keys [exit out err]} ((if (str/ends-with? bloonk "play.mjs") on-the-page in-bloonk) exprs)
       want (mapv in-clojure exprs)

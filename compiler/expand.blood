@@ -66,6 +66,7 @@ priv fn expand_form(mut x: Expander, f: Form, depth: u64) -> Form fails { Error 
         .List(items) => Form { at: f.at, kind: .List([expand_form(mut x, i, depth)? for i in items]) },
         .Vector(items) => Form { at: f.at, kind: .Vector([expand_form(mut x, i, depth)? for i in items]) },
         .Map(items) => Form { at: f.at, kind: .Map([expand_form(mut x, i, depth)? for i in items]) },
+        .Set(items) => Form { at: f.at, kind: .Set([expand_form(mut x, i, depth)? for i in items]) },
         _ => f.clone(),
     }
 }
@@ -112,7 +113,7 @@ priv fn note_parts(f: Form, mut from: Map<str, Form>) {
     let text = form_text(f)
     if !from.contains(text) { from.insert(move text, f.clone()) }
     match f.kind {
-        .List(items) | .Vector(items) | .Map(items) => { for x in items { note_parts(x, mut from) } },
+        .List(items) | .Vector(items) | .Map(items) | .Set(items) => { for x in items { note_parts(x, mut from) } },
         _ => (),
     }
 }
@@ -128,6 +129,7 @@ priv fn place(f: Form, at: Pos, from: Map<str, Form>) -> Form {
         },
         .Vector(items) => Form { at, kind: .Vector([place(x, at, from) for x in items]) },
         .Map(items) => Form { at, kind: .Map([place(x, at, from) for x in items]) },
+        .Set(items) => Form { at, kind: .Set([place(x, at, from) for x in items]) },
         _ => Form { at, kind: f.kind.clone() },
     }
 }
@@ -144,6 +146,7 @@ pub fn form_text(f: Form) -> str {
         .List(items) => "(${texts(items)})",
         .Vector(items) => "[${texts(items)}]",
         .Map(items) => "{${texts(items)}}",
+        .Set(items) => "#{${texts(items)}}",
     }
 }
 

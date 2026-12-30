@@ -1,4 +1,4 @@
-/// `[a b]`, `{:keys [a b]}` and `& more` in parameters and in `let`. Each one becomes plain names, and
+/// `[a b]`, `{a :a}`, `{:keys [a b]}` and `& more` in parameters and in `let`. Each one becomes plain names, and
 /// bindings that take the value apart.
 namespace bloonk
 
@@ -70,7 +70,7 @@ priv fn open_body(at: Pos, lets: Vec<Form>, items: Vec<Form>, from: u64) -> Vec<
     [list(at, move whole)]
 }
 
-/// The bindings of a `let` without `[a b]` patterns.
+/// The bindings of a `let` without patterns, except `{:keys [a b]}`, which also works on a struct.
 priv fn open_bindings(mut s: Scope, xs: Vec<Form>) -> Vec<Form> fails { Error } {
     let out: Vec<Form> = []
     let i: u64 = 0
@@ -86,14 +86,18 @@ priv fn open_bindings(mut s: Scope, xs: Vec<Form>) -> Vec<Form> fails { Error } 
 }
 
 priv fn open_binding(mut s: Scope, name: Form, ty: Vec<Form>, value: Form, mut out: Vec<Form>) fails { Error } {
-    let .Vector(items) = name.kind else {
+    if name.kind is .Map(entries) && !(entries.len() == 2 && entries[0].kind is .Key(k) && k == "keys") { return open_map(mut s, name.at, entries, ty, value, mut out)? }
+    let .Vector(all) = name.kind else {
         out.push(name.clone())
         for x in ty { out.push(x.clone()) }
         out.push(value.clone())
         return
     }
     let at = name.at
-    let whole = part_name(mut s, at)
+    // `[a b :as whole]`
+    let has_name = all.len() > 1 && all[all.len() - 2].kind is .Key(k) && k == "as"
+    let items = if has_name { [all[i].clone() for i in 0..all.len() - 2] } else { all.clone() }
+    let whole = if has_name { whole_name(all[all.len() - 1])? } else { part_name(mut s, at) }
     out.push(whole.clone())
     for x in ty { out.push(x.clone()) }
     out.push(value.clone())
@@ -109,6 +113,53 @@ priv fn open_binding(mut s: Scope, name: Form, ty: Vec<Form>, value: Form, mut o
         i += 1 + item_type.len()
         if is_rest && i < items.len() { fail problem(at, "`&` needs one name after it, at the end of the pattern") }
         place += 1
+    }
+}
+
+priv fn whole_name(f: Form) -> Form fails { Error } {
+    if f.kind is .Sym(_) { f.clone() } else { fail problem(f.at, "`:as` takes a name") }
+}
+
+/// `{a :a [x y] :point :keys [b] :or {b 1} :as whole}`
+priv fn open_map(mut s: Scope, at: Pos, entries: Vec<Form>, ty: Vec<Form>, value: Form, mut out: Vec<Form>) fails { Error } {
+    let whole: Option<Form> = .None
+    let others: Vec<Form> = []
+    // The pattern and the key of each value.
+    let taken: Vec<(Form, Form)> = []
+    for i in 0..entries.len() / 2 {
+        let name = entries[i * 2]
+        let given = entries[i * 2 + 1]
+        let word: str = if name.kind is .Key(k) { k.clone() } else { "" }
+        match word {
+            "" => taken.push((name.clone(), given.clone())),
+            "as" => whole = .Some(whole_name(given)?),
+            "or" => {
+                let .Map(xs) = given.kind else { fail problem(given.at, "write this as `:or {name value}`") }
+                others = xs.clone()
+            },
+            "keys" => {
+                let .Vector(xs) = given.kind else { fail problem(given.at, "write this as `:keys [name ..]`") }
+                for x in xs {
+                    let .Sym(n) = x.kind else { fail problem(x.at, "a field must be a name") }
+                    taken.push((x.clone(), Form { at: x.at, kind: .Key(n.clone()) }))
+                }
+            },
+            _ => fail problem(name.at, "a pattern takes `:keys`, `:or` and `:as`, and not `:${word}`"),
+        }
+    }
+    for i in 0..others.len() / 2 {
+        if !taken.any({ t => t.0.kind is .Sym(a) && others[i * 2].kind is .Sym(b) && a == b }) { fail problem(others[i * 2].at, "`:or` has a name that is not in this pattern") }
+    }
+    let from = whole ?? part_name(mut s, at)
+    out.push(from.clone())
+    for x in ty { out.push(x.clone()) }
+    out.push(value.clone())
+    for (name, key) in taken {
+        let get = [sym(at, "get"), from.clone(), key.clone()].to_vec()
+        for i in 0..others.len() / 2 { if name.kind is .Sym(a) && others[i * 2].kind is .Sym(b) && a == b { get.push(others[i * 2 + 1].clone()) } }
+        // `(:a x)` works on a struct too.
+        let is_field = get.len() == 3 && key.kind is .Key(_)
+        open_binding(mut s, name, [], if is_field { list(at, [key.clone(), from.clone()]) } else { list(at, get) }, mut out)?
     }
 }
 

@@ -23,6 +23,8 @@ test "functions and values stay, and a new function takes the place of the old o
 test "patterns on the page" {
     assert on_page(["(defn f [{:keys [a b]} & [c]] [a b c]) (f {:a 1 :b 2} 3) (f {} )"]) == "#'user/f\n[1 2 3]\n[nil nil nil]\n"
     assert on_page(["(let [[a & more] [1 2 3] {:keys [x]} {:x 5} [_ [y]] [1 [2]]] [a more x y])"]) == "[1 (2 3) 5 2]\n"
+    assert on_page(["(let [{a :a [b] :b :as m} {:a 1 :b [2]} {:keys [c d] :or {c 5 d 6}} {:c nil}] [a b c d (count m)])"]) == "[1 2 nil 6 2]\n"
+    assert on_page(["(let [[a :as all] [1 2]] [a all])", "((fn down [n] (if (= n 0) :end (down (- n 1)))) 5)", "[#{1} (#{1 2} 2) (< 1 2 3)]"]) == "[1 [1 2]]\n:end\n[#{1} 2 true]\n"
     assert on_page(["(if-let [[a b] [1 2]] (+ a b) 0)", "(if-let [x nil] x :none)", "(when-let [{:keys [a]} {:a 1}] a)"]) == "3\n:none\n1\n"
 }
 
@@ -61,6 +63,12 @@ test "a mistake shows its place" {
     assert on_page(["(defn f [n]\n  (nope n))"]) == "[bloonk] `nope` is not defined\n  --> repl:2:4\n   |\n2 |   (nope n))\n"
     // An earlier line can lose a function that it needs.
     assert on_page(["(defn a [] 1)", "(defn b [] (a))", "(recur 1)"]).contains("`recur` must be the last step")
+}
+
+test "text on the page" {
+    assert on_page(["(require '[clojure.string :as str :refer [join]])", "(str/split \"a, b\" #\", *\")", "(join \"-\" (map str/upper-case [\"a\" \"b\"]))", "(clojure.string/trim \" a \")", "(defmacro shout [x] (str/upper-case (str x)))", "(shout a)"]) == "nil\n[\"a\" \"b\"]\n\"A-B\"\n\"a\"\n#'user/shout\n\"A\"\n"
+    assert on_page(["(require '[clojure.set :as s])"]).contains("is not in Bloonk yet") && on_page(["(require '[std.text :as s])"]).contains("needs the compiler")
+    assert on_page(["(require '[clojure.string :as str])", "(str/nope 1)"]).contains("no `nope` in Bloonk yet")
 }
 
 test "what needs the compiler says so" {

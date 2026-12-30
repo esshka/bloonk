@@ -109,8 +109,14 @@ priv fn unalias(aliases: Vec<Alias>, name: str) -> str {
     }
     if out == "Val" || out.starts_with("Val.") { return "bloonk.data.${out}" }
     if out == "Thread.sleep" { return "bloonk.data.sleep" }
-    if out == "clojure.edn.read-string" { "bloonk.data.read_edn" } else { out }
+    if out == "clojure.edn.read-string" { "bloonk.data.read_edn" } else { string_home(out) }
 }
+
+/// `clojure.string.join` is `bloonk.data.string_join`.
+priv fn string_home(path: str) -> str { if path.starts_with(STRING) { "${STRING_HOME}${path[STRING.len()..]}" } else { path.clone() } }
+
+priv const STRING: str = "clojure.string."
+priv const STRING_HOME: str = "bloonk.data.string_"
 
 /// The type of a value that is known only at run time, and the failure when it does not fit.
 pub const VAL: str = "bloonk.data.Val"

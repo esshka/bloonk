@@ -7,6 +7,18 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Use `clojure.string`: `split`, `join`, `replace`, `trim`, `upper-case` and the others, with patterns such as `#",\s*"`. The [guide](GUIDE.md#text) says what a pattern can have.
+- Take values apart with `{a :a}`, `:or` and `:as`: `{:keys [host port] :or {port 80} :as all}` and `[a & more :as all]`.
+- Give a `fn` a name, so that it can call itself: `(fn down [n] ..)`.
+- Write sets in code: `#{1 2}`, with `set`, `disj` and `set?`.
+- Compare more than two values: `(< 0 x 10)` and `(= a b c)`.
+
+### Fixed
+
+- A vector as a function fails when it does not have the place: `([1 2] 5)`. Before, it gave `nil`. A vector and a set take only one value there, as in Clojure.
+
 ## [0.16.0] - 2026-12-30
 
 ### Added

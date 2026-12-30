@@ -84,6 +84,13 @@ test "a local can have the name of an operator" {
     assert out.contains("(inc + 1)")
 }
 
+test "libraries of Clojure" {
+    for (lib, wrong) in [("[clojure.set :as s]", "`clojure.set` is not in Bloonk yet"), ("[clojure.test :refer [testing]]", "only `deftest` and `is`"), ("[clojure.test :as t]", "only `deftest` and `is`")] {
+        assert (try read_head(read("(ns a (:require ${lib}))")?)) is .Err(e) && e.message.contains(wrong)
+    }
+    assert read_head(read("(ns a (:require [clojure.test :refer [deftest is]] [clojure.string :refer [join]]))")?)?.aliases[0].out == "bloonk.data.string_join"
+}
+
 test "refusals name the place" {
     assert refusal("(defn f [n :-] n)") == "2:12 expected a type after `:-`"
     assert refusal("(defn f [] :-)") == "2:12 expected a type after `:-`"
@@ -92,7 +99,7 @@ test "refusals name the place" {
     assert refusal("(defn f [] :- i64 1)\n(defn f [] :- i64 2)") == "3:1 `f` is defined twice"
     assert refusal("(defn f [] :- i64 {:nope [a]} 1)") == "2:20 the options here are `:pre`, `:post`, `:needs`, `:fails` and `:types`"
     assert refusal("(defn f [] :- i64 (is true))") == "2:19 `is` can only be in a `deftest`"
-    assert refusal("(defn f [] :- i64 (= 1 2 3))") == "2:19 `=` cannot take 3 values here"
+    assert refusal("(defn f [] :- i64 (rem 1 2 3))") == "2:19 `rem` cannot take 3 values here"
     assert refusal("(defn f [] :- i64 (cond true 1 false))") == "2:20 the last test of `cond` has no value after it"
     assert refusal("(defn f [xs] (map when xs))") == "2:19 `when` is a macro, not a value"
     assert refusal("(defn f [when :- i64] :- i64 1)") == "2:10 `when` is a built-in form: use a different name"

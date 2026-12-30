@@ -118,8 +118,9 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 
 | Today | Not yet |
 |---|---|
-| functions, `& more`, `{:keys [a]}`, `[a b]` | lazy sequences |
-| `loop`, `cond`, `case`, `if-let`, `doseq`, `->`, `->>` | `clojure.string` and other libraries |
+| functions, `& more`, `{:keys [a] :or {a 1}}`, `[a b :as all]` | lazy sequences |
+| `loop`, `cond`, `case`, `if-let`, `doseq`, `->`, `->>` | many functions of Clojure, such as `range`, `into` and `sort` |
+| `clojure.string`, and patterns such as `#"\s+"` | other libraries |
 | a REPL: `bloonk repl FILE.bloonk` | names and documentation in the editor |
 | a server for editors: `bloonk nrepl` | |
 | WebAssembly: `bloonk build FILE.bloonk --target wasm` | |
@@ -129,7 +130,7 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | services, layers, `provide`, `defer` | |
 | tasks: `pmap`, `pvalues`, `race`, `with-timeout` | |
 | structs, enums, `match`, types with rules | |
-| vectors, maps, keywords, EDN, `map`, `filter`, `reduce` | |
+| vectors, maps, sets, keywords, EDN, `map`, `filter`, `reduce` | |
 | `deftest`, contracts, models, properties | |
 | calls to Blood functions, methods and fields | |
 
@@ -146,6 +147,7 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [shapes](examples/shapes.bloonk) | structs, enums, types with rules, JSON |
 | [functions](examples/functions.bloonk) | functions that you store, pass and return |
 | [daily](examples/daily.bloonk) | `{:keys [a]}`, `& more`, `if-let`, `case`, `doseq` |
+| [text](examples/text.bloonk) | `clojure.string`, sets, `:or`, `:as` |
 | [macros](examples/macros.bloonk) | your own macros |
 | [edn](examples/edn.bloonk) | code with no types: maps, keywords and EDN |
 | [users](examples/users.bloonk) | a struct that goes to EDN and back |
@@ -169,7 +171,7 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | A program means the same in Bloonk and in Clojure | random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [twenty-four breaks on purpose](verify/mutants.blood), and all are found | tested |
+| These checks can find mistakes | [twenty-seven breaks on purpose](verify/mutants.blood), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 
@@ -183,7 +185,7 @@ Bloonk is written in Blood.
 - `verify/`: the proofs, and the breaks on purpose. After a change in the core, run `blood run verify/mutants.blood`.
 - `examples/`, `test/`, and `docs/` for the website. Its REPL is `docs/play.wasm`: after a change in `compiler/` or `runtime/`, run `docs/build.sh`.
 
-`test/all.sh` runs every check. It also runs nine of the examples on real Clojure, which must agree, so it needs `clojure`. For the website and WebAssembly it needs `node` and `wasm-ld`.
+`test/all.sh` runs every check. It also runs ten of the examples on real Clojure, which must agree, so it needs `clojure`. For the website and WebAssembly it needs `node` and `wasm-ld`.
 
 ## License
 

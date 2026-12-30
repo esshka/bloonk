@@ -6,7 +6,7 @@ const ROUNDS: u64 = 3000
 
 /// One program for each part of the language. The laws below break it at random places.
 const PROGRAMS: str = r#"
-(ns t.a (:require [std.text :as t :refer [trim]] [std.sys.Fs :as fs]))
+(ns t.a (:require [std.text :as t :refer [trim]] [std.sys.Fs :as fs] [clojure.string :as str :refer [join]]))
 (defstruct User "A user." [name :- str age :- i64] {:derive [Data Show]})
 (defstruct Door [id :- i64] {:linear true})
 (defenum Shape Dot (Circle [r :- i64]) (Rect [w :- i64 h :- i64]) {:derive [Eq Show]})
@@ -19,13 +19,15 @@ const PROGRAMS: str = r#"
 (defn add! [(mut xs) :- (Vec i64) x :- i64] :- unit (.push (mut xs) x))
 (defn data [m k] (let [x (get m k :none) y {:a 1 "b" [1 2.5 nil true]}] (cond (nil? x) y (contains? m k) (dissoc m k) :else (conj (vals y) x))))
 (defn fns [xs] (let [f (fn [a b :- i64] :- i64 (+ b 1)) g (partial f 1) h #(str % 1)] [(map g xs) (filter (comp h :k) xs) (reduce + 0 xs) (apply f 1 xs)]))
+(defn apart [m] (let [{a :a [b & c :as d] :b :or {a 1} :as all} m [x & [y & z]] c] [a b c d all x y z (< 0 a 9)]))
+(defn words [s] (let [seen #{"a" s} go (fn go [n] (if (seen n) n (go (disj seen n))))] (join ", " (str/split s #"[^a-z]+|x*?$" 2)) (str/blank? (when s "a"))))
 (defn work [p :- str] {:needs [std.sys.Fs] :fails [std.sys.IoError]} (let [file (fs/open p)] (defer (fs/close file)) (errdefer (fs/drop file)) (-> file (.trim) (t/trim) trim)))
 (defn risky [x] (try (if x (throw (ex-info "no" {:x x})) (area x)) (catch std.NotFound e e) (catch Shape/Circle {:keys [r]} r) (catch Exception e (ex-message e)) (finally (println x))))
 (defn together [xs] {:needs [std.tasks.Tasks]} (pvalues (pmap (fn [x] (* x x)) xs) (race 1 2) (with-timeout 10 (Thread/sleep 5))))
 (defservice Store "Doc." (save [k :- str v] :- unit {:fails [std.NotFound]}) (find [k :- str]) {:default Memory})
 (deflayer Memory "Doc." [start] :- Store {:needs [std.sys.Clock] :let [m (atom start) n :- i64 1] :defer [(close m)]} (save [k v] (swap! m assoc k v)) (find [k] (get @m k)) ..)
 (defn use-store [] {:needs [Store]} (provide [(Memory {}) std.sys.Clock/Fixed] (Store/save "a" 1) (reset! 1 2) (Store/find "a")))
-(defmacro unless [test & body] `(if ~test nil (do ~@body (let [x# 1] x#))))
+(defmacro unless [test & body] `(if ~test () (do ~@body (let [x# 1] x#))))
 (defn daily [m & xs] (doseq [[k v] m :when (= k 1) :let [z v]] (println k v z)) (case (:a m) 1 "one" (2 3) "few" :k "key" "else") (if-let [x (:a m)] x (when-let [y 1] y)))
 (defproperty twice [n :- i64 :in [0 9]] {:trials 5} (= n n))
 (defmodel air [on] (start (User {:name "a" :age 1})) (actions Shape/Dot) (step [s :- User a :- Shape] (Option/Some s)) (never "x" [s] on) {:deadlock true})
@@ -33,10 +35,10 @@ const PROGRAMS: str = r#"
 (defn main [& args] (println (count args) 0xFF -1.5e3 "x\n\"$y"))
 "#
 
-priv fn is_group(f: Form) -> bool { f.kind is .List(_) | .Vector(_) | .Map(_) }
+priv fn is_group(f: Form) -> bool { f.kind is .List(_) | .Vector(_) | .Map(_) | .Set(_) }
 
 priv fn parts_of(f: Form) -> Vec<Form> {
-    match f.kind { .List(xs) | .Vector(xs) | .Map(xs) => xs.clone(), _ => [] }
+    match f.kind { .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => xs.clone(), _ => [] }
 }
 
 priv fn all_parts(f: Form, mut out: Vec<Form>) {
@@ -70,6 +72,7 @@ priv fn broken(f: Form, pool: Vec<Form>, chance: u64, mut random: std.Tape) -> F
     }
     Form { at: f.at, kind: match f.kind {
         .Vector(_) => .Vector(move out),
+        .Set(_) => .Set(move out),
         .Map(_) => {
             // The reader refuses a map with a key and no value, so no other stage has to look for it.
             if out.len() % 2 == 1 { let _ = out.pop() ?? f.clone() }
@@ -141,7 +144,7 @@ test "law: the program that the laws break is right before that" {
 }
 
 test "law: the reader takes any text and never crashes" {
-    let bits = ["(", ")", "[", "]", "{", "}", "\"", "\\", ";", "#", "#_", "#(", "'", "`", "~", "~@", "@", ":", ":-", "%", "-", "+", "1", "0x", "1e", ".", "/", "a", "é", "\n", " ", "$", "nil", "->", "\\u00"]
+    let bits = ["(", ")", "[", "]", "{", "}", "\"", "\\", ";", "#", "#_", "#(", "#{", "#\"", "\\s*", "|", "'", "`", "~", "~@", "@", ":", ":-", "%", "-", "+", "1", "0x", "1e", ".", "/", "a", "é", "\n", " ", "$", "nil", "->", "\\u00"]
     for round in 0..ROUNDS * 10 {
         let random = std.tape.fresh(round)
         let text = ""

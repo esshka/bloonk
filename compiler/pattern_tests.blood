@@ -7,6 +7,18 @@ test "patterns become plain bindings" {
     assert body_of("(let [{:keys [a-b]} x] a-b)")?.contains("let a_b: Val = get(")
 }
 
+test "patterns with keys, other values and the whole" {
+    assert body_of("(let [{a :a b \"k\" :as m} x] b)")? == "let m = x.clone(); let a = get(m, Val.Key(\"a\")); let b = get(m, Val.Text(\"k\")); b"
+    assert body_of("(let [{:keys [a] :or {a 5}} x] a)")?.contains("get_or(bloonk_part1, Val.Key(\"a\"), Val.Int(5))")
+    assert body_of("(let [[a :as all] x] all)")?.contains("let r#all = x.clone(); let a = item(r#all, 0)?;")
+    // A struct works too, but it always has all of its values.
+    let out = dynamic("(defstruct P [x :- i64])\n(defn f [{y :x :as p} :- P] :- i64 (+ y (:x p)))")?
+    assert out.contains("let y = p.x")
+    assert refused("(defn f [x] (let [{a :a :or {b 1}} x] a))").contains("`:or` has a name that is not in this pattern")
+    assert refused("(defn f [x] (let [[a :as 1] x] a))").contains("`:as` takes a name")
+    assert refused("(defn f [x] (let [{:keys a :as m} x] a))").contains("`:keys [name ..]`")
+}
+
 test "patterns in parameters" {
     let out = dynamic("(defstruct P [x :- i64])\n(defn f [{:keys [x]} :- P, [a]] :- i64 x)")?
     assert out.starts_with("pub fn f(bloonk_part1: P, bloonk_part2: Val) -> i64")

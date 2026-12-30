@@ -58,8 +58,8 @@ pub enum Expr {
     /// `reduce`: `body` gives the next `acc`.
     Fold { acc: Binding, item: str, source: Node, body: Node },
     /// `(fn [x] ..)` as a value. `name` says where it is, for messages.
-    /// `rest` is the name after `&`, or empty.
-    Lambda { name: str, params: Vec<Param>, rest: str, returns: str, body: Node },
+    /// `rest` is the name after `&`, or empty. `own` is the name that the function has for itself, or empty.
+    Lambda { name: str, own: str, params: Vec<Param>, rest: str, returns: str, body: Node },
     /// `(provide [Layer ..] ..)`
     Provide { layers: Vec<Provided>, body: Node },
     /// `(throw ..)`
@@ -245,7 +245,7 @@ priv fn free(n: Node) -> Vec<str> {
             out
         },
         .IfSome { name, value, yes, no } => join_names(free(value), join_names(without_all(free(yes), [name.clone()]), free(no))),
-        .Lambda { params, rest, body, .. } => without_all(without_all(free(body), [p.name.clone() for p in params]), [rest.clone()]),
+        .Lambda { own, params, rest, body, .. } => without_all(without_all(free(body), [p.name.clone() for p in params]), [rest.clone(), own.clone()]),
         .Function { held, .. } => free_all(held),
         .Field { base, .. } => free(base),
         .Build { fields, base, .. } => {
