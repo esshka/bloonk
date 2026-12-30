@@ -4,7 +4,7 @@ const words = (text) => new Set(text.split(" "))
 const LANGS = {
   clj: {
     token: /(?<c>;.*)|(?<s>"(?:\\.|[^"\\])*"|(?<![\w-])-?\d+\b)|(?<p>:-|~@|[()[\]{},`~'])|(?<w>[^\s()[\]{},;"`~]+)/g,
-    keywords: words("ns defn fn defmacro defservice deflayer provide defer errdefer try catch finally throw race with-timeout defenum defstruct deftype defmodel defproperty deftest let loop recur if if-let when when-let cond case doseq match and or cond start actions step never mut move :pre :post :require :as :linear :deadlock :in true false"),
+    keywords: words("ns defn fn defmacro defservice deflayer provide defer errdefer try catch finally throw race with-timeout sandbox perform handle defenum defstruct deftype defmodel defproperty deftest let loop recur if if-let when when-let cond case doseq match and or cond start actions step never mut move :pre :post :require :as :linear :deadlock :in true false"),
   },
   blood: {
     token: /(?<s>"(?:\\.|[^"\\])*"|\b\d+\b)|(?<w>\w+)|(?<p>[^\w\s])/g,

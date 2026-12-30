@@ -521,6 +521,67 @@ only 9 seats</pre>
   </div>
 </section>
 
+<section id="sandbox">
+  <div class="rail">
+    <h2>Run code from an agent</h2>
+    <p>the code comes as text while your program runs. it can calculate, but it cannot touch anything outside. it can only ask with <code>perform</code>.</p>
+    <p>your program answers, or says no. the clauses of <code>sandbox</code> are the full list of what the code can do.</p>
+    <p><a class="more" href="https://github.com/esshka/bloonk/blob/main/GUIDE.md#a-sandbox-for-code-that-you-do-not-trust">what a sandbox does, and what not</a></p>
+  </div>
+  <div class="stage">
+    <div class="tabs" role="tablist" aria-label="Sandbox">
+      <button role="tab">only what you allow</button><button role="tab">it cannot run away</button><button role="tab">effects</button>
+    </div>
+    <div class="panels">
+      <div class="panel on">
+        <p>this program answers <code>:price</code>, and nothing else. code that asks for more is refused before its first step.</p>
+<pre data-lang="clj">(ns demo.agent)
+
+(defn run-agent [code :- str]
+  (sandbox code {:steps 10000}
+    (:price [item] (get {:tea 3 :cake 5} item))))
+
+(defn main []
+  (println (run-agent "(+ (perform :price :tea) (perform :price :cake))"))
+  (println (run-agent "<b>(perform :pay 100)</b>")))</pre>
+<pre class="says">8
+<i>bloonk: line 1, column 1: this sandbox does not allow `:pay`: it has `:price`</i></pre>
+      </div>
+      <div class="panel">
+        <p>the code has a limit for its steps and its memory. it cannot catch the end of them, and your program goes on.</p>
+<pre data-lang="clj">(ns demo.endless)
+
+(defn run-agent [code :- str]
+  (try
+    (sandbox code {:steps 10000})
+    (catch Exception e (ex-message e))))
+
+(defn main []
+  (println (run-agent "(try (loop [] (recur)) (catch Exception _ :mine))"))
+  (println (run-agent "(count (range 100000000))"))
+  (println (run-agent "(slurp \"/etc/passwd\")")))</pre>
+<pre class="says"><i>the code needs more steps than it can have
+the code needs more memory than it can have
+line 1, column 2: `slurp` is not defined</i></pre>
+      </div>
+      <div class="panel">
+        <p>code in a sandbox can answer its own effects. <code>k</code> is the rest of the program: call it one time, many times or never. it works in the <a href="#repl">REPL below</a> too.</p>
+<pre data-lang="clj">(defn pairs []
+  (let [x (perform :choose [1 2 3])
+        y (perform :choose [10 20])]
+    (+ x y)))
+
+(handle (pairs) (:choose [xs k] (k (first xs))))
+(handle (pairs) (:choose [xs k] (mapcat k xs)) (:return [x] [x]))
+(handle (pairs) (:choose [xs k] :stopped))</pre>
+<pre class="says">11
+[11 21 12 22 13 23]
+:stopped</pre>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section id="repl">
   <div class="rail">
     <h2>Try code line by line</h2>
@@ -537,7 +598,7 @@ only 9 seats</pre>
     </div>
     <div class="panels">
       <div class="panel live on">
-        <p>this REPL runs in your browser. it has the reader, the macros and the checks of Bloonk, but no compiler. so it runs plain data and channels, and no types.</p>
+        <p>this REPL runs in your browser. it has the reader, the macros and the checks of Bloonk, but no compiler. so it runs plain data, channels and effects, and no types.</p>
         <div class="console">
           <pre id="log" class="says" role="log" aria-label="answers of the REPL" tabindex="0">write code, and press Enter.
 your functions and values stay until you close this page.
@@ -558,6 +619,7 @@ your functions and values stay until you close this page.
           <button type="button">(-&gt; {:name "Ann" :age 41} (assoc :age 42))</button>
           <button type="button">(require '[clojure.core.async :refer [chan go &gt;! &lt;!]])</button>
           <button type="button">(let [c (chan)] (go (&gt;! c "hi from a task")) (&lt;! c))</button>
+          <button type="button">(handle (+ 1 (perform :ask)) (:ask [k] [(k 1) (k 41)]))</button>
           <button type="button">(older 1)</button>
         </p>
       </div>
@@ -713,6 +775,7 @@ pub fn adults(users: Vec&lt;User&gt;) -&gt; Vec&lt;str&gt; fails { bloonk.data.B
         <li>tasks: <code>pmap</code>, <code>pvalues</code>, <code>race</code></li>
         <li>channels, as in <code>core.async</code>: <code>go</code>, <code>chan</code>, <code>alts!</code>, <code>pipeline</code>, <code>mult</code></li>
         <li>transactions: <code>ref</code>, <code>dosync</code>, <code>alter</code></li>
+        <li>a <code>sandbox</code> for code from agents, with effects: <code>perform</code>, <code>handle</code></li>
         <li>structs, enums, <code>match</code>, types with rules</li>
         <li>vectors, maps and sets</li>
         <li>keywords, EDN, and values with no type</li>
