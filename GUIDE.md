@@ -116,6 +116,7 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 - `pmap`, `pvalues`, `race`, `with-timeout`, `Thread/sleep`
 - [channels](#channels): `chan`, `go`, `>!`, `<!`, `alts!`, `timeout`, `merge`, `pipeline`
 - [transactions](#transactions): `ref`, `dosync`, `alter`, `ref-set`
+- [a sandbox](#a-sandbox-for-code-that-you-do-not-trust) for code that comes as text, with `perform` and `handle` in it
 
 ## Parameters and patterns
 
@@ -571,6 +572,58 @@ Values that change together, as in Clojure:
 - A map in a ref or an atom with more than 8 entries does not keep the order of its keys.
 
 The rules are [proved in a model](verify/refs.bloonk). The full example is `examples/refs.bloonk`.
+
+## A sandbox for code that you do not trust
+
+`sandbox` runs code that comes as text while your program runs, for example from an AI agent or from a user. The code can calculate, but it cannot touch anything outside. It can only ask, and your program answers:
+
+```clojure
+(defn run-agent [code :- str]
+  {:needs [Files]}
+  (sandbox code {:steps 1000000}
+    (:read [path] (Files/load (check-path path)))
+    (:write [path text] (Files/save (check-path path) text))))
+
+(run-agent "(perform :write \"src/a.txt\" (str (perform :read \"src/a.txt\") \"!\"))")
+```
+
+- `(perform :read "a")` is an effect: a question with a name and values. The clause with this name is the answer. It is code of your program, so it can use services, files and locals, and a value can have a type: `(:read [path :- str] ..)`.
+- `sandbox` gives the value of the last form of the code.
+- **An effect with no clause is refused before the first step.** So the clauses are the full list of what the code can do.
+- A failure in a clause goes to the code, at the place of its `perform`. So `(throw (ex-info "no" {}))` is how you say no, and the code can catch it.
+- A failure of the code, a mistake in its text and the end of its steps are failures of the `sandbox`. Catch them with `(catch Exception e ..)`.
+- `println` in the code is the effect `:println` with one text. Without a clause for it, the code cannot print.
+- For a dry run, change the layer and not the code: with `(provide [DryRun] (run-agent code))`, all writes go to an atom, and no file changes. `examples/agent.bloonk` shows it.
+- The rules are in your program, and the code cannot see or change them. When the code gives new code, run that in a `sandbox` too.
+
+**Limits.** The code has at most `:steps` steps. Without this option it has 10,000,000, which is less than a second. Each part of a value that a step makes or copies counts as a step. All data of the code at the same time can have 500,000 parts, which is about 300 MB. The code cannot catch the end of its steps or of its memory. The text can have 100,000 characters. In a `deftest`, use a small number of steps, because Blood runs tests more slowly.
+
+**The code is plain data only,** as on the [website](https://esshka.github.io/bloonk/#repl): `defn`, `defmulti`, `let`, `loop`, `fn`, `try`, the macros of Clojure, patterns and `clojure.string`. It has no types, no `def`, no `defmacro`, no channels and no Blood code.
+
+**What a sandbox does not do:**
+
+- It checks what the code asks, and not what your answer does with it. Check each path and each name in the clause. When the clause starts a shell or another program, that program needs a sandbox of the system.
+- A path can become a link to another file after your check. Open the file in a way that does not follow links, or keep the folder away from others.
+- It is a part of your program, and not a process of its own. When you need a second wall, run the program itself in a container.
+
+### Effects inside of the code
+
+In a sandbox and on the website, the code can answer effects itself:
+
+```clojure
+(handle (let [x (perform :choose [1 2 3])
+              y (perform :choose [10 20])]
+          (+ x y))
+  (:choose [xs k] (mapcat k xs))               ; k is the rest of the program
+  (:return [x] [x]))                           ; => [11 21 12 22 13 23]
+```
+
+- The last parameter of a clause is `k`: a function that goes on where the `perform` was, with its value. Call it one time, many times or never. It is a value, so you can also keep it for later.
+- `(:return [x] ..)` changes the value of the body. It is optional.
+- An effect goes to the nearest `handle` that has its name, and then to the clauses of the `sandbox`. A `perform` in a clause goes further out.
+- When nobody calls `k`, a `finally` around the `perform` does not run. When `k` runs two times, the `finally` does too.
+
+`perform` and `handle` do not work in the compiled part of a program, and `sandbox` does not work in a package that has `bloonk` in its `deps`. The full example is `examples/agent.bloonk`.
 
 ## Clean up with defer
 

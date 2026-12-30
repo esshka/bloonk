@@ -1,0 +1,99 @@
+/// Code that comes as text while a program runs: `(sandbox code ..)`. It is plain data, as on the web page. It has no way to
+/// the outside but `perform`, and the program decides about each one.
+namespace bloonk
+
+/// Longer code could need too much time before its first step.
+priv const LONGEST: u64 = 100_000
+
+
+/// For the letters in all calls of macros: this needs about a second.
+priv const MOST_MACROS: u64 = 1_000_000
+
+/// Runs `text` with at most `steps` steps. `answer` gets each effect that the code does not handle itself: its name, the number
+/// of its values, and the values. Before the first step, it is known that the program has an answer for each of them.
+pub fn run_guest(text: str, steps: i64, effects: Vec<(str, u64)>, answer: (str, u64, Vec<bloonk.data.Val>) -> Result<bloonk.data.Val, bloonk.data.Bad>) -> bloonk.data.Val fails { bloonk.data.Bad } {
+    let g = Program { codes: [], ready: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: [] }
+    let n = try { guest_code(mut g, text, effects)? } catch {
+        Error { at, message } => fail bloonk.data.Bad { message: "line ${at.line}, column ${at.col}: ${message}", data: .Nil },
+    }
+    let out = ""
+    bloonk.data.play(g.ready, g.values, answer, bloonk.data.code_value(g.ready, n, []), [], mut out, .Some(std.num.max(steps, 1).to_u64()))?
+}
+
+/// Makes the steps of `text`. Gives the number of the code that runs all of it.
+priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 fails { Error } {
+    let start = Pos { line: 1, col: 1 }
+    if text.len() > LONGEST { fail problem(start, "this code is too long for a sandbox: it can have ${LONGEST} characters") }
+    let mine = read(text)?
+    let is_own_ns = !mine.is_empty() && head_name(mine[0]) == "ns"
+    let ns = if is_own_ns { mine[0].clone() } else { list(start, [sym(start, "ns"), sym(start, "user")]) }
+    let from: u64 = if is_own_ns { 1 } else { 0 }
+    let group = [mine[i].clone() for i in from..mine.len()]
+    for f in mine { check_guest(f)? }
+    let head = read_head([with_requires(ns, group)?])?
+    if head.needed.contains(ASYNC) { fail problem(ns.at, NO_CHANNELS) }
+    g.aliases = head.aliases.clone()
+    for f in group {
+        if head_name(f) == "defmacro" || head_name(f) == "def" && !defines_function(f) { fail problem(f.at, "a sandbox has no `${head_name(f)}`: use `defn` and `let`") }
+        refuse(f, true, g.aliases, "cannot be used in a sandbox")?
+    }
+    let all = with_effects(expand_all(with_new([ns.clone()], group, "user")?, [], Map.new(), .Some(MOST_MACROS))?.forms, ["perform", "handle", "println"])?
+    let top: Vec<Form> = []
+    let body = [sym(start, "do")].to_vec()
+    for f in all { if is_definition(f) || head_name(f) == "ns" { top.push(f.clone()) } else if !(f.kind is .Nil && f.at == ns.at) { body.push(f.clone()) } }
+    top = open_multis(top)?
+    let steps = list(start, body)
+    check_effects(both(top, [steps.clone()]), effects)?
+    let checked = both(top, [line_function(start, [steps.clone()])])
+    check_defined(checked)?
+    load_functions(mut g, top)?
+    load_core(mut g, checked)?
+    let scope = part_scope()
+    let ready = lowered(mut g, mut scope, steps)?
+    g.codes.push(PageCode { name: "sandbox", own: "", params: [], has_rest: false, body: move ready, is_core: false, is_inner: false })
+    let n = g.codes.len() - 1
+    make_ready(mut g)?
+    for c in g.ready { for s in c.steps { if s is .Traffic(_, _) { fail problem(start, NO_CHANNELS) } } }
+    n
+}
+
+priv const NO_CHANNELS: str = "a sandbox has no channels, and no `Thread/sleep`"
+
+/// Names for the compiler could do what nobody has checked. The reader makes the ones that are fine.
+priv fn check_guest(f: Form) fails { Error } {
+    match f.kind {
+        .Sym(name) => if name.starts_with("bloonk") && name != "bloonk-quote" && !name.starts_with("bloonk.data/") { fail problem(f.at, "names that start with `bloonk` are kept for the compiler") },
+        .List(items) | .Vector(items) | .Map(items) | .Set(items) => { for x in items { check_guest(x)? } },
+        _ => (),
+    }
+}
+
+/// Each effect needs a `handle` in the code, or an answer from the program.
+priv fn check_effects(forms: Vec<Form>, effects: Vec<(str, u64)>) fails { Error } {
+    let handled: Vec<str> = []
+    for f in forms { note_handled(f, mut handled) }
+    for f in forms { check_performs(f, handled, effects)? }
+}
+
+priv fn note_handled(f: Form, mut out: Vec<str>) {
+    if is_quoted(f) { return }
+    let .List(items) | .Vector(items) | .Map(items) | .Set(items) = f.kind else { return }
+    if head_name(f) == HANDLE && items.len() == 3 && items[1].kind is .Map(entries) { for i in 0..entries.len() / 2 { out.push(effect_name(entries[i * 2])) } }
+    for x in items { note_handled(x, mut out) }
+}
+
+priv fn check_performs(f: Form, handled: Vec<str>, effects: Vec<(str, u64)>) fails { Error } {
+    if is_quoted(f) { return }
+    let .List(items) | .Vector(items) | .Map(items) | .Set(items) = f.kind else { return }
+    if head_name(f) == PERFORM && items.len() > 1 && !handled.contains(effect_name(items[1])) {
+        let name = effect_name(items[1])
+        let count: Option<u64> = .None
+        for e in effects { if e.0 == name { count = .Some(e.1) } }
+        let .Some(n) = count else {
+            let known = std.text.join(["`:${e.0}`" for e in effects], ", ")
+            fail problem(f.at, "this sandbox does not allow `:${name}`: it has ${if known.is_empty() { "no effects" } else { known }}")
+        }
+        if items.len() - 2 != n { fail problem(f.at, "`:${name}` needs ${n} values, and not ${items.len() - 2}") }
+    }
+    for x in items { check_performs(x, handled, effects)? }
+}

@@ -115,7 +115,11 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
             if is_after && head_name(f) != VALUE && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
         } else if is_after { steps.push(f.clone()) }
     }
-    top = open_multis(latest(top))?
+    let is_step = [false for _ in top]
+    for s in steps { top.push(s.clone()); is_step.push(true) }
+    let opened = with_effects(top, ["perform", "handle"])?
+    steps = [opened[i].clone() for i in 0..opened.len() if is_step[i]]
+    top = open_multis(latest([opened[i].clone() for i in 0..opened.len() if !is_step[i]]))?
     let checked = top.clone()
     if !steps.is_empty() { checked.push(line_function(steps[0].at, steps)) }
     check_defined(checked)?
@@ -141,20 +145,19 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
     true
 }
 
-/// The page has no code of Blood.
-priv fn no_leaf() -> Result<bloonk.data.Val, bloonk.data.Bad> { .Err(bloonk.data.bad("this needs the compiler")) }
+/// The page has no code of Blood, so only an effect that nothing handles comes here.
+priv fn no_leaf(name: str) -> Result<bloonk.data.Val, bloonk.data.Bad> { .Err(bloonk.data.bad("no `handle` around this `perform` has `:${name}`")) }
 
 /// Runs one form as a function of its own.
 priv fn play_step(mut g: Program, f: Form, mut out: str) -> bloonk.data.Val fails { Error, bloonk.data.Bad } {
     g.codes.push(PageCode { name: "line", own: "", params: [], has_rest: false, body: f.clone(), is_core: false, is_inner: false })
     let n = g.codes.len() - 1
     make_ready(mut g)?
-    bloonk.data.play(g.ready, g.values, { _, _, _ => no_leaf() }, bloonk.data.code_value(g.ready, n, []), [], mut out)?
+    bloonk.data.play(g.ready, g.values, { name, _, _ => no_leaf(name) }, bloonk.data.code_value(g.ready, n, []), [], mut out)?
 }
 
 /// Says no to all that needs Blood, before any other check can say something less clear.
-priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>) fails { Error } {
-    let why = "needs the compiler, and this page has none: install Bloonk for this"
+priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>, why: str = "needs the compiler, and this page has none: install Bloonk for this") fails { Error } {
     match f.kind {
         .Vector(items) if is_channel_params(items) => (),
         .Key(k) if k == "-" => fail problem(f.at, "a type ${why}"),
@@ -170,7 +173,7 @@ priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>) fails { Error } {
             match head {
                 "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "deftest" | "defproperty" | "defmodel" | "require" | "ns" | "provide" | "defer"
                 | "errdefer" | "mut" | "?" | "pmap" | "pvalues" | "race" | "with-timeout" | "atom" | "deref" | "swap!" | "reset!"
-                | "ref" | "dosync" | "alter" | "commute" | "ref-set" | "ensure" => fail problem(f.at, "`${head}` ${why}"),
+                | "ref" | "dosync" | "alter" | "commute" | "ref-set" | "ensure" | "sandbox" => fail problem(f.at, "`${head}` ${why}"),
                 _ => (),
             }
             if head == "catch" && items.len() > 1 && items[1].kind is .Sym(kind) && !["Exception", "Throwable", "ExceptionInfo", "clojure.lang.ExceptionInfo"].any({ x => x == kind }) {
@@ -181,10 +184,10 @@ priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>) fails { Error } {
                 let x = items[i]
                 // `{:needs [..]}` and `{:pre [..]}`. A map at the end is the value of the function.
                 if (head == "defn" || i > 0 && items[0].kind is .Vector(_)) && i + 1 < items.len() && x.kind is .Map(options) && !options.is_empty() && !is_tasks_option(options) { fail problem(x.at, "an option of a function ${why}") }
-                refuse(x, false, aliases)?
+                refuse(x, false, aliases, why)?
             }
         },
-        .Vector(items) | .Map(items) | .Set(items) => { for x in items { refuse(x, false, aliases)? } },
+        .Vector(items) | .Map(items) | .Set(items) => { for x in items { refuse(x, false, aliases, why)? } },
         _ => (),
     }
 }
@@ -254,7 +257,7 @@ priv fn expand_here(forms: Vec<Form>) -> Vec<Form> fails { Error } {
     load_functions(mut g, part.forms)?
     load_core(mut g, part.forms)?
     make_ready(mut g)?
-    let macros = (try bloonk.data.play(g.ready, g.values, { _, _, _ => no_leaf() }, bloonk.data.code_value(g.ready, g.functions.lookup(TABLE) ?? 0, []), [], mut out)).ok() ?? .Nil
+    let macros = (try bloonk.data.play(g.ready, g.values, { name, _, _ => no_leaf(name) }, bloonk.data.code_value(g.ready, g.functions.lookup(TABLE) ?? 0, []), [], mut out)).ok() ?? .Nil
     let rounds: u64 = 0
     while !state.asks.is_empty() {
         rounds += 1
@@ -263,7 +266,7 @@ priv fn expand_here(forms: Vec<Form>) -> Vec<Form> fails { Error } {
         for ask in state.asks {
             let result = try {
                 let parts = bloonk.data.items(bloonk.data.read_edn(form_text(ask))?)?
-                bloonk.data.edn(bloonk.data.play(g.ready, g.values, { _, _, _ => no_leaf() }, bloonk.data.get(macros, .Text("${parts[0]}")), [parts[i].clone() for i in 1..parts.len()], mut out)?)
+                bloonk.data.edn(bloonk.data.play(g.ready, g.values, { name, _, _ => no_leaf(name) }, bloonk.data.get(macros, .Text("${parts[0]}")), [parts[i].clone() for i in 1..parts.len()], mut out)?)
             }
             made.push(match result { .Ok(text) => "[true ${text}]", .Err(e) => "[false ${bloonk.data.edn(.Text(e.message.clone()))}]" })
         }

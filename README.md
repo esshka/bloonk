@@ -134,6 +134,7 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | tasks: `pmap`, `pvalues`, `race`, `with-timeout` | |
 | [channels](GUIDE.md#channels), as in `core.async`: `go`, `chan`, `alts!`, `pipeline`, `mult`, `pub`, also in WebAssembly | `mix` |
 | [transactions](GUIDE.md#transactions): `ref`, `dosync`, `alter` | `agent`, watches |
+| [a sandbox](GUIDE.md#a-sandbox-for-code-that-you-do-not-trust) for code from agents and users, with effects: `perform`, `handle` | `perform` in compiled code |
 | structs, enums, `match`, types with rules | |
 | vectors, maps, sets, keywords, EDN | |
 | `deftest`, contracts, models, properties | |
@@ -163,6 +164,7 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [tasks](examples/tasks.bloonk) | work that runs at the same time |
 | [channels](examples/channels.bloonk) | tasks that send values to each other |
 | [refs](examples/refs.bloonk) | money that moves between accounts, all or nothing |
+| [agent](examples/agent.bloonk) | code from an agent, which can only do what the program allows |
 | [lines](examples/lines.bloonk) | files, and calls to Blood code |
 | [airlock](examples/airlock.bloonk) | a model and its proof |
 
@@ -176,6 +178,7 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | An editor stops only its own line, also when others send lines at the same time | [a model](verify/stop-line.bloonk) with three editors, in Bloonk itself | **proved**, for all states of the model |
 | A function never hangs on its own channels | [a model](verify/channels.bloonk) with three tasks that do everything in every order, in Bloonk itself | **proved**, for all states of the model |
 | Channels do the same as in `core.async`, also in WebAssembly and in the REPL of the website | [random programs](test/channels.clj) run in both | tested |
+| Code in a sandbox cannot stop, crash or fill the program around it | [attacks](test/attacks.bloonk), and each function with bad values | tested |
 | No text can break the REPL of the website | [thousands of broken lines](test/page_lines.mjs) | tested |
 | Each channel of a `mult` or a `pub` gets each value, and a slow one stops the others only when it must | [a model](verify/mult.bloonk) with three channels, in Bloonk itself | **proved**, for all states of the model |
 | No task sees half of a transaction | [a model](verify/refs.bloonk) with two transactions that can fail at each step, in Bloonk itself | **proved**, for all states of the model |

@@ -1,0 +1,75 @@
+/// Tests for code in a sandbox. `test/sandbox.bloonk` has the attacks, and runs as a program.
+namespace bloonk
+
+/// What `text` gives when the program answers `:read` with the name of the file, `:add` with a sum, and refuses `:rm`.
+priv fn in_sandbox(text: str, steps: i64 = 100_000) -> str {
+    let out = try run_guest(text, steps, [("read", 1), ("add", 2), ("rm", 0)]) { name, _, args => match name {
+        "read" => .Ok(.Text("<${args[0]}>")),
+        "add" => try bloonk.data.add(args[0], args[1]),
+        _ => .Err(bloonk.data.bad("the program says no")),
+    } }
+    match out { .Ok(v) => bloonk.data.edn(v), .Err(e) => "failed: ${e.message}" }
+}
+
+test "the program answers each effect" {
+    assert in_sandbox("(perform :read \"a\")") == "\"<a>\""
+    assert in_sandbox("(defn twice [x] (perform :add x x)) (map twice [1 2 3])") == "[2 4 6]"
+    assert in_sandbox("(ns agent (:require [clojure.string :as str])) (str/upper-case (perform :read \"a\"))") == "\"<A>\""
+    assert in_sandbox("(require '[clojure.string :refer [trim]]) (trim \" a \")") == "\"a\""
+    assert in_sandbox("") == "nil"
+    assert in_sandbox("1 2 (let [{:keys [a]} {:a 3}] a)") == "3"
+}
+
+test "a refusal is a failure at the place of the `perform`" {
+    assert in_sandbox("(perform :rm)") == "failed: the program says no"
+    assert in_sandbox("(try (perform :rm) (catch Exception e [:no (ex-message e)]))") == "[:no \"the program says no\"]"
+}
+
+test "the code can handle effects itself" {
+    assert in_sandbox("(handle [(perform :read \"a\") (perform :mine)] (:mine [k] (k 1)))") == "[\"<a>\" 1]"
+    assert in_sandbox("(handle (perform :read \"a\") (:read [path k] (k (str \"no \" (perform :read path)))))") == "\"no <a>\""
+}
+
+test "nothing runs when the program has no answer for an effect" {
+    assert in_sandbox("(perform :read \"a\") (if false (perform :send 1))") == "failed: line 1, column 31: this sandbox does not allow `:send`: it has `:read`, `:add`, `:rm`"
+    assert in_sandbox("(perform :read)") == "failed: line 1, column 1: `:read` needs 1 values, and not 0"
+    assert in_sandbox("(println 1)") == "failed: line 1, column 1: this sandbox does not allow `:println`: it has `:read`, `:add`, `:rm`"
+    assert in_sandbox("(-> \"a\" (->> (perform :send)))").contains("does not allow `:send`")
+}
+
+test "what is not plain data is refused" {
+    for code in ["(std.sys.Fs/read_text \"a\")", "(slurp \"a\")", "(def x 1)", "(defmacro m [] 1)", "(sandbox \"1\")", "(defn f [x :- i64] x)", "(eval '(+ 1 2))", "(atom 1)", "(provide [] 1)", "(bloonk-fn 99)", "'bloonk-code",
+                 "(require '[clojure.core.async :refer [chan]]) (chan)", "(clojure.core.async/go 1)", "(Thread/sleep 5)", "(bloonk.data.take 1 2)", "(", ")"] {
+        assert in_sandbox(code).starts_with("failed: line 1")
+    }
+    assert in_sandbox("(bloonk.data/item 1)").starts_with("failed: ")
+    assert in_sandbox("(bloonk.data/take 1 2)").starts_with("failed: ")
+    assert in_sandbox("((partial (symbol \"bloonk-code\") 99))").starts_with("failed: ")
+    assert in_sandbox("((partial (symbol \"bloonk-code\") -1))").starts_with("failed: ")
+}
+
+test "a limit for the steps" {
+    let too_long = "failed: the code needs more steps than it can have"
+    let too_big = "failed: the code needs more memory than it can have"
+    assert in_sandbox("(loop [] (recur))", 1000) == too_long
+    // Nothing in the code can catch it.
+    assert in_sandbox("(try (loop [] (recur)) (catch Exception _ 1) (finally 2))", 1000) == too_long
+    assert in_sandbox("(loop [s \"a\"] (recur (str s s)))") == too_long
+    assert in_sandbox("(loop [x []] (recur [x x]))") == too_long
+    assert in_sandbox("(reduce + (range 1000))") == "499500"
+    for code in ["(range 1e15)", "(range 0 1 1e-300)", "(range 1e17 1.0000000000000002e17 1)", "(repeat 100000000 1)", "(count (format \"%999999s\" 1))", "(assoc-in nil (range 5000) 1)",
+                 "(clojure.string/replace (apply str (repeat 1000 \"a\")) \"a\" (apply str (repeat 9000 \"a\")))"] {
+        let said = in_sandbox(code)
+        assert said == too_long || said == too_big || said == "failed: the data is nested too deep"
+    }
+}
+
+test "wrong forms around a sandbox" {
+    assert refusal("(defn f [c] (sandbox))").contains("write this as `(sandbox code {:steps 10000} (:name [value] ..) ..)`")
+    assert refusal("(defn f [c] (sandbox c (:a 1)))").contains("write this as `(sandbox code")
+    assert refusal("(defn f [c] (sandbox c {:time 1}))").contains("the only option here is `:steps`")
+    assert refusal("(defn f [c] (sandbox c (:a [x & more] 1)))").contains("an effect has a fixed number of values")
+    assert refusal("(defn f [c] (sandbox c (:a [] 1) (:a [] 2)))").contains("`:a` is here twice")
+    assert refusal("(defn f [] (perform :a))").contains("`perform` works only in code that a `sandbox` runs")
+    assert refusal("(defn f [] (handle (f) (:a [k] 1)))").contains("`handle` works only in code that a `sandbox` runs")
+}

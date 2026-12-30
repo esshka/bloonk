@@ -214,6 +214,20 @@ channels() {
     ./bloonk test "$folder/channels.bloonk"
 }
 
+# What the program around a sandbox sees.
+sandbox() {
+    folder=$(own_folder test/sandbox.bloonk)
+    ./bloonk test "$folder/sandbox.bloonk"
+}
+
+# Code that wants to stop, to crash or to fill the program around it. A `run` would be slow here.
+attacks() {
+    folder=$(own_folder test/attacks.bloonk)
+    ./bloonk build "$folder/attacks.bloonk" -o "$folder/attacks" || return 1
+    got=$("$folder/attacks" 2>&1)
+    [ "$got" = '182 functions: {:ok 177, the code needs more memory than it can have 5}' ] || { echo "$got"; return 1; }
+}
+
 # Transactions mean the same as in Clojure.
 random_refs() { clojure -M test/refs.clj ./bloonk "$1" 25; }
 
@@ -229,8 +243,8 @@ page_program() { docs/build.sh "$logs/play.wasm" && cmp "$logs/play.wasm" docs/p
 as_wasm() {
     folder=$(mktemp -d "$logs/XXXXXX")
     echo 'Package { name: "examples" }' >"$folder/package.blood"
-    for name in daily failures services channels tasks lines; do cp "examples/$name.bloonk" "$folder/"; done
-    for name in daily failures services channels; do
+    for name in daily failures services channels agent tasks lines; do cp "examples/$name.bloonk" "$folder/"; done
+    for name in daily failures services channels agent; do
         ./bloonk build "$folder/$name.bloonk" --target wasm -o "$folder/$name.wasm" || return 1
         got=$(node test/wasm.mjs "$folder/$name.wasm" </dev/null 2>&1)
         [ "$got" = "$(./bloonk run "$folder/$name.bloonk" 2>/dev/null </dev/null)" ] || { echo "$name: $got"; return 1; }
@@ -301,6 +315,10 @@ job edn example edn 'Hi, Ann!
 {:name Ann, :age 42, :langs [:clojure :blood]}'
 job services example services 'first time
 again: hi Ann'
+job agent example agent 'one two!
+this path is not for you'
+job sandbox sandbox
+job attacks attacks
 job failures example failures '41
 checked 41
 no: an age cannot be negative

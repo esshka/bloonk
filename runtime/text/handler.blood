@@ -1,0 +1,96 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_HANDLER: str = r###"
+
+/// The name of such a function. No function of the user can have it, because it starts with `bloonk-`.
+priv const REST_CODE: str = "bloonk-rest"
+
+/// The stack has a map with a function for each effect, and then the body as a function.
+priv fn begin_handle(codes: Vec<Code>, mut t: Thread) fails { Bad } {
+    let body = t.stack.pop() ?? .Nil
+    let c = no_call(.Handle)
+    c.f = t.stack.pop() ?? .Nil
+    c.at = t.stack.len()
+    t.calls.push(move c)
+    begin_call(codes, mut t, body, [])?
+}
+
+/// The value of the body is on the stack.
+priv fn end_handle(codes: Vec<Code>, mut t: Thread) fails { Bad } {
+    let c = t.calls.pop() ?? no_call(.Handle)
+    if find(c.f, .Key("return")) is .Some(f) {
+        let x = t.stack.pop() ?? .Nil
+        begin_call(codes, mut t, f, [x])?
+    }
+}
+
+/// Calls the nearest handler for `op`. False when there is none.
+priv fn perform(codes: Vec<Code>, mut t: Thread, op: str, args: Vec<Val>) -> bool fails { Bad } {
+    let key = Val.Key(op.clone())
+    let k = t.calls.len()
+    while k > 0 && !(t.calls[k - 1].kind is .Handle && find(t.calls[k - 1].f, key) is .Some(_)) { k -= 1 }
+    if k == 0 { return false }
+    k -= 1
+    let f = get(t.calls[k].f, key)
+    let base = t.calls[k].at
+    let calls: Vec<Val> = []
+    for i in k..t.calls.len() {
+        if t.calls[i].frame != 0 { fail bad("a handler for `:${op}` cannot stop a function that has channels") }
+        calls.push(saved_call(t.calls[i], base))
+    }
+    let n = t.stack.len() - base
+    let values = pop_many(mut t, n)
+    t.calls.truncate(k)
+    let all = args.clone()
+    all.push(.Fn(Function { name: REST_CODE.clone(), takes: 1, has_rest: false, held: [.Vector(calls), .Vector(values)], code: { _, _ => .Err(bad("this function cannot run here")) } }))
+    begin_call(codes, mut t, f, all)?
+    true
+}
+
+/// Goes on where the `perform` was, and `x` is its value.
+priv fn go_on(codes: Vec<Code>, mut t: Thread, held: Vec<Val>, x: Val) fails { Bad } {
+    // A handler that ends with this call does not stay on the stack, so a program can perform for ever.
+    while !t.calls.is_empty() && is_over(codes, t.calls[t.calls.len() - 1]) { let _ = try t.calls.pop() }
+    let base = t.stack.len()
+    for c in items(held[0])? { t.calls.push(loaded_call(items(c)?, base)?) }
+    if t.calls.len() >= DEEPEST { fail bad("the calls go too deep: use `loop`") }
+    for v in items(held[1])? { t.stack.push(v.clone()) }
+    t.stack.push(x.clone())
+}
+
+/// True for a call with nothing more to do than to give the value on the stack.
+priv fn is_over(codes: Vec<Code>, c: Call) -> bool {
+    if !(c.kind is .Code) || c.frame != 0 { return false }
+    let at = c.at
+    while at < codes[c.code].steps.len() && codes[c.code].steps[at] is .Jump(to) && to > at { at = to }
+    at >= codes[c.code].steps.len()
+}
+
+/// Places on the stack count from `base`, because the stack can have another height later.
+priv fn saved_call(c: Call, base: u64) -> Val {
+    let guards: Vec<Val> = []
+    for (to, height) in c.guards {
+        guards.push(whole_val(to))
+        guards.push(whole_val(height - base))
+    }
+    let kind: i64 = match c.kind { .Code => 0, .Map => 1, .Filter => 2, .Reduce => 3, .Comp => 4, .Handle => 5, .End => 6 }
+    .Vector([whole_val(c.code), .Int(kind), whole_val(if c.kind is .Handle { c.at - base } else { c.at }), .Vector(c.places.clone()), .Vector(guards), c.f.clone(), .Vector(c.items.clone()), .Vector(c.out.clone())])
+}
+
+priv fn loaded_call(xs: Vec<Val>, base: u64) -> Call fails { Bad } {
+    let kind: Kind = match place_in(xs[1]) { 0 => .Code, 1 => .Map, 2 => .Filter, 3 => .Reduce, 4 => .Comp, 5 => .Handle, _ => .End }
+    let c = no_call(kind)
+    c.code = place_in(xs[0])
+    c.at = place_in(xs[2]) + if kind is .Handle { base } else { 0 }
+    c.places = items(xs[3])?
+    let guards = items(xs[4])?
+    for i in 0..guards.len() / 2 { c.guards.push((place_in(guards[i * 2]), place_in(guards[i * 2 + 1]) + base)) }
+    c.f = xs[5].clone()
+    c.items = items(xs[6])?
+    c.out = items(xs[7])?
+    c
+}
+
+priv fn whole_val(n: u64) -> Val { .Int(n.to_i64()) }
+"###;

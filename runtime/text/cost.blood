@@ -1,0 +1,175 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_COST: str = r###"
+
+/// The most small parts that all data of the code can have at the same time. 16 letters are one part.
+priv const MOST_DATA: u64 = 500_000
+
+/// A look at all data costs time too, so it comes only after so many steps, or as many as there was data.
+priv const LOOK_AFTER: u64 = 100_000
+
+priv const NO_STEPS: str = "the code needs more steps than it can have"
+priv const NO_ROOM: str = "the code needs more memory than it can have"
+
+priv fn stop(mut t: Thread, why: str) fails { Bad } {
+    t.left = .Some(0)
+    t.why = why.clone()
+    fail bad(why)
+}
+
+priv fn pay(mut t: Thread, cost: u64) fails { Bad } {
+    let .Some(left) = t.left else { return }
+    t.left = .Some(std.u64.saturating_sub(left, cost))
+    t.unseen = std.u64.saturating_sub(t.unseen, cost)
+    if cost >= left { stop(mut t, t.why.clone())? }
+}
+
+/// Stops the code when it has too much data.
+priv fn look(mut t: Thread) {
+    let all = (try data_of_thread(t)).ok() ?? 0
+    t.unseen = std.num.max(all, LOOK_AFTER)
+    if all > MOST_DATA { let _ = try stop(mut t, NO_ROOM) }
+}
+
+priv fn data_of_thread(t: Thread) -> u64 fails { Bad } {
+    let all = weights(t.stack, 0)?
+    for c in t.calls { all += 1 + weights(c.places, 0)? + weight(c.f)? + weights(c.items, 0)? + weights(c.out, 0)? }
+    all
+}
+
+/// Deeper data could overflow the stack.
+priv const DEEPEST_DATA: u64 = 200
+
+/// No limit can pay this.
+priv const TOO_MUCH: u64 = 1 << 62
+
+priv fn times(a: u64, b: u64) -> u64 { std.num.min((try std.u64.checked_mul(a, b)).ok() ?? TOO_MUCH, TOO_MUCH) }
+
+priv fn plus(a: u64, b: u64) -> u64 { std.num.min((try std.u64.checked_add(a, b)).ok() ?? TOO_MUCH, TOO_MUCH) }
+
+/// The number of small parts in `v`.
+priv fn weight(v: Val, depth: u64 = 0) -> u64 fails { Bad } {
+    if depth > DEEPEST_DATA { fail bad("the data is nested too deep") }
+    match v {
+        .Nil | .Bool(_) | .Int(_) | .Float(_) => 1,
+        .Text(x) | .Key(x) | .Sym(x) => 1 + x.len() / 16,
+        .List(xs) | .Vector(xs) => 1 + weights(xs, depth)?,
+        .Set(xs) => 1 + weights(xs.items_view(), depth)?,
+        .Map(m) => 1 + weights(m.keys_view(), depth)? + weights(m.values_view(), depth)?,
+        .Fn(f) => 1 + weights(f.held, depth)?,
+    }
+}
+
+priv fn weights(xs: [Val], depth: u64) -> u64 fails { Bad } {
+    let n: u64 = 0
+    for x in xs { n += weight(x, depth + 1)? }
+    n
+}
+
+/// The size of what a function of the runtime makes, when that can be much more than what it gets.
+priv fn made_by(name: str, args: Vec<Val>) -> u64 fails { Bad } {
+    let n = args.len()
+    match name {
+        "range" => range_size(args),
+        "repeat" if n == 2 => times(size_of(args[0]), weight(args[1])?),
+        "format" if n > 0 => if args[0] is .Text(s) { format_size(s, 1 + weights(args, 0)?) } else { 0 },
+        "replace" | "interpose" if n == 2 => times(weight(args[0])?, parts_of(args[1])),
+        "partition" | "partition-all" if n > 1 => times(weights(args, 0)?, 1 + size_of(args[0]) / std.num.max(size_of(args[if n == 2 { 0u64 } else { 1u64 }]), 1)),
+        "clojure.string/join" if n == 2 => times(weight(args[0])?, parts_of(args[1])),
+        "clojure.string/replace" if n == 3 => times(parts_of(args[0]) + 1, weight(args[2])?),
+        _ => 0,
+    }
+}
+
+/// What a function of the runtime costs with these values, before it runs. Most of them look at each part once.
+priv fn cost_of(name: str, args: Vec<Val>) -> u64 fails { Bad } {
+    let n = args.len()
+    let all = 1 + weights(args, 0)?
+    let made = made_by(name, args)?
+    if name.starts_with("clojure.string/") { return plus(plus(all, made), string_cost(name["clojure.string/".len()..], args)) }
+    let more: u64 = match name {
+        "sort" => times(all, 20),
+        "replace" | "select-keys" | "disj" | "dissoc" if n > 1 => times(weight(args[0])?, weights(args[1..], 0)?),
+        // `conj` puts a new item before all others of a list.
+        "into" | "conj" if n > 1 => {
+            let added = weights(args[1..], 0)?
+            if args[0] is .List(xs) { times(added, plus(added, xs.len())) / 8 } else { 0 }
+        },
+        "get-in" | "assoc-in" if n > 1 => {
+            let depth = parts_of(args[1])
+            if depth > DEEPEST_DATA { fail bad("the data is nested too deep") }
+            times(all, depth)
+        },
+        _ => 0,
+    }
+    plus(plus(all, made), more)
+}
+
+priv fn size_of(v: Val) -> u64 { if v is .Int(i) && i > 0 { i.to_u64() } else { 0 } }
+
+priv fn parts_of(v: Val) -> u64 { match v { .List(xs) | .Vector(xs) => xs.len(), .Set(xs) => xs.len(), .Map(m) => m.len(), .Text(s) => s.len(), _ => 0 } }
+
+/// How many numbers `range` makes. A step that is too small next to a number with a point never ends.
+priv fn range_size(args: Vec<Val>) -> u64 {
+    let xs: Vec<f64> = [match x { .Int(i) => i.to_f64(), .Float(f) => f, _ => 0.0 } for x in args]
+    if xs.is_empty() || xs.len() > 3 { return 0 }
+    let from = if xs.len() == 1 { 0.0 } else { xs[0] }
+    let to = if xs.len() == 1 { xs[0] } else { xs[1] }
+    let by = if xs.len() == 3 { xs[2] } else { 1.0 }
+    let count = (to - from) / by
+    if !(count > 0.0) { return 0 }
+    let far = std.num.max(std.f64.abs(from), std.f64.abs(to))
+    if count > 1.0e15 || args.any({ x => x is .Float(_) }) && far + std.f64.abs(by) == far { return TOO_MUCH }
+    count.to_u64() + 1
+}
+
+/// `%1000s` makes much from nothing, and `%1$s` can stand there many times.
+priv fn format_size(s: str, all: u64) -> u64 {
+    let out: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' { out = plus(out, all) }
+        let end = digits_end(s, i)
+        if end > i { out = plus(out, (try std.num.parse_u64(s[i..end])).ok() ?? TOO_MUCH) }
+        i = std.num.max(end, i + 1)
+    }
+    out
+}
+
+priv fn string_cost(name: str, args: Vec<Val>) -> u64 {
+    let sizes = [parts_of(x) for x in args]
+    let n = sizes.len()
+    if n == 0 { return 0 }
+    match name {
+        "replace" | "replace-first" | "split" if n > 1 => search_cost(args[0], args[1]),
+        "index-of" | "last-index-of" | "includes?" if n > 1 => times(sizes[0] + 1, sizes[1] + 1) / 4,
+        _ => sizes[0],
+    }
+}
+
+/// A `*` or a `+` can take each part of the longest run of its characters, and the pieces after it start again for each one.
+priv fn search_cost(v: Val, by: Val) -> u64 {
+    let .Text(s) = v else { return 0 }
+    let ways = (try ways_of(by)).ok() ?? return 0
+    let cs = chars_of(s)
+    let out: u64 = 0
+    for pieces in ways {
+        let tries: u64 = 1
+        for p in pieces { if p is .Take { least, most, .. } && most > least { tries = times(tries, 1 + std.num.min(most, longest_run(cs, p))) } }
+        out = plus(out, times(times(cs.len() + 1, pieces.len() + 1), tries))
+    }
+    out
+}
+
+priv fn longest_run(cs: Vec<u32>, p: Piece) -> u64 {
+    let .Take { ranges, is_not, .. } = p else { return 0 }
+    let best: u64 = 0
+    let run: u64 = 0
+    for c in cs {
+        run = if ranges.any({ r => c >= r.0 && c <= r.1 }) != is_not { run + 1 } else { 0 }
+        best = std.num.max(best, run)
+    }
+    best
+}
+"###;

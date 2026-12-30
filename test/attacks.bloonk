@@ -1,0 +1,65 @@
+; Code that wants to stop, to crash or to fill the program around it. The program must go on after each of them.
+(ns attacks
+  (:require [clojure.string :as str]))
+
+(defn run [code :- str steps :- i64] :- str
+  (try (pr-str (sandbox code {:steps steps} (:echo [x] x))) (catch Exception e (ex-message e))))
+
+(defn times [n :- i64 s :- str] :- str (str/join (repeat n s)))
+(defn nested [n :- i64 before :- str after :- str] :- str (str (times n before) "1" (times n after)))
+
+; The end of what the code gives, for each code.
+(defn attacks []
+  [["(loop [] (recur))" "more steps than it can have"]
+   ["(try (loop [] (recur)) (catch Exception _ 1) (finally (loop [] (recur))))" "more steps than it can have"]
+   ["(defn f [n] (f n)) (f 1)" "the calls go too deep: use `loop`"]
+   ["(count (range 5000000))" "more memory than it can have"]
+   ["(range 0 1 1e-300)" "more memory than it can have"]
+   ["(range 1e17 2e17 1)" "more memory than it can have"]
+   ["(loop [x []] (recur [x x]))" "more memory than it can have"]
+   ["(loop [s \"a\"] (recur (str s s)))" "more memory than it can have"]
+   ["(defn f [x] (+ 1 (f x))) (f (range 1000))" "more memory than it can have"]
+   ["(count (format \"%999999s%999999s%999999s%999999s%999999s%999999s%999999s%999999s%999999s\" 1 1 1 1 1 1 1 1 1))" "more memory than it can have"]
+   ["(loop [x []] (recur [x]))" "the data is nested too deep"]
+   ["(loop [f inc] (recur (partial f)))" "the data is nested too deep"]
+   ["(assoc-in nil (range 5000) 1)" "the data is nested too deep"]
+   ["(clojure.string/split (apply str (repeat 200000 \"a\")) #\"a*b\")" "more steps than it can have"]
+   ["(handle (loop [i 0] (if (= i 30000) i (do (perform :own) (recur (inc i))))) (:own [k] (k nil)))" "30000"]
+   ["(handle (loop [] (perform :own) (recur)) (:own [k] (do (k 1) (k 2))))" "the calls go too deep: use `loop`"]
+   ["((partial (symbol \"bloonk-code\") 99))" "found `bloonk-code`"]
+   ["(perform :echo (loop [x 1 n 0] (if (= n 150) (count x) (recur [x] (inc n)))))" "1"]
+   [(nested 10000 "[" "]") "the forms are nested too deep"]
+   [(nested 100 "(let [x 1] " ")") "1"]
+   [(nested 110 "(doseq [x [1]] " ")") "true"]
+   [(str "(-> 1" (times 20000 " inc") ")") "which is too many for a sandbox"]
+   [(str "(-> 1" (times 900 " inc") ")") "the forms are nested too deep"]
+   [(str "(for [" (times 6000 "a [1] ") "] 1)") "which is too many for a sandbox"]
+   [(times 50 (nested 110 "(doseq [x [1]] " ")")) "this code has too many macros for a sandbox"]
+   [(times 100001 " ") "it can have 100000 characters"]])
+
+(defn functions []
+  (str/split "+ - * / quot rem mod inc dec = not= < > <= >= not str pr-str count get contains? assoc dissoc conj keys vals nil? map filter reduce partial comp apply list first second rest next cons concat empty? vec symbol name seq? vector? map? symbol? keyword? string? set disj set? range into sort compare take drop take-last drop-last last butlast nth reverse distinct frequencies partition partition-all interleave interpose zipmap flatten split-at get-in assoc-in merge select-keys find key val max min abs even? odd? zero? pos? neg? identity keyword int long double number? integer? int? float? fn? ifn? coll? sequential? some? true? false? boolean subs hash-map hash-set vector repeat peek pop subvec replace seq not-empty empty ffirst parse-long parse-double bit-and bit-or bit-xor bit-not bit-shift-left bit-shift-right list* == format mapv filterv remove map-indexed keep keep-indexed mapcat some every? not-any? not-every? take-while drop-while split-with group-by partition-by sort-by update update-in update-vals update-keys reduce-kv merge-with complement constantly juxt fnil every-pred some-fn max-key min-key repeatedly run! s/join s/blank? s/split s/split-lines s/replace s/replace-first s/index-of s/last-index-of s/includes? s/starts-with? s/ends-with? s/trim s/triml s/trimr s/trim-newline s/upper-case s/lower-case s/capitalize s/reverse" #" "))
+
+; Each function with bad values, alone and next to each other.
+(defn all-values [f] :- str
+  (str "(require '[clojure.string :as s])
+        (let [f " f "
+              vs [nil true 0 1 -1 63 9223372036854775807 -9223372036854775808 1.5 -0.0 (/ 0.0 0.0) (/ 1.0 0.0) 1e308 \"\" \"a\" \"%s\" \"%-05,.3f\" \"%1$s %d\" \"é😀ß\"
+                  :a 'q [] [1 2] [[1 2] [3 4]] '() '(1 nil) {} {:a 1} #{} #{1 :a} inc (partial + 1) (fn [& xs] xs) (fn [x] (perform :echo x)) #\"a*\" #\"^$|\\s\" (range 3)]
+              t (fn [g] (try (do (g) nil) (catch Exception _ nil)))]
+          (t (fn [] (f)))
+          (doseq [a vs]
+            (t (fn [] (f a)))
+            (doseq [b vs]
+              (t (fn [] (f a b)))
+              (doseq [c [nil 1 \"a\" [1 2] {:a 1} inc]] (t (fn [] (f a b c))))))
+          :ok)"))
+
+(defn main []
+  {:needs [std.tasks.Tasks]}
+  (doseq [[code want] (attacks)]
+    (let [got (run code 100000000)]
+      (when (not (str/ends-with? got want)) (println "want:" want "got:" got "from:" (subs code 0 (min 100 (count code)))))))
+  (let [names (functions)
+        ends (pmap (fn [f] (run (all-values f) 1000000000)) names)]
+    (println (count names) "functions:" (frequencies ends))))

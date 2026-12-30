@@ -35,8 +35,9 @@ pub struct Split {
     pub stop: str
 }
 
-/// `.None` when `head` is not one of the four forms.
+/// `.None` when `head` is not one of the five forms.
 priv fn concurrent(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
+    if head == "sandbox" { return .Some(sandbox_form(mut s, at, items)?) }
     let n = items.len() - 1
     let least: u64 = match head { "pvalues" => 1, "pmap" | "race" | "with-timeout" => 2, _ => return .None }
     if n < least || (head == "pmap" && n > 2) {
@@ -91,6 +92,7 @@ priv fn task_type(mut a: Adapter, xs: Vec<Node>) -> Option<str> {
 }
 
 priv fn tasks_type(mut a: Adapter, word: str, item: str, from: Vec<Node>, arms: Vec<Node>) -> Option<str> {
+    if word == "sandbox" { return .Some(VAL) }
     if word == "pvalues" { return type_of(mut a, Node { at: arms[0].at, expr: .Vector(arms.clone()) }) }
     if word != "pmap" { return task_type(mut a, arms) }
     let kept = a.locals.len()
@@ -240,6 +242,7 @@ priv fn with_results(mut a: Adapter, at: Pos, bindings: Vec<Binding>, results: V
 }
 
 priv fn own_tasks(mut a: Adapter, at: Pos, word: str, item: str, from: Vec<Node>, arms: Vec<Node>, ty: Option<str>, end: Want, live: Vec<str>) -> Node {
+    if word == "sandbox" { return own_sandbox(mut a, at, from, arms, ty, end, live) }
     a.needs = join_names(a.needs, [TASKS])
     if word == "pmap" { return Node { at, expr: own_pmap(mut a, at, item, from[0], arms[0], ty, end, live) } }
     let used = live.clone()

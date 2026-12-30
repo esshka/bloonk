@@ -533,6 +533,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
             if n != 1 { fail problem(at, "`throw` takes one failure, such as `(ex-info \"what is wrong\" {})`") }
             return .Fail(node(mut s, items[1], false)?)
         }
+        if is_effect(at, head, items) { fail problem(at, "`${head}` works only in code that a `sandbox` runs, and on the web page") }
         if is_core(head) {
             let args = Node { at, expr: .Vector(still_arguments(mut s, items)?) }
             return .Call { target: "bloonk.data.run", args: [Node { at, expr: .Text(head.clone()) }, move args] }

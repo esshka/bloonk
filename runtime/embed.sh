@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 out=${1:-text}
 mkdir -p "$out"
-for name in data derive edn function atom pattern string core format channel mult machine held heap trie table grow held_core refs; do
+for name in data derive edn function atom pattern string core format channel mult machine handler cost held heap trie table grow held_core refs; do
     {
         echo '/// Made by `runtime/embed.sh`: do not change it here.'
         echo 'namespace bloonk'
@@ -53,6 +53,20 @@ done
     echo '    }'
     echo '}'
 } >"$out/signatures.blood"
+# The part of the compiler that a program with a `sandbox` needs, see `compiler/guest.blood`.
+{
+    echo '/// Made by `runtime/embed.sh`: do not change it here.'
+    echo 'namespace bloonk'
+    echo
+    echo 'pub const RUNTIME_GUEST: str = r####"'
+    ls ../compiler/*.blood | grep -v -E '_tests|play_main' |
+        xargs sh -c 'awk -v from=run_guest -f reach.awk "$@"' sh "$out/signatures.blood" "$out/functions.blood" | cat -s
+    echo '"####;'
+    echo
+    echo 'pub const RUNTIME_MACROS: str = r####"'
+    sed '1,/^namespace /d' ../core/macros.blood
+    echo '"####;'
+} >"$out/guest.blood"
 # The functions that code inside of a Blood file can call, see `compiler/inside.blood`.
 {
     echo '/// Made by `runtime/embed.sh`: do not change it here.'

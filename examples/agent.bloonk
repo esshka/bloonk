@@ -1,0 +1,63 @@
+(ns demo.agent
+  (:require [clojure.string :as str]))
+
+; An agent sends code as text. The code cannot touch a file: it can only ask with `perform`, and this program answers.
+
+(defservice Files
+  (load [path])
+  (save [path text]))
+
+(deflayer Memory :- Files
+  {:let [all (atom {"src/a.txt" "one two" "src/b.txt" "three" "secret.txt" "key"})]}
+  (load [path] (or (get @all path) (throw (ex-info "there is no such file" {:path path}))))
+  (save [path text] (do (swap! all assoc path text) nil)))
+
+(defn check-path [path]
+  (if (and (string? path) (str/starts-with? path "src/") (not (str/includes? path "..")))
+    path
+    (throw (ex-info "this path is not for you" {:path path}))))
+
+; The code can read and write in `src/`.
+(defn run-agent [code :- str]
+  {:needs [Files]}
+  (sandbox code {:steps 100000}
+    (:read [path] (Files/load (check-path path)))
+    (:write [path text] (Files/save (check-path path) text))))
+
+; For a dry run: the code sees its own writes, and no file changes.
+(deflayer DryRun :- Files
+  {:needs [Files] :let [new (atom {})]}
+  (load [path] (or (get @new path) (Files/load path)))
+  (save [path text] (do (swap! new assoc path text) nil)))
+
+(defn shout [] :- str
+  "(defn shout [path] (perform :write path (str (perform :read path) \"!\")))
+   (run! shout [\"src/a.txt\" \"src/b.txt\"])")
+
+(deftest a-good-agent
+  (provide [Memory]
+    (run-agent (shout))
+    (is (= (Files/load "src/a.txt") "one two!"))
+    (is (= (Files/load "src/b.txt") "three!"))))
+
+(deftest a-dry-run
+  (provide [Memory]
+    (provide [DryRun]
+      (run-agent (shout))
+      (is (= (run-agent "(perform :read \"src/a.txt\")") "one two!")))
+    (is (= (Files/load "src/a.txt") "one two"))))
+
+(deftest a-bad-agent
+  (provide [Memory]
+    (is (thrown? Exception (run-agent "(perform :read \"secret.txt\")")))
+    (is (= (run-agent "(try (perform :read \"src/../secret.txt\") (catch Exception e (ex-message e)))") "this path is not for you"))
+    ; Nothing runs, because this program has no answer for `:delete`.
+    (is (thrown? Exception (run-agent "(perform :write \"src/a.txt\" \"\") (perform :delete \"src/b.txt\")")))
+    (is (= (Files/load "src/a.txt") "one two"))
+    (is (thrown? Exception (run-agent "(loop [] (recur))")))))
+
+(defn main []
+  (provide [Memory]
+    (run-agent (shout))
+    (println (Files/load "src/a.txt"))
+    (println (try (run-agent "(perform :read \"secret.txt\")") (catch Exception e (ex-message e))))))

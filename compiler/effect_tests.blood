@@ -1,0 +1,53 @@
+/// Tests for `perform` and `handle`, on the web page. `sandbox_tests.blood` has the ones for a sandbox.
+namespace bloonk
+
+priv const PAIRS: str = "(defn pairs [] (let [x (perform :choose [1 2 3]) y (perform :choose [10 20])] (+ x y)))"
+
+test "a handler goes on once, many times, or never" {
+    assert on_page([PAIRS, "(handle (pairs) (:choose [xs k] (k (first xs))))"]) == "#'user/pairs\n11\n"
+    assert on_page([PAIRS, "(handle (pairs) (:choose [xs k] (mapcat k xs)) (:return [x] [x]))"]) == "#'user/pairs\n[11 21 12 22 13 23]\n"
+    assert on_page([PAIRS, "(handle (pairs) (:choose [_ _] :stopped))"]) == "#'user/pairs\n:stopped\n"
+}
+
+test "the rest of the program is a value" {
+    // The same rest runs two times, after its `handle` has ended.
+    assert on_page(["(let [k (handle (+ 1 (perform :ask)) (:ask [k] k))] [(k 10) (k 20)])"]) == "[11 21]\n"
+    // A state with no atom.
+    assert on_page(["((handle (do (perform :put 5) (perform :put (* 2 (perform :get))) (perform :get)) (:get [k] (fn [s] ((k s) s))) (:put [s k] (fn [_] ((k nil) s))) (:return [x] (fn [s] [x s]))) 0)"]) == "[10 10]\n"
+}
+
+test "an effect goes to the nearest handler that has it" {
+    assert on_page(["(handle (handle [(perform :a) (perform :b)] (:a [k] (k 1))) (:a [k] (k :far)) (:b [k] (k 2)))"]) == "[1 2]\n"
+    // The code of a handler is outside of its own `handle`.
+    assert on_page(["(handle (handle (perform :a 1) (:a [n k] (k (perform :a (+ n 1))))) (:a [n k] (k [:outer n])))"]) == "[:outer 2]\n"
+    assert on_page(["(perform :a 1)"]) == "failed: no `handle` around this `perform` has `:a`\n"
+}
+
+test "an effect in the middle of other work" {
+    assert on_page(["(handle (map (fn [x] (+ x (perform :ask))) [1 2 3]) (:ask [k] (k 10)))"]) == "[11 12 13]\n"
+    assert on_page(["(handle (reduce (fn [a x] (+ a (perform :twice x))) 0 [1 2 3]) (:twice [x k] (k (* 2 x))))"]) == "12\n"
+    assert on_page(["(handle (loop [i 0 out []] (if (= i 3) out (recur (inc i) (conj out (perform :next i))))) (:next [i k] (k (* i i))))"]) == "[0 1 4]\n"
+    assert on_page(["(handle ((comp inc (fn [x] (perform :ask x))) 1) (:ask [x k] (k (* 100 x))))"]) == "101\n"
+}
+
+test "failures and effects" {
+    // The `try` around the `perform` is still there when the program goes on.
+    assert on_page(["(handle (try (+ (perform :ask) (throw (ex-info \"no\" {}))) (catch Exception e (ex-message e))) (:ask [k] [(k 1) (k 2)]))"]) == "[\"no\" \"no\"]\n"
+    // A failure of the handler itself belongs to the code around the `handle`.
+    assert on_page(["(try (handle (try (perform :ask) (catch Exception _ :inside)) (:ask [k] (throw (ex-info \"no\" {})))) (catch Exception _ :outside))"]) == ":outside\n"
+    assert on_page(["(handle (perform :ask) (:ask [a b k] (k a)))"]).contains("cannot take 1 values")
+}
+
+test "`perform` and `handle` can be names of the user" {
+    assert on_page(["(defn handle [x] (* 2 x))", "(handle 4)"]) == "#'user/handle\n8\n"
+    assert on_page(["(let [perform (fn [x] [x])] (perform :a))"]) == "[:a]\n"
+    assert on_page(["'(perform :a)", "(let [perform 1] perform)"]) == "(perform :a)\n1\n"
+}
+
+test "wrong shapes" {
+    assert on_page(["(perform 1)"]).contains("write this as `(perform :name value ..)`")
+    assert on_page(["(handle 1)"]).contains("write this as `(handle body")
+    assert on_page(["(handle 1 (:a [] 2))"]).contains("the last parameter of `:a` is the rest of the program")
+    assert on_page(["(handle 1 (:a [k] 2) (:a [k] 3))"]).contains("`:a` is here twice")
+    assert on_page(["(handle 1 (:return [a b] 2))"]).contains("write this as `(:return [value] ..)`")
+}

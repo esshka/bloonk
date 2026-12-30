@@ -1,0 +1,64 @@
+; What a `sandbox` does in the program around it. `attacks.bloonk` has the code that nobody can trust.
+(ns host
+  (:require [clojure.string :as str]))
+
+(defstruct User [name :- str age :- i64] {:derive [Eq Show]})
+
+(defservice Files (load [path :- str] :- str {:fails [std.NotFound]}))
+(deflayer Memory :- Files (load [path] (if (= path "a") "text" (throw (std.NotFound {})))))
+
+; Types of the values, locals from around, and a failure with a type.
+(defn typed [code :- str more :- i64 names :- (Vec str)] :- str
+  {:needs [Files]}
+  (let [user (User {:name "Ann" :age 41})]
+    (sandbox code
+      (:load [path :- str] (Files/load path))
+      (:sum [a :- i64 b :- i64] (+ (+ a b) more))
+      (:who [] (:name user))
+      (:names [] names)
+      (:pick [{:keys [a]} [b c]] [a b c]))))
+
+(defn plain [code] (sandbox code {:steps (* 10 1000)}))
+
+(defn caught [code :- str]
+  (try (sandbox code {:steps 1000} (:no [] (throw (ex-info "no" {:why 1})))) (catch Exception e [(ex-message e) (ex-data e)])))
+
+(defn choose [is-long code :- str]
+  (if is-long (sandbox code {:steps 100000} (:x [] 1)) (sandbox code {:steps 10} (:x [] 2))))
+
+; The code can give code, and this one has the same rules.
+(defn twice [code :- str]
+  {:needs [Files]}
+  (let [next (typed code 0 [])] (typed next 0 [])))
+
+(deftest types
+  (provide [Memory]
+    (is (= (typed "(perform :load \"a\")" 1 []) "text"))
+    (is (= (typed "(str (perform :sum 1 2) (perform :who))" 10 ["x"]) "13Ann"))
+    (is (= (typed "(first (perform :names))" 10 ["x"]) "x"))
+    (is (= (typed "(pr-str (perform :pick {:a 1} [2 3]))" 10 ["x"]) "[1 2 3]"))
+    (is (= (typed "(try (perform :sum 1 \"b\") (catch Exception e (ex-message e)))" 10 []) "wanted a whole number, found `\"b\"`"))
+    (is (= (typed "(try (perform :load \"b\") (catch Exception _ \"none\"))" 10 []) "none"))
+    (is (thrown? Exception (typed "1" 1 [])))
+    (is (= (twice "\"(perform :who)\"") "Ann"))))
+
+(deftest others
+  (is (= (plain "(+ 1 2)") 3))
+  (is (thrown? Exception (plain "(loop [] (recur))")))
+  (is (= (caught "(perform :no)") ["no" {:why 1}]))
+  (is (= (caught "(") ["line 1, column 1: this bracket is never closed" nil]))
+  (is (= [(choose true "(perform :x)") (try (choose false "(reduce + (range 100))") (catch Exception _ :stopped))] [1 :stopped])))
+
+; A sandbox can be in a layer and in a task.
+(defservice Agents (ask [code :- str]))
+(deflayer Counting :- Agents
+  {:let [seen (atom 0)]}
+  (ask [code] (sandbox code {:steps 1000} (:seen [] (swap! seen inc)))))
+
+(deftest in-a-layer
+  (provide [Counting]
+    (is (= (Agents/ask "[(perform :seen) (perform :seen)]") [1 2]))
+    (is (= (Agents/ask "(perform :seen)") 3))))
+
+(deftest in-tasks
+  (is (= (pmap (fn [n] (sandbox "(* 2 (perform :n))" {:steps 1000} (:n [] n))) [1 2 3]) [2 4 6])))

@@ -7,6 +7,11 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Run code that you do not trust with `sandbox`: it comes as text, has a limit for its steps and its memory, and can do only what your program answers. The [guide](GUIDE.md#a-sandbox-for-code-that-you-do-not-trust) shows how.
+- Use algebraic effects in a sandbox and on the website: `(perform :name value)`, and `(handle body (:name [value k] ..))`, where `k` is the rest of the program.
+
 ## [0.24.0] - 2026-12-30
 
 ### Added
