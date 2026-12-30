@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-30
+
 ### Fixed
 
 - A Blood file can name plain data, such as `bloonk.data.Bad`, next to a `.bloonk` file that has only types. Before, the first command on such a package failed with "`bloonk.data.Bad` is not bound".
@@ -306,7 +308,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/esshka/bloonk/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/esshka/bloonk/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/esshka/bloonk/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/esshka/bloonk/compare/v0.20.0...v0.21.0
