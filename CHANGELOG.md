@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-30
+
 ### Added
 
 - Write Bloonk code inside a Blood file: put it in the text of a function with `@derive(bloonk.Code)`. Blood compiles it during its own build, checks its types, and needs no other tool. The [guide](GUIDE.md#bloonk-inside-a-blood-file) shows how.
@@ -300,7 +302,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/esshka/bloonk/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/esshka/bloonk/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/esshka/bloonk/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/esshka/bloonk/compare/v0.19.0...v0.20.0
