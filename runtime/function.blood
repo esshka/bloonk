@@ -32,7 +32,7 @@ pub fn rest_from(xs: Vec<Val>, from: u64) -> Val {
 pub fn call(f: Val, args: Vec<Val>) -> Val fails { Bad } {
     match f {
         .Fn(it) => {
-            if args.len() < it.takes || (args.len() > it.takes && !it.has_rest) { fail wrong_count(it.name, args) }
+            if args.len() < it.takes || (args.len() > it.takes && !it.has_rest) { fail wrong_count(it.name, args.len()) }
             let code = it.code
             if it.knows_itself {
                 let held = it.held.clone()
@@ -42,12 +42,12 @@ pub fn call(f: Val, args: Vec<Val>) -> Val fails { Bad } {
             match code(it.held, args) { .Ok(v) => v.clone(), .Err(e) => fail e.clone() }
         },
         .Set(_) | .Vector(_) => {
-            if args.len() != 1 { fail wrong_count(edn(f), args) }
+            if args.len() != 1 { fail wrong_count(edn(f), args.len()) }
             if f is .Vector(_) && !contains(f, args[0])? { fail bad("this vector has no place ${edn(args[0])}") }
             get(f, args[0])
         },
         .Key(_) | .Map(_) => {
-            if args.len() != 1 && args.len() != 2 { fail wrong_count(edn(f), args) }
+            if args.len() != 1 && args.len() != 2 { fail wrong_count(edn(f), args.len()) }
             let other: Val = if args.len() == 2 { args[1].clone() } else { .Nil }
             if f is .Key(_) { get_or(args[0], f, other) } else { get_or(f, args[0], other) }
         },
@@ -55,7 +55,7 @@ pub fn call(f: Val, args: Vec<Val>) -> Val fails { Bad } {
     }
 }
 
-priv fn wrong_count(name: str, args: Vec<Val>) -> Bad { bad("`${name}` cannot take ${args.len()} values") }
+priv fn wrong_count(name: str, count: u64) -> Bad { bad("`${name}` cannot take ${count} values") }
 
 /// `(partial f a b)` from `[f a b]`.
 pub fn partial(move xs: Vec<Val>) -> Val {
@@ -101,20 +101,22 @@ pub const CORE: [str; 53] = [
     "set", "disj", "set?",
 ]
 
+pub fn is_core(name: str) -> bool { CORE.any({ x => x == name }) || MORE.any({ x => x == name }) }
+
 pub fn core(name: str) -> Val {
-    .Fn(Function { name: name.clone(), takes: 0, has_rest: true, held: [Val.Text(name.clone())], code: { held, args => try run("${held[0]}", args) } })
+    .Fn(Function { name: name.clone(), takes: 0, has_rest: true, held: [Val.Text(name.clone())], code: { held, args => try run("${held[0]}", lent(args)) } })
 }
 
-/// Calls one of the functions in `CORE`.
-pub fn run(name: str, args: Vec<Val>) -> Val fails { Bad } {
+/// Calls one of the functions in `CORE` or `MORE`. It only borrows the values, so that `(nth xs i)` does not copy `xs`.
+pub fn run(name: str, args: [view Val]) -> Val fails { Bad } {
     let n = args.len()
     match name {
         "+" => fold(.Int(0), args, { a, b => try add(a, b) })?,
         "*" => fold(.Int(1), args, { a, b => try mul(a, b) })?,
         "-" if n == 1 => neg(args[0])?,
         "/" if n == 1 => div(.Int(1), args[0])?,
-        "-" if n > 1 => fold(args[0], rest_of(args), { a, b => try sub(a, b) })?,
-        "/" if n > 1 => fold(args[0], rest_of(args), { a, b => try div(a, b) })?,
+        "-" if n > 1 => fold(args[0], args[1..], { a, b => try sub(a, b) })?,
+        "/" if n > 1 => fold(args[0], args[1..], { a, b => try div(a, b) })?,
         "quot" if n == 2 => quot(args[0], args[1])?,
         "rem" if n == 2 => rem(args[0], args[1])?,
         "mod" if n == 2 => mod(args[0], args[1])?,
@@ -137,33 +139,36 @@ pub fn run(name: str, args: Vec<Val>) -> Val fails { Bad } {
         "get" if n == 3 => get_or(args[0], args[1], args[2]),
         "contains?" if n == 2 => .Bool(contains(args[0], args[1])?),
         "assoc" if n > 2 && n % 2 == 1 => {
-            let out = args[0].clone()
-            for i in 0..n / 2 { assoc(mut out, args[i * 2 + 1].clone(), args[i * 2 + 2].clone())? }
+            let out = args[0].to_owned()
+            for i in 0..n / 2 { assoc(mut out, args[i * 2 + 1].to_owned(), args[i * 2 + 2].to_owned())? }
             out
         },
         "dissoc" if n > 0 => {
-            let out = args[0].clone()
+            let out = args[0].to_owned()
             for i in 1..n { dissoc(mut out, args[i])? }
             out
         },
         "conj" if n > 0 => {
-            let out = args[0].clone()
-            for i in 1..n { conj(mut out, args[i].clone())? }
+            let out = args[0].to_owned()
+            for i in 1..n { conj(mut out, args[i].to_owned())? }
             out
         },
+        "map" if n > 2 => core_map_many_SINGLEQUOTE_(args[0], .List(owned(args[1..])))?,
+        "reduce" if n == 2 => core_reduce_first_SINGLEQUOTE_(args[0], args[1])?,
+        "sort" if n == 2 => core_sort_with_SINGLEQUOTE_(args[0], args[1])?,
         "map" if n == 2 => .Vector([call(args[0], [x.clone()])? for x in items(args[1])?]),
         "filter" if n == 2 => .Vector([x.clone() for x in items(args[1])? if is_true(call(args[0], [x.clone()])?)]),
-        "reduce" if n == 3 => fold(args[1], items(args[2])?, { a, b => try call(args[0], [a.clone(), b.clone()]) })?,
-        "partial" if n > 0 => partial(args.clone()),
-        "comp" if n > 0 => comp(args.clone()),
-        "apply" if n > 1 => apply(args)?,
-        "list" => .List(args.clone()),
+        "reduce" if n == 3 => fold(args[1], lent(items(args[2])?), { a, b => try call(args[0], [a.clone(), b.clone()]) })?,
+        "partial" if n > 0 => partial(owned(args)),
+        "comp" if n > 0 => comp(owned(args)),
+        "apply" if n > 1 => apply(owned(args))?,
+        "list" => .List(owned(args)),
         "first" if n == 1 => item(args[0], 0)?,
         "second" if n == 1 => item(args[0], 1)?,
         "rest" if n == 1 => if rest_from(items(args[0])?, 1) is .List(xs) { .List(xs.clone()) } else { .List([]) },
         "next" if n == 1 => after(args[0], 1)?,
-        "cons" if n == 2 => list_of([.Vector([args[0].clone()]), args[1].clone()])?,
-        "concat" => list_of(args)?,
+        "cons" if n == 2 => list_of([.Vector([args[0].to_owned()]), args[1].to_owned()])?,
+        "concat" => list_of(owned(args))?,
         "empty?" if n == 1 => .Bool(count(args[0])? == 0),
         "vec" if n == 1 => .Vector(items(args[0])?),
         "symbol" if n == 1 => .Sym(name_of(args[0])?),
@@ -175,9 +180,9 @@ pub fn run(name: str, args: Vec<Val>) -> Val fails { Bad } {
         "keyword?" if n == 1 => .Bool(args[0] is .Key(_)),
         "string?" if n == 1 => .Bool(args[0] is .Text(_)),
         "set" if n == 1 => set_from(items(args[0])?),
-        "disj" if n > 0 => disj(args[0], rest_of(args))?,
+        "disj" if n > 0 => disj(args[0], owned(args[1..]))?,
         "set?" if n == 1 => .Bool(args[0] is .Set(_)),
-        _ => fail wrong_count(name, args),
+        _ => run_more(name, args)?,
     }
 }
 
@@ -234,16 +239,30 @@ priv fn expand_call(macros: Val, parts: Vec<Val>) -> Val fails { Bad } {
     call(.Fn(Function { name: name.clone(), ..it.clone() }), rest_of(parts))?
 }
 
+/// The value of a block, for the list of `run`.
+pub fn made(move x: Val) -> Val { move x }
+
+priv fn owned(xs: [view Val]) -> Vec<Val> { [x.to_owned() for x in xs] }
+
+priv fn lent(xs: Vec<Val>) -> Vec<view Val> {
+    let out: Vec<view Val> = []
+    for i in 0..xs.len() {
+        let x: view Val = xs[i]
+        out.push(x)
+    }
+    out
+}
+
 priv fn rest_of(xs: Vec<Val>) -> Vec<Val> { [xs[i].clone() for i in 1..xs.len()] }
 
-priv fn fold(start: Val, xs: Vec<Val>, step: (Val, Val) -> Result<Val, Bad>) -> Val fails { Bad } {
+priv fn fold(start: Val, xs: [view Val], step: (Val, Val) -> Result<Val, Bad>) -> Val fails { Bad } {
     let out = start.clone()
     for x in xs { out = step(out, x)? }
     out
 }
 
 /// True when `test` holds for each value and the next one.
-priv fn in_order(xs: Vec<Val>, holds: (Val, Val) -> Result<bool, Bad>) -> bool fails { Bad } {
+priv fn in_order(xs: [view Val], holds: (Val, Val) -> Result<bool, Bad>) -> bool fails { Bad } {
     for i in 1..xs.len() {
         if !holds(xs[i - 1], xs[i])? { return false }
     }

@@ -64,7 +64,9 @@ test "text for str and for println" {
 }
 
 test "each core function can be a value" {
-    for name in CORE {
+    let names: Vec<str> = [x.clone() for x in CORE]
+    for x in MORE { names.push(x.clone()) }
+    for name in names {
         // Each one either works on these values or says why not. None of them is missing.
         let message = try { let _ = call(core(name), [.Vector([.Int(1)])])?; "" } catch { Bad { message, .. } => message }
         let more = try { let _ = call(core(name), [.Vector([.Int(1)]), .Int(0)])?; "" } catch { Bad { message, .. } => message }
@@ -82,10 +84,10 @@ test "sets" {
 }
 
 /// `split` with the pattern `p`.
-priv fn parts(p: str, text: str) -> str fails { Bad } { edn(val(string_split(text, pattern_of(p), .Nil)?)) }
+priv fn split_by(p: str, text: str) -> str fails { Bad } { edn(val(string_split(text, pattern_of(p), .Nil)?)) }
 
 test "text with patterns" {
-    assert parts(",", "a,b,,c,,")? == "[\"a\" \"b\" \"\" \"c\"]" && parts(",", "")? == "[\"\"]" && parts("", "ab")? == "[\"a\" \"b\"]"
+    assert split_by(",", "a,b,,c,,")? == "[\"a\" \"b\" \"\" \"c\"]" && split_by(",", "")? == "[\"\"]" && split_by("", "ab")? == "[\"a\" \"b\"]"
     assert string_replace("<b>x</b>", pattern_of("<.*?>"), "")? == "x" && string_replace("<b>x</b>", pattern_of("<.*>"), "")? == ""
     assert string_replace(" a  b ", pattern_of("^\\s+|\\s+$$"), "")? == "a  b" && string_replace("a.b", .Text("."), "$$")? == "a$$b"
     assert (try string_replace("a", pattern_of("a"), "$$1")) is .Err(_)

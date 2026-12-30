@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 out=${1:-text}
 mkdir -p "$out"
-for name in data derive edn function atom pattern string; do
+for name in data derive edn function atom pattern string core; do
     {
         echo '/// Made by `runtime/embed.sh`: do not change it here.'
         echo 'namespace bloonk'
@@ -15,6 +15,19 @@ for name in data derive edn function atom pattern string; do
         echo '"###;'
     } >"$out/$name.blood"
 done
+{
+    echo '/// Made by `runtime/embed.sh`: do not change it here.'
+    echo 'namespace bloonk'
+    echo
+    echo 'pub const RUNTIME_FUNCTIONS: str = r###"'
+    sed '1,/^namespace /d' ../core/functions.blood
+    echo '"###;'
+    echo
+    echo '/// The same functions as Bloonk code, for the REPL of the website.'
+    echo 'pub const CORE_FUNCTIONS: str = r###"'
+    cat ../core/functions.bloonk
+    echo '"###;'
+} >"$out/functions.blood"
 {
     echo '/// Made by `runtime/embed.sh`: do not change it here.'
     echo 'namespace bloonk'

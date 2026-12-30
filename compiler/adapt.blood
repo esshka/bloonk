@@ -318,6 +318,8 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
     let expr: Expr = match n.expr {
         .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) => n.expr.clone(),
         .Name(x) => own_name(a, at, x, want, live),
+        // The runtime only reads these.
+        .Vector(xs) if ty == Option.Some("[view bloonk.data.Val]") => .Vector([lendable(x) for x in own_parts(mut a, xs, [Want.Read for _ in xs], [Option.Some(VAL.clone()) for _ in xs], live)]),
         .Vector(xs) => {
             let item: Option<str> = if ty is .Some(t) && last_part(type_head(t)) == "Vec" { type_args(t).get_cloned(0) } else { .None }
             let types = [item.clone() for _ in xs]

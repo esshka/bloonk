@@ -6,16 +6,18 @@ namespace bloonk
 /// The first lines of the runtime file in the user's package.
 priv const RUNTIME_HEAD: str = "${HEADER}. This is what values with no type can do. Do not change it.\nnamespace bloonk.data\n"
 
-pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}" }
+pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_CORE}${RUNTIME_FUNCTIONS}" }
 
 /// The line that defines `path` in the runtime. Empty when it has no such name.
 priv fn runtime_signature(path: str) -> str {
     let name = path["bloonk.data.".len()..].clone()
-    for text in [RUNTIME_DATA, RUNTIME_DERIVE, RUNTIME_EDN, RUNTIME_FUNCTION, RUNTIME_ATOM, RUNTIME_PATTERN, RUNTIME_STRING] {
+    for text in [RUNTIME_DATA, RUNTIME_DERIVE, RUNTIME_EDN, RUNTIME_FUNCTION, RUNTIME_ATOM, RUNTIME_PATTERN, RUNTIME_STRING, RUNTIME_CORE, RUNTIME_FUNCTIONS] {
         for start in ["pub fn ${name}(", "pub fn ${name}<", "pub enum ${name} ", "pub struct ${name} "] {
             let at = text.find("\n${start}") ?? continue
             let line = text[at + 1..text.find_from("\n", at + 1) ?? text.len()]
             let row = " fails { Bad }"
+            // The code from `core/functions.bloonk` has this on a line of its own.
+            if text[at + 1 + line.len()..].starts_with("\n    fails { ${BAD} }") { return "${line}${row}" }
             let end = if line.contains(row) { (line.find(row) ?? 0) + row.len() } else { line.find(" {") ?? line.len() }
             return line[..end].clone()
         }
@@ -324,6 +326,27 @@ priv fn known_type(mut a: Adapter, n: Node) -> Option<str> {
     if ty is .Some(t) && lacks_type(n) { .Some(t.replace("?", VAL)) } else { ty }
 }
 
+/// `(pos? n)` and `(max a b)` on typed numbers, as operators of Blood. So they keep their types, and can stand in a contract.
+priv fn typed_run(mut a: Adapter, at: Pos, args: Vec<Node>) -> Option<Node> {
+    if args.len() != 2 { return .None }
+    let .Text(name) = args[0].expr else { return .None }
+    let .Vector(xs) = args[1].expr else { return .None }
+    let op: str = match name { "zero?" | "even?" => "==", "pos?" => ">", "neg?" => "<", "odd?" => "!=", "max" | "min" => "", _ => return .None }
+    let types = [bare(type_of(mut a, x) ?? "") for x in xs]
+    if xs.is_empty() || !types.all({ t => is_scalar(t) && t != "bool" && t == types[0] }) || xs.all({ x => literal_type(x) is .Some(_) }) { return .None }
+    let is_float = types[0].starts_with("f")
+    if op.is_empty() {
+        if is_float { return .None }
+        let out = xs[0].clone()
+        for i in 1..xs.len() { out = call(at, "std.num.${name}", [move out, xs[i].clone()]) }
+        return .Some(move out)
+    }
+    let is_rest = name == "even?" || name == "odd?"
+    if xs.len() != 1 || is_float && is_rest { return .None }
+    let left = if is_rest { Node { at, expr: .Infix { op: "%", args: [xs[0].clone(), Node { at, expr: .Int("2") }] } } } else { xs[0].clone() }
+    .Some(Node { at, expr: .Infix { op, args: [move left, Node { at, expr: if is_float { .Float("0.0") } else { .Int("0") } }] } })
+}
+
 /// The calls that a form means because it works on a `Val`. `.None` for a form on typed values.
 priv fn val_form(mut a: Adapter, n: Node) -> Option<Node> {
     let at = n.at
@@ -368,6 +391,7 @@ priv fn val_form(mut a: Adapter, n: Node) -> Option<Node> {
         },
         .Name(x) => if find_local_type(a, x) is .None { named_function(mut a, at, x) } else { .None },
         .Call { target, args } => {
+            if target == "bloonk.data.run" { return typed_run(mut a, at, args) }
             if find_local_type(a, target) is .Some(f) {
                 if f.ty is .Some(ty) && bare(ty) != VAL {
                     let shown: str = if target == "bloonk_f" { "this" } else { "`${target}`" }

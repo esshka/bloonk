@@ -53,6 +53,13 @@ test "functions as values" {
     assert on_page(["((fn [x] x))"]) == "failed: `fn` cannot take 0 values\n"
 }
 
+test "a function of the session wins over one of Clojure, but not inside the functions of Clojure" {
+    assert on_page(["(take-while pos? [2 1 0 3])", "(defn take [n] [:mine n])", "[(take 2) (map take [1]) (take-while pos? [2 1 0 3])]"]) == "[2 1]\n#'user/take\n[[:mine 2] [[:mine 1]] [2 1]]\n"
+    assert on_page(["(defn update [m] m)", "[(update 1) (let [some 5] some) (update-in {:a 1} [:a] inc)]"]) == "#'user/update\n[1 5 {:a 2}]\n"
+    // The helpers of these functions are not for the user.
+    assert on_page(["(sort-with' < [2 1])"]).contains("is not defined")
+}
+
 test "loops on the page" {
     assert on_page(["(loop [i 0 acc []] (if (= i 3) acc (recur (inc i) (conj acc i))))", "(defn sum [x & xs] (if xs (recur (+ x (first xs)) (next xs)) x)) (sum 1 2 3)", "(doseq [x [1 2 3] :when (> x 1)] (println x))"])
         == "[0 1 2]\n#'user/sum\n6\n2\n3\nnil\n"

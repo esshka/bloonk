@@ -22,6 +22,8 @@ priv struct Scope {
     values: Vec<str>
     /// Makes the names of taken-apart values unique.
     parts: u64
+    /// How many `(mut x)` came so far.
+    muts: u64
 }
 
 priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.clone() } }
@@ -44,7 +46,7 @@ pub fn analyze(forms: Vec<Form>) -> Module fails { Error } {
         let .List(parts) = form.kind else { continue }
         let s = Scope {
             top: top.clone(), aliases: head.aliases.clone(), locals: [],
-            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0,
+            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0, muts: 0,
         }
         let .Sym(kind) = parts[0].kind else { continue }
         match kind {
@@ -383,6 +385,7 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
                 if name == "and" || name == "or" { fail problem(at, "`${name}` is a form, not a value") }
                 if name == "println" { fail problem(at, "`println` needs the outside world, so it cannot be a value: call it") }
                 if is_core(name) { return call(at, "bloonk.data.core", [Node { at, expr: .Text(name.clone()) }]) }
+                if core_path(name) is .Some(path) { return name_node(at, path) }
             }
             if is_value(s, name) { return call(at, munge(name, at)?, []) }
             .Name(resolve(s, name, at)?)
@@ -413,11 +416,13 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
 }
 
 /// True for a function of Clojure that can be a value, such as `+` in `(partial + 1)`.
-priv fn is_core(name: str) -> bool {
-    for x in bloonk.data.CORE {
-        if x == name { return true }
-    }
-    false
+priv fn is_core(name: str) -> bool { bloonk.data.is_core(name) }
+
+/// The Blood function for a name of `core/functions.bloonk`.
+priv fn core_path(name: str) -> Option<str> {
+    if name.contains(".") || name.contains("/") || name.ends_with("'") { return .None }
+    let path = "bloonk.data.core_${(try munge(name, Pos { line: 1, col: 1 })).ok() ?? return .None}"
+    if runtime_signature(path).is_empty() { .None } else { .Some(path) }
 }
 
 /// The field for a keyword, or nothing when only a map can have it.
@@ -467,6 +472,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
             if n != 1 { fail problem(at, "`mut` takes one local name") }
             let .Sym(name) = items[1].kind else { fail problem(at, "`mut` takes one local name") }
             let .Some(out) = find_local(s, name) else { fail problem(at, "`${name}` is not a local name here") }
+            s.muts += 1
             return .Mut(move out)
         },
         "match" => return analyze_match(mut s, at, items, tail)?,
@@ -482,8 +488,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         "unquote" | "unquote-splicing" => fail problem(at, "`~` works only inside a `` ` ``"),
         "ns" | "defn" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" => fail problem(at, "`${head}` can only be at the top level"),
         "&" => fail problem(at, "`&` is not a function"),
-        "when" | "cond" | "->" | "->>" | "when-let" | "case" | "doseq" => fail problem(at, "`${head}` is a macro, not a value"),
-        _ if s.macros.contains(head) => fail problem(at, "`${head}` is a macro, not a value"),
+        _ if is_core_macro(head) || s.macros.contains(head) => fail problem(at, "`${head}` is a macro, not a value"),
         _ => (),
     }
     if head.starts_with(".") {
@@ -507,9 +512,10 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
             return .Fail(node(mut s, items[1], false)?)
         }
         if is_core(head) {
-            let args = Node { at, expr: .Vector(arguments(mut s, items)?) }
+            let args = Node { at, expr: .Vector(still_arguments(mut s, items)?) }
             return .Call { target: "bloonk.data.run", args: [Node { at, expr: .Text(head.clone()) }, move args] }
         }
+        if core_path(head) is .Some(path) { return .Call { target: path, args: arguments(mut s, items)? } }
     }
     let target = resolve(s, head, items[0].at)?
     let args = arguments(mut s, items)?

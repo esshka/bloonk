@@ -17,6 +17,17 @@ test "conj changes a value in place at its last use, and a copy before that" {
     assert kept.contains("let bloonk_v0 = xs.clone();") || kept.contains("= xs.clone();")
 }
 
+test "a value that uses the collection too is made before the change, so nothing is copied" {
+    let loop_of = "(defn f [xs :- (Vec str)] :- (Map str i64) (reduce (fn [m x] (assoc m x (inc (get m x 0)))) {} xs))"
+    let out = adapted(loop_of)?
+    assert out.contains("= (std.Option.unwrap_or(std.Map.lookup(m, x), 0) + 1);") && !out.contains("m.clone()")
+    // A number takes its type from its place, so there it stays a copy.
+    assert adapted("(defn f [(move m) :- (Map str u64)] :- (Map str u64) (assoc m \"a\" (if (contains? m \"b\") 1 2)))")?.contains("m.clone()")
+    let updated = adapted("(defn f [xs] (reduce (fn [m x] (update m x (fnil inc 0))) {} xs))")?
+    assert !updated.contains("m.clone()") && !updated.contains("core_update")
+    assert !adapted("(defn f [xs] (reduce into [] xs))")?.contains("\"into\"")
+}
+
 test "the start value of reduce gets its type from the body" {
     assert adapted("(defn f [xs :- (Vec i64)] :- i64 (count (reduce conj [] xs)))")?.contains("let bloonk_item0: Vec<i64> = [];")
     let counts = "(defn f [xs :- (Vec str)] :- i64 (count (reduce (fn [m w] (assoc m w (inc (get m w 0)))) {} xs)))"
@@ -45,7 +56,7 @@ test "a literal gets a type only where its place gives none" {
 test "what the collection functions refuse" {
     assert refusal_of("(defn f [s :- str] :- str (conj s s))") == "2:27 `conj` does not work on the type `str`"
     assert refusal_of("(defn f [s :- str] :- str (conj (.-x s) s))").contains("does not know the type of the first value")
-    assert refusal_of("(defn f [] :- i64 (reduce + [1]))").contains("it needs a function, a start value and a vector")
+    assert refusal_of("(defn f [] :- i64 (reduce +))").contains("it needs a function, a start value and a vector")
     assert refusal_of("(defn f [] :- (Vec i64) (map (fn [a b] a) [1]))").contains("`map` needs a function that takes 1 value")
     assert refusal_of("(defn f [] :- (Vec i64) (map #(inc 1) [1]))").contains("`map` needs a function that takes 1 value")
     assert refusal_of("(defn f [] :- (Vec i64) (map #(map #(inc %) %) [1]))").contains("cannot be inside another")

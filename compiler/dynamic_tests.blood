@@ -57,6 +57,13 @@ test "numbers with a type stay with Blood" {
     assert dynamic("(defn f [n :- i64] :- i64 (+ n (quot n 2)))")? == "pub fn f(n: i64) -> i64 {\n    (n + ((n / 2) | 0))\n}"
 }
 
+test "tests of a typed number are operators, so a contract can use them" {
+    let out = dynamic("(defn f [n :- i64] :- bool {:pre [(pos? n)]} (odd? n))")?
+    assert out.contains("requires (n > 0)") && out.contains("((n % 2) != 0)")
+    assert dynamic("(defn f [a :- i64, b :- i64] :- i64 (max a b 3))")?.contains("std.num.max(std.num.max(a, b), 3)")
+    assert body_of("(zero? x)")? == "run(\"zero?\", [x])?"
+}
+
 test "a Val enters a typed place only through a check" {
     let out = dynamic("(defn f [x] :- i64 (let [n :- i64 (:n x)] n))")?
     assert out.starts_with("pub fn f(x: Val) -> i64\n    fails { Bad }\n")

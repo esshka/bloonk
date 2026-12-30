@@ -25,6 +25,8 @@ pub fn expand_all(forms: Vec<Form>, names: Vec<str>, known: Map<str, Form>) -> E
     let x = Expander { core: bloonk.core.bloonk_table(), names: names.clone(), known: known.clone(), asks: [] }
     let out: Vec<Form> = []
     for f in forms {
+        // As the last form of a file, for a REPL.
+        if head_name(f) == "comment" { continue }
         if head_name(f) == "defmacro" { out.push(f.clone()) } else { push_top(mut out, expand_form(mut x, f, 0)?) }
     }
     Expanded { forms: move out, asks: x.asks.clone() }

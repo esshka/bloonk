@@ -201,17 +201,50 @@ priv fn refuse_threads(s: Source, f: Form) needs { std.sys.Stdio } fails { Shown
     if f.kind is .List(items) | .Vector(items) | .Map(items) | .Set(items) { for x in items { refuse_threads(s, x)? } }
 }
 
-/// Makes `core/macros.blood` from `core/macros.bloonk`.
+/// Makes `core/macros.blood` from `core/macros.bloonk`, and `core/functions.blood` in the same way.
 priv fn make_core(file: str, source: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Error, NotOurs, std.Malformed, std.sys.IoError }
 {
     let s = read_source(file, std.path.resolve(file)?, source)?
+    if s.head.name == "bloonk.data" {
+        let module = analyze(expand_all(core_functions(s.forms), [], Map.new())?.forms)?
+        let (emitted, _) = generate(s.folder, made_path(s), "${s.stem}.bloonk", module)?
+        std.sys.Fs.write_atomic(made_path(s), emitted.text)?
+        return 0
+    }
     // `cond` in this file is the one that the compiler has already.
     let module = macro_module(Part { forms: macro_file(s.forms, own_keys(s.forms)?)?, source: s.clone() }, [])?
     let (emitted, _) = generate(s.folder, made_path(s), "${s.stem}.bloonk", module)?
     std.sys.Fs.write_atomic(made_path(s), emitted.text)?
     0
+}
+
+/// The functions with `core-` before their names, because the runtime has functions such as `keep` already. At the end
+/// comes a function that gives each one by its name.
+priv fn core_functions(forms: Vec<Form>) -> Vec<Form> {
+    let names = top_names(forms)
+    let at = forms[0].at
+    let out = [forms[0].clone()].to_vec()
+    for i in 1..forms.len() { out.push(core_named(forms[i], names)) }
+    let entries: Vec<Form> = []
+    for n in names {
+        if n.ends_with("'") { continue }
+        entries.push(Form { at, kind: .Text(n.clone()) })
+        entries.push(sym(at, "core-${n}"))
+    }
+    out.push(list(at, [sym(at, "defn"), sym(at, "core-functions"), Form { at, kind: .Vector([]) }, Form { at, kind: .Map(entries) }]))
+    out
+}
+
+priv fn core_named(f: Form, names: Vec<str>) -> Form {
+    match f.kind {
+        .Sym(n) if names.contains(n) => sym(f.at, "core-${n}"),
+        .List(xs) => list(f.at, [core_named(x, names) for x in xs]),
+        .Vector(xs) => Form { at: f.at, kind: .Vector([core_named(x, names) for x in xs]) },
+        .Map(xs) => Form { at: f.at, kind: .Map([core_named(x, names) for x in xs]) },
+        _ => f.clone(),
+    }
 }
 
 priv fn has_proofs(m: Module) -> bool { m.items.any { item => item is .Model(_) | .Property(_) } }

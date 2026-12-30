@@ -1,0 +1,121 @@
+(ns bloonk.data)
+
+; Functions of `clojure.core` that call a function of the user. A program gets them as Blood code, and the REPL of the
+; website runs this text. Only names without a `'` at the end are for the user. After a change: ./bloonk macros core/functions.bloonk, runtime/embed.sh, and build again.
+
+; `(map f xs ys ..)`: the shortest list decides.
+(defn map-many' [f colls]
+  (let [all (map vec colls)
+        n (reduce min (count (first all)) (map count all))]
+    (map (fn [i] (apply f (map (fn [xs] (get xs i)) all))) (range n))))
+
+; `(reduce f xs)`
+(defn reduce-first' [f xs]
+  (let [all (vec xs)]
+    (if (empty? all) (f) (reduce f (get all 0) (subvec all 1)))))
+
+(defn mapv [f & colls] (apply map f colls))
+(defn filterv [f xs] (filter f xs))
+(defn remove [f xs] (filter (fn [x] (not (f x))) xs))
+
+(defn map-indexed [f xs]
+  (let [all (vec xs)]
+    (map (fn [i] (f i (get all i))) (range (count all)))))
+
+(defn keep [f xs] (filter some? (map f xs)))
+(defn keep-indexed [f xs] (filter some? (map-indexed f xs)))
+(defn mapcat [f & colls] (vec (apply concat (apply map f colls))))
+
+(defn some [f xs]
+  (let [all (vec xs) n (count all)]
+    (loop [i 0]
+      (if (< i n)
+        (let [found (f (get all i))] (if found found (recur (+ i 1))))
+        nil))))
+
+(defn every? [f xs]
+  (let [all (vec xs) n (count all)]
+    (loop [i 0]
+      (cond (= i n) true
+            (f (get all i)) (recur (+ i 1))
+            :else false))))
+
+(defn not-any? [f xs] (not (some f xs)))
+(defn not-every? [f xs] (not (every? f xs)))
+
+; The number of items at the start for which `f` is true.
+(defn run-length' [f all]
+  (let [n (count all)]
+    (loop [i 0]
+      (if (and (< i n) (f (get all i))) (recur (+ i 1)) i))))
+
+(defn take-while [f xs] (let [all (vec xs)] (take (run-length' f all) all)))
+(defn drop-while [f xs] (let [all (vec xs)] (drop (run-length' f all) all)))
+(defn split-with [f xs] (let [all (vec xs)] (split-at (run-length' f all) all)))
+
+(defn group-by [f xs] (grouped' (map f xs) xs))
+
+; A part goes from `start` to the first item with another key.
+(defn partition-by [f xs]
+  (let [all (vec xs) ks (map f all) n (count all)]
+    (loop [i 1 start 0 out []]
+      (cond (> i n) out
+            (and (< i n) (= (get ks i) (get ks (- i 1)))) (recur (+ i 1) start out)
+            :else (recur (+ i 1) i (conj out (subvec all start i)))))))
+
+; A comparison of the user gives true, or a number below 0, when `a` comes before `b`.
+(defn is-before' [less a b]
+  (let [c (less a b)] (if (number? c) (neg? c) (true? c))))
+
+(defn merged' [less a b]
+  (loop [i 0 j 0 out []]
+    (cond (= i (count a)) (into out (subvec b j))
+          (= j (count b)) (into out (subvec a i))
+          (is-before' less (get b j) (get a i)) (recur i (+ j 1) (conj out (get b j)))
+          :else (recur (+ i 1) j (conj out (get a i))))))
+
+; `(sort less xs)`
+(defn sort-with' [less xs]
+  (let [all (vec xs) n (count all)]
+    (if (< n 2)
+      all
+      (let [half (quot n 2)]
+        (merged' less (sort-with' less (subvec all 0 half)) (sort-with' less (subvec all half)))))))
+
+; The place of each item keeps equal ones in their order. As in Clojure, one item alone does not call `f`.
+(defn sort-by [f less-or-xs & more]
+  (cond more (sort-with' (fn [a b] (less-or-xs (f a) (f b))) (first more))
+        (< (count less-or-xs) 2) (vec less-or-xs)
+        :else (map peek (sort (map-indexed (fn [i x] [(f x) i x]) less-or-xs)))))
+
+(defn update [m k f & more] (assoc m k (apply f (get m k) more)))
+(defn update-in [m ks f & more] (assoc-in m ks (apply f (get-in m ks) more)))
+(defn update-vals [m f] (reduce (fn [all [k v]] (assoc all k (f v))) {} m))
+(defn update-keys [m f] (reduce (fn [all [k v]] (assoc all (f k) v)) {} m))
+
+(defn reduce-kv [f start m]
+  (reduce (fn [all [k v]] (f all k v)) start (if (vector? m) (map-indexed vector m) m)))
+
+(defn merge-with [f & maps]
+  (if (some identity maps)
+    (reduce (fn [all m]
+              (reduce (fn [all [k v]] (assoc all k (if (contains? all k) (f (get all k) v) v))) all m))
+            {} maps)
+    nil))
+
+(defn complement [f] (fn [& xs] (not (apply f xs))))
+(defn constantly [x] (fn [& _] x))
+(defn juxt [f & more] (fn [& xs] (map (fn [g] (apply g xs)) (cons f more))))
+
+(defn fnil [f & others]
+  (fn [& xs]
+    (apply f (map-indexed (fn [i x] (if (and (nil? x) (< i (count others))) (nth others i) x)) xs))))
+
+(defn every-pred [& fs] (fn [& xs] (every? (fn [f] (every? f xs)) fs)))
+(defn some-fn [& fs] (fn [& xs] (some (fn [f] (some f xs)) fs)))
+
+(defn max-key [f x & more] (reduce (fn [a b] (if (> (f a) (f b)) a b)) x more))
+(defn min-key [f x & more] (reduce (fn [a b] (if (< (f a) (f b)) a b)) x more))
+
+(defn repeatedly [n f] (map (fn [_] (f)) (range n)))
+(defn run! [f xs] (reduce (fn [_ x] (f x) nil) nil xs))

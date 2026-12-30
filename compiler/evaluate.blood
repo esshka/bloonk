@@ -47,15 +47,17 @@ priv fn go_list(g: Program, mut m: Machine, mut l: Locals, head: str, items: Vec
 }
 
 /// True for a name that the user made. It wins over a function of Clojure.
-priv fn is_bound(g: Program, l: Locals, name: str) -> bool { l.names.contains(name) || g.functions.contains(name) || g.values.contains(name) }
+priv fn is_bound(g: Program, l: Locals, name: str) -> bool { l.names.contains(name) || !l.is_core && (g.functions.contains(name) || g.values.contains(name)) }
 
 priv fn name_value(g: Program, l: Locals, name: str) -> bloonk.data.Val fails { bloonk.data.Bad } {
     for i in 0..l.names.len() {
         let k = l.names.len() - 1 - i
         if l.names[k] == name { return l.values[k].clone() }
     }
-    if g.functions.lookup(name) is .Some(n) { return code_value(g, n, Locals { names: [], values: [] }) }
-    if g.values.lookup(name) is .Some(v) { return v.clone() }
+    let none = Locals { names: [], values: [], is_core: false }
+    if !l.is_core && g.functions.lookup(name) is .Some(n) { return code_value(g, n, none) }
+    if !l.is_core && g.values.lookup(name) is .Some(v) { return v.clone() }
+    if g.core.lookup(name) is .Some(n) && (l.is_core || !name.ends_with("'")) { return code_value(g, n, none) }
     if unalias(g.aliases, name).starts_with(STRING_HOME) { return bloonk.data.string_function(if (try name.find("/")) is .Ok(i) { name[i + 1..].clone() } else { name.clone() }) }
     if !is_core(name) { fail bloonk.data.bad("`${name}` is not defined") }
     bloonk.data.core(name)
@@ -258,7 +260,7 @@ priv fn do_of(items: Vec<Form>, from: u64, to: u64) -> Vec<Form> {
 }
 
 priv fn call_function(g: Program, mut m: Machine, name: str, args: Vec<bloonk.data.Val>) -> bloonk.data.Val fails { bloonk.data.Bad } {
-    apply_value(g, mut m, name_value(g, Locals { names: [], values: [] }, name)?, args)?
+    apply_value(g, mut m, name_value(g, Locals { names: [], values: [], is_core: g.core.contains(name) && !g.functions.contains(name) }, name)?, args)?
 }
 
 /// Like `bloonk.data.call`, for functions whose code is a form too.
@@ -284,7 +286,10 @@ priv fn call_made(g: Program, mut m: Machine, it: bloonk.data.Function, is_made:
             for i in 0..last { out = apply_value(g, mut m, it.held[last - 1 - i], [out.clone()])? }
             out
         },
-        // These four call a function, so they must not go to the ones in `bloonk.data`.
+        // These call a function, so they must not go to the ones in `bloonk.data`.
+        "map" if args.len() > 2 => call_function(g, mut m, MANY, [args[0].clone(), .List([args[i].clone() for i in 1..args.len()])])?,
+        "reduce" if args.len() == 2 => call_function(g, mut m, FIRST, args)?,
+        "sort" if args.len() == 2 => call_function(g, mut m, WITH, args)?,
         "map" if args.len() == 2 => .Vector([apply_value(g, mut m, args[0], [x.clone()])? for x in bloonk.data.items(args[1])?]),
         "filter" if args.len() == 2 => .Vector([x.clone() for x in bloonk.data.items(args[1])? if bloonk.data.is_true(apply_value(g, mut m, args[0], [x.clone()])?)]),
         "reduce" if args.len() == 3 => {
@@ -304,7 +309,7 @@ priv fn call_made(g: Program, mut m: Machine, it: bloonk.data.Function, is_made:
 priv fn call_code(g: Program, mut m: Machine, it: bloonk.data.Function, args: Vec<bloonk.data.Val>) -> bloonk.data.Val fails { bloonk.data.Bad } {
     if args.len() < it.takes || args.len() > it.takes && !it.has_rest { fail bloonk.data.bad("`${it.name}` cannot take ${args.len()} values") }
     let n = if it.held[1] is .Int(i) { i.to_u64() } else { 0 }
-    let l = Locals { names: [], values: [] }
+    let l = Locals { names: [], values: [], is_core: g.codes[n].is_core }
     for i in 1..it.held.len() / 2 {
         if it.held[i * 2] is .Text(name) { l.names.push(name.clone()) }
         l.values.push(it.held[i * 2 + 1].clone())

@@ -1,0 +1,40 @@
+(ns demo.orders)
+
+; More functions of Clojure on plain data. The tests here also run on real Clojure.
+
+(defn open-orders []
+  [{:who "Ann" :what :tea :price 3 :gift {:text "for Bo"}}
+   {:who "Bo" :what :cake :price 5}
+   {:who "Ann" :what :cake :price 5}])
+
+(defn spent [orders]
+  (reduce (fn [all {:keys [who price]}] (update all who (fnil + 0) price)) {} orders))
+
+(defn best-first [orders]
+  (sort-by last > (spent orders)))
+
+(defn gift-text [order]
+  (some-> order :gift :text (str "!")))
+
+(defn labels [orders]
+  (for [{:keys [who what price]} orders
+        :when (> price 3)
+        :let [n (name what)]]
+    (str who ": " n)))
+
+(deftest lists
+  (is (= (take 2 (range 10)) [0 1]))
+  (is (= (into #{} (map :what (open-orders))) #{:tea :cake}))
+  (is (= (map count (vals (group-by :what (open-orders)))) [1 2]))
+  (is (= (labels (open-orders)) ["Bo: cake" "Ann: cake"]))
+  (is (every? pos? (map :price (open-orders)))))
+
+(deftest maps
+  (is (= (spent (open-orders)) {"Ann" 8 "Bo" 5}))
+  (is (= (map gift-text (open-orders)) ["for Bo!" nil nil]))
+  (is (= (get-in (assoc-in {} [:a :b] 1) [:a :b]) 1))
+  (is (= (cond-> {:a 1} true (update :a inc) false (assoc :b 2)) {:a 2})))
+
+(defn main []
+  (doseq [[who sum] (best-first (open-orders))]
+    (println who "pays" sum)))

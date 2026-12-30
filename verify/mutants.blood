@@ -11,6 +11,8 @@ enum Check {
     Programs(u64),
     /// The same for random REPL sessions.
     Session(u64),
+    /// The fixed forms with the functions and macros of Clojure.
+    Forms,
     /// The editor server against the real one of Clojure.
     Editor,
 }
@@ -68,7 +70,7 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
     let code = std.sys.Fs.read_text(path)?
     if code.split(b.right).len() != 2 { return "NOT FOUND, the code for this break changed" }
     std.sys.Fs.write_atomic(path, code.replace(b.right, b.broken))?
-    if b.file.starts_with("runtime") { let _ = run(copy, ["sh", "runtime/embed.sh"], 0)? }
+    if b.file.starts_with("runtime") || b.file == "core/functions.blood" { let _ = run(copy, ["sh", "runtime/embed.sh"], 0)? }
     if b.check is .Laws(laws) {
         let (is_ok, said) = try { run(copy, [blood.clone(), "test", laws.clone()], LAWS_TIME)? } catch {
             std.sys.IoError { kind: .TimedOut, .. } => return "found, it never ends",
@@ -81,11 +83,12 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
     if !is_built { return "NOT FOUND, this copy does not compile" }
     let words: Vec<str> = match b.check {
         .Programs(seed) => ["clojure", "-M", "test/programs.clj", "./bloonk", "${seed}", "12"],
+        .Forms => ["clojure", "-M", "test/random.clj", "./bloonk", "test/forms.clj"],
         .Session(seed) => ["clojure", "-M", "test/repl.clj", "./bloonk", "${seed}", "25"],
         _ => ["clojure", "-J-Djdk.attach.allowAttachSelf", "-Sdeps", "{:deps {nrepl/nrepl {:mvn/version \"1.3.1\"}}}", "-M", "test/nrepl.clj", "./bloonk"],
     }
     let (_, said) = run(copy, words, 0)?
-    if said.contains("DIFFERENT") { "found" } else { "NOT FOUND" }
+    if said.contains("DIFFERENT") || b.check is .Forms && said.contains(" are different") && !said.contains(", 0 are different") { "found" } else { "NOT FOUND" }
 }
 
 fn breaks() -> Vec<Break> { [
@@ -213,6 +216,26 @@ fn breaks() -> Vec<Break> { [
         right: r#"                held.push(f.clone())
 "#,
         broken: "",
+    },
+    Break {
+        what: "sort changes the places of equal numbers", file: "runtime/core.blood", check: .Forms,
+        right: r#"compared(a[i], b[j])? <= 0"#,
+        broken: r#"compared(a[i], b[j])? < 0"#,
+    },
+    Break {
+        what: "sort with a function changes the places of equal values", file: "core/functions.blood", check: .Forms,
+        right: r#"} else if bloonk.data.is_true(core_is_before_SINGLEQUOTE_(less, bloonk.data.get(b, bloonk.data.val(j)), bloonk.data.get(a, bloonk.data.val(i)))?) {"#,
+        broken: r#"} else if !bloonk.data.is_true(core_is_before_SINGLEQUOTE_(less, bloonk.data.get(a, bloonk.data.val(i)), bloonk.data.get(b, bloonk.data.val(j)))?) {"#,
+    },
+    Break {
+        what: "odd? on a typed number is even?", file: "compiler/dynamic.blood", check: .Laws("compiler/dynamic_tests.blood"),
+        right: r#""odd?" => "!=""#,
+        broken: r#""odd?" => "==""#,
+    },
+    Break {
+        what: "a function of Clojure on the page calls one of the user", file: "compiler/evaluate.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"    if !l.is_core && g.functions.lookup(name) is"#,
+        broken: r#"    if g.functions.lookup(name) is"#,
     },
     Break {
         what: ":or counts also when the key is there", file: "compiler/pattern.blood", check: .Laws("compiler/play_tests.blood"),

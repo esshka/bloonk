@@ -7,6 +7,19 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Use about 160 functions of Clojure, such as `range`, `into`, `sort-by`, `take`, `some`, `every?`, `group-by`, `partition`, `update`, `get-in` and `merge`. Before, there were 53. The [guide](GUIDE.md#functions-and-macros-of-clojure) has the list.
+- Use more macros of Clojure: `for`, `when-not`, `if-not`, `if-some`, `when-some`, `condp`, `dotimes`, `as->`, `some->`, `some->>`, `cond->`, `cond->>` and `comment`.
+- Give `map` more than one list, and `reduce` no start value: `(map + xs ys)` and `(reduce + xs)`.
+- Use `pos?`, `even?`, `max` and others on typed numbers in a contract: `:pre [(pos? n)]`.
+
+### Changed
+
+- The names of the new macros are not free for your own functions, macros and locals. If you have a function `for` or `comment`, give it another name.
+- `(assoc m k (inc (get m k 0)))` in a loop changes the map in place. Before, it made a copy for each item. In a test with 20,000 items and 1,000 keys, the time went from 0.4 s to less than 0.03 s.
+- Functions of Clojure such as `first`, `empty?` and `vector?` do not copy their values any more, so they are fast on long lists.
+
 ## [0.17.0] - 2026-12-30
 
 ### Added

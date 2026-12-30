@@ -1,5 +1,6 @@
 ;; Random programs must mean the same in Bloonk and in real Clojure.
 ;; Makes COUNT expressions from the number SEED, runs each one in both, and compares the results.
+;; With a file in place of SEED, it takes the expressions from there.
 ;; Usage: clojure -M test/random.clj BLOONK SEED COUNT, or test/play.mjs in place of BLOONK for the REPL of the web page
 (require '[clojure.edn :as edn]
          '[clojure.java.io :as io]
@@ -8,8 +9,9 @@
 
 (let [[bloonk seed total] *command-line-args*]
   (def bloonk (.getAbsolutePath (io/file bloonk)))
-  (def random (java.util.Random. (parse-long seed)))
-  (def total (parse-long total)))
+  (def file (when-not (parse-long seed) (read-string (str "[" (slurp seed) "\n]"))))
+  (def random (java.util.Random. (or (parse-long seed) 0)))
+  (def total (if file (count file) (parse-long total))))
 
 (defn pick [xs] (nth xs (.nextInt random (count xs))))
 (defmacro one-of
@@ -47,6 +49,10 @@
              (list 'reduce '+ (n) (expr :vec env (dec d)))
              (let [a (gensym "a") b (gensym "b")]
                (list 'reduce (list 'fn [a b] (expr :int (assoc env a :int b :int) (dec d))) (n) (expr :vec env (dec d))))
+             (list (pick '[max min]) (n) (n)) (list 'reduce (pick '[max min]) (n) (expr :vec env (dec d))) (list 'reduce '+ (expr :vec env (dec d)))
+             (list 'abs (n)) (list 'nth (expr :vec env (dec d)) (.nextInt random 3) (n)) (list 'last (list 'cons (n) (expr :vec env (dec d))))
+             (list 'get-in (list 'same {:a {:b (n)}}) [:a (pick [:b :c])] (n)) (list 'count (list 'partition (inc (.nextInt random 3)) (expr :vec env (dec d))))
+             (list 'reduce-kv (list 'fn '[a _ v] '(+ a v)) (n) (expr :map env (dec d))) (list 'compare (n) (n))
              (list 'count (list 'set (expr :vec env (dec d)))) (list 'reduce '+ 0 #{(n)}) (list 'count (list 'disj (list 'set (expr :vec env (dec d))) (n)))
              (list 'count (list 'str/split (expr :str env (dec d)) (pattern) (- (.nextInt random 5) 1)))
              (list 'get (list 'same {:a (n)}) :a 0)
@@ -63,6 +69,8 @@
     (plain (chance 2))
     (let [n #(expr :int env (dec d)) b #(expr :bool env (dec d)) x #(expr (pick [:int :str :vec :map :key]) env (dec d))]
       (one-of (list (pick '[< > <= >= = not=]) (n) (n) (n)) (list 'contains? (list 'set (expr :vec env (dec d))) (n)) (list '= (list 'set (expr :vec env (dec d))) #{(n)})
+             (list (pick '[even? odd? zero? pos? neg?]) (n)) (list (pick '[every? not-any?]) (pick '[even? pos? (complement odd?) #{1 2 3}]) (expr :vec env (dec d)))
+             (list '= (list 'some (pick '[#{1 2 3} (fn [x] (if (pos? x) x))]) (expr :vec env (dec d))) (n)) (list (pick '[some? number? int? vector? coll? true?]) (list 'same (x)))
              (list (pick '[str/includes? str/starts-with? str/ends-with?]) (expr :str env (dec d)) (expr :str env (dec d))) (list 'str/blank? (expr :str env (dec d)))
              (list (pick '[< > <= >=]) (n) (n)) (list '= (n) (n)) (list 'not= (n) (n)) (list 'not (b))
              (list 'and (b) (b)) (list 'or (b) (b)) (list '= (list 'same (x)) (list 'same (x)))
@@ -87,6 +95,12 @@
              (list 'vec (list 'map (list 'fn [x] (expr :int inner (dec d))) (v)))
              (list 'vec (list 'filter (list 'fn [x] (expr :bool inner (dec d))) (v)))
              (list 'vec (list 'map (pick '[inc dec (partial + 2) (comp inc dec)]) (v)))
+             (list 'vec (list (pick '[take drop take-last drop-last]) (- (.nextInt random 5) 1) (v))) (list 'vec (list (pick '[sort reverse distinct flatten]) (v)))
+             (list 'vec (list 'sort (pick '[> < (fn [a b] (< a b)) (fn [a b] (compare b a))]) (v))) (list 'vec (list 'sort-by '- (v))) (list 'vec (list (pick '[remove take-while drop-while filterv]) (pick '[even? pos? #{1 2}]) (v)))
+             (list 'into (list 'vec (v)) (v)) (list 'mapv '+ (v) (v)) (list 'vec (list 'mapcat (list 'fn [x] [x (expr :int inner (dec d))]) (v)))
+             (list 'vec (list 'range (- (.nextInt random 9) 2) (.nextInt random 9) (inc (.nextInt random 3)))) (list 'vec (list 'interleave (v) (v)))
+             (list 'vec (list 'for [x (v) :when (expr :bool inner (dec d)) :let [(gensym "y") x]] (expr :int inner (dec d)))) (list 'vec (list 'map-indexed '(fn [i x] (- x i)) (v)))
+             (list 'vec (list 'apply 'concat (list 'partition-by (pick '[even? pos?]) (v)))) (list 'vec (list 'keep '#{1 2 3} (v))) (list 'vec (list 'sort-by '(juxt even? -) (v)))
              (list 'assoc (list 'vec (list 'same (v))) 0 (expr :int env (dec d)))
              (vec (repeatedly (inc (.nextInt random 3)) #(expr :int env (dec d))))))))
 
@@ -96,6 +110,9 @@
     (let [m #(expr :map env (dec d))]
       (one-of (list 'assoc (list 'same (m)) (pick [:a :b :c]) (expr :int env (dec d)))
              (list 'dissoc (list 'same (m)) (pick [:a :b :c]))
+             (list 'merge (m) (m)) (list 'merge-with (pick '[+ - max]) (m) (m)) (list 'update (list 'same (m)) (pick [:a :b :c]) '(fnil + 5) (expr :int env (dec d)))
+             (list 'select-keys (list 'same (m)) [:a (pick [:b :c])]) (list 'zipmap [:a :b] (expr :vec env (dec d))) (list 'update-vals (m) (pick '[inc -]))
+             (list 'cond-> (list 'same (m)) (expr :bool env (dec d)) (list 'assoc :b (expr :int env (dec d)))) (list 'into (m) [[:c (expr :int env (dec d))]])
              {(pick [:a :b]) (expr :int env (dec d)) :c (expr :int env (dec d))}))))
 
 (defn any-kind [kind env d]
@@ -109,6 +126,9 @@
            (let [a (gensym "a") all (gensym "all")]
              (list 'let [[a :as all] (list 'same [(expr :int env (dec d)) 2])] (expr kind (assoc env a :int all :vec) (dec d))))
            (list 'do (expr other env (dec d)) (x))
+           (list 'if-not (expr :bool env (dec d)) (x) (x)) (list 'if-some [n (list 'same (expr other env (dec d)))] (expr kind (assoc env n other) (dec d)) (x))
+           (list 'some-> (list 'same {:a {:b (x)}}) :a :b) (list 'as-> (expr other env (dec d)) n (expr kind (assoc env n other) (dec d)))
+           (list 'condp '= (list 'same (expr :int env (dec d))) 0 (x) 1 (x) (x)) (list (list 'constantly (x)) 1)
            (list 'cond (expr :bool env (dec d)) (x) :else (x))
            (list 'when-let [n (list 'same (expr other env (dec d)))] (expr kind (assoc env n other) (dec d)))
            (list 'case (list 'same (expr :int env (dec d))) 0 (x) (list 1 2) (x) (x))
@@ -132,7 +152,7 @@
             :map (table env d)
             :key (plain (pick [:a :b])))))
 
-(def exprs (vec (repeatedly total #(expr :any {} (inc (.nextInt random 5))))))
+(def exprs (or file (vec (repeatedly total #(expr :any {} (inc (.nextInt random 5)))))))
 
 (defn in-clojure [x]
   (binding [*ns* (create-ns 'random.clojure)]

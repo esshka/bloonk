@@ -32,13 +32,16 @@ pub fn answer_text(text: str) -> str fails { std.json.Bad } {
 
 /// The code of one `fn` or `defn`, with plain names for its parameters.
 /// `own` is the name that a `fn` has for itself, or empty.
-priv struct Code { name: str, own: str, params: Vec<str>, has_rest: bool, body: Form }
+/// Code from `core/functions.bloonk` has `is_core`, and does not see the names of the session.
+priv struct Code { name: str, own: str, params: Vec<str>, has_rest: bool, body: Form, is_core: bool }
 
 /// The code and the values of a session.
 priv struct Program {
     codes: Vec<Code>
     /// The number of the code for each `defn`.
     functions: Map<str, u64>
+    /// The same for the functions of `core/functions.bloonk` that the code needs.
+    core: Map<str, u64>
     values: Map<str, bloonk.data.Val>
     /// The names from `(require '[clojure.string :as str])`.
     aliases: Vec<Alias>
@@ -52,7 +55,7 @@ priv struct Machine {
 }
 
 /// The names in a function, and their values. The last one of a name counts.
-priv struct Locals { names: Vec<str>, values: Vec<bloonk.data.Val> }
+priv struct Locals { names: Vec<str>, values: Vec<bloonk.data.Val>, is_core: bool }
 
 /// The value of a form, or the arguments of a `recur`.
 priv enum Went { Value(bloonk.data.Val), Again(Vec<bloonk.data.Val>) }
@@ -64,7 +67,7 @@ priv const DEEPEST: u64 = 1200
 
 priv fn answer_line(asked: Asked) -> Answered {
     let session: str = if asked.session.is_empty() { "(ns user)\n" } else { asked.session.clone() }
-    let g = Program { codes: [], functions: Map.new(), values: Map.new(), aliases: [] }
+    let g = Program { codes: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: [] }
     let m = Machine { out: "", depth: 0 }
     if (try bloonk.data.read_edn(if asked.values.is_empty() { "{}" } else { asked.values })).ok() is .Some(.Map(all)) {
         for (k, v) in all.entries() { if k is .Text(name) { g.values.insert(name.clone(), v.clone()) } }
@@ -132,7 +135,8 @@ priv fn play_part(mut g: Program, mut m: Machine, mut session: str, line: str, p
     load_functions(mut g, top)?
     g.aliases = aliases.clone()
     let scope = part_scope()
-    let none = Locals { names: [], values: [] }
+    let none = Locals { names: [], values: [], is_core: false }
+    load_core(mut g, checked)?
     for i in 0..steps.len() {
         let ready = lowered(mut g, mut scope, steps[i])?
         if ready.kind is .List(xs) && head_name(ready) == "bloonk.session/put" && xs[1].kind is .Text(name) && xs[3].kind is .Text(shown) {
@@ -225,9 +229,10 @@ priv fn expand_here(forms: Vec<Form>) -> Vec<Form> fails { Error } {
     if state.asks.is_empty() { return state.forms }
     let part = expand_all(macro_file(forms, own)?, names, known)?
     if !part.asks.is_empty() { fail problem(part.asks[0].at, "a macro cannot run another macro of its own file, only make code that uses it: write a function for the shared part") }
-    let g = Program { codes: [], functions: Map.new(), values: Map.new(), aliases: read_head(forms)?.aliases }
+    let g = Program { codes: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: read_head(forms)?.aliases }
     let m = Machine { out: "", depth: 0 }
     load_functions(mut g, part.forms)?
+    load_core(mut g, part.forms)?
     let macros = (try call_function(g, mut m, TABLE, [])).ok() ?? .Nil
     let rounds: u64 = 0
     while !state.asks.is_empty() {
@@ -250,13 +255,14 @@ priv fn expand_here(forms: Vec<Form>) -> Vec<Form> fails { Error } {
 
 /// `open_params` and `open_bindings` need a scope only to count names.
 priv fn part_scope() -> Scope {
-    Scope { top: [], aliases: [], locals: [], target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: [], values: [], parts: 0 }
+    Scope { top: [], aliases: [], locals: [], target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: [], values: [], parts: 0, muts: 0 }
 }
 
 /// Makes the code of each `defn` in `forms`.
 priv fn load_functions(mut g: Program, forms: Vec<Form>) fails { Error } {
     g.codes = []
     g.functions = Map.new()
+    g.core = Map.new()
     for f in forms {
         let .List(items) = f.kind else { continue }
         if head_name(f) != "defn" { continue }
@@ -268,6 +274,40 @@ priv fn load_functions(mut g: Program, forms: Vec<Form>) fails { Error } {
     }
 }
 
+/// `(map f xs ys)`, `(reduce f xs)` and `(sort f xs)`, which `evaluate.blood` calls by these names.
+priv const MANY: str = "map-many'"
+priv const FIRST: str = "reduce-first'"
+priv const WITH: str = "sort-with'"
+
+/// Makes the code of each function of `core/functions.bloonk` that `forms` need, and of the ones that these need.
+priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
+    let all = read(CORE_FUNCTIONS)?
+    let used: Vec<str> = [MANY.clone(), FIRST.clone(), WITH.clone()]
+    for f in forms { note_names(f, mut used) }
+    let is_in = [false for _ in all]
+    let is_done = false
+    while !is_done {
+        is_done = true
+        for i in 1..all.len() {
+            let .List(items) = all[i].kind else { continue }
+            if is_in[i] || !(items[1].kind is .Sym(name) && used.contains(name)) { continue }
+            is_in[i] = true
+            is_done = false
+            note_names(all[i], mut used)
+        }
+    }
+    let from = g.codes.len()
+    let chosen = [all[i].clone() for i in 0..all.len() if is_in[i]]
+    for f in expand_all(chosen, [], Map.new())?.forms {
+        let .List(items) = f.kind else { continue }
+        let .Sym(name) = items[1].kind else { continue }
+        let scope = part_scope()
+        let n = add_code(mut g, mut scope, f.at, name, items, 2)?
+        g.core.insert(name.clone(), n)
+    }
+    for i in from..g.codes.len() { g.codes[i].is_core = true }
+}
+
 /// `items[from]` are the parameters, and then comes the body.
 priv fn add_code(mut g: Program, mut s: Scope, at: Pos, name: str, items: Vec<Form>, from: u64) -> u64 fails { Error } {
     let .Vector(params) = items[from].kind else { fail problem(items[from].at, "expected the parameters in `[ ]` here") }
@@ -276,7 +316,7 @@ priv fn add_code(mut g: Program, mut s: Scope, at: Pos, name: str, items: Vec<Fo
     for x in open_body(at, opened.lets, items, from + 1) { body.push(lowered(mut g, mut s, x)?) }
     let names = [if q.kind is .Sym(n) { n.clone() } else { "_" } for q in opened.params]
     if opened.has_rest { names.push(REST.clone()) }
-    g.codes.push(Code { name: name.clone(), own: "", params: move names, has_rest: opened.has_rest, body: list(at, move body) })
+    g.codes.push(Code { name: name.clone(), own: "", params: move names, has_rest: opened.has_rest, body: list(at, move body), is_core: false })
     g.codes.len() - 1
 }
 
@@ -295,11 +335,16 @@ priv fn lowered(mut g: Program, mut s: Scope, f: Form) -> Form fails { Error } {
             if head == "let" && items[1].kind is .Vector(xs) {
                 let bindings: Vec<Form> = []
                 let plain = open_bindings(mut s, xs)?
-                for i in 0..plain.len() / 2 {
-                    let keys = binding_keys(plain[i * 2])?
-                    let v = lowered(mut g, mut s, plain[i * 2 + 1])?
+                let i: u64 = 0
+                while i < plain.len() {
+                    let name = plain[i]
+                    // Only a macro of Bloonk can put a type here, and it is always `Val`.
+                    let at = i + 1 + type_at(plain, i + 1).len()
+                    i = at + 1
+                    let keys = binding_keys(name)?
+                    let v = lowered(mut g, mut s, plain[at])?
                     if keys.is_empty() {
-                        bindings.push(plain[i * 2].clone())
+                        bindings.push(name.clone())
                         bindings.push(move v)
                         continue
                     }

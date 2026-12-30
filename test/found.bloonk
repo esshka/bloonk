@@ -113,6 +113,28 @@
   (provide [std.sys.Stdio.Null]
     (is (= (asked (Box {:items [1 2 3]})) ["78" 3]))))
 
+; A block of code can be a value for a function of Clojure.
+(deftest blocks-in-calls
+  (let [n 2]
+    (is (= (first (if (= n 2) [n 5] [])) 2))
+    (is (= (count (partition 2 (assoc (vec [n 3]) 0 7))) 1))
+    (is (= (nth (let [a [1 2]] a) (try (dec n) (catch Exception _ 0))) 2))
+    (is (vector? (case n 1 "a" [n])))
+    (is (= (last (loop [i 0 all []] (if (= i n) all (recur (inc i) (conj all i))))) 1))
+    (is (empty? (do n [])))
+    (is (= (reverse (when-let [x (get {:a 1} :a)] [x 2])) [2 1]))))
+
+; `conj` and `assoc` take the collection as it is before their values change it.
+(deftest a-value-that-changes-the-collection
+  (let [xs :- (Vec i64) [1]]
+    (is (= (conj xs (do (.push (mut xs) 9) (count xs))) [1 2]))
+    (is (= xs [1 9]))
+    (is (= (assoc xs 0 (do (.push (mut xs) 8) (count xs))) [3 9])))
+  (let [xs :- (Vec i64) [1]]
+    (is (= (list xs (do (.push (mut xs) 9) (count xs)) xs) [[1] 2 [1 9]])))
+  (let [m :- Val {:a 1}]
+    (is (= (assoc m :b (do (bloonk.data/dissoc (mut m) :a) (count m))) {:a 1 :b 0}))))
+
 ; The old struct is made before the new values of `assoc`.
 (defn said [n :- i64] :- i64 {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println n) n)
 (defn made [] :- Box {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (Box {:items [(said 1)]}))

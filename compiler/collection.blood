@@ -5,6 +5,18 @@ namespace bloonk
 priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
     if concurrent(mut s, at, head, items)? is .Some(expr) { return .Some(expr) }
     let n = items.len() - 1
+    // `run` has these for more lists, and for no start value.
+    if head == "map" && n > 2 || head == "reduce" && n == 2 { return .None }
+    // `map` and `filter` give a vector already.
+    if n == 2 && head == "mapv" { return collection(mut s, at, "map", items)? }
+    if n == 2 && head == "filterv" { return collection(mut s, at, "filter", items)? }
+    if n >= 3 && head == "update" { return .Some(updated(mut s, at, items)?) }
+    if n == 2 && head == "into" && !(items[1].kind is .Vector(_) | .Map(_) | .Set(_)) {
+        let (kept, names, bindings) = held(mut s, [items[1].clone(), items[2].clone()])?
+        s.locals.truncate(kept)
+        let pour = Node { at, expr: .Call { target: "bloonk.data.pour", args: [Node { at, expr: .Mut(names[0].clone()) }, name_node(at, names[1])] } }
+        return .Some(.Let { bindings, body: Node { at, expr: .Do([pour, name_node(at, names[0])]) } })
+    }
     let is_ok = match head {
         "count" => n == 1,
         "get" => n == 2 || n == 3,
@@ -13,6 +25,7 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
         "map" | "filter" | "contains?" => n == 2,
         "dissoc" => n >= 2,
         "keys" | "vals" | "nil?" | "pr-str" => n == 1,
+        "remove" => n == 2,
         "partial" | "comp" => n >= 1,
         "apply" => n >= 2,
         "reduce" => n == 3,
@@ -26,7 +39,7 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
         let hint = if head == "reduce" { ": it needs a function, a start value and a vector" } else { "" }
         fail problem(at, "`${head}` cannot take ${n} values here${hint}")
     }
-    if (head == "map" || head == "filter" || head == "reduce") && !is_inline(items[1]) {
+    if (head == "map" || head == "filter" || head == "remove" || head == "reduce") && !is_inline(items[1]) {
         // The function is a value, so it is made once, before the loop. No user name starts with a blank.
         let f = node(mut s, items[1], false)?
         let kept = s.locals.len()
@@ -39,14 +52,15 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
         return .Some(.Let { bindings: [move binding], body: Node { at, expr: walk ?? .Unit } })
     }
     .Some(match head {
-        "map" | "filter" => {
+        "map" | "filter" | "remove" => {
             let source = node(mut s, items[2], false)?
             let (names, body) = inline_fn(mut s, items[1], 1, head)?
             let item = names[0].clone()
             if head == "map" {
                 .Each { item: move item, source: move source, keep: Node { at, expr: .Bool(true) }, body: move body }
             } else {
-                .Each { item: item.clone(), source: move source, keep: move body, body: Node { at, expr: .Name(item) } }
+                let keep = if head == "remove" { Node { at, expr: .Prefix { op: "!", arg: move body } } } else { body }
+                .Each { item: item.clone(), source: move source, keep: move keep, body: Node { at, expr: .Name(item) } }
             }
         },
         "reduce" => {
@@ -57,8 +71,13 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
             .Fold { acc: move acc, item: names[1].clone(), source: move source, body: move body }
         },
         "assoc" if has_field_names(items) => {
+            let muts = s.muts
             let base = node(mut s, items[1], false)?
-            .Build { path: "", fields: field_inits(mut s, items, 2)?, base: [move base] }
+            let fields = field_inits(mut s, items, 2)?
+            .Build { path: "", fields: move fields, base: [if s.muts > muts { block_of(base) } else { base }] }
+        },
+        "assoc" | "conj" => {
+            .Core { name: head.clone(), args: still_arguments(mut s, items)? }
         },
         "ex-info" => {
             let args = arguments(mut s, items)?
@@ -67,6 +86,55 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
         },
         _ => .Core { name: head.clone(), args: arguments(mut s, items)? },
     })
+}
+
+/// `(conj xs (f (mut xs)))` needs `xs` as it is before `f`. Later steps move a plain name behind `f`, but not a block.
+priv fn block_of(n: Node) -> Node { Node { at: n.at, expr: .Do([n.clone()]) } }
+
+priv fn still_arguments(mut s: Scope, items: Vec<Form>) -> Vec<Node> fails { Error } {
+    let muts = s.muts
+    let args = arguments(mut s, items)?
+    if s.muts > muts { [if x.expr is .Name(_) { block_of(x) } else { x.clone() } for x in args] } else { args }
+}
+
+/// Blood lends the value of a call, but not the value of a block.
+priv fn lendable(n: Node) -> Node {
+    match n.expr {
+        .Name(_) | .Call { .. } | .Key(_) | .Field { .. } => n.clone(),
+        .Pass(x) if x.expr is .Call { .. } => n.clone(),
+        _ => call(n.at, "bloonk.data.made", [n.clone()]),
+    }
+}
+
+/// `(update m k f x)` as `(assoc m k (f (get m k) x))`, so that it changes `m` in place at its last use.
+priv fn updated(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
+    let is_value = !is_inline(items[3])
+    let (kept, names, bindings) = held(mut s, [items[i].clone() for i in 1..if is_value { 4u64 } else { 3u64 }])?
+    let args = [name_node(at, names[i]) for i in 0..2]
+    // No user name starts with a blank.
+    if is_value { s.locals.push(Bound { name: " f", out: names[2].clone() }) }
+    s.locals.push(Bound { name: " old", out: "bloonk_old${s.parts}" })
+    let old = Binding { at, name: "bloonk_old${s.parts}", keys: [], labels: [], ty: .None, is_guess: true, init: Node { at, expr: .Core { name: "get", args: args.clone() } } }
+    let change = [if is_value { sym(at, " f") } else { items[3].clone() }, sym(at, " old")].to_vec()
+    for i in 4..items.len() { change.push(items[i].clone()) }
+    let value = node(mut s, list(at, change), false)?
+    s.locals.truncate(kept)
+    args.push(Node { at, expr: .Let { bindings: [move old], body: move value } })
+    .Let { bindings, body: Node { at, expr: .Core { name: "assoc", args } } }
+}
+
+/// A new local for each of `forms`. The first one is plain data.
+priv fn held(mut s: Scope, forms: Vec<Form>) -> (u64, Vec<str>, Vec<Binding>) fails { Error } {
+    let kept = s.locals.len()
+    let names: Vec<str> = []
+    let bindings: Vec<Binding> = []
+    for i in 0..forms.len() {
+        let init = node(mut s, forms[i], false)?
+        s.parts += 1
+        names.push("bloonk_part${s.parts}")
+        bindings.push(Binding { at: forms[i].at, name: names[i].clone(), keys: [], labels: [], ty: if i == 0 { .Some(VAL) } else { .None }, is_guess: i > 0, init })
+    }
+    (kept, names, bindings)
 }
 
 /// True for a function whose body can go straight into a loop.
@@ -160,8 +228,36 @@ priv fn table(mut a: Adapter, at: Pos, xs: Vec<Node>, ty: Option<str>) -> Node {
     }
 }
 
+/// New locals for the values in `(assoc m k (inc (get m k 0)))` that use `m` too. After them comes the last use of `m`,
+/// so it changes in place.
+priv fn settled(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
+    let .Name(whole) = args[0].expr else { return .None }
+    let is_simple = [x.expr is .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) | .Name(_) for x in args]
+    if ![!is_simple[i] && free(args[i]).contains(whole) for i in 1..args.len()].any({ x => x }) { return .None }
+    let kept = a.locals.len()
+    let bindings: Vec<Binding> = []
+    let same = args.clone()
+    for i in 1..args.len() {
+        if is_simple[i] { continue }
+        // A number takes its type from the place, so it must stay there.
+        if lacks_type(args[i]) || is_block_number(args[i]) || complete(type_of(mut a, args[i])) is .None {
+            a.locals.truncate(kept)
+            return .None
+        }
+        let b = Binding { at: args[i].at, name: "bloonk_v${a.made}", keys: [], labels: [], ty: .None, is_guess: true, init: args[i].clone() }
+        a.made += 1
+        push_binding(mut a, b)
+        same[i] = name_node(at, b.name)
+        bindings.push(move b)
+    }
+    let out = core_call(mut a, at, name, same)
+    a.locals.truncate(kept)
+    .Some(Node { at, expr: .Let { bindings: move bindings, body: out? } })
+}
+
 /// The calls that `name` means for the type of its first value. `.None` after a problem.
 priv fn core_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
+    if (name == "assoc" || name == "conj") && settled(mut a, at, name, args) is .Some(out) { return .Some(out.clone()) }
     if name == "ex-message" || name == "ex-data" { return failure_part(mut a, at, name, args[0]) }
     if is_atom_form(name) { return atom_call(mut a, at, name, args) }
     if name == "call" { return .Some(call_value(at, args[0], [args[i].clone() for i in 1..args.len()])) }

@@ -105,7 +105,7 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 ## What works now
 
 - `ns`, `defn`, `deftest`, `is`, `println`. A type is written `n :- i64`. With no type, a value is [plain data](#plain-data-with-no-types).
-- `let`, `if`, `do`, `loop`, `recur`, `when`, `cond`, `case`, `if-let`, `when-let`, `doseq`, `->`, `->>`
+- `let`, `if`, `do`, `loop`, `recur`, `when`, `cond`, `case`, `if-let`, `when-let`, `doseq`, `->`, `->>`, and [more macros](#functions-and-macros-of-clojure)
 - `+ - * / quot rem mod inc dec`, `= not= < > <= >=`, `and or not`, `str`
 - `:pre`, `:post`, `:needs`, `:fails`
 - `try`, `catch`, `finally`, `throw`, `ex-info`, `ex-message`, `ex-data`
@@ -183,7 +183,7 @@ A parameter or a result with no type is a `Val`: its kind is known only when the
 ```
 
 - Keywords, `nil`, `{:a 1}` and mixed vectors such as `[1 "a" :b]` are plain data. `[1 2]` and `{"a" 1}` have types, until they meet plain data.
-- More functions: `(:a m default)`, `contains?`, `dissoc`, `keys`, `vals`, `nil?`. In a test, only `nil` and `false` are false. `or` and `and` give a value.
+- `(:a m default)` works too. There are about 160 [functions of Clojure](#functions-and-macros-of-clojure) for plain data. In a test, only `nil` and `false` are false. `or` and `and` give a value.
 - Sets: `#{1 2}`, `(set xs)`, `(disj s 1)`, `(set? x)`, `conj`, `contains?`, and `(filter #{:a :b} xs)`. A set keeps the order in which its items came.
 - `(pr-str x)` writes EDN. `clojure.edn/read-string` reads it.
 - `match` works too: `nil`, `:red`, `1`, `"a"`, `(or 1 2)`, `(Val/Int n)`, `(Val/Text s)`, `(Val/Vector xs)`, and `:else` at the end.
@@ -220,6 +220,38 @@ A parameter or a result with no type is a `Val`: its kind is known only when the
 - A variant with no fields is a keyword, such as `:Guest`. A variant with fields is `[:Admin {:level 2}]`.
 - Contracts and models work only on typed values, because they cannot fail.
 - Bloonk writes the code behind this to `bloonk_data.blood`, next to your `package.blood`.
+
+## Functions and macros of Clojure
+
+These work as in Clojure, on plain data and on typed values:
+
+| For | Functions |
+|---|---|
+| each item | `map`, `mapv`, `map-indexed`, `mapcat`, `keep`, `keep-indexed`, `filter`, `filterv`, `remove`, `reduce`, `run!` |
+| a part of a list | `first`, `second`, `last`, `rest`, `next`, `butlast`, `ffirst`, `nth`, `take`, `drop`, `take-last`, `drop-last`, `take-while`, `drop-while`, `split-at`, `split-with`, `subvec`, `peek`, `pop` |
+| a new list | `range`, `repeat`, `repeatedly`, `list`, `list*`, `vector`, `vec`, `cons`, `conj`, `concat`, `into`, `interleave`, `interpose`, `flatten`, `replace` |
+| order and groups | `sort`, `sort-by`, `reverse`, `distinct`, `group-by`, `partition`, `partition-all`, `partition-by`, `frequencies`, `max-key`, `min-key` |
+| maps and sets | `get`, `get-in`, `assoc`, `assoc-in`, `update`, `update-in`, `update-vals`, `update-keys`, `dissoc`, `merge`, `merge-with`, `select-keys`, `zipmap`, `reduce-kv`, `find`, `key`, `val`, `keys`, `vals`, `hash-map`, `hash-set`, `set`, `disj` |
+| questions | `some`, `every?`, `not-any?`, `not-every?`, `contains?`, `empty?`, `seq`, `not-empty`, `empty`, `count`, `nil?`, `some?`, `true?`, `false?`, `number?`, `int?`, `integer?`, `float?`, `string?`, `keyword?`, `symbol?`, `map?`, `vector?`, `set?`, `seq?`, `coll?`, `sequential?`, `fn?`, `ifn?` |
+| numbers | `max`, `min`, `abs`, `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `==`, `compare`, `int`, `long`, `double`, `parse-long`, `parse-double`, `bit-and`, `bit-or`, `bit-xor`, `bit-not`, `bit-shift-left`, `bit-shift-right` |
+| functions | `apply`, `partial`, `comp`, `complement`, `constantly`, `identity`, `juxt`, `fnil`, `every-pred`, `some-fn` |
+| names and text | `str`, `pr-str`, `subs`, `name`, `keyword`, `symbol`, `boolean` |
+
+The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `cond`, `condp`, `case`, `for`, `doseq`, `dotimes`, `->`, `->>`, `as->`, `some->`, `some->>`, `cond->`, `cond->>`, `comment`.
+
+```clojure
+(for [x (range 4) :when (odd? x) y [:a :b]] [x y])     ; [[1 :a] [1 :b] [3 :a] [3 :b]]
+(reduce (fn [m w] (update m w (fnil inc 0))) {} words) ; how often each word is there
+(some-> user :address :city str/upper-case)            ; nil when one part is not there
+```
+
+- Each function works at once and gives a vector or a list with all of its items. So a list must have an end: `(range)`, `iterate` and `cycle` are not here. `(take 2 (map f xs))` calls `f` for all of `xs`.
+- A list function gives plain data. In a place with a type it is checked: `(let [xs :- (Vec i64) (range 5)] ..)`.
+- `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `max` and `min` on typed whole numbers keep the type. So `:pre [(pos? n)]` works.
+- `update`, `into`, `assoc` and `conj` change a value in place at its last use, so a loop with them is fast.
+- Your own function or local with the same name wins: `(defn take [n] ..)`. The names of the macros are not free for you.
+- Text is not a list of characters: `(first "abc")` is a failure. Use `subs`, or `clojure.string`.
+- Not here yet: functions with more than one list of parameters, transducers such as `(map inc)`, `:while` in `for`, `rand`, `format` and `prn`.
 
 ## Text
 
