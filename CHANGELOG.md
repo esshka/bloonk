@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-31
+
 ### Added
 
 - Give a channel a transducer: `(chan 10 (comp (filter odd?) (map inc)))`, also with a buffer such as `(a/sliding-buffer 1)`. Each value goes through the steps on its way in, as in `core.async`. When the steps stand in the call, they can use files and services. A failure of a step goes to the `>!` with the bad value, and then the channel is broken. The [guide](GUIDE.md#a-channel-with-a-transducer) has the rules.
@@ -437,7 +439,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/esshka/bloonk/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/esshka/bloonk/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/esshka/bloonk/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/esshka/bloonk/compare/v0.28.0...v0.29.0
