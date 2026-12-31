@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-31
+
 ### Added
 
 - Keep your program alive while you write it: `bloonk dev FILE.bloonk` compiles each change of your files before you ask, and `bloonk eval FILE.bloonk '(f 1)'` answers from another terminal. A call takes about 0.02 seconds. An answer never comes from old code. The [guide](GUIDE.md#a-live-program) shows it.
@@ -366,7 +368,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/esshka/bloonk/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/esshka/bloonk/compare/v0.25.2...v0.26.0
 [0.25.2]: https://github.com/esshka/bloonk/compare/v0.25.1...v0.25.2
 [0.25.1]: https://github.com/esshka/bloonk/compare/v0.25.0...v0.25.1

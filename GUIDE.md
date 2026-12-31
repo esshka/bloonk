@@ -777,7 +777,7 @@ You can write Bloonk code in a `.blood` file, in the text of a function. This ne
 Add the package once:
 
 ```sh
-blood pkg add github:esshka/bloonk@lib-v0.26.0 --caps Stdio
+blood pkg add github:esshka/bloonk@lib-v0.27.0 --caps Stdio
 blood pkg lock
 ```
 
