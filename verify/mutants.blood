@@ -429,10 +429,32 @@ fn breaks() -> Vec<Break> { [
         broken: r#"let n = known"#,
     },
     Break {
-        what: "a call starts again with values of the one before", file: "runtime/trace.blood", check: .Laws("compiler/stop_tests.blood"),
-        right: r#"    t.stack.truncate(c.base)
-"#,
-        broken: r#""#,
+        what: "a call starts again after the step that made it", file: "compiler/stop.blood", check: .Laws("compiler/stop_tests.blood"),
+        right: r#".Some(std.u64.saturating_sub(born, 1))"#,
+        broken: r#".Some(born)"#,
+    },
+    Break {
+        what: "a program that waits gets the first answer of a service again and again", file: "runtime/trace.blood", check: .Laws("compiler/heard_tests.blood"),
+        right: r#"        m.taken[i] = true
+        while"#,
+        broken: r#"        while"#,
+    },
+    Break {
+        what: "a program that waits gets an answer of old code", file: "compiler/heard.blood", check: .Laws("compiler/heard_tests.blood"),
+        right: r#"    changed.contains(last) || changed.contains(owner) ||"#,
+        broken: r#"    changed.contains(owner) ||"#,
+    },
+    Break {
+        what: "a question inside of the work for another one counts too", file: "compiler/heard.blood", check: .Laws("compiler/heard_tests.blood"),
+        right: r#"if open.contains(job) { continue }"#,
+        broken: r#"if open.contains(id) { continue }"#,
+    },
+    Break {
+        what: "the values of a call run a second time for the question", file: "compiler/noted.blood", check: .Laws("compiler/heard_tests.blood"),
+        right: r#"            lets.push(binding(at, name, if is_open { .Some(ty.clone()) } else { .None }, given[i]))
+            parts[i] ="#,
+        broken: r#"            lets.push(binding(at, name, if is_open { .Some(ty.clone()) } else { .None }, given[i]))
+            let _ ="#,
     },
     Break {
         what: "a value comes on top of the lazy one that failed", file: "runtime/trace.blood", check: .Laws("compiler/stop_tests.blood"),

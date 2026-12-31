@@ -96,8 +96,6 @@ priv struct Call {
     places: Vec<Val>
     /// Where a failure goes on, and how much is on the stack there.
     guards: Vec<(u64, u64)>
-    /// How much was on the stack before this call.
-    base: u64
     /// The number in the hub, or 0 when this function has no channels.
     frame: u64
     /// For the other kinds: the function, what it works on, and what it made.
@@ -106,6 +104,8 @@ priv struct Call {
     out: Vec<Val>
     /// How this call ends, when that is known before its last step.
     ends: Vec<Result<Val, Bad>>
+    /// The step that made this call. The machine can go back to it, see `trace.blood`.
+    born: u64
 }
 
 @derive(std.Copy)
@@ -129,10 +129,14 @@ pub linear struct Machine {
     /// The last failure and its step, see `trace.blood`.
     priv failure: Option<Bad>
     priv failed_at: u64
+    /// What the program got from outside before, and how many of the first ones the steps have already.
+    priv answers: Vec<Known>
+    priv taken: Vec<bool>
+    priv taken_first: u64
 }
 
 priv fn new_machine(codes: Vec<Code>, stop_at: u64 = std.u64.MAX) -> Machine {
-    Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), out: "", steps: 0, stop_at, failure: .None, failed_at: 0 }
+    Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), out: "", steps: 0, stop_at, failure: .None, failed_at: 0, answers: [], taken: [], taken_first: 0 }
 }
 
 /// The failure in the data of a `catch`.
@@ -255,6 +259,10 @@ priv fn run_some(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<V
         if comes_on && !(t.calls[k].kind is .End) {
             if (try t.calls[k].ends.pop()) is .Ok(.Err(e)) { failed = .Some(e.clone()) }
         } else if (try step(codes, values, leaf, mut m, mut t)) is .Err(e) { failed = .Some(e.clone()) }
+        for i in 0..t.calls.len() {
+            if t.calls[t.calls.len() - 1 - i].born > 0 { break }
+            t.calls[t.calls.len() - 1 - i].born = m.steps
+        }
         // No `catch` of the code can stop the end of its steps.
         if t.left is .Some(0) { return .Some(.Err(bad(t.why))) }
         if failed is .Some(e) && (note_failure(codes, mut m, t, e, comes_on) || !go_to_guard(mut t, e)) { return .Some(.Err(e.clone())) }
@@ -305,7 +313,7 @@ priv fn go_to_guard(mut t: Thread, e: Bad) -> bool {
 /// A failure is data in a machine, because each name has plain data.
 pub fn failure_value(e: Bad) -> Val { table([.Key("message"), .Text(e.message.clone()), .Key("data"), kept(e.data)]) }
 
-priv fn no_call(kind: Kind) -> Call { Call { code: 0, kind, at: 0, places: [], guards: [], base: 0, frame: 0, f: .Nil, items: [], out: [], ends: [] } }
+priv fn no_call(kind: Kind) -> Call { Call { code: 0, kind, at: 0, places: [], guards: [], frame: 0, f: .Nil, items: [], out: [], ends: [], born: 0 } }
 
 /// Puts the call of `f` on top. A function of the runtime runs at once.
 priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, args: Vec<Val>) fails { Bad } {
@@ -322,7 +330,6 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, args: Vec<Val>) fail
         pay(mut t, codes[n].places)?
         let c = no_call(.Code)
         c.code = n
-        c.base = t.stack.len()
         for i in 2..it.held.len() { c.places.push(it.held[i].clone()) }
         if codes[n].knows_itself { c.places.push(f.clone()) }
         for i in 0..codes[n].takes { c.places.push(args[i].clone()) }
@@ -512,7 +519,7 @@ priv fn step_code(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<
         .Handle => begin_handle(codes, mut t)?,
         .Perform(op, count) => {
             let args = pop_many(mut t, count)
-            if !perform(codes, mut t, op, args)? { give(mut t, leaf(op, count, args)?)? }
+            if !perform(codes, mut t, op, args)? { give(mut t, (known_answer(mut m, op, args) ?? leaf(op, count, args))?)? }
         },
     }
 }

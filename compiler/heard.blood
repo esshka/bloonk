@@ -1,0 +1,181 @@
+/// A program in a REPL writes down each question to the world outside, and the answer. So `why.blood` can do the steps of a
+/// program again that reads files or uses a service: the steps get the same answers, and nobody does the work again.
+///
+/// The code from `noted.blood` calls the functions in `runtime/repl/session.blood.in`, which write the file. `outside` here is each
+/// call that the machine cannot do: functions of Blood, services, and functions of the user that need more than plain data.
+namespace bloonk
+
+/// The functions of `t` that the machine cannot run, with their namespaces.
+priv fn closed_names(t: Told) -> Vec<str> { [bloonk.data.clojure_name(path) for (path, span) in t.spans.entries() if head_name(t.g.codes[span.own].body) == PERFORM] }
+
+/// The same `provide` for the machine: the values of the layers, the question, and the body.
+priv fn plain_provide(f: Form, layers: Vec<Form>, body: Vec<Form>) -> Form {
+    let names: Vec<str> = []
+    let steps = [sym(f.at, "do")].to_vec()
+    for l in layers {
+        let path: str = if l.kind is .Sym(name) { name.clone() } else { head_name(l) }
+        names.push(bloonk.data.clojure_name(last_part(path.replace("/", "."))))
+        if l.kind is .List(xs) { for i in 1..xs.len() { steps.push(xs[i].clone()) } }
+    }
+    steps.push(outside_call(f.at, PROVIDE, [text_form(f.at, std.text.join(names, " "))]))
+    steps.append_move(body.clone())
+    list(f.at, move steps)
+}
+
+/// A line of the file: a question with the task that asks, an answer, or a failure.
+priv enum Heard { Ask { id: u64, job: u64, name: str, args: Vec<bloonk.data.Val> }, End { id: u64, value: Result<bloonk.data.Val, bloonk.data.Bad> } }
+
+/// The answers in the text that the program wrote.
+priv fn answers_of(text: str) -> Vec<bloonk.data.Known> {
+    let unknown = Result<bloonk.data.Val, bloonk.data.Bad>.Err(bloonk.data.bad(bloonk.data.OUTSIDE))
+    // Two tasks can write their lines in another order than they have.
+    let lines: Vec<(u64, Heard)> = []
+    for l in text.lines() { if heard_line(l) is .Some(x) { lines.push(x.clone()) } }
+    lines.sort_by_key { l => l.0 }
+    let values: Map<u64, Result<bloonk.data.Val, bloonk.data.Bad>> = Map.new()
+    for (_, h) in lines { if h is .End { id, value } { values.insert(id, if value is .Ok(.Sym(s)) && s == bloonk.data.ANY { unknown.clone() } else { value.clone() }) } }
+    // What a task asks before it has the answer to another question is a part of that one.
+    let open: Map<u64, u64> = Map.new()
+    let jobs: Map<u64, u64> = Map.new()
+    let out: Vec<bloonk.data.Known> = []
+    for (_, h) in lines {
+        match h {
+            .Ask { id, job, name, args } => {
+                if open.contains(job) { continue }
+                if name != PROVIDE {
+                    open.insert(job, id)
+                    jobs.insert(id, job)
+                }
+                out.push(bloonk.data.Known { name: bloonk.data.clojure_name(name), args: args.clone(), value: values.lookup(id) ?? unknown.clone() })
+            },
+            .End { id, .. } => { if jobs.lookup(id) is .Some(job) { let _ = open.shift_remove(job) } },
+        }
+    }
+    out
+}
+
+/// `[3 :ask 1 "std.sys.Fs.read_text" ["a.txt"]]`, `[4 :got 3 "text"]` or `[4 :missed 3 "what is wrong" {}]`, with the number of the line first.
+priv fn heard_line(text: str) -> Option<(u64, Heard)> {
+    let .Some(.Vector(xs)) = (try bloonk.data.read_edn(text)).ok() else { return .None }
+    if xs.len() < 4 || !(xs[0] is .Int(_)) || !(xs[2] is .Int(_)) { return .None }
+    let n = whole_number(xs[0])
+    let id = whole_number(xs[2])
+    if xs[1] == bloonk.data.Val.Key("got") { return .Some((n, .End { id, value: .Ok(xs[3].clone()) })) }
+    if xs.len() < 5 { return .None }
+    if xs[1] == bloonk.data.Val.Key("missed") { return .Some((n, .End { id, value: .Err(bloonk.data.ex_info(xs[3], xs[4])) })) }
+    let .Text(name) = xs[3] else { return .None }
+    let .Vector(args) = xs[4] else { return .None }
+    .Some((n, .Ask { id: n, job: id, name: name.clone(), args: args.clone() }))
+}
+
+priv fn whole_number(v: bloonk.data.Val) -> u64 { if v is .Int(n) && n > 0 { n.to_u64() } else { 0 } }
+
+/// The names whose code, or code that they use, is not the same in `now` as in `before`. An old answer of such a function can be wrong.
+priv fn changed_names(before: Asking, now: Asking) -> Vec<str> fails { Error } {
+    let old = texts_by_name(before)?
+    let new = texts_by_name(now)?
+    let out: Vec<str> = []
+    for (name, text) in old.entries() { if new.lookup(name) != Option.Some(text.clone()) { out.push(name.clone()) } }
+    // Code that is as it was cannot use a new value of the session.
+    let values = value_texts(now)
+    for name in std.Map.keys(new) { if !old.contains(name) && !values.contains(name) { out.push(name.clone()) } }
+    let is_done = false
+    while !is_done {
+        is_done = true
+        for (name, text) in new.entries() {
+            if !out.contains(name) && words_in(text)?.any({ w => out.contains(w) }) {
+                out.push(name.clone())
+                is_done = false
+            }
+        }
+    }
+    out
+}
+
+/// The text of each definition by its last name. A layer counts for its service too, and a value of the session for its name.
+priv fn texts_by_name(a: Asking) -> Map<str, str> fails { Error } {
+    let out: Map<str, str> = Map.new()
+    let texts = [a.session.clone()].to_vec()
+    for o in a.others { texts.push(o.text.clone()) }
+    for text in texts {
+        for f in read(text)? {
+            let .List(xs) = f.kind else { continue }
+            if xs.len() < 2 || !head_name(f).starts_with("def") && !is_extension(f) { continue }
+            for i in 1..xs.len() {
+                // `(deflayer Memory "doc" [size :- i64] :- Notes ..)`
+                let is_named = i == 1 || head_name(f) == "deflayer" && i > 1 && xs[i - 1].kind is .Key(k) && k == "-"
+                if is_named && xs[i].kind is .Sym(name) { out.insert(last_word(name), "${out.lookup(last_word(name)) ?? ""}${form_text(f)}\n") }
+            }
+        }
+    }
+    for (name, text) in value_texts(a).entries() { out.insert(name.clone(), text.clone()) }
+    out
+}
+
+priv fn value_texts(a: Asking) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    if (try bloonk.data.read_edn(a.values)).ok() is .Some(.Map(all)) { for (k, v) in all.entries() { if k is .Text(name) { out.insert(name.clone(), bloonk.data.edn(v)) } } }
+    out
+}
+
+priv fn last_word(name: str) -> str { if name.len() > 1 { last_part(name.replace("/", ".")) } else { name.clone() } }
+
+/// All parts of names in `text`: `Notes` and `find` for `Notes/find`.
+priv fn words_in(text: str) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    for f in read(text)? { note_words(f, mut out) }
+    out
+}
+
+priv fn note_words(f: Form, mut out: Vec<str>) {
+    match f.kind {
+        .Sym(name) => { for part in name.replace("/", ".").split(".") { if !out.contains(part) { out.push(part.clone()) } } },
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { note_words(x, mut out) } },
+        _ => (),
+    }
+}
+
+/// True when the answer of `name` can be wrong now. `changed` is what `changed_names` gives.
+priv fn is_old_answer(name: str, changed: Vec<str>, is_same_blood: bool, known: Vec<str>) -> bool {
+    if name.starts_with("std.") || name == PROVIDE { return false }
+    let parts = name.split(".")
+    let last = parts[parts.len() - 1]
+    let owner: str = if parts.len() > 1 { parts[parts.len() - 2].clone() } else { "" }
+    changed.contains(last) || changed.contains(owner) || !is_same_blood && !known.contains(last) && !known.contains(owner)
+}
+
+/// What is outside for the session of `a` with the definitions of `group`. `.None` when the machine cannot run any of it.
+priv fn noted_of(a: Asking, group: Vec<Form>) -> Option<Noted> {
+    let made = try { told_code(nothing_told(), a, 0, [f.clone() for f in group if is_definition(f) || defines_function(f)], [])? }
+    if made is .Ok(t) { .Some(Noted { homes: [p.head.name.clone() for p in t.pages], closed: closed_names(t) }) } else { .None }
+}
+
+/// Changes when `write_noted` has to run again.
+priv fn noted_text(needed: Vec<Source>, noted: Option<Noted>) -> str {
+    let parts = [x.text.clone() for x in needed]
+    parts.push(if noted is .Some(n) { std.text.join(n.closed, " ") } else { "none" })
+    std.text.join(parts, "\n")
+}
+
+/// Makes the other files of the session again in its folder, so that their functions write down their questions too. A file with such
+/// code that Blood does not take stays as it was: then the machine knows less, and the program is right all the same.
+priv fn write_noted(work: str, root: str, needed: Vec<Source>, ns: str, lists: Vec<Lists>, noted: Noted, mut known: Map<str, str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.Malformed, std.sys.IoError }
+{
+    let old: Vec<(str, str)> = []
+    let is_ok = true
+    for x in needed {
+        if x.head.name == ns || !is_ok { continue }
+        let folder = std.path.join(work, std.path.relative(root, x.folder))
+        let made = std.path.join(folder, "${x.stem}.blood")
+        old.push((made.clone(), std.sys.Fs.read_text(made)?))
+        is_ok = try {
+            let (emitted, is_complete) = generate_with(folder, made, "${x.stem}.bloonk", analyze(expand_file(x, needed)?, lists)?, mut known, .None, .Some(noted.clone()))?
+            std.sys.Fs.write_atomic(made, emitted.text)?
+            is_complete
+        } catch { _ => false }
+    }
+    if old.is_empty() || is_ok && blood_said([], work, ["check", old[old.len() - 1].0.clone()])?.0 == 0 { return }
+    for (made, text) in old { std.sys.Fs.write_atomic(made, text)? }
+}

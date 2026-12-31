@@ -116,11 +116,39 @@ expect '(go-on)' 0 "\`share\` starts again
 3"
 expect 'got' 0 '[2 99 5]'
 expect '(at share x)' 1 'no program waits here'
+# The program remembers what the file said, also when the file is gone.
 echo >empty.txt
-expect '(size "empty.txt")' 1 'needs more than plain data'
-expect '(def text (std.sys.Fs/read_text "empty.txt"))' 0 "#'dev.wait/text"
-expect '(go-on text)' 1 '(quot 100 (count (str/trim text))) is (quot 100 0)'
-expect '(go-on 1)' 0 1
+expect '(size "empty.txt")' 1 '(quot 100 (count (str/trim text))) is (quot 100 0)'
+rm empty.txt
+expect '(at size text)' 0 '"\n"'
+sed 's/(quot 100 (count/(+ 100 (count/' $file >new && mv new $file
+expect '(go-on)' 0 "\`size\` starts again
+100"
+expect '(size "empty.txt")' 1 'failed: empty.txt: No such file or directory
+  (std.sys.Fs/read_text path) is (std.sys.Fs/read_text "empty.txt")
+  at size, wait.bloonk:'
+expect '(go-on "four")' 0 104
+
+# A service with an atom behind it, and a stop of the program. The other file has notes about its questions too.
+cat >lib/hits.bloonk <<'END'
+(ns dev.lib.hits)
+(defservice Hits (add [n :- i64] :- i64))
+(deflayer Memory :- Hits {:let [n (atom 0)]} (add [x] (as-number (swap! n + x))))
+(defn as-number [x] :- i64 x)
+(defn both [] :- i64 {:needs [Hits]} (let [a (Hits/add 2) b (Hits/add 2)] (- b (* 2 a))))
+END
+cat >hits.bloonk <<'END'
+(ns dev.hits (:require [dev.lib.hits :as h]))
+(defn share [n :- i64] :- i64 {:needs [h/Hits]} (let [by (h/both)] (quot n by)))
+END
+file=hits.bloonk
+expect '(provide [h/Memory] (share 7))' 1 '(quot n by) is (quot 7 0)
+  at share, hits.bloonk:2
+      n = 7
+      by = 0'
+sed 's/(quot n by)/(+ n by)/' $file >new && mv new $file
+expect '(go-on)' 0 "\`share\` starts again
+7"
 file=main.bloonk
 
 # The tests run after a change of the code that they need. The next answer has the news, once.

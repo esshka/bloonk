@@ -1,11 +1,23 @@
 // Made by Bloonk: what a REPL keeps between two lines. Do not change it.
 namespace bloonk_session
 
-pub struct State { pub values: Map<str, bloonk.data.Kept> }
+pub struct State {
+    pub values: Map<str, bloonk.data.Kept>
+    /// How many questions this line wrote down, how many lines that needed, and these lines.
+    pub questions: u64
+    pub lines: u64
+    pub heard: str
+}
 
-/// Makes the state, with the values that an earlier host of this REPL saved.
+/// Makes the state, with the values that an earlier host of this REPL saved. After a crash, it gets this state again, and writes the
+/// file `heard`.
 @export("bloonk_start")
-pub fn bloonk_start() -> u64 {
+pub fn bloonk_start(state: u64) -> u64 {
+    if state != 0 {
+        let heard = std.hot.try_with_box_mut<State, str>(state) { mut s => std.mem.take(mut s.heard) }
+        if heard is .Some(text) { provide { std.sys.Host } { let _ = try std.sys.Fs.write_atomic(HEARD, text) } }
+        return 0
+    }
     let values: Map<str, bloonk.data.Kept> = Map.new()
     provide { std.sys.Host } {
         let text = (try std.sys.Fs.read_text(SAVED)).ok() ?? "{}"
@@ -15,7 +27,7 @@ pub fn bloonk_start() -> u64 {
             }
         }
     }
-    std.hot.box_new_shared(State { values: move values })
+    std.hot.box_new_shared(State { values: move values, questions: 0, lines: 0, heard: "" })
 }
 
 /// The value of `(def name ..)`. Another task can hold the state for a moment, so this tries again.
@@ -48,6 +60,52 @@ pub fn put(name: str, v: bloonk.data.Val, shown: str)
     tell(shown)?
 }
 
+// What the code of this line asked outside, and the answers, for `compiler/heard.blood`. Only the start of a line can write files, so
+// this stays in the memory, and `show_failure` puts it into the file `heard`. After so many questions, or so much text, there is no more.
+priv const MOST_QUESTIONS: u64 = 20_000
+priv const MOST_TEXT: u64 = 8_000_000
+
+/// Another task can hold the state for a moment, so this tries again.
+priv fn change_state<R>(f: |mut State| -> R from { f }) -> R {
+    loop { if std.hot.try_with_box_mut<State, R>(RAW, f) is .Some(x) { break x } }
+}
+
+/// A new line begins.
+pub fn begin() {
+    change_state<()> { mut s =>
+        s.questions = 0
+        s.lines = 0
+        s.heard = ""
+    }
+}
+
+/// True when there is room for one more question.
+pub fn hears() -> bool { change_state<bool>({ mut s => s.questions < MOST_QUESTIONS && s.heard.len() < MOST_TEXT }) }
+
+/// Writes down a question before the work for it, and gives its number, or 0 when there is no room.
+pub fn asked(name: str, args: Vec<bloonk.data.Val>) -> u64 {
+    if !hears() { return 0 }
+    change_state<()> { mut s => s.questions += 1 }
+    write_down(":ask ${std.tasks.job_id()} ${bloonk.data.edn(.Text(name.clone()))} ${bloonk.data.edn(.Vector([known(x) for x in args]))}")
+}
+
+pub fn answered(id: u64, v: bloonk.data.Val) { let _ = write_down(":got ${id} ${bloonk.data.edn(known(v))}") }
+
+pub fn missed(id: u64, e: bloonk.data.Bad) { let _ = write_down(":missed ${id} ${bloonk.data.edn(.Text(e.message.clone()))} ${bloonk.data.edn(bloonk.data.kept(e.data))}") }
+
+/// A function cannot be in a file.
+priv fn known(v: bloonk.data.Val) -> bloonk.data.Val { if (try bloonk.data.keep(v)).ok() is .Some(k) { bloonk.data.kept(k) } else { .Sym(bloonk.data.ANY) } }
+
+/// Gives the number of the new line.
+priv fn write_down(text: str) -> u64 {
+    change_state<u64> { mut s =>
+        s.lines += 1
+        // An answer that is too long is one that nobody knows.
+        if s.heard.len() + text.len() < MOST_TEXT { s.heard.push("[${s.lines} ${text}]\n") } else { s.questions = MOST_QUESTIONS }
+        s.lines
+    }
+}
+
 /// Shows a value. A server gets it apart from the output of the program, see `compiler/wire.blood`.
 priv fn tell(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(if MARK.is_empty() { "${text}\n" } else { "${MARK}v${text.len()}\n${text}" })?
@@ -69,10 +127,12 @@ pub fn run(names: bloonk.data.Val, bytes: [u8]) -> i32 needs { std.sys.Fs, std.s
         if form is .List(xs) && xs.len() == 3 && xs[0] is .Sym(word) && word == "def" && xs[1] is .Sym(name) {
             // The compiler must see a new name first.
             if !is_kept(name) || bloonk.data.contains(names, .Text(name.clone()))? || !is_direct(names, xs[2]) { return 2 }
+            begin()
             put(name, eval(names, xs[2])?, "#'${bloonk.data.get(names, .Text(""))}/${name}")?
             return 3
         }
         if !is_direct(names, form) { return 2 }
+        begin()
         show(eval(names, form)?)?
         0
     } catch {
@@ -152,6 +212,7 @@ priv fn eval(names: bloonk.data.Val, v: bloonk.data.Val) -> bloonk.data.Val fail
 
 /// The file is for `compiler/why.blood`, which looks for the reason.
 pub fn show_failure(message: str, data: bloonk.data.Val) needs { std.sys.Fs, std.sys.Stdio } {
+    let _ = try std.sys.Fs.write_atomic(HEARD, change_state<str>({ mut s => std.mem.take(mut s.heard) }))
     let text = if data is .Nil { "failed: ${message}" } else { "failed: ${message} ${bloonk.data.edn(data)}" }
     std.sys.Stdio.eprintln(text)
     let _ = try std.sys.Fs.write_atomic(FAILED, text)

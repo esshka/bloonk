@@ -306,11 +306,11 @@ priv fn generate(folder: str, made: str, source_name: str, m: Module, machine: O
 }
 
 /// Like `generate`, with the signatures that Blood gave before in `known`. It adds the new ones.
-priv fn generate_with(folder: str, made: str, source_name: str, m: Module, mut known: Map<str, str>, machine: Option<Vec<str>> = .None) -> (Emitted, bool)
+priv fn generate_with(folder: str, made: str, source_name: str, m: Module, mut known: Map<str, str>, machine: Option<Vec<str>> = .None, noted: Option<Noted> = .None) -> (Emitted, bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Error, NotOurs, std.Malformed, std.sys.IoError }
 {
-    let adapted = adapt(m, known, machine)
+    let adapted = adapt(m, known, machine, noted)
     let had_codes = machine is .Some(_) && std.sys.Fs.exists(made)? && std.sys.Fs.read_text(made)?.contains("fn ${CODES}()")
     let start = emit(if had_codes { outline_with_codes(m) } else { outline(m) }, source_name)
     if start.text.contains("bloonk.data.") { write_runtime(folder, had_codes)? }
@@ -325,7 +325,7 @@ priv fn generate_with(folder: str, made: str, source_name: str, m: Module, mut k
             for a in answers { if a.name == plain { text = a.text.clone() } }
             known.insert(name.clone(), move text)
         }
-        adapted = adapt(m, known, machine)
+        adapted = adapt(m, known, machine, noted)
     }
     if adapted.problem is .Some(e) { fail e.clone() }
     let done = emit(adapted.module, source_name)

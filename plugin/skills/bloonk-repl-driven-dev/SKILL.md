@@ -139,11 +139,13 @@ bloonk eval main.bloonk '(go-on 600)'                                    # 600
 
 1. `(at price)` gives all names there with their full values, and the story cuts long ones. `fn` is a function with no name, and `repl` is the line itself.
 2. Repair the function in the file. Try it on the data of the failure, before anything else: `(at report (price (second items)))` calls the new `price`.
-3. `(go-on)` starts the changed call again, and the rest goes on from there. The next failure waits in the same way. This is not faster than your line, but it keeps values that a new run cannot give you, such as the ones from `(go-on text)`.
+3. `(go-on)` starts the changed call again, and the rest goes on from there. The next failure waits in the same way. Take it when a new run of your line would cost something: it sends a request again, writes a file twice, or reads a file that is another one now. When the data in the file was wrong, and not the code, repair the file and ask your line again: `(go-on)` gets the old text.
 4. `(go-on 0)` uses a value in place of the call that failed. Take it to see **all** problems of the data before you repair the first one.
 5. Then ask your line again. What ran before the failure has its values from the old code, so only a new run shows what your code does now.
 
-`needs more than plain data` means that the steps end at this call, because it uses files, atoms or code of Blood. The program waits before it. Get the value yourself, and go on to the real failure: `(def text (std.sys.Fs/read_text "orders.edn"))`, and then `(go-on text)`.
+**Files and services are no problem here.** The program remembers what it got from them, so the story ends at the real failure, and `(go-on)` reads and writes nothing again. Do not make fake data because a function reads a file: call it as it is.
+
+`needs more than plain data` means that nobody knows the answer of this call: it is a new question after a change, such as another file or a file to write, or its answer is no data, such as an open file. The program waits before it. Get the value yourself, and go on: `(def text (std.sys.Fs/read_text "orders.edn"))`, and then `(go-on text)`.
 
 **Before you change a function, ask who uses it**: `(callers price)` gives each use in all files, with its line. `(source t/price)` and `(doc price)` show the code and the parameters.
 

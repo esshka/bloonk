@@ -1,7 +1,8 @@
 /// Tells why a line failed: the call that fails, its place in the files, and the values around it.
 ///
 /// The compiled code is fast, and its failure has only a message. So after a failure the same forms run once more, step by step,
-/// in the machine of `runtime/machine.blood`. This changes nothing outside: a call that needs more than plain data ends the steps.
+/// in the machine of `runtime/machine.blood`. This changes nothing outside: a call that needs more than plain data gets the answer
+/// that the program had, see `heard.blood`. When nobody knows the answer, the steps end there.
 namespace bloonk
 
 /// What the steps can cost. A longer calculation, or one with more data, gets no story: the steps are slower than the compiled code.
@@ -23,6 +24,10 @@ priv struct Asking {
     below: Vec<Below>
     /// How many steps go well before the failure. `.None` for a line that ran to its end.
     stop: Option<u64>
+    /// What the program wrote down, see `answers_of`.
+    heard: str = ""
+    /// Changes with the code in Blood that people wrote.
+    blood: str = ""
 }
 
 @derive(std.Json)
@@ -62,7 +67,14 @@ priv struct Known {
 
 /// The story of a line, and the name of the call that waits. Both are empty when the steps end in another way than the program did.
 /// `failed` is what the user saw, or empty after a crash.
-priv fn why(mut a: Asking, failed: str, most: u64) -> (str, str) fails { Error } { reason(mut a, line_code(a)?, failed, most)? }
+priv fn why(mut a: Asking, failed: str, most: u64) -> (str, str) fails { Error } {
+    let first = line_code(a)?
+    let told = reason(mut a, first, failed, most)?
+    if a.stop is .Some(_) || a.heard.is_empty() { return told }
+    // The answers are too long for the steps, or two tasks asked in another order. The story up to the first question is still right.
+    a.heard = ""
+    reason(mut a, first, failed, most)?
+}
 
 /// The same for the test `name` of the file `session`. There is no `input`.
 priv fn why_test(a: Asking, name: str, failed: str) -> str fails { Error } {
@@ -364,6 +376,7 @@ priv fn outside_call(at: Pos, name: str, args: Vec<Form>) -> Form { joined_list(
 priv fn plain_code(f: Form, k: Known) -> Form fails { Error } {
     if is_quoted(f) { return f.clone() }
     match f.kind {
+        .Sym(name) if name == "Option/None" || name == "std.Option/None" => Form { at: f.at, kind: .Nil },
         .Sym(name) => sym(f.at, k.keys.lookup(name) ?? k.keys.lookup(referred(k.aliases, name) ?? unalias(k.aliases, name)) ?? name.clone()),
         .Vector(xs) => Form { at: f.at, kind: .Vector([plain_code(x, k)? for x in without_types(xs)]) },
         .Map(xs) => Form { at: f.at, kind: .Map([plain_code(x, k)? for x in xs]) },
@@ -374,9 +387,16 @@ priv fn plain_code(f: Form, k: Known) -> Form fails { Error } {
             // A struct is a map here.
             if xs.len() == 2 && (k.structs.contains(head) || k.structs.contains(unalias(k.aliases, head))) { return plain_code(xs[1], k)? }
             if xs.len() == 2 && head.len() > 2 && head.starts_with(".-") { return list(f.at, [Form { at: xs[0].at, kind: .Key(head[2..].clone()) }, plain_code(xs[1], k)?]) }
+            // An option is its value, or `nil`.
+            if xs.len() == 2 && (head == "Option/Some" || head == "std.Option/Some") { return plain_code(xs[1], k)? }
+            if head == PROVIDE && xs.len() > 1 && xs[1].kind is .Vector(layers) { return plain_code(plain_provide(f, layers, [xs[i].clone() for i in 2..xs.len()]), k)? }
             if head == "match" { for i in 1..xs.len() / 2 { check_pattern(xs[i * 2])? } }
             let args: Vec<Form> = [plain_code(xs[i], k)? for i in 1..xs.len()]
-            if is_far(head, k) { return outside_call(f.at, head, args) }
+            if is_far(head, k) {
+                let path = unalias(k.aliases, head)
+                let end = path.rfind(".") ?? 0
+                return outside_call(f.at, if path == head || end == 0 { head } else { "${path[..end]}/${path[end + 1..]}" }, args)
+            }
             joined_list(f.at, if xs.is_empty() { [] } else { [plain_code(xs[0], k)?] }, args)
         },
         _ => f.clone(),
@@ -414,11 +434,14 @@ priv const MOST_LEVELS: u64 = 8
 priv fn story(t: Told, s: bloonk.data.Stopped, outside: str) -> str {
     let g = t.g
     let is_outside = !outside.is_empty()
+    // The code of a function that only asks for its whole answer.
+    let from: u64 = if !s.levels.is_empty() && s.levels[0].code is .Some(n) && head_name(g.codes[n].body) == PERFORM { 1 } else { 0 }
     let call = "(${std.text.join(both([told_name(s.name)], [short(v) for v in told_args(g, s)]), " ")})"
     let out: Vec<str> = []
     if is_outside { out.push("  ${call} needs more than plain data, ${outside}") }
     let levels: Vec<str> = []
     for i in 0..s.levels.len() {
+        if i < from { continue }
         let l = s.levels[i]
         let .Some(n) = l.code else { levels.push("  at ${l.name}, item ${l.item} of ${l.count}"); continue }
         let .Some(owner) = t.owners.lookup(n) else {
@@ -427,9 +450,7 @@ priv fn story(t: Told, s: bloonk.data.Stopped, outside: str) -> str {
         }
         let .Some(notes) = g.notes.lookup(n) else { continue }
         let .Some((at, seen)) = notes.spots.get_cloned(l.at) else { continue }
-        // The code of a function that only ends the steps.
-        if is_outside && i == 0 && g.codes[n].name == s.name { continue }
-        if i == 0 && !is_outside && !s.name.is_empty() {
+        if i == from && !is_outside && !s.name.is_empty() {
             let form = find_form(t.pages[owner.page].forms, at)
             out.push(if form is .Some(f) && form_text(f) != call && f.kind is .List(_) { "  ${cut_text(form_text(f))} is ${call}" } else { "  ${call}" })
         }

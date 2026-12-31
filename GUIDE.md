@@ -85,9 +85,10 @@ failed: a number cannot be divided by zero
 
 `is` stands between the code and its values. Under each function are its parameters and locals. `bloonk test` shows the same for a test that failed in the code that it calls. When the program stops, for example because of a `:pre`, you see which rule was false.
 
-How it works: your code runs as fast as before, and only a failure costs more. Then Bloonk runs the same line once more, step by step, in a small machine that keeps all values. This second run changes nothing outside:
+How it works: your code runs almost as fast as before, and only a failure costs more. Then Bloonk runs the same line once more, step by step, in a small machine that keeps all values. This second run changes nothing outside:
 
-- It ends at the first call that needs more than plain data, such as a file, an atom or a function of Blood. You then see this call with its values, and `needs more than plain data`. The failure is in this call, or it comes after it.
+- It does not read a file again, and it does not call a service again. In the REPL, your program writes down each question to the world outside, and the answer: from a file, a service, a function of Blood, and each function of yours that needs more than plain data. The second run gets the same answers. So you see the real failure, also when the file is not there any more.
+- An answer that is no plain data, such as an open file, is not known. Then the second run ends at this call, and says `needs more than plain data`: the failure is in this call, or it comes after it. The same happens after 20 000 questions or 8 MB of text, and in `bloonk test`, where the program writes down nothing.
 - When the second run ends in another way than your program did, you see only the message. A wrong story is worse than none. This happens with numbers of types such as `u8`, which have limits that the machine does not know.
 - A long calculation, or one with much data, has no story.
 
@@ -120,9 +121,11 @@ After the next failure, the program waits there. When the line comes to its end,
 
 - When you change more than one function on the way, the outermost one starts again. When you change a function that was over before the failure, the call that needs it starts again. `(go-on)` always says which call that is.
 - **What ran before the failure keeps its old values.** When you want to know what the new code does with all of the data, ask your line again.
-- A program that needs more than plain data waits before the call that it cannot do. Get the value with a line of its own, `(def text (std.sys.Fs/read_text "orders.edn"))`, and write `(go-on text)`. Code after `at` and `go-on` has only plain data too.
-- The program waits until the next failure, also when you ask other lines or save a file. It needs no memory: Bloonk keeps the line and its data, and does the same steps again for each question.
-- A function with channels, or a `go`, cannot start again. It can go on with a value.
+- **Your program remembers what it got from outside.** When a call starts again, it gets the same answers from files and services in the same order, and nobody reads or writes anything. An atom in a layer does not count twice. An answer of your own code counts only while this code, and all code that it uses, is as it was.
+- A new question to the world outside has no answer yet, such as another file or a file to write after the failure. Then the program waits before this call. Get the value with a line of its own, `(def text (std.sys.Fs/read_text "orders.edn"))`, and write `(go-on text)`. Code after `at` and `go-on` has only plain data too.
+- When the data in a file was wrong, and not the code, repair the file and ask your line again. `(go-on)` would get the old text.
+- The program waits until the next failure, also when you ask other lines or save a file. It needs no memory: Bloonk keeps the line and its data, and does the same steps again for each question. The line and the answers from outside are in the folder `.blood` of your package until then.
+- A `go` cannot start again. It can go on with a value.
 - When your code has a function `at` or `go-on` of its own, that one wins.
 
 ## A live program

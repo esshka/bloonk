@@ -75,7 +75,7 @@ priv fn saved_call(c: Call, base: u64) -> Val {
         guards.push(whole_val(height - base))
     }
     let kind: i64 = match c.kind { .Code => 0, .Map => 1, .Filter => 2, .Reduce => 3, .Comp => 4, .Handle => 5, .End => 6, .Grow => 7 }
-    .Vector([whole_val(c.code), .Int(kind), whole_val(if c.kind is .Handle { c.at - base } else { c.at }), .Vector(c.places.clone()), .Vector(guards), c.f.clone(), .Vector(c.items.clone()), .Vector(c.out.clone()), whole_val(std.u64.saturating_sub(c.base, base))])
+    .Vector([whole_val(c.code), .Int(kind), whole_val(if c.kind is .Handle { c.at - base } else { c.at }), .Vector(c.places.clone()), .Vector(guards), c.f.clone(), .Vector(c.items.clone()), .Vector(c.out.clone()), whole_val(c.born)])
 }
 
 priv fn loaded_call(xs: Vec<Val>, base: u64) -> Call fails { Bad } {
@@ -89,7 +89,7 @@ priv fn loaded_call(xs: Vec<Val>, base: u64) -> Call fails { Bad } {
     c.f = xs[5].clone()
     c.items = items(xs[6])?
     c.out = items(xs[7])?
-    c.base = place_in(xs[8]) + base
+    c.born = place_in(xs[8])
     c
 }
 

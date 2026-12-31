@@ -1,4 +1,5 @@
 // Made by Bloonk: loads a library with one line of a REPL, and reads the next line.
+#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -18,9 +19,27 @@ static void *find(const char *path, const char *name) {
     return f;
 }
 
+static uint64_t (*session)(uint64_t);
+static uint64_t state;
+static pid_t own;
+
 uint64_t host_start(const char *path) {
-    uint64_t (*f)(void) = (uint64_t (*)(void))find(path, "bloonk_start");
-    return f ? f() : 0;
+    session = (uint64_t (*)(uint64_t))find(path, "bloonk_start");
+    if (!session) return 0;
+    state = session(0);
+    own = getpid();
+    return state;
+}
+
+// Blood ends a program that crashed with `_exit`, and this one comes before the one of the system. So the session can still write
+// down what the code got from outside. A process that the code starts has another number.
+_Noreturn void _exit(int code) {
+    if (own && own == getpid()) {
+        own = 0;
+        session(state);
+    }
+    void (*end)(int) = (void (*)(int))dlsym(RTLD_NEXT, "_exit");
+    for (;;) end(code);
 }
 
 static volatile sig_atomic_t is_stopped;

@@ -13,53 +13,53 @@ priv struct Ran {
     failed_step: u64
     /// What the code printed after the last failure.
     out: str
-    /// Which call started again.
-    note: str
 }
 
 /// Runs the line of `all[0]`, whose code is `first`, and goes on as each of the others says. Each part ends at its `stop`.
 priv fn replay(first: Told, all: Vec<Asking>, most: u64) -> Ran fails { Error } {
     let t = first.clone()
-    let m = try { bloonk.data.begin_steps(t.g.ready, bloonk.data.code_value(t.g.ready, t.start, []), [], most)? } catch { bloonk.data.Bad { message, .. } => fail problem(Pos { line: 1, col: 1 }, message) }
+    let m = try { bloonk.data.begin_steps(t.g.ready, bloonk.data.code_value(t.g.ready, t.start, []), [], most, answers_of(all[0].heard))? } catch { bloonk.data.Bad { message, .. } => fail problem(Pos { line: 1, col: 1 }, message) }
     defer bloonk.data.end_machine(move m)
     let result = bloonk.data.steps_to(t.g.ready, t.g.values, mut m, all[0].stop ?? std.u64.MAX)
-    let note = ""
     for i in 1..all.len() {
         let at = asked_form(all[i])?.at
-        let (now, said) = try { go_on(t, mut m, all[i], most)? } catch { bloonk.data.Bad { message, .. } => fail problem(at, "${message}: ask your line again"), _ => ? }
-        t = move now
-        note = move said
+        t = try { go_on(t, mut m, all[0], all[i], most)? } catch { bloonk.data.Bad { message, .. } => fail problem(at, "${message}: ask your line again"), _ => ? }
         result = bloonk.data.steps_to(t.g.ready, t.g.values, mut m, all[i].stop ?? std.u64.MAX)
     }
-    Ran { told: move t, result, stopped: bloonk.data.stopped(t.g.ready, m), failed_step: bloonk.data.failed_step(m), out: m.out.clone(), note: move note }
+    Ran { told: move t, result, stopped: bloonk.data.stopped(t.g.ready, m), failed_step: bloonk.data.failed_step(m), out: m.out.clone() }
 }
 
-/// Puts the code of `a` into a machine that waits. With `(go-on VALUE)`, the call that fails gives this value. If not, the call
-/// that has to run the changed code starts again. Also gives a note about that.
-priv fn go_on(before: Told, mut m: bloonk.data.Machine, a: Asking, most: u64) -> (Told, str) fails { Error, bloonk.data.Bad } {
+/// Puts the code of `a` into a machine that waits. With `(go-on VALUE)`, the call that fails gives this value. If not, the machine is
+/// right before the call that starts again, and `newer` of the codes does the rest.
+priv fn go_on(before: Told, mut m: bloonk.data.Machine, first: Asking, a: Asking, most: u64) -> Told fails { Error, bloonk.data.Bad } {
     let form = asked_form(a)?
-    let .List(xs) = form.kind else { fail problem(form.at, GO_ON_SHAPE) }
-    if xs.len() > 2 { fail problem(form.at, GO_ON_SHAPE) }
-    let s = bloonk.data.stopped(before.g.ready, m)
-    if xs.len() == 2 {
+    let t = if form.kind is .List(xs) && xs.len() == 2 {
+        let s = bloonk.data.stopped(before.g.ready, m)
         let .Some(l) = own_levels(before, s).get_cloned(0) else { fail bloonk.data.bad("the failure is in a task that Clojure started") }
         let (t, _, v) = value_inside(before, l, a, [xs[1].clone()], most)?
         for l in s.levels { if l.code is .Some(n) && t.old.contains(n) { fail problem(form.at, "`${level_name(t, l)}` changed, so its call must start again: write `(go-on)` with no value") } }
         bloonk.data.give_value(before.g.ready, before.g.values, mut m, v)
-        bloonk.data.take_codes(t.g.ready, mut m, t.moved, t.old, most)?
-        return (move t, "")
-    }
-    let t = told_code(before, a, 0, [], [])?
-    let .Some(l) = changed_level(before, t, s)? else {
-        fail problem(form.at, "nothing that the program needs has changed, so it fails again: change the code, or write `(go-on VALUE)` with a value for the call that fails")
+        t
+    } else { told_code(before, a, 0, [], [])? }
+    let changed = changed_names(first, a)?
+    let known = [name.clone() for name in std.Map.keys(texts_by_name(first)?)]
+    bloonk.data.forget_answers(mut m, { name => is_old_answer(name, changed, first.blood == a.blood, known) })
+    bloonk.data.take_codes(t.g.ready, mut m, t.moved, t.old, most)?
+    t
+}
+
+/// The step that makes the call which has to run the changed code, and a note about it. The machine goes back to this step, so all is
+/// as it was before the call: the refs, the channels, and which answers from outside are still to come.
+priv fn restart(ran: Ran, a: Asking, at: Pos) -> (u64, str) fails { Error, bloonk.data.Bad } {
+    let t = told_code(ran.told, a, 0, [], [])?
+    let .Some(l) = changed_level(ran.told, t, ran.stopped)? else {
+        fail problem(at, "nothing that the program needs has changed, so it fails again: change the code, or write `(go-on VALUE)` with a value for the call that fails")
     }
     let gone = [n for n in t.old if t.g.ready[n].newer is .None && !t.g.codes[n].is_inner]
     let needs_gone = bloonk.data.users_of(t.g.ready, gone, [])
-    for x in s.levels { if x.call <= l.call && x.code is .Some(n) && needs_gone[n] { fail bloonk.data.bad("the program needs a function that is not there any more") } }
-    bloonk.data.start_again(t.g.ready, mut m, l.call)?
-    bloonk.data.take_codes(t.g.ready, mut m, t.moved, t.old, most)?
+    for x in ran.stopped.levels { if x.call <= l.call && x.code is .Some(n) && needs_gone[n] { fail bloonk.data.bad("the program needs a function that is not there any more") } }
     let name = level_name(t, l)
-    (move t, if name == LINE_LEVEL { "the line starts again" } else { "`${name}` starts again" })
+    (l.born, if name == LINE_LEVEL { "the line starts again" } else { "`${name}` starts again" })
 }
 
 /// The `(go-on ..)` of `a`.
@@ -179,7 +179,15 @@ priv fn asking_of(work: str, s: Session, text: str, input: str, part: u64) -> As
     Asking {
         input: input.clone(), session: text.clone(), part, values: if std.sys.Fs.exists(saved)? { std.sys.Fs.read_text(saved)? } else { "{}" },
         others: [Paper { shown: o.shown.clone(), text: o.text.clone() } for o in others], place: s.place.clone(), below: below(s, input), stop: .None,
+        blood: blood_key(s.root)?,
     }
+}
+
+/// Changes with the code in Blood that people wrote.
+priv fn blood_key(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let key: u64 = 0
+    for path in own_files(root)?.1 { key = std.hash.xxh64(std.sys.Fs.read(path)?, key) }
+    "${key}"
 }
 
 /// What a program that waits says.
@@ -202,7 +210,19 @@ priv fn reply_waiting(mut all: Vec<Asking>, a: Asking, form: Form, most: u64) ->
         let (out, v) = ask_inside(replay(first, all, most)?, a, form, most)?
         return Reply { note: "", out, value: bloonk.data.edn(v), failed: "", next: "" }
     }
+    let .List(xs) = form.kind else { fail problem(form.at, GO_ON_SHAPE) }
+    if xs.len() > 2 { fail problem(form.at, GO_ON_SHAPE) }
     let more = all.clone()
+    let note = ""
+    if xs.len() == 1 {
+        let (born, said) = try { restart(replay(first, all, most)?, a, form.at)? } catch { bloonk.data.Bad { message, .. } => fail problem(form.at, "${message}: ask your line again"), _ => ? }
+        note = move said
+        // What came after that step did not happen.
+        let last: u64 = 0
+        while last + 1 < more.len() && (more[last].stop ?? 0) < born { last += 1 }
+        more.truncate(last + 1)
+        more[last].stop = .Some(std.u64.saturating_sub(born, 1))
+    }
     more.push(a.clone())
     let ran = replay(first, more, most)?
     let failed = ""
@@ -222,7 +242,7 @@ priv fn reply_waiting(mut all: Vec<Asking>, a: Asking, form: Form, most: u64) ->
             failed = told_failure(replay(first, all, most)?, e, true, "and the program waits there: get its value with a line of its own, and write `(go-on VALUE)`")
         },
     }
-    Reply { note: ran.note.clone(), out: ran.out.clone(), value, failed, next }
+    Reply { note, out: ran.out.clone(), value, failed, next }
 }
 
 /// What still has to run when the line of `a` has the value `v`: its `def`, and the forms after it. True for a `def`.

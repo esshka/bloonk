@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")"
 out=$1
 mkdir -p "$out/compiler" "$out/runtime" "$out/core"
-for name in adapt analyze channel collection dynamic effect emit expand failure flat infer inside lambda lazy lists literal multi names node outside part pattern plan plan_pattern proof quote read record ref sandbox service signature task types; do
+for name in adapt analyze channel collection dynamic effect emit expand failure flat infer inside lambda lazy lists literal multi names node noted outside part pattern plan plan_pattern proof quote read record ref sandbox service signature task types; do
     cp "compiler/$name.blood" "$out/compiler/"
 done
 for name in atom core data derive edn format function grow heap held held_core lazy pattern record refs string table trie text/definitions text/signatures; do cp "runtime/$name.blood" "$out/runtime/"; done

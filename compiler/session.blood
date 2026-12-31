@@ -270,8 +270,8 @@ priv fn pages_of(s: Session) -> Vec<Page> needs { std.sys.Fs } fails { std.Malfo
 /// Compiles part `part` of `input`, after all code in `text`. With no input, it only checks `text`.
 ///
 /// The new text of the session goes to `next`, and the host makes it `session` when the code ran well.
-/// With `with_names`, the library also has the table for lines that run directly.
-priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library: str, with_names: bool) -> u8
+/// With `with_names`, the library also has the table for lines that run directly. Without `hears`, it writes down no questions.
+priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library: str, with_names: bool, hears: bool = true) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
@@ -303,7 +303,11 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     let source = Source { shown: "repl", folder: std.path.join(work, s.folder), stem: s.stem.clone(), text: whole.clone(), head: read_head(forms)?, forms: move forms }
     let needed = needed_files(work, s, source, input.is_empty())?
     let known_path = std.path.join(work, "known")
-    let is_changed = copy_package(s.root, work, std.path.join(s.folder, "${s.stem}.blood"), [made_path(x) for x in needed])?
+    let noted: Option<Noted> = if hears { noted_of(asking_of(work, s, text, input, part)?, group) } else { .None }
+    let noted_path = std.path.join(work, "noted")
+    let noted_key = noted_text(needed, noted)
+    let is_noted = std.sys.Fs.exists(noted_path)? && (!hears || std.sys.Fs.read_text(noted_path)? == noted_key)
+    let is_changed = copy_package(s.root, work, std.path.join(s.folder, "${s.stem}.blood"), [made_path(x) for x in needed], if is_noted { [made_path(x) for x in needed] } else { [] })?
     let known = read_known(known_path)?
     if is_changed { known = lasting(known) }
     let count = known.len()
@@ -313,7 +317,7 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     let (top, steps) = opened_types(latest(all_top), all_steps)?
     let has_names = with_names && !steps.is_empty()
     let names_form = names_function(top[0].at, ns, top)?
-    if !steps.is_empty() { top.push(line_function(steps[0].at, [inline_main(f, top) for f in steps])) }
+    if !steps.is_empty() { top.push(line_function(steps[0].at, both([list(steps[0].at, [sym(steps[0].at, "bloonk_session/begin")])], [inline_main(f, top) for f in steps]))) }
     if has_names { top.push(names_form) }
     let lists: Vec<Lists> = []
     for x in needed {
@@ -322,23 +326,31 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
         let is_plain_file = x.forms.all({ f => head_name(f).starts_with("def") || head_name(f) == "ns" })
         lists.append_move(lists_in(x.head, if is_plain_file { x.forms.clone() } else { expand_file(x, needed)? })?)
     }
+    if !is_noted {
+        if noted is .Some(n) { write_noted(work, s.root, needed, ns, lists, n, mut known)? }
+        std.sys.Fs.write_atomic(noted_path, noted_key)?
+    }
     let module = analyze(top, lists)?
     let made = made_path(source)
-    let (emitted, is_complete) = generate_with(source.folder, made, "a REPL", module, mut known)?
+    let (emitted, is_complete) = generate_with(source.folder, made, "a REPL", module, mut known, .None, noted)?
     std.sys.Fs.write_atomic(made, emitted.text)?
     if is_changed || known.len() != count { std.sys.Fs.write_atomic(known_path, known_text(known))? }
     if input.is_empty() { return NO_PART }
     let origin = Origin { shown: s.place.clone(), source: whole, made: made.clone(), marks: emitted.marks.clone(), below: below(s, input) }
     if steps.is_empty() || !is_complete {
         // Blood does not check a file with nothing in it, such as one with only a `require`.
-        if !module.items.is_empty() && blood([origin.clone()], work, ["check", made.clone()], .Errors)? != 0 || !is_complete { return 1 }
+        let is_empty = module.items.is_empty()
+        // The questions in the code must not be the reason for a refusal.
+        if !is_empty && hears && is_complete && blood_said([], work, ["check", made.clone()])?.0 != 0 { return compile(work, s, text, input, part, library, with_names, false)? }
+        if !is_empty && !(hears && is_complete) && blood([origin.clone()], work, ["check", made.clone()], .Errors)? != 0 || !is_complete { return 1 }
     } else {
         let entry = "${module.name}.${LINE_OUT}"
+        // `blood check` gives the places of all errors.
+        if !hears && blood([origin.clone()], work, ["check", made.clone()], .Errors)? != 0 { return 1 }
         if !build_line(work, entry, library)? {
-            // A line must not fail because of the table.
-            if has_names { return compile(work, s, text, input, part, library, false)? }
-            // `blood check` gives the places of all errors.
-            if blood([origin.clone()], work, ["check", made.clone()], .Errors)? == 0 { let _ = blood([origin.clone()], work, line_command(entry, library), .Errors)? }
+            // A line must not fail because of the table, or because of its questions.
+            if hears { return compile(work, s, text, input, part, library, false, false)? }
+            let _ = blood([origin.clone()], work, line_command(entry, library), .Errors)?
             return 1
         }
     }

@@ -32,13 +32,13 @@ priv const SMALL: str = """
 priv struct Change { from: str, to: str }
 
 /// The answers to all lines after the first one, which fails. Each line sees the changes before it.
-priv fn talk(first: str, rest: Vec<(Vec<Change>, str)>, values: str = "{}", later: str = "{}") -> str {
+priv fn talk(first: str, rest: Vec<(Vec<Change>, str)>, values: str = "{}", later: str = "{}", heard: str = "") -> str {
     let main = STAND.clone()
     let tools = SMALL.clone()
     let all: Vec<Asking> = []
     let out: Vec<str> = []
     try {
-        let a = asked(first, main, tools, values)?
+        let a = Asking { heard: heard.clone(), ..asked(first, main, tools, values)? }
         let _ = why(mut a, "", 50_000)?
         if a.stop is .None { return "nothing waits" }
         all.push(move a)
@@ -161,7 +161,7 @@ test "the lines of the story are the new ones" {
 
 test "a function can have other parameters, or be gone" {
     assert talk(BO, [([Change { from: "(defn price [item]", to: "(defn price [item by]" }, Change { from: "(map price items)", to: "(map (fn [i] (price i 1)) items)" }, Change { from: "(:count item)", to: "by" }], "(go-on)")]).starts_with("`report` starts again\nfailed: wanted a number")
-    assert talk("(price {:total 1 :count 0})", [(change("(defn price [item]", "(defn price [item by]"), "(go-on)")]).starts_with("refused: `price` cannot take 1 values: ask your line again")
+    assert talk("(price {:total 1 :count 0})", [(change("(defn price [item]", "(defn price [item by]"), "(go-on)")]).starts_with("`price` starts again\nfailed: `price` cannot take 1 values\n  (price {:total 1 :count 0}) is (price {:total 1, :count 0})\n  at repl:1")
     assert talk("(price {:total 1 :count 0})", [([Change { from: "(defn price ", to: "(defn cost " }, Change { from: "(map price ", to: "(map cost " }], "(go-on)")]).starts_with("refused: the program needs a function that is not there any more")
 }
 
@@ -193,5 +193,5 @@ test "tasks" {
 
 test "the other tasks go on too" {
     assert ask_all("(two-workers 5 0)", ["(at two-workers a)", "(go-on 3)"]) == "5\n[2 3]\nover"
-    assert talk("(two-workers 5 0)", [(change("(/ 10 b)", "(+ 10 b)"), "(go-on)")]) == "refused: a function with channels cannot start again: ask your line again"
+    assert talk("(two-workers 5 0)", [(change("(/ 10 b)", "(+ 10 b)"), "(go-on)")]) == "`two-workers` starts again\n[2 10]\nover"
 }

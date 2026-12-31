@@ -7,6 +7,17 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- See the real failure of a program that reads files or uses services. In the REPL and with `bloonk eval`, your program now writes down each answer that it gets from outside. So the story after a failure goes past these calls, `(at NAME CODE)` works after them, and `(go-on)` starts a call again without a second look at the file. Before, the story ended at the first such call with `needs more than plain data`. The [guide](GUIDE.md#why-did-it-fail) says how it works.
+- See the call when the failure comes from outside: `(std.sys.Fs/read_text "orders.edn")` with the way to it.
+- See a story after a stop in a program that uses files, a `provide` or an `Option`.
+- Let a function with channels start again after a change.
+
+### Changed
+
+- `(go-on)` puts all back to where it was before the call that starts again: channels, other tasks, and which answers from outside are still to come. Before, they stayed as they were at the failure.
+
 ## [0.29.0] - 2026-12-31
 
 ### Added

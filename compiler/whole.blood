@@ -9,9 +9,11 @@ pub struct Adapted {
     pub problem: Option<Error>
 }
 
-/// `machine` is for a program with one thread. It has the names of the other files with code for the machine.
-pub fn adapt(m: Module, known: Map<str, str>, machine: Option<Vec<str>> = .None) -> Adapted {
+/// `machine` is for a program with one thread. It has the names of the other files with code for the machine. `noted` is for a REPL.
+pub fn adapt(m: Module, known: Map<str, str>, machine: Option<Vec<str>> = .None, noted: Option<Noted> = .None) -> Adapted {
     let a = new_adapter(m, known)
+    a.noted = noted.clone()
+    if noted is .Some(_) { for item in m.items { if item is .Fn(d) { note_calls(d.body, mut a.written) } } }
     let items = adapt_items(mut a, m.items)
     // Work with a `Val` can fail, and then each function that calls this one can fail too.
     while spread_bad(mut a, items) {
@@ -19,6 +21,7 @@ pub fn adapt(m: Module, known: Map<str, str>, machine: Option<Vec<str>> = .None)
         items = adapt_items(mut a, m.items)
     }
     if machine is .Some(others) { items = with_machine(mut a, m.items, items, others) }
+    if noted is .Some(_) { items = [with_hears(item) for item in items] }
     Adapted {
         module: Module { at: m.at, name: m.name.clone(), items: move items },
         asks: a.asks.clone(), problem: a.problem.clone(),

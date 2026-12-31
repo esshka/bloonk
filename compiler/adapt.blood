@@ -68,6 +68,11 @@ priv struct Adapter {
     open: Vec<str>
     /// The functions that `find_function` read from `known` already, by name and home.
     read: Map<str, Signature>
+    /// For a REPL, see `heard.blood`. `hears` is true in code that writes down its questions.
+    noted: Option<Noted>
+    hears: bool
+    /// The functions that the code of the user calls.
+    written: Map<str, bool>
 }
 
 priv fn new_adapter(m: Module, known: Map<str, str>) -> Adapter {
@@ -92,7 +97,7 @@ priv fn new_adapter(m: Module, known: Map<str, str>) -> Adapter {
     }
     let a = Adapter {
         known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
-        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, fns: [d.clone() for item in m.items if item is .Fn(d)], starts: [], codes: [], leaves: [], is_inside: false, open: [], read: Map.new(),
+        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, fns: [d.clone() for item in m.items if item is .Fn(d)], starts: [], codes: [], leaves: [], is_inside: false, open: [], read: Map.new(), noted: .None, hears: false, written: Map.new(),
     }
     add_outside(mut a)
     a
@@ -115,6 +120,7 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
     a.hub = .None
     a.store = .None
     a.starts = []
+    a.hears = false
     a.open_types = if item is .Fn(d) { [t.name.clone() for t in d.types] } else { [] }
     match item {
         .Type(_) | .Split(_) => item.clone(),
@@ -140,6 +146,7 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
             push_local(mut a, RESULT, true, .Some(d.returns.clone()))
             let post = [adapt_contract(mut a, p) for p in d.post]
             a.locals.truncate(d.params.len())
+            a.hears = a.noted is .Some(_) && !is_closed_here(a, d.name)
             let is_unit = d.returns == UNIT
             let body = own_slot(mut a, d.body, if is_unit { .None } else { .Some(d.returns.clone()) }, if is_unit { .Drop } else { .Keep }, [])
             let needs = d.needs.clone()
@@ -408,7 +415,10 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         },
         .Let { bindings, body } => own_let(mut a, open_keys(mut a, bindings), body, ty, end, live),
         .Loop { bindings, body } => own_loop(mut a, bindings, body, ty, live),
-        .Provide { layers, body } => own_provide(mut a, layers, body, ty, end, live),
+        .Provide { layers, body } => {
+            let made = own_provide(mut a, layers, body, ty, end, live)
+            if a.hears { noted_provide(mut a, at, made) } else { made }
+        },
         .Fail(x) => own_fail(mut a, at, x, live),
         .Go(body) => return own_go(mut a, at, body, !(want is .Drop), live),
         .Sync(body) => return own_sync(mut a, at, body, ty, end, live),
@@ -418,7 +428,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         .Try { body, catches } => own_try(mut a, body, catches, ty, end, live),
         .Pass(x) => {
             let inner = own(mut a, x, want, live)
-            if inner.expr is .Pass(_) | .Owned(_) { return inner }
+            if inner.expr is .Pass(_) | .Owned(_) || is_noted_work(inner) { return inner }
             .Pass(move inner)
         },
         .Assert(x) => {
@@ -604,6 +614,7 @@ priv fn own_call(
         if types[i] is .Some(_) { continue }
         if is_free || fill(f.types[i], f.generics, values).contains("?") { given[i] = with_type(mut a, args[i], given[i]) }
     }
+    if is_noted(a, target, f, args) && noted_call(mut a, at, target, f, args, types, given) is .Some(noted) { return noted }
     let node = Node { at, expr: .Call { target: target.clone(), args: move given } }
     if f.fails.len() > 0 { node = Node { at, expr: .Pass(move node) } }
     if f.returns.starts_with("view ") && want is .Keep | .Give { node = Node { at, expr: .Owned(move node) } }

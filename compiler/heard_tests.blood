@@ -1,0 +1,189 @@
+/// Tests for a program that read files and used services before it failed. `test/dev.sh` has the same in a live program.
+namespace bloonk
+
+priv const DESK: str = """
+    (ns desk.main (:require [std.sys.Fs :as fs]))
+    (defservice Hits (add [n :- i64] :- i64))
+    (deflayer Memory :- Hits {:let [n (atom 0)]} (add [x] (sum-of (swap! n + x) 0)))
+    (defn sum-of [a b] :- i64 (+ a b))
+    (defn size [path :- str by] {:needs [std.sys.Fs] :fails [std.sys.IoError]}
+      (/ (count (fs/read_text path)) by))
+    (defn tally [n by] {:needs [Hits]}
+      (let [a (Hits/add n) b (Hits/add n)]
+        (/ (+ a b) by)))
+    (defn rate [] 2)
+    (defn lines-in [path :- str] :- i64 {:needs [std.sys.Fs] :fails [std.sys.IoError]}
+      (let [file (fs/open path std.sys.OpenHow/Read)]
+        (defer (fs/close_quiet file))
+        (rate)))
+    (defn share [path :- str by] {:needs [std.sys.Fs] :fails [std.sys.IoError]}
+      (let [n (lines-in path)]
+        (/ n by)))
+    (defn safe [path :- str by] {:needs [std.sys.Fs]}
+      (let [text (try (fs/read_text path) (catch Exception e (ex-message e)))]
+        (/ (count text) by)))
+    (defn first-or [xs by] (let [x (if (empty? xs) Option/None (Option/Some (first xs)))] (if-let [y x] (/ y by) by)))
+    """
+
+/// The answers to all lines after the first one, which fails. Each line sees the change before it.
+priv fn at_desk(first: str, heard: str, rest: Vec<((str, str), str)>) -> str {
+    let main = DESK.clone()
+    let all: Vec<Asking> = []
+    let out: Vec<str> = []
+    try {
+        let a = Asking { heard: heard.clone(), ..at_line(first, main) }
+        out.push(why(mut a, "", 50_000)?.0.clone())
+        if !(a.stop is .None) { all.push(move a) }
+        for ((from, to), line) in rest {
+            if !main.contains(from) { return "no such text: ${from}" }
+            if !from.is_empty() { main = main.replace(from, to) }
+            let r = reply_waiting(mut all, at_line(line, main), read(line)?[0], 50_000)?
+            for x in [r.note, r.out, r.value, r.failed, r.next] { if !x.is_empty() { out.push(x.clone()) } }
+        }
+    } catch { Error { message, .. } => { out.push("refused: ${message}") } }
+    std.text.join(out, "\n")
+}
+
+priv fn at_line(line: str, main: str) -> Asking {
+    Asking { input: "${line}\n", session: main.clone(), part: 0, values: "{}", others: [], place: "repl", below: [Below { shown: "main.bloonk", above: 1 }], stop: .None }
+}
+
+priv const NO_CHANGE: (str, str) = ("", "")
+
+priv const READ: str = "[1 :ask 1 \"std.sys.Fs.read_text\" [\"a.txt\"]]\n[2 :got 1 \"four\"]\n"
+
+test "a file that the program read is no end of the steps" {
+    assert at_desk("(size \"a.txt\" 0)", READ, [(NO_CHANGE, "(at size (inc by))"), (NO_CHANGE, "(go-on 7)")]) == """
+        failed: a number cannot be divided by zero
+          (/ (count (fs/read_text path)) by) is (/ 4 0)
+          at size, main.bloonk:6
+              path = "a.txt"
+              by = 0
+          at repl:1
+        1
+        7
+        """.trim_end()
+}
+
+test "the call that starts again gets the same text" {
+    let said = at_desk("(size \"a.txt\" 0)", READ, [(("path)) by)", "path)) 2)"), "(go-on)")])
+    assert said.ends_with("\n`size` starts again\n2")
+    // Nobody knows the text of another file.
+    let other = at_desk("(size \"a.txt\" 0)", READ, [(("read_text path", "read_text \"b.txt\""), "(go-on)"), (NO_CHANGE, "(go-on \"\")")])
+    assert other.contains("(std.sys.Fs/read_text \"b.txt\") needs more than plain data, and the program waits there")
+}
+
+test "each question to a service has its own answer, also after a new start" {
+    let heard = "[1 :ask 1 \"desk.main.Hits.add\" [3]]\n[2 :got 1 3]\n[3 :ask 1 \"desk.main.Hits.add\" [3]]\n[4 :got 3 6]\n"
+    let said = at_desk("(tally 3 0)", heard, [(NO_CHANGE, "(at tally [a b])"), (("(+ a b) by", "(+ a b) 3"), "(go-on)")])
+    assert said.ends_with("\n[3 6]\n`tally` starts again\n3")
+    // The layer is another one now, so its old answers can be wrong.
+    let new_layer = at_desk("(tally 3 0)", heard, [(("(sum-of (swap! n + x) 0)", "(sum-of (swap! n - x) 0)"), "(go-on)")])
+    assert new_layer.ends_with("refused: nothing that the program needs has changed, so it fails again: change the code, or write `(go-on VALUE)` with a value for the call that fails")
+    let both_new = at_desk("(tally 3 0)", heard, [(("(+ a b) by", "(+ a b) 3"), "(at tally 1)"), (("(swap! n + x) 0)", "(swap! n - x) 0)"), "(go-on)")])
+    assert both_new.contains("`tally` starts again\n  (Hits/add 3) needs more than plain data, and the program waits there")
+}
+
+test "a function that the machine cannot run gives its whole answer" {
+    let heard = "[1 :ask 1 \"desk.main.lines_in\" [\"a.txt\"]]\n[2 :ask 1 \"std.sys.Fs.open\" [\"a.txt\" bloonk-any]]\n[4 :got 1 2]\n"
+    let said = at_desk("(share \"a.txt\" 0)", heard, [(("(/ n by)", "(/ n 2)"), "(go-on)")])
+    assert said.contains("(/ n by) is (/ 2 0)\n  at share, main.bloonk:17\n") && said.contains("\n      n = 2\n") && said.ends_with("\n`share` starts again\n1")
+    // It uses `rate`, so its old answer can be wrong.
+    let new_rate = at_desk("(share \"a.txt\" 0)", heard, [(("(/ n by)", "(/ n 2)"), "(at share n)"), (("[] 2)", "[] 4)"), "(go-on)")])
+    assert new_rate.contains("  (lines-in \"a.txt\") needs more than plain data, and the program waits there")
+}
+
+test "the call outside that failed is the failure" {
+    let heard = "[1 :ask 1 \"std.sys.Fs.read_text\" [\"a.txt\"]]\n[2 :missed 1 \"a.txt: no such file\" nil]\n"
+    assert at_desk("(size \"a.txt\" 2)", heard, [(NO_CHANGE, "(go-on \"four\")")]) == """
+        failed: a.txt: no such file
+          (fs/read_text path) is (std.sys.Fs/read_text "a.txt")
+          at size, main.bloonk:6
+              path = "a.txt"
+              by = 2
+          at repl:1
+        2
+        """.trim_end()
+    let closed = "[1 :ask 1 \"desk.main.lines_in\" [\"a.txt\"]]\n[2 :missed 1 \"a.txt: no such file\" {:n 1}]\n"
+    assert at_desk("(share \"a.txt\" 1)", closed, []) == "failed: a.txt: no such file {:n 1}\n  (lines-in path) is (lines-in \"a.txt\")\n  at share, main.bloonk:16\n      path = \"a.txt\"\n      by = 1\n  at repl:1"
+    // A `catch` gets the same message.
+    assert at_desk("(safe \"a.txt\" 0)", heard, []).contains("(/ (count text) by) is (/ 19 0)")
+}
+
+test "a `provide` and an option" {
+    let heard = "[1 :ask 1 \"provide\" [\"Memory\"]]\n[2 :got 1 nil]\n[3 :ask 1 \"desk.main.Hits.add\" [1]]\n[4 :got 3 1]\n[5 :ask 1 \"desk.main.Hits.add\" [1]]\n[6 :got 5 2]\n"
+    assert at_desk("(provide [Memory] (tally 1 0))", heard, []).contains("(/ (+ a b) by) is (/ 3 0)")
+    assert at_desk("(first-or [4] 0)", "", []).contains("(/ y by) is (/ 4 0)")
+}
+
+test "nobody knows the answer" {
+    let end = " needs more than plain data, so the failure is in it or comes after it"
+    // The program wrote nothing, or stopped to write.
+    assert at_desk("(size \"a.txt\" 0)", "", []).starts_with("  (std.sys.Fs/read_text \"a.txt\")${end}")
+    // A task that somebody stopped, and a value that is no data.
+    assert at_desk("(size \"a.txt\" 0)", "[1 :ask 1 \"std.sys.Fs.read_text\" [\"a.txt\"]]\n", []).starts_with("  (std.sys.Fs/read_text \"a.txt\")${end}")
+    assert at_desk("(size \"a.txt\" 0)", "[1 :ask 1 \"std.sys.Fs.read_text\" [\"a.txt\"]]\n[2 :got 1 bloonk-any]\n", []).starts_with("  (std.sys.Fs/read_text \"a.txt\")${end}")
+}
+
+test "with answers that lead to another failure, the story ends at the question" {
+    let a = Asking { heard: READ, ..at_line("(size \"a.txt\" 0)", DESK) }
+    let told = why(mut a, "failed: something else", 50_000) ?? ("", "")
+    assert told.0.starts_with("  (std.sys.Fs/read_text \"a.txt\") needs more than plain data") && a.heard.is_empty()
+}
+
+test "the lines of two tasks" {
+    let known = answers_of("[4 :got 1 \"a\"]\n[1 :ask 7 \"f\" [1]]\n[2 :ask 8 \"g\" []]\n[3 :ask 7 \"inner\" []]\nnot a line\n[5 :missed 2 \"no\" nil]\n[6 :ask 7 \"h.i_j\" []]\n")
+    assert [k.name.clone() for k in known] == ["f", "g", "h.i-j"]
+    assert known[0].value is .Ok(.Text(x)) && x == "a"
+    assert known[1].value is .Err(e) && e.message == "no"
+    assert known[2].value is .Err(e) && e.message == bloonk.data.OUTSIDE
+}
+
+/// The Blood code of `(defn f ..)` that writes down its questions.
+priv fn noted_code(code: str, closed: Vec<str>) -> str {
+    try { adapted_file("(ns t.a)\n(defn g [n :- i64] :- i64 n)\n(defn f ${code})", .None, .Some(Noted { homes: ["t.a"], closed: closed.clone() }))? } catch { Error { message, .. } => message.clone() }
+}
+
+test "the code that writes down a question" {
+    // A value that is more than a name comes first, and only once.
+    let pair = noted_code("[a :- str n :- i64] :- str (h/pair (h/keep a) (str n))", [])
+    assert pair.split("h.keep(").len() == 2 && (pair.find("h.keep(") ?? 9999) < (pair.find("asked(\"h.pair\"") ?? 0)
+    assert pair.contains("asked(\"h.keep\", [bloonk.data.val(a)])") && pair.contains("h.pair(bloonk_v_")
+    // The failure goes on as it was.
+    let bad = noted_code("[n] (bad n))\n(defn bad [n] (/ n 0)", ["t.a.bad"])
+    assert bad.contains("bloonk_session.missed(") && bad.contains("fail bloonk_failure")
+    assert bad.starts_with(noted_code("[n] (? (bad n)))\n(defn bad [n] (/ n 0)", ["t.a.bad"]))
+}
+
+test "a long loop asks the session only once if there is room" {
+    let text = noted_code("[n :- i64] :- i64 (loop [i :- i64 0] (if (< i n) (recur (h/count (+ i 1))) i))", [])
+    assert text.split("bloonk_session.hears()").len() == 2 && (text.find("let bloonk_hears = bloonk_session.hears()") ?? 9999) < (text.find("h.count(") ?? 0)
+    assert text.contains("bloonk_hears = bloonk_ask_")
+}
+
+test "a call that asks nobody" {
+    assert !noted_code("[n :- i64] :- i64 (g n)", []).contains("bloonk_session")
+    assert noted_code("[n :- i64] :- i64 (g n)", ["t.a.g"]).contains("bloonk_session.asked(\"t.a.g\", [bloonk.data.val(n)])")
+    // The machine asks for the whole answer of a closed function, so its own questions do not count.
+    assert !noted_code("[s :- str] :- str (h/keep s)", ["t.a.f"]).contains("bloonk_session")
+    // Bloonk itself made the call for `count`.
+    assert !noted_code("[s :- str] :- i64 (count s)", []).contains("bloonk_session")
+    // The value changes, so nobody can ask the same again.
+    assert !noted_code("[(mut s) :- str] :- unit (std.text/push (mut s) \"a\")", []).contains("bloonk_session")
+}
+
+test "a new value of the session is no change of the code" {
+    let old = at_line("(def file (size \"a.txt\" 0))", DESK)
+    let new = Asking { values: "{\"file\" 1}", ..at_line("(go-on)", DESK) }
+    assert (changed_names(old, new) ?? ["?"]).is_empty()
+    // `lines-in` has a local with this name, and nobody knows if it is one.
+    let other = Asking { values: "{\"file\" 2}", ..at_line("(go-on)", DESK) }
+    let names = changed_names(new, other) ?? []
+    assert names.contains("file") && names.contains("lines-in") && names.contains("share") && !names.contains("size")
+}
+
+test "which old answers can be wrong" {
+    // Blood files changed: their functions can give other answers, but not the ones of `std`.
+    assert is_old_answer("shop.prices.lookup", [], false, ["size"]) && !is_old_answer("shop.main.size", [], false, ["size"]) && !is_old_answer("std.sys.Fs.read-text", [], false, [])
+    assert !is_old_answer("shop.prices.lookup", [], true, []) && is_old_answer("shop.main.Hits.add", ["Hits"], true, []) && !is_old_answer(PROVIDE, [], false, [])
+}
