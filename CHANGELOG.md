@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-31
+
 ### Added
 
 - Ask at a failure, and go on. After a failure in the REPL or with `bloonk eval`, your program waits: `(at price CODE)` runs code inside of the call of `price`, with its names. After you repair the code, `(go-on)` starts only this call again, and the rest goes on from there. `(go-on VALUE)` puts a value in the place of the call that failed. The [guide](GUIDE.md#ask-at-the-failure-and-go-on) shows it.
@@ -395,7 +397,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/esshka/bloonk/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/esshka/bloonk/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/esshka/bloonk/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/esshka/bloonk/compare/v0.25.2...v0.26.0
