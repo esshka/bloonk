@@ -1,0 +1,443 @@
+/// Finished code as a plan for Blood's own compiler: the second writer next to `emit.blood`, for code inside of a Blood file.
+/// Such a plan wants a type for each local, and `infer.blood` finds them. Blood 0.0.24 takes no closures and no
+/// `[x for y in ys]` in a plan, so those have other forms here.
+namespace bloonk
+
+priv struct Planner {
+    b: std.meta.Builder
+    /// The types and services that the signature of the function names, by path.
+    types: Map<str, std.meta.Def>
+    /// The function around the code, which can call itself.
+    own: (str, std.meta.Def)
+    /// So many locals of the adapter are parameters.
+    params: u64
+    /// For the code of `fn` values.
+    is_part: bool
+    /// As in `Writer`.
+    suffix: str
+    made: u64
+}
+
+priv fn push(mut w: Planner, node: std.meta.ExprNode) -> std.meta.Expr { std.meta.push_expr(mut w.b, node) }
+
+priv fn local(mut w: Planner, name: str) -> std.meta.Expr { std.meta.local(mut w.b, name) }
+
+/// A function that is always there.
+priv fn helper(mut w: Planner, path: str) -> std.meta.Def { function_def(mut w.b, path) ?? w.own.1 }
+
+/// Blood's type for the text `ty`.
+priv fn type_plan(mut w: Planner, at: Pos, ty: str) -> std.meta.Ty fails { Error } {
+    let t = ty.trim()
+    if t.starts_with("view ") {
+        let elem = type_plan(mut w, at, t[5..])?
+        return std.meta.push_ty(mut w.b, .View { elem })
+    }
+    if t.starts_with("[") {
+        let elem = type_plan(mut w, at, type_args(t)[0])?
+        return std.meta.push_ty(mut w.b, .Slice { elem })
+    }
+    let args = [type_plan(mut w, at, x)? for x in type_args(t)]
+    let node: std.meta.TyNode = match t {
+        "()" => .Unit, "bool" => .Bool, "str" => .Str,
+        "i64" => .Scalar { kind: .I64 }, "i32" => .Scalar { kind: .I32 }, "i16" => .Scalar { kind: .I16 }, "i8" => .Scalar { kind: .I8 },
+        "u64" => .Scalar { kind: .U64 }, "u32" => .Scalar { kind: .U32 }, "u16" => .Scalar { kind: .U16 }, "u8" => .Scalar { kind: .U8 },
+        "f64" => .Scalar { kind: .F64 }, "f32" => .Scalar { kind: .F32 },
+        _ => .Named { def: type_def(mut w, at, type_head(t))?, args },
+    }
+    std.meta.push_ty(mut w.b, node)
+}
+
+priv fn type_def(mut w: Planner, at: Pos, path: str) -> std.meta.Def fails { Error } {
+    if blood_type(mut w.b, path) is .Some(def) { return def }
+    w.types.lookup(path) ?? fail problem(at, "the type `${path}` cannot be used here: only the types in the signature of the function can")
+}
+
+/// The type of `n` in full, for a local.
+priv fn type_here(mut a: Adapter, n: Node) -> str fails { Error } {
+    known_or(complete(known_type(mut a, n)), n.at)?
+}
+
+priv fn known_or(ty: Option<str>, at: Pos) -> str fails { Error } {
+    let .Some(t) = ty else { fail problem(at, "Bloonk does not know the type here: write it, `(let [x :- i64 ..] ..)`") }
+    bare(t)
+}
+
+/// `n` as the last part of a block. In a `loop`, a value needs `break`.
+priv fn plan_end(mut a: Adapter, mut w: Planner, n: Node, end: End) -> std.meta.Expr fails { Error } {
+    match n.expr {
+        .Do(xs) => plan_steps(mut a, mut w, xs, 0, end)?,
+        .Let { bindings, body } => {
+            let kept = a.locals.len()
+            let out = plan_let(mut a, mut w, bindings, 0, body, end)?
+            a.locals.truncate(kept)
+            out
+        },
+        .If { cond, yes, no } => {
+            let suffix = std.mem.replace(mut w.suffix, "")
+            let test_ = plan(mut a, mut w, cond)?
+            w.suffix = move suffix
+            let then_branch = plan_end(mut a, mut w, yes, end)?
+            let else_branch = plan_end(mut a, mut w, no, end)?
+            push(mut w, .If { cond: test_, then_branch, else_branch })
+        },
+        .Match { value, arms } => {
+            let whole = known_type(mut a, value)
+            let suffix = std.mem.replace(mut w.suffix, "")
+            let scrutinee = typed_plan(mut a, mut w, value)?
+            w.suffix = move suffix
+            let done = plan_arms(mut a, mut w, arms, whole, end)?
+            push(mut w, .Match { scrutinee, arms: done })
+        },
+        .Handled { body, arms, passes_on } => {
+            let inner = plan_end(mut a, mut w, body, end)?
+            let done = plan_arms(mut a, mut w, arms, .Some(BAD), end)?
+            push(mut w, .Try { body: inner, arms: done, pass_on: passes_on })
+        },
+        .Recur(_) | .Fail(_) => plan(mut a, mut w, n)?,
+        _ => match end {
+            .Value => plan(mut a, mut w, n)?,
+            .Loop => {
+                let value = plan(mut a, mut w, n)?
+                push(mut w, .Break { value })
+            },
+            .Drop => {
+                let nothing = push(mut w, .Unit)
+                if n.expr is .Unit { return nothing }
+                let step = typed_plan(mut a, mut w, n)?
+                std.meta.block_tail(mut w.b, [step], nothing)
+            },
+        },
+    }
+}
+
+priv fn plan_steps(mut a: Adapter, mut w: Planner, xs: Vec<Node>, from: u64, end: End) -> std.meta.Expr fails { Error } {
+    let steps: Vec<std.meta.Expr> = []
+    for i in from..xs.len() - 1 {
+        if xs[i].expr is .Defer { word, step, is_safe } {
+            let action = plan_end(mut a, mut w, step, .Drop)?
+            if is_safe {
+                let nothing = push(mut w, .Unit)
+                let any = std.meta.wild_pat(mut w.b)
+                let arm = std.meta.arm(mut w.b, any, nothing)
+                action = push(mut w, .Try { body: action, arms: [arm], pass_on: false })
+            }
+            let body = plan_steps(mut a, mut w, xs, i + 1, end)?
+            let rest = push(mut w, if word == "defer" { .Defer { action, body } } else { .Errdefer { action, body } })
+            return if steps.is_empty() { rest } else { std.meta.block_tail(mut w.b, steps, rest) }
+        }
+        let suffix = std.mem.replace(mut w.suffix, "")
+        steps.push(plan_end(mut a, mut w, xs[i], .Drop)?)
+        w.suffix = move suffix
+    }
+    let last = plan_end(mut a, mut w, xs[xs.len() - 1], end)?
+    if steps.is_empty() { last } else { std.meta.block_tail(mut w.b, steps, last) }
+}
+
+priv fn plan_let(mut a: Adapter, mut w: Planner, bindings: Vec<Binding>, from: u64, body: Node, end: End) -> std.meta.Expr fails { Error } {
+    if from == bindings.len() { return plan_end(mut a, mut w, body, end)? }
+    let b = bindings[from]
+    let ty = known_or(if complete(b.ty) is .Some(t) { .Some(t) } else { complete(known_type(mut a, b.init)) }, b.at)?
+    let suffix = std.mem.replace(mut w.suffix, "")
+    let value = plan(mut a, mut w, b.init)?
+    w.suffix = move suffix
+    let t = type_plan(mut w, b.at, ty)?
+    if b.keys.is_empty() {
+        push_local(mut a, b.name, false, .Some(move ty))
+        let rest = plan_let(mut a, mut w, bindings, from + 1, body, end)?
+        return push(mut w, .Let { ty: t, value, name: b.name.clone(), body: rest })
+    }
+    // `let User { name, age, .. } = value`
+    let whole = "bloonk_keys${w.made}"
+    w.made += 1
+    let kinds: Vec<str> = []
+    for k in b.keys { kinds.push(known_or(field_type(a, ty, k), b.at)?) }
+    for i in 0..b.keys.len() { push_local(mut a, b.keys[i], false, .Some(kinds[i].clone())) }
+    let out = plan_let(mut a, mut w, bindings, from + 1, body, end)?
+    for i in 0..b.keys.len() {
+        let k = b.keys.len() - 1 - i
+        let base = local(mut w, whole)
+        let part = std.meta.field_expr(mut w.b, base, b.keys[k].replace("r#", ""))
+        let copy = copy_plan(mut w, part)
+        let t = type_plan(mut w, b.at, kinds[k])?
+        out = push(mut w, .Let { ty: t, value: copy, name: b.keys[k].clone(), body: out })
+    }
+    push(mut w, .Let { ty: t, value, name: whole, body: out })
+}
+
+/// `whole` is the type of the value that the patterns look at.
+priv fn plan_arms(mut a: Adapter, mut w: Planner, arms: Vec<Arm>, whole: Option<str>, end: End) -> Vec<std.meta.MatchArm> fails { Error } {
+    let out: Vec<std.meta.MatchArm> = []
+    for arm in arms {
+        let kept = a.locals.len()
+        let r = PatternText { text: arm.pattern.clone(), i: 0, names: [], at: arm.at }
+        let pat = plan_pattern(mut w, mut r, "", "")?
+        for n in r.names {
+            let ty = pattern_type(a, whole, n) ?? if n.path == BAD && n.field == "message" { "str" } else { "?" }
+            push_local(mut a, n.name, true, complete(.Some(move ty)))
+        }
+        let body = plan_end(mut a, mut w, arm.body, end)?
+        a.locals.truncate(kept)
+        out.push(std.meta.arm(mut w.b, pat, body))
+    }
+    out
+}
+
+/// `n` with a type on its numbers when nothing around it gives one.
+priv fn typed_plan(mut a: Adapter, mut w: Planner, n: Node) -> std.meta.Expr fails { Error } {
+    if literal_type(n) is .Some(ty) { w.suffix = ty.clone() }
+    let out = plan(mut a, mut w, n)?
+    w.suffix = ""
+    out
+}
+
+priv fn plan_all(mut a: Adapter, mut w: Planner, xs: Vec<Node>) -> Vec<std.meta.Expr> fails { Error } { [plan(mut a, mut w, x)? for x in xs] }
+
+priv fn list_plan(mut w: Planner, xs: Vec<std.meta.Expr>) -> std.meta.Expr { push(mut w, .List { items: [.Value { expr: x } for x in xs], clause: .None }) }
+
+/// A call of a function that borrows all of its arguments.
+priv fn reads(mut w: Planner, f: std.meta.Def, args: Vec<std.meta.Expr>) -> std.meta.Expr { std.meta.fn_call(mut w.b, f, [std.meta.read_arg(x) for x in args]) }
+
+priv fn copy_plan(mut w: Planner, x: std.meta.Expr) -> std.meta.Expr {
+    let f = helper(mut w, "bloonk.copy_of")
+    reads(mut w, f, [x])
+}
+
+priv fn plan(mut a: Adapter, mut w: Planner, n: Node) -> std.meta.Expr fails { Error } {
+    let at = n.at
+    match n.expr {
+        .Unit => push(mut w, .Unit),
+        .Bool(value) => push(mut w, .Bool { value }),
+        .Int(s) => push(mut w, .Lit { lit: whole_literal(at, s, w.suffix)? }),
+        .Float(s) => push(mut w, .Lit { lit: float_literal(at, s, w.suffix)? }),
+        .Text(s) => push(mut w, .Str { value: s.clone() }),
+        .Key(s) => {
+            let word = push(mut w, .Str { value: s.clone() })
+            variant_plan(mut w, at, "${VAL}.Key", [word])?
+        },
+        .Name(x) | .Give(x) => {
+            let i = a.locals.len()
+            while i > 0 {
+                i -= 1
+                if a.locals[i].name != x { continue }
+                let value = if i < w.params { std.meta.param(mut w.b, i.to_u32()) } else { local(mut w, x) }
+                return if n.expr is .Give(_) { push(mut w, .Move { value }) } else { value }
+            }
+            if !is_type_path(x) { fail problem(at, "`${x}` is not a value that this code can use") }
+            variant_plan(mut w, at, x, [])?
+        },
+        .Shown(x) => plan(mut a, mut w, x)?,
+        .Call { target, args } => plan_call(mut a, mut w, at, target, args)?,
+        .Infix { op, args } => plan_infix(mut a, mut w, at, op, args)?,
+        .Prefix { op, arg } => {
+            let operand = plan(mut a, mut w, arg)?
+            push(mut w, .Unary { op: if op == "!" { .Not } else { .Neg }, operand })
+        },
+        .Join(xs) => {
+            let parts: Vec<std.meta.Expr> = []
+            let shown = helper(mut w, "bloonk.text_of")
+            let joined = helper(mut w, "bloonk.joined_text")
+            for x in xs {
+                let part = typed_plan(mut a, mut w, x)?
+                if x.expr is .Unit { continue }
+                parts.push(reads(mut w, shown, [part]))
+            }
+            let all = list_plan(mut w, parts)
+            reads(mut w, joined, [all])
+        },
+        .Do(_) | .Let { .. } | .If { .. } | .Match { .. } | .Handled { .. } => plan_end(mut a, mut w, n, .Value)?,
+        .Loop { bindings, body } => {
+            let kept = a.locals.len()
+            let types = loop_types(mut a, bindings, body)
+            let inits: Vec<std.meta.LoopInit> = []
+            for i in 0..bindings.len() {
+                let value = plan(mut a, mut w, bindings[i].init)?
+                let ty = known_or(if complete(bindings[i].ty) is .Some(t) { .Some(t) } else { complete(types[i]) }, bindings[i].at)?
+                inits.push(std.meta.LoopInit { name: bindings[i].name.clone(), ty: type_plan(mut w, at, ty)?, value })
+                types[i] = .Some(move ty)
+            }
+            for i in 0..bindings.len() { push_local(mut a, bindings[i].name, false, types[i].clone()) }
+            let inner = plan_end(mut a, mut w, body, .Loop)?
+            a.locals.truncate(kept)
+            push(mut w, .TailLoop { inits, body: inner })
+        },
+        .Recur(xs) => {
+            let args = plan_all(mut a, mut w, xs)?
+            push(mut w, .Recur { args })
+        },
+        .Pass(x) => {
+            let value = plan(mut a, mut w, x)?
+            push(mut w, .Propagate { value })
+        },
+        .Field { base, name, .. } => {
+            let from = plan(mut a, mut w, base)?
+            std.meta.field_expr(mut w.b, from, name.replace("r#", ""))
+        },
+        .Vector(xs) => {
+            let items = plan_all(mut a, mut w, xs)?
+            list_plan(mut w, items)
+        },
+        .Build { path, fields, base } => plan_build(mut a, mut w, at, path, fields, base)?,
+        .Each { item, source, keep, body } => plan_each(mut a, mut w, at, item, source, keep, body)?,
+        .Fold { acc, item, source, body } => {
+            let kept = a.locals.len()
+            let ty = known_or(if complete(acc.ty) is .Some(t) { .Some(t) } else { complete(fold_type(mut a, acc, item, source, body)) }, acc.at)?
+            let init = plan(mut a, mut w, acc.init)?
+            let t = type_plan(mut w, at, ty)?
+            push_local(mut a, acc.name, false, .Some(move ty))
+            let place = local(mut w, acc.name)
+            let (item_ty, seq) = open_for(mut a, mut w, at, item, source)?
+            let value = plan(mut a, mut w, body)?
+            let step = push(mut w, .Assign { place, value })
+            let run = close_for(mut w, item, item_ty, seq, step)
+            a.locals.truncate(kept)
+            let last = local(mut w, acc.name)
+            let block_ = std.meta.block_tail(mut w.b, [run], last)
+            push(mut w, .Let { ty: t, value: init, name: acc.name.clone(), body: block_ })
+        },
+        .Clone(x) | .Owned(x) => {
+            let value = plan(mut a, mut w, x)?
+            copy_plan(mut w, value)
+        },
+        .Function { name, takes, has_rest, code, held } => {
+            let make = helper(mut w, if w.is_part { "bloonk.next_function" } else { "bloonk.inner_function" })
+            let number = (try std.num.parse_i64(code["bloonk_fn_".len()..])).ok() ?? 0
+            let args = [push(mut w, .Str { value: name.clone() }), push(mut w, .LitU64 { value: takes }), push(mut w, .Bool { value: has_rest }), push(mut w, .LitI64 { value: number })].to_vec()
+            let values = plan_all(mut a, mut w, held)?
+            args.push(list_plan(mut w, values))
+            // An item of a plan cannot name itself.
+            args.push(if w.is_part { std.meta.param(mut w.b, 0) } else { push(mut w, .Def { target: std.meta.emitted_def(0), type_args: [] }) })
+            reads(mut w, make, args)
+        },
+        .As { ty, value } => {
+            let callee = helper(mut w, "bloonk.data.to")
+            let from = plan(mut a, mut w, value)?
+            // Blood knows the type when there is none.
+            let types: Vec<std.meta.Ty> = if ty.is_empty() { [] } else { [type_plan(mut w, at, ty)?] }
+            push(mut w, .Call { callee, type_args: types, has_member: false, member: "", args: [std.meta.read_arg(from)] })
+        },
+        .Fail(x) => {
+            let value = plan(mut a, mut w, x)?
+            push(mut w, .Fail { value })
+        },
+        .Assert(_) => fail problem(at, "`is` can only be in a `deftest`"),
+        _ => fail problem(at, "this works only in a `.bloonk` file, and not in the text of a Blood function"),
+    }
+}
+
+/// The type and the list of `for item in source { .. }`. The code after it sees `item`. Blood 0.0.24 cannot run a deriver
+/// that calls itself through a callback, so there are two halves.
+priv fn open_for(mut a: Adapter, mut w: Planner, at: Pos, item: str, source: Node) -> (std.meta.Ty, std.meta.Expr) fails { Error } {
+    let ty = known_or(complete(item_type(mut a, source)), source.at)?
+    let seq = plan(mut a, mut w, source)?
+    let t = type_plan(mut w, at, ty)?
+    push_local(mut a, item, true, .Some(move ty))
+    (t, seq)
+}
+
+priv fn close_for(mut w: Planner, item: str, ty: std.meta.Ty, seq: std.meta.Expr, body: std.meta.Expr) -> std.meta.Expr {
+    let binder = std.meta.bind_pat(mut w.b, item)
+    push(mut w, .For { each: std.meta.ForExpr { ty, source: .Seq { access: .Read, seq }, else_body: .None, binder, body } })
+}
+
+/// `[body for item in source if keep]` as a loop.
+priv fn plan_each(mut a: Adapter, mut w: Planner, at: Pos, item: str, source: Node, keep: Node, body: Node) -> std.meta.Expr fails { Error } {
+    let kept = a.locals.len()
+    let item_ty = item_type(mut a, source)
+    push_local(mut a, item, true, move item_ty)
+    let ty = type_here(mut a, body)?
+    a.locals.truncate(kept)
+    let name = "bloonk_list${w.made}"
+    w.made += 1
+    let (t_item, seq) = open_for(mut a, mut w, at, item, source)?
+    let value = plan(mut a, mut w, body)?
+    let place = local(mut w, name)
+    let add = helper(mut w, "std.Vec.push")
+    let step = std.meta.fn_call(mut w.b, add, [std.meta.inout_arg(place), std.meta.CallArg { convention: .Move, value }])
+    if !(keep.expr is .Bool(true)) {
+        let cond = plan(mut a, mut w, keep)?
+        let nothing = push(mut w, .Unit)
+        step = push(mut w, .If { cond, then_branch: step, else_branch: nothing })
+    }
+    let run = close_for(mut w, item, t_item, seq, step)
+    a.locals.truncate(kept)
+    let t = type_plan(mut w, at, "Vec<${ty}>")?
+    let empty = list_plan(mut w, [])
+    let last = local(mut w, name)
+    let block_ = std.meta.block_tail(mut w.b, [run], last)
+    push(mut w, .Let { ty: t, value: empty, name, body: block_ })
+}
+
+priv fn plan_call(mut a: Adapter, mut w: Planner, at: Pos, target: str, args: Vec<Node>) -> std.meta.Expr fails { Error } {
+    if is_type_path(target) {
+        let values = plan_all(mut a, mut w, args)?
+        return variant_plan(mut w, at, target, values)?
+    }
+    let f = find_function(mut a, target, a.ns)
+    let path: str = if f is .Some(known) { known.path.clone() } else { target.clone() }
+    let name = last_part(path)
+    // A service of the `needs` row.
+    let service = w.types.lookup(path[..std.num.max(path.len() - name.len(), 1) - 1])
+    let found: Option<std.meta.Def> = if path == "${a.ns}.${w.own.0}" { .Some(w.own.1) } else if service is .Some(_) { service } else if w.types.lookup(path) is .Some(own) { .Some(own) } else { function_def(mut w.b, path) }
+    let .Some(callee) = found else {
+        fail problem(at, "`${target.replace("bloonk.data.", "")}` is not a function that this code can call: it can call the functions of Clojure, this function itself, the services in its `needs`, and the functions in the `uses` of its trait")
+    }
+    let modes: Vec<Mode> = if f is .Some(known) { known.modes.clone() } else { [] }
+    let out: Vec<std.meta.CallArg> = []
+    for i in 0..args.len() {
+        let value = plan(mut a, mut w, if args[i].expr is .Mut(x) { name_node(args[i].at, x) } else { args[i].clone() })?
+        out.push(std.meta.CallArg { convention: match modes.get_cloned(i) ?? .Borrow { .Borrow => .Read, .Change => .Inout, .Take => .Move }, value })
+    }
+    push(mut w, .Call { callee, type_args: [], has_member: service is .Some(_), member: if service is .Some(_) { name } else { "" }, args: out })
+}
+
+/// `Shape.Circle(r)` and `Val.Nil`.
+priv fn variant_plan(mut w: Planner, at: Pos, path: str, values: Vec<std.meta.Expr>) -> std.meta.Expr fails { Error } {
+    let name = last_part(path)
+    let owner = path[..std.num.max(path.len() - name.len(), 1) - 1]
+    if !is_type_path(owner) { fail problem(at, "`${path}` cannot be made here") }
+    let ty = type_def(mut w, at, owner)?
+    if values.is_empty() { return std.meta.enum_unit(mut w.b, ty, name) }
+    push(mut w, .Call { callee: ty, type_args: [], has_member: true, member: name.clone(), args: [std.meta.CallArg { convention: .Move, value: x } for x in values] })
+}
+
+priv fn plan_build(mut a: Adapter, mut w: Planner, at: Pos, path: str, fields: Vec<FieldInit>, base: Vec<Node>) -> std.meta.Expr fails { Error } {
+    let inits: Vec<std.meta.FieldInit> = []
+    for f in fields { inits.push(std.meta.FieldInit { name: f.name.replace("r#", ""), value: plan(mut a, mut w, f.value)? }) }
+    let name = last_part(path)
+    let owner = path[..std.num.max(path.len() - name.len(), 1) - 1]
+    if is_type_path(owner) { return push(mut w, .EnumInit { ty: type_def(mut w, at, owner)?, type_args: [], variant: name, fields: inits }) }
+    let ty = type_def(mut w, at, path)?
+    if base.is_empty() { return push(mut w, .StructInit { ty, type_args: [], fields: inits }) }
+    let from = plan(mut a, mut w, base[0])?
+    push(mut w, .StructUpdate { ty, type_args: [], fields: inits, base: from })
+}
+
+priv fn plan_infix(mut a: Adapter, mut w: Planner, at: Pos, op: str, args: Vec<Node>) -> std.meta.Expr fails { Error } {
+    let sign: std.meta.BinOp = match op {
+        "+" => .Add, "-" => .Sub, "*" => .Mul, "/" => .Div, "%" => .Rem, "|" => .BitOr, "&&" => .And, "||" => .Or,
+        "==" => .Eq, "!=" => .Ne, "<" => .Lt, "<=" => .Le, ">" => .Gt, ">=" => .Ge,
+        _ => fail problem(at, "`${op}` cannot be used here"),
+    }
+    let compares = args.len() == 2 && literal_type(args[0]) is .Some(_) && literal_type(args[1]) is .Some(_) && !is_number_operator(op) && op != "&&" && op != "||"
+    let values: Vec<std.meta.Expr> = []
+    for x in args { values.push(if compares { typed_plan(mut a, mut w, x)? } else { plan(mut a, mut w, x)? }) }
+    let out = values[0]
+    for i in 1..values.len() { out = std.meta.bin(mut w.b, sign, out, values[i]) }
+    out
+}
+
+priv fn whole_literal(at: Pos, s: str, suffix: str) -> std.meta.Literal fails { Error } {
+    let kind = if s.ends_with("i64") { "i64" } else { suffix }
+    let digits = s.replace("i64", "")
+    let is_below = digits.starts_with("-")
+    let plain = decimal(if is_below { digits[1..].clone() } else { digits.clone() })
+    let n = (try std.num.parse_u64(plain)).ok() ?? fail problem(at, "the number `${s}` is too big")
+    if kind == "i64" && n <= std.i64.MAX.to_u64() { return .I64 { value: if is_below { -n.to_i64() } else { n.to_i64() } } }
+    if kind == "f64" { return float_literal(at, "${digits}.0", kind)? }
+    if is_below && n > 0 { .Int { high: -1, low: std.u64.wrapping_add(~n, 1) } } else { .Int { high: 0, low: n } }
+}
+
+priv fn float_literal(at: Pos, s: str, suffix: str) -> std.meta.Literal fails { Error } {
+    let x = (try std.num.parse_f64(s.replace("f64", ""))).ok() ?? fail problem(at, "`${s}` is not a number")
+    if suffix == "f64" || s.ends_with("f64") { .F64 { bits: x.to_bits() } } else { .Float { bits: x.to_bits() } }
+}

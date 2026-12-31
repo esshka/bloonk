@@ -1,0 +1,63 @@
+/// Data that goes from task to task.
+namespace bloonk.data
+
+/// A `Val` with no functions in it. Blood shares only data like this, because a function can hold anything.
+@derive(std.Eq, std.Show)
+pub enum Kept {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(str),
+    Key(str),
+    Sym(str),
+    List(Vec<Kept>),
+    Vector(Vec<Kept>),
+    Set(Vec<Kept>),
+    /// Keys and values in turn.
+    Map(Vec<Kept>),
+}
+
+pub fn keep(v: Val) -> Kept fails { Bad } {
+    match v {
+        .Nil => .Nil,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Int(n),
+        .Float(n) => .Float(n),
+        .Text(s) => .Text(s.clone()),
+        .Key(s) => .Key(s.clone()),
+        .Sym(s) => .Sym(s.clone()),
+        .List(xs) => .List([keep(x)? for x in xs]),
+        .Vector(xs) => .Vector([keep(x)? for x in xs]),
+        .Set(xs) => .Set([keep(x)? for x in xs.items_view()]),
+        .Map(m) => {
+            let out: Vec<Kept> = []
+            for (k, x) in m.entries() {
+                out.push(keep(k)?)
+                out.push(keep(x)?)
+            }
+            .Map(move out)
+        },
+        .Fn(_) => fail wrong("data with no function in it, because this goes to another task", v),
+    }
+}
+
+pub fn kept(k: Kept) -> Val {
+    match k {
+        .Nil => .Nil,
+        .Bool(b) => .Bool(b),
+        .Int(n) => .Int(n),
+        .Float(n) => .Float(n),
+        .Text(s) => .Text(s.clone()),
+        .Key(s) => .Key(s.clone()),
+        .Sym(s) => .Sym(s.clone()),
+        .List(xs) => .List([kept(x) for x in xs]),
+        .Vector(xs) => .Vector([kept(x) for x in xs]),
+        .Set(xs) => {
+            let out: Set<Val> = Set.new()
+            for x in xs { out.insert(kept(x)) }
+            .Set(move out)
+        },
+        .Map(xs) => table([kept(x) for x in xs]),
+    }
+}

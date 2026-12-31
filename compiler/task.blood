@@ -1,0 +1,400 @@
+/// `pmap`, `pvalues`, `race` and `with-timeout`: work that runs at the same time.
+///
+/// Each task becomes a function of the file. Blood lets only data without functions go from one task to another,
+/// so a `Val` goes in and comes out as `Kept`, which is a copy.
+namespace bloonk
+
+priv const KEPT: str = "bloonk.data.Kept"
+priv const TASKS: str = "std.tasks.Tasks"
+
+/// What `own_task` made: the function `name`, and how to call it.
+priv struct Made {
+    name: str
+    params: Vec<Param>
+    /// The type that the function gives. It is `KEPT` when `ty` cannot cross.
+    returns: str
+    ty: str
+    needs: Vec<str>
+    /// What the code can fail with.
+    fails: Vec<str>
+    /// The one type that the function fails with: Blood's `fork` takes no more. Empty when it cannot fail.
+    stop: str
+    /// The copies that the caller makes before the tasks start.
+    lets: Vec<Binding>
+}
+
+/// The function that starts `task` for each item of a list, and waits for all of them.
+pub struct Split {
+    pub at: Pos
+    pub name: str
+    pub task: str
+    pub params: Vec<Param>
+    pub returns: str
+    pub needs: Vec<str>
+    pub fails: Vec<str>
+    pub stop: str
+}
+
+/// `.None` when `head` is not one of the five forms.
+priv fn concurrent(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
+    if head == "sandbox" { return .Some(sandbox_form(mut s, at, items)?) }
+    let n = items.len() - 1
+    let least: u64 = match head { "pvalues" => 1, "pmap" | "race" | "with-timeout" => 2, _ => return .None }
+    if n < least || (head == "pmap" && n > 2) {
+        fail problem(at, match head {
+            "pmap" => "write this as `(pmap f xs)`",
+            "race" => "`race` needs two steps or more, such as `(race (f 1) (g 2))`",
+            "with-timeout" => "write this as `(with-timeout 100 body ..)`, with the time in milliseconds",
+            _ => "`pvalues` needs a value",
+        })
+    }
+    let was_test = s.in_test
+    let target = s.target
+    s.in_test = false
+    s.target = .None
+    let out: Expr = match head {
+        "pmap" => {
+            let source = node(mut s, items[2], false)?
+            let kept = s.locals.len()
+            let f = items[1]
+            // `(fn [x] ((partial + 1) x))` for `(partial + 1)`
+            let inline = if is_inline(f) { f.clone() } else {
+                let x = part_name(mut s, f.at)
+                list(f.at, [sym(f.at, "fn"), Form { at: f.at, kind: .Vector([x.clone()]) }, list(f.at, [f.clone(), x])])
+            }
+            let traffic = std.mem.replace(mut s.traffic, .None)
+            let makes_refs = std.mem.replace(mut s.makes_refs, false)
+            let (names, body) = inline_fn(mut s, inline, 1, head)?
+            let arm = framed(s, body)
+            s.traffic = traffic
+            s.makes_refs = makes_refs
+            s.locals.truncate(kept)
+            .Tasks { word: "pmap", item: names[0].clone(), from: [move source], arms: [move arm] }
+        },
+        "with-timeout" => .Tasks { word: "with-timeout", item: "", from: [node(mut s, items[1], false)?], arms: [inner_frame(mut s, { mut s => try sequence(mut s, at, items, 2, false) })?] },
+        "pvalues" if n == 1 => .Vector(arguments(mut s, items)?),
+        _ => .Tasks { word: head.clone(), item: "", from: [], arms: [inner_frame(mut s, { mut s => try node(mut s, items[i], false) })? for i in 1..items.len()] },
+    }
+    s.in_test = was_test
+    s.target = target
+    .Some(move out)
+}
+
+/// True for code that always ends with a `throw`.
+priv fn is_throw(n: Node) -> bool { n.expr is .Fail(_) || n.expr is .Do(xs) && is_throw(xs[xs.len() - 1]) }
+
+/// The type of what a task gives. A task that gives nothing gives `nil`.
+priv fn task_type(mut a: Adapter, xs: Vec<Node>) -> Option<str> {
+    if xs.all({ x => is_throw(x) }) { return .Some(VAL) }
+    let ty = common_type(mut a, xs)
+    if ty == UNIT { return .Some(VAL) }
+    complete(.Some(if xs.all({ x => lacks_type(x) || is_throw(x) }) { ty.replace("?", VAL) } else { ty }))
+}
+
+priv fn tasks_type(mut a: Adapter, word: str, item: str, from: Vec<Node>, arms: Vec<Node>) -> Option<str> {
+    if word == "sandbox" { return .Some(VAL) }
+    if word == "pvalues" { return type_of(mut a, Node { at: arms[0].at, expr: .Vector(arms.clone()) }) }
+    if word != "pmap" { return task_type(mut a, arms) }
+    let kept = a.locals.len()
+    let ty = item_type(mut a, from[0])
+    push_local(mut a, item, true, move ty)
+    let out = task_type(mut a, arms)
+    a.locals.truncate(kept)
+    .Some("Vec<${out ?? "?"}>")
+}
+
+/// True for a type that can hold a function, so that it needs a copy to go to another task.
+priv fn holds_val(a: Adapter, ty: str, depth: u64) -> bool {
+    if ty.contains(VAL) { return true }
+    for x in type_args(ty) { if holds_val(a, x, depth) { return true } }
+    // A type inside itself ends here. Each new level has been seen at a depth of the number of types.
+    if depth > a.types.len() { return false }
+    let .Some(def) = find_type(a, ty) else { return false }
+    match def.shape {
+        .Struct(fs) => fs.any { f => holds_val(a, f.ty, depth + 1) },
+        .Enum(vs) => vs.any { v => v.fields.any { f => holds_val(a, f.ty, depth + 1) } },
+        .Rule { .. } => false,
+    }
+}
+
+/// Refuses a type parameter of the function around, because the code goes into a function of its own.
+priv fn check_closed(mut a: Adapter, at: Pos, ty: str, what: str) {
+    if a.open_types.is_empty() || !fill(ty, a.open_types, ["?" for _ in a.open_types]).contains("?") { return }
+    fault(mut a, at, "${what} cannot use a value of a type from `:types` yet, and here is one of the type `${ty}`")
+}
+
+/// The value of type `ty` from its copy `name`.
+priv fn back(at: Pos, ty: str, name: str) -> Node {
+    let value = call(at, "bloonk.data.kept", [name_node(at, name)])
+    if ty == VAL { value } else { Node { at, expr: .As { ty: ty.clone(), value: move value } } }
+}
+
+priv fn fresh(mut a: Adapter, start: str) -> str {
+    a.made += 1
+    "bloonk_${start}_${a.made - 1}"
+}
+
+priv fn binding(at: Pos, name: str, ty: Option<str>, init: Node) -> Binding {
+    Binding { at, name: name.clone(), keys: [], labels: [], ty: ty.clone(), is_guess: false, init: init.clone() }
+}
+
+/// Makes a function from `body`. `item` is a name that only the function has, with its type.
+/// With `is_forked`, the function fails with one type only.
+priv fn own_task(mut a: Adapter, body: Node, ty: str, item: Option<Binding>, is_forked: bool, live: Vec<str>) -> Made {
+    let at = body.at
+    let params: Vec<Param> = []
+    let lets: Vec<Binding> = []
+    let opens: Vec<Binding> = []
+    let inside: Vec<str> = if item is .Some(b) { [b.name.clone()] } else { [] }
+    let names = inside.clone()
+    for x in free(body) { if !names.contains(x) && find_local_type(a, x) is .Some(_) { names.push(x.clone()) } }
+    for x in names {
+        let known: Option<str> = if inside.contains(x) && item is .Some(b) { b.ty.clone() } else if find_local_type(a, x) is .Some(l) { complete(l.ty) } else { .None }
+        if known is .None { fault(mut a, at, "Bloonk does not know the type of `${x}`, which this task uses: bind it with `let [${x} :- the-type ..]`") }
+        let full = bare(known ?? VAL)
+        if !holds_val(a, full, 0) {
+            params.push(Param { at, name: x.clone(), ty: move full, mode: .Borrow })
+            continue
+        }
+        let copy = fresh(mut a, "v")
+        if !inside.contains(x) {
+            let init = own(mut a, call(at, "bloonk.data.keep", [name_node(at, x)]), .Keep, join_names(live, free(body)))
+            lets.push(binding(at, copy, .None, init))
+        }
+        opens.push(binding(at, x, .Some(full.clone()), back(at, full, copy)))
+        params.push(Param { at, name: copy, ty: KEPT, mode: .Borrow })
+    }
+    check_closed(mut a, at, ty, "a task")
+    for p in params { check_closed(mut a, at, p.ty, "a task") }
+    let is_kept = holds_val(a, ty, 0)
+    let code = body.clone()
+    if is_kept {
+        let result = fresh(mut a, "v")
+        code = Node { at, expr: .Let { bindings: [binding(at, result, .Some(ty.clone()), code)], body: call(at, "bloonk.data.keep", [name_node(at, result)]) } }
+    }
+    let returns: str = if is_kept { KEPT } else { ty.clone() }
+
+    // The code is in a function of its own, so nothing from around it counts.
+    let own_locals = [Local { name: p.name.clone(), is_borrowed: true, can_change: false, ty: .Some(p.ty.clone()) } for p in params]
+    let around = go_inside(mut a, move own_locals)
+    let done = a.done.len()
+    let lifted = a.lifted.len()
+    let new = own_slot(mut a, opened_task(opens, code), .Some(returns.clone()), .Keep, [])
+    let failures = a.fails.clone()
+    let stop: str = if failures.is_empty() { "" } else { failures[0].clone() }
+    if is_forked && failures.len() > 1 {
+        // Only now it is known that the code can fail in more than one way, so it is made again, with a `catch`.
+        a.done.truncate(done)
+        a.lifted.truncate(lifted)
+        a.fails = []
+        stop = stop_type(mut a, at, failures)
+        new = own_slot(mut a, stopped(at, stop, failures, opened_task(opens, code)), .Some(returns.clone()), .Keep, [])
+    }
+    let name = fresh(mut a, "task")
+    let needs = a.needs.clone()
+    a.done.push(.Fn(Defn {
+        at, name: name.clone(), doc: "", types: [], params: params.clone(), returns: returns.clone(),
+        needs: needs.clone(), fails: a.fails.clone(), pre: [], post: [], body: move new,
+    }))
+    let _ = go_back(mut a, move around)
+    // With a type of its own for failures, the caller gets the first ones again.
+    a.fails = join_names(without_all(a.fails, if is_forked && failures.len() > 1 { [stop.clone()] } else { [] }), failures)
+    Made { name, params: move params, returns: move returns, ty: ty.clone(), needs, fails: move failures, stop, lets: move lets }
+}
+
+priv fn opened_task(opens: Vec<Binding>, code: Node) -> Node {
+    if opens.is_empty() { code.clone() } else { Node { at: code.at, expr: .Let { bindings: opens.clone(), body: code.clone() } } }
+}
+
+/// A new enum with one variant for each of `failures`.
+priv fn stop_type(mut a: Adapter, at: Pos, failures: Vec<str>) -> str {
+    let name = fresh(mut a, "Stop").replace("bloonk_Stop", "BloonkStop")
+    let variants = [Variant { at, name: "Why${i}", fields: [Field { at, name: "why", ty: failures[i].clone() }] } for i in 0..failures.len()]
+    let def = TypeDef { at, name: name.clone(), doc: "", types: [], derive: [], is_linear: false, shape: .Enum(move variants) }
+    a.types.push(def.clone())
+    a.done.push(.Type(move def))
+    name
+}
+
+/// `code` that fails with a variant of `stop` for each of `failures`.
+priv fn stopped(at: Pos, stop: str, failures: Vec<str>, code: Node) -> Node {
+    let e = "bloonk_why"
+    let catches = [Catch {
+        at, path: failures[i].clone(), name: e.clone(), keys: [],
+        body: Node { at, expr: .Fail(call(at, "${stop}.Why${i}", [name_node(at, e)])) },
+    } for i in 0..failures.len()]
+    Node { at, expr: .Try { body: code.clone(), catches: move catches } }
+}
+
+/// The call of a task from the place where it starts.
+priv fn start(at: Pos, name: str, args: Vec<Node>, failures: Vec<str>) -> Node {
+    let node = call(at, name, args.clone())
+    if failures.is_empty() { node } else { Node { at, expr: .Pass(move node) } }
+}
+
+/// `body` with the results of tasks as new locals.
+priv fn with_results(mut a: Adapter, at: Pos, bindings: Vec<Binding>, results: Vec<(str, str)>, body: Node, ty: Option<str>, end: Want, live: Vec<str>) -> Expr {
+    let kept = a.locals.len()
+    for r in results { push_local(mut a, r.0, false, .Some(r.1.clone())) }
+    let new = own_slot(mut a, body, ty, end, live)
+    a.locals.truncate(kept)
+    .Let { bindings: bindings.clone(), body: move new }
+}
+
+priv fn own_tasks(mut a: Adapter, at: Pos, word: str, item: str, from: Vec<Node>, arms: Vec<Node>, ty: Option<str>, end: Want, live: Vec<str>) -> Node {
+    if word == "sandbox" { return own_sandbox(mut a, at, from, arms, ty, end, live) }
+    a.needs = join_names(a.needs, [TASKS])
+    if word == "pmap" { return Node { at, expr: own_pmap(mut a, at, item, from[0], arms[0], ty, end, live) } }
+    let used = live.clone()
+    for x in arms { used = join_names(used, free(x)) }
+    // All tasks of a `race` give the same type, because nobody knows who wins.
+    let same: Option<str> = if word == "race" { task_type(mut a, arms) } else { .None }
+    let tasks: Vec<Made> = []
+    for x in arms {
+        let found = if same is .Some(_) { same.clone() } else { task_type(mut a, [x.clone()]) }
+        if found is .None { fault(mut a, x.at, "Bloonk does not know the type of this task: write it, `(let [x :- the-type ..] x)`") }
+        tasks.push(own_task(mut a, x, found ?? VAL, .None, false, used))
+    }
+    let bindings: Vec<Binding> = []
+    let params: Vec<Param> = []
+    let args: Vec<Node> = []
+    let needs: Vec<str> = [TASKS]
+    let failures: Vec<str> = []
+    for t in tasks {
+        for b in t.lets { bindings.push(b.clone()) }
+        for p in t.params {
+            if params.any({ q => q.name == p.name }) { continue }
+            params.push(p.clone())
+            args.push(name_node(at, p.name))
+        }
+        needs = join_names(needs, t.needs)
+        failures = join_names(failures, t.fails)
+    }
+    let limit: Vec<Node> = []
+    if word == "with-timeout" {
+        params.push(Param { at, name: "bloonk_ms", ty: "i64", mode: .Borrow })
+        args.push(own_slot(mut a, from[0], .Some("i64"), .Read, used))
+        limit.push(call(at, "std.time.millis", [name_node(at, "bloonk_ms")]))
+        failures.push("std.tasks.Timeout")
+        a.fails = join_names(a.fails, failures)
+    }
+    let head: str = match word { "pvalues" => "all", "race" => "race", _ => "with_timeout" }
+    let calls = [start(at, t.name, [name_node(at, p.name) for p in t.params], t.fails) for t in tasks]
+    // Blood 0.0.24 cannot compile `all` and the others inside a `try`, so they get a function of their own.
+    let name = fresh(mut a, head)
+    let count = if word == "pvalues" { tasks.len() } else { 1 }
+    let returns = std.text.join([tasks[i].returns.clone() for i in 0..count], ", ")
+    a.done.push(.Fn(Defn {
+        at, name: name.clone(), doc: "", types: [], params: move params, returns: if count == 1 { returns } else { "(${returns})" },
+        needs: move needs, fails: failures.clone(), pre: [], post: [], body: Node { at, expr: .Concurrent { head, limit: move limit, calls: move calls } },
+    }))
+    let names = [fresh(mut a, "v") for _ in 0..count]
+    let whole: str = if count == 1 { names[0].clone() } else { "(${std.text.join(names, ", ")})" }
+    bindings.push(binding(at, whole, .None, start(at, name, args, failures)))
+    let results = [(names[i].clone(), tasks[i].returns.clone()) for i in 0..count]
+    let values = [if tasks[i].returns == tasks[i].ty { name_node(at, names[i]) } else { back(at, tasks[i].ty, names[i]) } for i in 0..count]
+    let body = if word == "pvalues" { Node { at, expr: .Vector(move values) } } else { values[0].clone() }
+    Node { at, expr: with_results(mut a, at, bindings, results, body, ty, end, live) }
+}
+
+priv fn own_pmap(mut a: Adapter, at: Pos, item: str, source: Node, body: Node, ty: Option<str>, end: Want, live: Vec<str>) -> Expr {
+    let kept = a.locals.len()
+    let item_ty = complete(item_type(mut a, source))
+    if item_ty is .None { fault(mut a, source.at, "Bloonk does not know the type of this list: bind it with `let [xs :- (Vec the-type) ..]`") }
+    push_local(mut a, item, true, item_ty.clone())
+    let found = task_type(mut a, [body.clone()])
+    a.locals.truncate(kept)
+    if found is .None { fault(mut a, body.at, "Bloonk does not know the type of this task: write it, `(let [x :- the-type ..] x)`") }
+    let outer = join_names(live, without_all(free(body), [item.clone()]))
+    let one = binding(at, item, .Some((item_ty ?? VAL).clone()), Node { at, expr: .Unit })
+    let task = own_task(mut a, body, found ?? VAL, .Some(move one), true, join_names(outer, free(source)))
+
+    let split = Split {
+        at, name: fresh(mut a, "each"), task: task.name.clone(), params: task.params.clone(), returns: task.returns.clone(),
+        needs: join_names([TASKS], task.needs), fails: task.fails.clone(), stop: task.stop.clone(),
+    }
+    let items = walked(mut a, source)
+    if holds_val(a, item_ty ?? VAL, 0) {
+        let x = "bloonk_i"
+        items = Node { at, expr: .Each { item: x, source: source.clone(), keep: Node { at, expr: .Bool(true) }, body: call(at, "bloonk.data.keep", [name_node(at, x)]) } }
+    }
+    let own_items = own(mut a, items, .Read, outer)
+    // `(conj [] x)` has no type of its own for the function that starts the tasks.
+    let has_type = items.expr is .Name(_) | .Call { .. } | .Field { .. } | .Vector(_) | .Each { .. }
+    let args: Vec<Node> = [if has_type { walk_type(mut a, items, own_items) } else { changed(mut a, at, own_items, type_of(mut a, items)) { _ => [] } }]
+    for i in 1..task.params.len() { args.push(name_node(at, task.params[i].name)) }
+    let bindings = task.lets.clone()
+    let all = fresh(mut a, "v")
+    bindings.push(binding(at, all, .None, start(at, split.name, args, split.fails)))
+    a.done.push(.Split(move split))
+    let result = name_node(at, all)
+    if task.returns != task.ty {
+        let x = "bloonk_i"
+        result = Node { at, expr: .Each { item: x, source: move result, keep: Node { at, expr: .Bool(true) }, body: back(at, task.ty, x) } }
+    }
+    with_results(mut a, at, bindings, [(all, "Vec<${task.returns}>")], result, ty, end, live)
+}
+
+/// `main` and a test get the threads by themselves.
+priv fn with_threads(mut a: Adapter, body: Node) -> Node {
+    if !a.needs.contains(TASKS) { return body.clone() }
+    a.needs = without_all(a.needs, [TASKS])
+    Node { at: body.at, expr: .Provide { layers: [Provided { at: body.at, path: "std.tasks.PoolTasks", args: [] }], body: body.clone() } }
+}
+
+priv fn emit_concurrent(mut w: Writer, head: str, limit: Vec<Node>, calls: Vec<Node>) {
+    put(mut w, head)
+    if !limit.is_empty() {
+        put(mut w, "(")
+        commas(mut w, limit)
+        put(mut w, ")")
+    }
+    put(mut w, " { ")
+    commas(mut w, calls)
+    put(mut w, " }")
+}
+
+priv fn emit_split(mut w: Writer, f: Split) {
+    enter(mut w, f.at)
+    let item = f.params[0]
+    // A task can hold on to the list, but not to the name of one item.
+    let args: Vec<str> = ["bloonk_xs[bloonk_n]"]
+    let params: Vec<str> = ["bloonk_xs: [${item.ty}]"]
+    for i in 1..f.params.len() {
+        args.push(f.params[i].name.clone())
+        params.push("${f.params[i].name}: ${f.params[i].ty}")
+    }
+    let can_fail = !f.stop.is_empty()
+    let stop: str = if can_fail { f.stop.clone() } else { "std.tasks.NoError" }
+    let result: str = if can_fail { "Result<${f.returns}, ${stop}>" } else { f.returns.clone() }
+    let run = "${f.task}(${std.text.join(args, ", ")})${if can_fail { "?" } else { "" }}"
+    put(mut w, "pub fn ${f.name}(${std.text.join(params, ", ")}) -> Vec<${f.returns}>")
+    w.indent += 1
+    clause(mut w, "needs { ${std.text.join(f.needs, ", ")} }")
+    if can_fail { clause(mut w, "fails { ${std.text.join(f.fails, ", ")} }") }
+    w.indent -= 1
+    line(mut w)
+    put(mut w, "{")
+    put_lines(mut w, """
+        let bloonk_results: Vec<${result}> = []
+        scope {
+            let bloonk_tasks: Vec<std.tasks.Task<${f.returns}, ${stop}>> = []
+            for bloonk_n in 0..bloonk_xs.len() { bloonk_tasks.push(fork { ${run} }) }
+            std.Vec.drain_with(move bloonk_tasks) { move t => bloonk_results.push(std.tasks.Task.${if can_fail { "join" } else { "join_ok" }}(move t)) }
+        }
+        """)
+    if can_fail {
+        let fails_: Vec<str> = if f.fails.len() == 1 { [".Err(e) => fail e.clone()"] } else { [".Err(.Why${i}(e)) => fail e.clone()" for i in 0..f.fails.len()] }
+        put_lines(mut w, """
+            let bloonk_all: Vec<${f.returns}> = []
+            for r in bloonk_results {
+                match r { .Ok(v) => bloonk_all.push(v.clone()), ${std.text.join(fails_, ", ")} }
+            }
+            bloonk_all
+            """)
+    } else {
+        put_lines(mut w, "bloonk_results")
+    }
+    close_block(mut w)
+    leave(mut w)
+}
