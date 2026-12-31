@@ -7,6 +7,10 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Fixed
+
+- Bloonk code inside a Blood file can print when the package `bloonk` comes from Git. Before, Blood refused it, and no right in your `package.blood` helped. Add the package again: `blood pkg remove bloonk`, then `blood pkg add github:esshka/bloonk@lib-v0.25.2 --caps Stdio`.
+
 ## [0.25.1] - 2026-12-31
 
 ### Changed

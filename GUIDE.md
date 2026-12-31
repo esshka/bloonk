@@ -688,9 +688,11 @@ You can write Bloonk code in a `.blood` file, in the text of a function. This ne
 Add the package once:
 
 ```sh
-blood pkg add github:esshka/bloonk@lib-v0.24.0
+blood pkg add github:esshka/bloonk@lib-v0.25.2 --caps Stdio
 blood pkg lock
 ```
+
+`--caps Stdio` lets your code in these functions print. The package has no other rights. If a function has another service of Blood in its `needs`, such as `std.sys.Fs`, add its right to `caps` in `package.blood`: `caps: [.Stdio, .Fs]`.
 
 ```rust
 namespace shop

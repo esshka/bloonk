@@ -196,10 +196,12 @@ inside_and_files() {
     mkdir "$folder/app"
     cp test/inside/shop.blood "$folder/app/"
     cd "$folder/app"
-    echo "Package { name: \"inside\", deps: [Dep { name: \"bloonk\", source: .Git { url: \"file://$folder/git\", tag: \"v1\" } }] }" | sed 's/, deps/\n deps/' >package.blood
+    echo "Package { name: \"inside\", deps: [Dep { name: \"bloonk\", source: .Git { url: \"file://$folder/git\", tag: \"v1\" }, caps: [.Stdio] }] }" | sed 's/, deps/\n deps/' >package.blood
     blood pkg lock
     echo '(ns inside.cart (:require [inside.shop :refer [halves]])) (defn main [] (println (reduce + (halves [8 40])) {:a 1}))' >cart.bloonk
-    [ "$("$bloonk" run cart.bloonk)" = '12 {:a 1}' ] && [ "$(echo '(count (halves [1 2]))' | "$bloonk" repl cart.bloonk)" = 2 ] && [ ! -e bloonk_data.blood ]
+    [ "$("$bloonk" run cart.bloonk)" = '12 {:a 1}' ] && [ "$(echo '(count (halves [1 2]))' | "$bloonk" repl cart.bloonk)" = 2 ] && [ ! -e bloonk_data.blood ] || return 1
+    # The two commands above compile only what they need, and not the functions that print.
+    blood check
 }
 
 # Channels mean the same as in the real `core.async`.

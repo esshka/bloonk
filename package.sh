@@ -1,6 +1,7 @@
 #!/bin/sh
 # Writes the Blood package `bloonk` to the folder OUT: the part of the compiler that `@derive(bloonk.Code)` runs, and the code
-# behind plain data. It has nothing that uses files, processes or tasks, so a program that uses it needs to grant no rights.
+# behind plain data. It has nothing that uses files, processes or tasks.
+# It has no `caps` line: with `caps: []`, Blood refuses code of the user that prints, also when the user grants that right.
 # Usage: ./package.sh OUT
 set -eu
 cd "$(dirname "$0")"
@@ -13,4 +14,4 @@ for name in atom core data derive edn format function grow heap held held_core p
 cp core/*.blood "$out/core/"
 cp LICENSE "$out/"
 version=$(sed -n 's/.*version: "\(.*\)".*/\1/p' package.blood)
-printf '/// Bloonk code inside of Blood files, see https://github.com/esshka/bloonk\nPackage {\n    name: "bloonk"\n    version: "%s"\n    caps: []\n}\n' "$version" >"$out/package.blood"
+printf '/// Bloonk code inside of Blood files, see https://github.com/esshka/bloonk\nPackage {\n    name: "bloonk"\n    version: "%s"\n}\n' "$version" >"$out/package.blood"
