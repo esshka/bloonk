@@ -1,0 +1,175 @@
+/// Reads the signature lines that `blood show --sig` prints.
+namespace bloonk
+
+/// What a function does with an argument.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    Borrow
+    Change
+    Take
+}
+
+pub struct Signature {
+    /// Full path of the function. Names in the other fields are relative to it.
+    pub path: str
+    pub generics: Vec<str>
+    pub modes: Vec<Mode>
+    /// The type of each parameter.
+    pub types: Vec<str>
+    /// `()` when there is none.
+    pub returns: str
+    pub needs: Vec<str>
+    pub fails: Vec<str>
+    /// The last parameter is a `& more`.
+    pub has_rest: bool
+}
+
+/// `.None` when `text` is not a function, for example a type.
+pub fn read_signature(path: str, text: str) -> Option<Signature> {
+    let at = text.find("fn ") ?? text.len()
+    // A service lists its functions on the next lines.
+    if at > (text.find("\n") ?? text.len()) || !(at == 0 || text[..at].ends_with(" ")) { return .None }
+    let i = at
+    while i < text.len() && text.byte(i) != '(' && text.byte(i) != '<' { i += 1 }
+    let generics: Vec<str> = []
+    if i < text.len() && text.byte(i) == '<' {
+        let end = closing(text, i)
+        for g in split_top(text[i + 1..end]) { generics.push(g[..g.find(":") ?? g.len()].trim()) }
+        i = end + 1
+    }
+    if i >= text.len() || text.byte(i) != '(' { return .None }
+    let end = closing(text, i)
+    let params = split_top(text[i + 1..end])
+    let modes = [if p.starts_with("mut ") { Mode.Change } else if p.starts_with("move ") { Mode.Take } else { Mode.Borrow } for p in params]
+    let types = [parameter_type(p) for p in params]
+    let has_rest = params.any { p => p.starts_with("${REST_OUT}:") }
+    let rest = text[end + 1..].trim()
+    let returns = UNIT
+    if rest.starts_with("->") {
+        let stop = rest.len()
+        for word in ["needs", "fails", "requires", "ensures", "from", "="] { stop = std.num.min(stop, find_word(rest, word)) }
+        returns = rest[2..stop].trim()
+    }
+    .Some(Signature {
+        path: path.clone(), generics: move generics, modes: move modes, types: move types, returns: move returns,
+        needs: read_row(rest, "needs"), fails: read_row(rest, "fails"), has_rest,
+    })
+}
+
+/// `u64` in `cap: u64 = 8`.
+priv fn parameter_type(p: str) -> str {
+    let at = p.find(":") ?? p.len()
+    if at == p.len() { return "?" }
+    let rest = p[at + 1..].trim()
+    rest[..find_word(rest, "=")].trim()
+}
+
+/// The names in `needs { .. }`. A row with no braces (`fails E`) only passes on what a closure does.
+priv fn read_row(rest: str, word: str) -> Vec<str> {
+    let at = find_word(rest, word)
+    if at == rest.len() { return [] }
+    let from = at + word.len()
+    let row = rest[from..].trim()
+    if !row.starts_with("{") { return [] }
+    split_top(row[1..closing(row, 0)])
+}
+
+/// Where `word` stands alone outside of all brackets, or the length of `s`.
+priv fn find_word(s: str, word: str) -> u64 {
+    let bytes: [u8] = s
+    let i: u64 = 0
+    while i < s.len() {
+        if is_open(bytes[i]) {
+            i = closing(s, i) + 1
+            continue
+        }
+        let end = i + word.len()
+        let is_start = i == 0 || bytes[i - 1] == ' '
+        if is_start && end < s.len() && bytes[end] == ' ' && std.bytes.eq(bytes[i..end], word) { return i }
+        i += 1
+    }
+    s.len()
+}
+
+priv fn is_open(b: u8) -> bool { b == '(' || b == '[' || b == '{' || b == '<' }
+
+/// The bracket that closes the one at `from`, or the last byte. The `>` of `->` closes nothing.
+priv fn closing(s: str, from: u64) -> u64 {
+    let depth: u64 = 0
+    for i in from..s.len() {
+        let b = s.byte(i)
+        if is_open(b) {
+            depth += 1
+        } else if b == ')' || b == ']' || b == '}' || (b == '>' && s.byte(i - 1) != '-' && s.byte(i - 1) != '=') {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+    }
+    s.len() - 1
+}
+
+/// Splits at the commas that are outside of all brackets, and drops empty parts.
+priv fn split_top(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i <= s.len() {
+        if i < s.len() && is_open(s.byte(i)) {
+            i = closing(s, i) + 1
+            continue
+        }
+        if i == s.len() || s.byte(i) == ',' {
+            let part = s[from..i].trim()
+            if !part.is_empty() { out.push(part) }
+            from = i + 1
+        }
+        i += 1
+    }
+    out
+}
+
+/// Full paths that `name` can mean inside `home`, best first. Blood looks from the inside out.
+priv fn candidates(name: str, home: str) -> Vec<str> {
+    let out: Vec<str> = []
+    // These are full names, and each question to Blood takes time.
+    if name.starts_with("std.") || name.starts_with("bloonk.") { return [name.clone()] }
+    if name.contains(".") { out.push(name.clone()) }
+    let parts = home.split(".")
+    for drop in 0..parts.len() {
+        let outer = [parts[i].clone() for i in 0..parts.len() - drop]
+        out.push("${std.text.join(outer, ".")}.${name}")
+    }
+    if !out.contains("std.${name}") { out.push("std.${name}") }
+    if !name.contains(".") { out.push(name.clone()) }
+    out
+}
+
+/// The path of method `name` on a value of type `ty`. The functions of `str` are in `std.text`.
+priv fn method_path(ty: str, name: str) -> str {
+    let t = ty.replace("view ", "").trim()
+    if t == "str" { return "std.text.${name}" }
+    if t == "[u8]" { return "std.bytes.${name}" }
+    if t.starts_with("[") { return "std.slice.${name}" }
+    "${t[..t.find("<") ?? t.len()]}.${name}"
+}
+
+priv fn is_scalar(ty: str) -> bool {
+    match ty {
+        "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" | "f64" | "f32" | "f16" | "bool" => true,
+        _ => false,
+    }
+}
+
+/// The module with empty function bodies. Blood can load it when the bodies are still wrong.
+pub fn outline(m: Module) -> Module {
+    let items: Vec<Item> = []
+    for item in m.items {
+        match item {
+            .Fn(d) => items.push(.Fn(Defn { pre: [], post: [], body: Node { at: d.at, expr: .Unit }, ..d.clone() })),
+            .Type(_) | .Service(_) => items.push(item.clone()),
+            .Layer(l) => items.push(.Layer(Layer { lets: [], ends: [], ops: [], ..l.clone() })),
+            .Test { .. } | .Model(_) | .Property(_) | .Split(_) => (),
+        }
+    }
+    Module { at: m.at, name: m.name.clone(), items: move items }
+}

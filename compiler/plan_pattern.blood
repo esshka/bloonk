@@ -1,0 +1,91 @@
+/// The patterns that `types.blood` and `failure.blood` write as Blood text, as parts of a plan.
+namespace bloonk
+
+priv struct PatternText {
+    text: str
+    i: u64
+    /// What the pattern gives names to.
+    names: Vec<PatternName>
+    at: Pos
+}
+
+priv fn takes(mut r: PatternText, word: str) -> bool {
+    if !r.text[r.i..].starts_with(word) { return false }
+    r.i += word.len()
+    true
+}
+
+/// `path` and `field` say where the pattern stands.
+priv fn plan_pattern(mut w: Planner, mut r: PatternText, path: str, field: str) -> std.meta.Pat fails { Error } {
+    let alts = [plan_one_pattern(mut w, mut r, path, field)?].to_vec()
+    while takes(mut r, " | ") { alts.push(plan_one_pattern(mut w, mut r, path, field)?) }
+    if alts.len() == 1 { alts[0] } else { std.meta.push_pat(mut w.b, .Or { alts }) }
+}
+
+priv fn plan_one_pattern(mut w: Planner, mut r: PatternText, path: str, field: str) -> std.meta.Pat fails { Error } {
+    if takes(mut r, "\"") {
+        let value = unescaped(mut r)
+        return std.meta.push_pat(mut w.b, .Str { value })
+    }
+    let from = r.i
+    while r.i < r.text.len() && (is_word(r.text.byte(r.i)) || r.text.byte(r.i) == '.' && r.text.byte(std.num.min(r.i + 1, r.text.len() - 1)) != '.' || r.text.byte(r.i) == '#' || r.text.byte(r.i) == '-') { r.i += 1 }
+    let word = r.text[from..r.i].clone()
+    if word == "_" { return std.meta.wild_pat(mut w.b) }
+    if word == "true" || word == "false" { return std.meta.push_pat(mut w.b, .Bool { value: word == "true" }) }
+    if word.is_empty() { fail problem(r.at, "this pattern works only in a `.bloonk` file") }
+    if is_digit(word.byte(0)) || word.byte(0) == '-' {
+        let lit = if word.contains(".") { float_literal(r.at, word, "")? } else { whole_literal(r.at, word, "")? }
+        return std.meta.push_pat(mut w.b, .Lit { lit })
+    }
+    if !is_type_path(word) {
+        r.names.push(PatternName { name: word.clone(), path: path.clone(), field: field.clone() })
+        return std.meta.bind_pat(mut w.b, word)
+    }
+    let name = last_part(word)
+    let owner = word[..std.num.max(word.len() - name.len(), 1) - 1].clone()
+    let is_variant = is_type_path(owner)
+    let ty = type_def(mut w, r.at, if is_variant { owner } else { word.clone() })?
+    let fields: Vec<std.meta.PatField> = []
+    if takes(mut r, "(") {
+        while !takes(mut r, ")") {
+            fields.push(std.meta.PatField { name: "${fields.len()}", pat: plan_pattern(mut w, mut r, word, "")? })
+            let _ = takes(mut r, ", ")
+        }
+    } else if takes(mut r, " { ") {
+        while !takes(mut r, "}") {
+            if takes(mut r, ".. }") { break }
+            let start = r.i
+            while r.i < r.text.len() && (is_word(r.text.byte(r.i)) || r.text.byte(r.i) == '#') { r.i += 1 }
+            let key = r.text[start..r.i].clone()
+            // `{ name, .. }` gives the field its own name.
+            let pat = if takes(mut r, ": ") { plan_pattern(mut w, mut r, word, key)? } else {
+                r.names.push(PatternName { name: key.clone(), path: word.clone(), field: key.clone() })
+                std.meta.bind_pat(mut w.b, key)
+            }
+            fields.push(std.meta.PatField { name: key.replace("r#", ""), pat })
+            let _ = takes(mut r, ", ") || takes(mut r, " ")
+        }
+    }
+    std.meta.push_pat(mut w.b, if is_variant { .Variant { ty, variant: name, fields } } else { .Struct { ty, fields } })
+}
+
+/// The rest of a text that `escaped` wrote, up to its end sign.
+priv fn unescaped(mut r: PatternText) -> str {
+    let out = ""
+    while !takes(mut r, "\"") && r.i < r.text.len() {
+        if takes(mut r, "$$") { out.push("$") } else if takes(mut r, "\\n") { out.push("\n") } else if takes(mut r, "\\r") { out.push("\r") } else if takes(mut r, "\\t") { out.push("\t") } else if takes(mut r, "\\u{") {
+            let end = r.text.find_from("}", r.i) ?? r.text.len()
+            let code: u32 = 0
+            for i in r.i..end { code = code * 16 + (hex_value(r.text.byte(i)) ?? 0) }
+            out.push(std.text.from_scalar(code))
+            r.i = end + 1
+        } else {
+            let _ = takes(mut r, "\\")
+            let b = r.text.byte(r.i)
+            let size: u64 = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+            out.push(r.text[r.i..r.i + size])
+            r.i += size
+        }
+    }
+    out
+}

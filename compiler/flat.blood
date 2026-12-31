@@ -1,0 +1,177 @@
+/// Code with fewer lists inside of each other, for the compiler that runs during a build of Blood.
+///
+/// Blood 0.0.24 copies no more than 15 lists inside of each other there. So a deep part of a call gets a name before the
+/// call: `(f (g (h x)))` becomes `(let [a (h x) b (g a)] (f b))`. All parts before it get one too, so the order stays.
+/// The macros run here too, one at a time, because all of them together would make the deep code first.
+namespace bloonk
+
+/// A part with so many lists inside of each other gets a name. The next steps of the compiler make more of them.
+priv const DEEP: u64 = 3
+priv const DEEPEST_CODE: u64 = 40
+priv const DEEPEST_FLAT: u64 = 15
+
+priv fn check_brackets(forms: Vec<Form>, most: u64) fails { Error } {
+    for f in forms { if form_depth(f) > most { fail problem(f.at, "this code has too many brackets inside of each other for a build of Blood: give a part of it a name with `let`") } }
+}
+
+/// Forms that run before some other form, with their names.
+priv struct Flat { names: Vec<Form>, made: u64, core: bloonk.data.Val }
+
+priv fn form_depth(f: Form) -> u64 {
+    match f.kind {
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => {
+            let inner: u64 = 0
+            for x in xs { inner = std.num.max(inner, form_depth(x)) }
+            1 + inner
+        },
+        _ => 0,
+    }
+}
+
+/// `(-> x a b c d e f)` is `(let [t (-> x a b c d)] (-> t e f))`. Without it, the macro makes one deep call.
+priv fn short_threads(mut w: Flat, f: Form) -> Form {
+    match f.kind {
+        .List(xs) => {
+            let all = [short_threads(mut w, x) for x in xs]
+            let head = head_name(f)
+            if head != "->" && head != "->>" || all.len() <= 6 { return Form { at: f.at, kind: .List(move all) } }
+            let name = flat_name(mut w, f.at)
+            let first = list(f.at, [copied(all[i]) for i in 0..6])
+            let rest = joined_list(f.at, [all[0].clone(), name.clone()], [copied(all[i]) for i in 6..all.len()])
+            list(f.at, [sym(f.at, "let"), Form { at: f.at, kind: .Vector([move name, move first]) }, short_threads(mut w, rest)])
+        },
+        .Vector(xs) => Form { at: f.at, kind: .Vector([short_threads(mut w, x) for x in xs]) },
+        .Map(xs) => Form { at: f.at, kind: .Map([short_threads(mut w, x) for x in xs]) },
+        .Set(xs) => Form { at: f.at, kind: .Set([short_threads(mut w, x) for x in xs]) },
+        _ => f.clone(),
+    }
+}
+
+/// `(first .. rest ..)`
+priv fn joined_list(at: Pos, move first: Vec<Form>, move rest: Vec<Form>) -> Form {
+    let out = first
+    out.append_move(move rest)
+    list(at, move out)
+}
+
+priv fn flat_name(mut w: Flat, at: Pos) -> Form {
+    w.made += 1
+    sym(at, "part__${w.made}__auto__")
+}
+
+/// `f` as a whole, with all names that it needs.
+priv fn flat(mut w: Flat, f: Form) -> Form fails { Error } {
+    let outer = std.mem.replace(mut w.names, [])
+    let new = flat_part(mut w, f)?
+    let names = std.mem.replace(mut w.names, move outer)
+    if names.is_empty() { new } else { list(f.at, [sym(f.at, "let"), Form { at: f.at, kind: .Vector(move names) }, new]) }
+}
+
+/// `f`, with the code that must run before it in `w.names`.
+priv fn flat_part(mut w: Flat, f: Form) -> Form fails { Error } {
+    if is_core_macro(head_name(f)) {
+        let new = expand_core(w.core, f)?
+        return flat_part(mut w, new)?
+    }
+    let xs = match f.kind {
+        .List(xs) => xs,
+        .Vector(xs) => return Form { at: f.at, kind: .Vector(flat_all(mut w, xs, 0)?) },
+        .Map(xs) => return Form { at: f.at, kind: .Map(flat_all(mut w, xs, 0)?) },
+        .Set(xs) => return Form { at: f.at, kind: .Set(flat_all(mut w, xs, 0)?) },
+        _ => return f.clone(),
+    }
+    let out: Vec<Form> = []
+    match head_name(f) {
+        "quote" | "mut" => return copied(f),
+        "if" => for i in 0..xs.len() { out.push(if i == 1 { flat_part(mut w, xs[i])? } else { flat(mut w, xs[i])? }) },
+        // The patterns of `match` stay.
+        "match" => for i in 0..xs.len() { out.push(if i == 1 { flat_part(mut w, xs[i])? } else if i > 1 && i % 2 == 1 { flat(mut w, xs[i])? } else { copied(xs[i]) }) },
+        "let" | "loop" | "if-let" => for i in 0..xs.len() {
+            out.push(if i == 1 && xs[i].kind is .Vector(pairs) { Form { at: xs[i].at, kind: .Vector(flat_pairs(mut w, pairs, head_name(f) == "let")?) } } else { flat(mut w, xs[i])? })
+        },
+        "fn" | "defn" => {
+            // The name and the parameters.
+            let from: u64 = if xs.len() > 1 && xs[1].kind is .Sym(_) { 3 } else { 2 }
+            if !lists_of(xs, from - 1).is_empty() {
+                w.made += 1
+                let s = part_scope()
+                s.parts = w.made * 1000
+                return flat_part(mut w, list(f.at, one_list(mut s, f.at, xs, from - 1, if xs[1].kind is .Sym(name) { name } else { "" })?))?
+            }
+            for i in 0..xs.len() { out.push(if i < from || is_type_word(xs, i) { copied(xs[i]) } else { flat(mut w, xs[i])? }) }
+        },
+        "catch" => for i in 0..xs.len() { out.push(if i < 3 { copied(xs[i]) } else { flat(mut w, xs[i])? }) },
+        "do" | "and" | "or" | "try" | "finally" | "?" => for x in xs { out.push(flat(mut w, x)?) },
+        _ => out = flat_all(mut w, xs, 1)?,
+    }
+    // A `let` that is all of another one goes into it.
+    if head_name(f) == "let" && out.len() == 3 && head_name(out[2]) == "let" && out[1].kind is .Vector(mine) && out[2].kind is .List(inner) && inner.len() > 2 && inner[1].kind is .Vector(more) {
+        let all = [copied(x) for x in mine]
+        for x in more { all.push(copied(x)) }
+        return joined_list(f.at, [sym(f.at, "let"), Form { at: out[1].at, kind: .Vector(move all) }], [copied(inner[i]) for i in 2..inner.len()])
+    }
+    Form { at: f.at, kind: .List(move out) }
+}
+
+/// `:-` or the type after it.
+priv fn is_type_word(xs: Vec<Form>, i: u64) -> bool { xs[i].kind is .Key(k) && k == "-" || i > 0 && xs[i - 1].kind is .Key(k) && k == "-" }
+
+/// `[name value name :- type value]`. With `opens`, the names for a value can stand in the same list.
+priv fn flat_pairs(mut w: Flat, xs: Vec<Form>, opens: bool) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    let i: u64 = 0
+    while i < xs.len() {
+        let value = i + 1 + type_at(xs, i + 1).len()
+        let outer = std.mem.replace(mut w.names, [])
+        let new: Option<Form> = if value >= xs.len() { .None } else if opens { Option.Some(flat_part(mut w, xs[value])?) } else { Option.Some(flat(mut w, xs[value])?) }
+        for x in std.mem.replace(mut w.names, move outer) { out.push(copied(x)) }
+        for k in i..std.num.min(value, xs.len()) { out.push(copied(xs[k])) }
+        if new is .Some(v) { out.push(copied(v)) }
+        i = value + 1
+    }
+    out
+}
+
+/// The parts of a call or of a list. The first `from` of them stay as they are when they are names.
+priv fn flat_all(mut w: Flat, xs: Vec<Form>, from: u64) -> Vec<Form> fails { Error } {
+    let outer = std.mem.replace(mut w.names, [])
+    let out: Vec<Form> = []
+    // How many of the parts have a name, or need none.
+    let done: u64 = 0
+    for i in 0..xs.len() {
+        let before = w.names.len()
+        let new = flat_part(mut w, xs[i])?
+        let is_deep = form_depth(new) >= DEEP && !is_function(new)
+        if is_deep || w.names.len() > before {
+            // What ran before this part must still run before it.
+            let own = [copied(w.names[k]) for k in before..w.names.len()]
+            w.names.truncate(before)
+            for k in std.num.max(done, from)..i { if !is_fixed(out[k]) { out[k] = named_form(mut w, out[k]) } }
+            for x in own { w.names.push(copied(x)) }
+            done = i
+        }
+        out.push(if is_deep { named_form(mut w, new) } else { new })
+    }
+    let mine = std.mem.replace(mut w.names, move outer)
+    for x in mine { w.names.push(copied(x)) }
+    out
+}
+
+priv fn named_form(mut w: Flat, f: Form) -> Form {
+    let name = flat_name(mut w, f.at)
+    w.names.push(name.clone())
+    w.names.push(copied(f))
+    name
+}
+
+/// `(map (fn ..) xs)` is a loop, but only when the function stands in it.
+priv fn is_function(f: Form) -> bool { head_name(f) == "fn" }
+
+/// True for a form that gives the same before and after other code.
+priv fn is_fixed(f: Form) -> bool {
+    match f.kind {
+        .List(xs) => xs.is_empty() || is_function(f) || head_name(f) == "quote" || head_name(f) == "mut",
+        .Vector(xs) | .Map(xs) | .Set(xs) => xs.all({ x => is_fixed(x) }),
+        _ => true,
+    }
+}
