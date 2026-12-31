@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-31
+
 ### Added
 
 - Use `:while` in `for` and `doseq`: `(for [x xs :while (< x 9) y ys] [x y])`. It ends the walk through the list before it, and the lists around it go on.
@@ -465,7 +467,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/esshka/bloonk/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/esshka/bloonk/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/esshka/bloonk/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/esshka/bloonk/compare/v0.29.0...v0.30.0
