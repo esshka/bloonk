@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-31
+
 ### Added
 
 - Use transducers: `(into [] (comp (map inc) (take 3)) (range))`, `transduce`, `sequence`, `eduction`, `completing` and `cat`. All list functions that make one in Clojure do it here, but `random-sample` and `halt-when`. When the steps stand in the call of `into` or `transduce`, the compiler makes one loop from them, with no lists between them. Then the steps can also print, read files and use services. The [guide](GUIDE.md#transducers) has the rules.
@@ -427,7 +429,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/esshka/bloonk/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/esshka/bloonk/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/esshka/bloonk/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/esshka/bloonk/compare/v0.27.0...v0.28.0
