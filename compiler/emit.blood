@@ -1,0 +1,680 @@
+/// Nodes to Blood text, with a list of where each piece came from.
+namespace bloonk
+
+/// The text from `line`, `col` on in the Blood file came from `at` in the `.bloonk` file.
+@derive(Copy)
+pub struct Mark {
+    pub line: u32
+    pub col: u32
+    pub at: Pos
+}
+
+pub struct Emitted {
+    pub text: str
+    pub marks: Vec<Mark>
+}
+
+/// What happens to the value of a node that ends a block.
+@derive(Copy, Eq)
+priv enum End {
+    Value
+    Drop
+    /// The block is the body of a `loop`, so a value needs `break`.
+    Loop
+}
+
+priv struct Writer {
+    text: str
+    line: u32
+    col: u32
+    indent: u64
+    marks: Vec<Mark>
+    /// Source places of the open nodes, innermost last.
+    open: Vec<Pos>
+    /// Written after each number, where Blood has no other way to find its type.
+    suffix: str
+    /// Makes compiler-made local names unique.
+    made: u64
+    /// Only the block of a test can fail with a text of its own.
+    in_test: bool
+}
+
+/// The first line of each generated file. `main` overwrites only files that start with it.
+pub const HEADER: str = "// Made by Bloonk"
+
+pub fn emit(m: Module, source_name: str) -> Emitted {
+    let w = Writer { text: "", line: 1, col: 1, indent: 0, marks: [], open: [], suffix: "", made: 0, in_test: false }
+    enter(mut w, m.at)
+    put(mut w, "${HEADER} from ${source_name}. Change that file, not this one.")
+    line(mut w)
+    put(mut w, "namespace ${m.name}")
+    line(mut w)
+    for item in m.items {
+        line(mut w)
+        if item is .Fn(d) && d.name == LINE_OUT {
+            emit_library(mut w, d, m.items.any({ x => x is .Fn(f) && f.name == NAMES_OUT }))
+        } else {
+            emit_item(mut w, item)
+        }
+        line(mut w)
+    }
+    Emitted { text: w.text.clone(), marks: w.marks.clone() }
+}
+
+/// `s` has no line break.
+priv fn put(mut w: Writer, s: str) {
+    w.text.push(s)
+    for _ in s.chars() { w.col += 1 }
+}
+
+priv fn line(mut w: Writer) {
+    w.text.push("\n")
+    w.line += 1
+    w.col = 1
+}
+
+priv fn start_line(mut w: Writer) {
+    line(mut w)
+    for _ in 0..w.indent { put(mut w, "    ") }
+}
+
+priv fn enter(mut w: Writer, at: Pos) {
+    w.open.push(at)
+    w.marks.push(Mark { line: w.line, col: w.col, at })
+}
+
+/// Text after a child belongs to its parent again.
+priv fn leave(mut w: Writer) {
+    w.open.truncate(w.open.len() - 1)
+    w.marks.push(Mark { line: w.line, col: w.col, at: w.open[w.open.len() - 1] })
+}
+
+priv fn emit_item(mut w: Writer, item: Item) {
+    match item {
+        .Test { at, title, fails: failures, body } => {
+            enter(mut w, at)
+            put(mut w, "test ${quoted(title)} ")
+            w.in_test = true
+            if failures.contains(BAD) {
+                explained(mut w, body, .Drop, failures, "std.r#test.fail_msg(message)")
+            } else {
+                block(mut w, body, .Drop)
+            }
+            w.in_test = false
+            leave(mut w)
+        },
+        .Type(t) => emit_type(mut w, t),
+        .Model(m) => emit_model(mut w, m),
+        .Property(p) => emit_property(mut w, p),
+        .Service(v) => emit_service(mut w, v),
+        .Layer(l) => emit_layer(mut w, l),
+        .Split(f) => emit_split(mut w, f),
+        .Fn(d) if d.name == "main" && d.fails.contains(BAD) => emit_main(mut w, d),
+        .Fn(Defn { at, name, doc, types, params, returns, needs, fails: failures, pre, post, body }) => {
+            enter(mut w, at)
+            emit_doc(mut w, doc)
+            // Bloonk copies values where it must, also those of a type parameter.
+            let copied: Vec<TypeParam> = []
+            for t in types {
+                let bounds = t.bounds.clone()
+                if !bounds.any({ b => last_part(b) == "Clone" || last_part(b) == "Copy" }) { bounds.push("std.Clone") }
+                copied.push(TypeParam { name: t.name.clone(), bounds: move bounds })
+            }
+            put(mut w, "pub fn ${name}${type_params(copied)}(")
+            emit_params(mut w, params)
+            put(mut w, ")")
+            if returns != UNIT { put(mut w, " -> ${returns}") }
+            w.indent += 1
+            if needs.len() > 0 { clause(mut w, "needs { ${std.text.join(needs, ", ")} }") }
+            if failures.len() > 0 { clause(mut w, "fails { ${std.text.join(failures, ", ")} }") }
+            for p in pre {
+                clause(mut w, "requires ")
+                in_parens(mut w, p)
+            }
+            for p in post {
+                clause(mut w, "ensures { ${RESULT} => ")
+                in_parens(mut w, p)
+                put(mut w, " }")
+            }
+            w.indent -= 1
+            if needs.len() + failures.len() + pre.len() + post.len() > 0 {
+                line(mut w)
+            } else {
+                put(mut w, " ")
+            }
+            block(mut w, body, if returns == UNIT { .Drop } else { .Value })
+            leave(mut w)
+        },
+    }
+}
+
+priv fn emit_params(mut w: Writer, params: Vec<Param>) {
+    for i in 0..params.len() {
+        if i > 0 { put(mut w, ", ") }
+        enter(mut w, params[i].at)
+        put(mut w, match params[i].mode { .Borrow => "", .Change => "mut ", .Take => "move " })
+        put(mut w, "${params[i].name}: ${params[i].ty}")
+        leave(mut w)
+    }
+}
+
+/// A `main` that shows what is wrong with the data. Blood alone would show only the name of the failure.
+priv fn emit_main(mut w: Writer, d: Defn) {
+    let needs = join_names(d.needs, ["std.sys.Stdio"])
+    let rest = without_all(d.fails, [BAD])
+    enter(mut w, d.at)
+    emit_doc(mut w, d.doc)
+    put(mut w, "pub fn main() -> u8")
+    w.indent += 1
+    clause(mut w, "needs { ${std.text.join(needs, ", ")} }")
+    if rest.len() > 0 { clause(mut w, "fails { ${std.text.join(rest, ", ")} }") }
+    w.indent -= 1
+    line(mut w)
+    let steps: Vec<Node> = if d.body.expr is .Do(xs) { xs.clone() } else { [d.body.clone()] }
+    if d.returns == UNIT { steps.push(Node { at: d.at, expr: .Int("0") }) }
+    explained(mut w, Node { at: d.at, expr: .Do(move steps) }, .Value, d.fails, "{ std.sys.Stdio.eprintln(\"bloonk: $${message}\"); 1 }")
+    leave(mut w)
+}
+
+/// `body` in a block that gives the text of a `Bad` to `then`.
+priv fn explained(mut w: Writer, body: Node, end: End, failures: Vec<str>, then: str) {
+    put(mut w, "{")
+    w.indent += 1
+    start_line(mut w)
+    put(mut w, "try ")
+    block(mut w, body, end)
+    put(mut w, " catch {")
+    w.indent += 1
+    clause(mut w, "${BAD} { message, .. } => ${then},")
+    if failures.len() > 1 { clause(mut w, "_ => ?,") }
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+}
+
+priv fn emit_doc(mut w: Writer, doc: str) {
+    if doc.is_empty() { return }
+    for l in doc.lines() {
+        put(mut w, "/// ${l.trim()}")
+        line(mut w)
+    }
+}
+
+priv fn type_params(types: Vec<TypeParam>) -> str {
+    if types.is_empty() { return "" }
+    let parts = [if t.bounds.is_empty() { t.name.clone() } else { "${t.name}: ${std.text.join(t.bounds, " + ")}" } for t in types]
+    "<${std.text.join(parts, ", ")}>"
+}
+
+priv fn clause(mut w: Writer, s: str) {
+    start_line(mut w)
+    put(mut w, s)
+}
+
+priv fn block(mut w: Writer, n: Node, end: End) {
+    put(mut w, "{")
+    w.indent += 1
+    finish(mut w, n, end)
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+}
+
+/// Writes `n` as the last lines of an open block.
+priv fn finish(mut w: Writer, n: Node, end: End) {
+    match n.expr {
+        .Do(xs) => {
+            for i in 0..xs.len() - 1 { statement(mut w, xs[i]) }
+            finish(mut w, xs[xs.len() - 1], end)
+        },
+        .Let { bindings, body } => {
+            enter(mut w, n.at)
+            emit_bindings(mut w, bindings)
+            leave(mut w)
+            finish(mut w, body, end)
+        },
+        .If { cond, yes, no } => {
+            start_line(mut w)
+            enter(mut w, n.at)
+            emit_if(mut w, cond, yes, no, end)
+            leave(mut w)
+        },
+        .Match { value, arms } => {
+            start_line(mut w)
+            enter(mut w, n.at)
+            emit_match(mut w, value, arms, end)
+            leave(mut w)
+        },
+        .Recur(_) | .Fail(_) => {
+            start_line(mut w)
+            emit_expr(mut w, n)
+        },
+        .Assert(_) if end is .Drop => {
+            start_line(mut w)
+            emit_expr(mut w, n)
+        },
+        _ => {
+            match end {
+                .Value => start_line(mut w),
+                .Loop => {
+                    start_line(mut w)
+                    put(mut w, "break ")
+                },
+                .Drop => {
+                    if !(n.expr is .Unit) { statement(mut w, n) }
+                    start_line(mut w)
+                    put(mut w, "()")
+                    return
+                },
+            }
+            emit_expr(mut w, n)
+        },
+    }
+}
+
+/// Writes `n` as a line whose value nobody uses.
+priv fn statement(mut w: Writer, n: Node) {
+    let suffix = std.mem.replace(mut w.suffix, "")
+    start_line(mut w)
+    match n.expr {
+        .If { cond, yes, no } => {
+            enter(mut w, n.at)
+            emit_if(mut w, cond, yes, no, .Drop)
+            leave(mut w)
+        },
+        .Match { value, arms } => {
+            enter(mut w, n.at)
+            emit_match(mut w, value, arms, .Drop)
+            leave(mut w)
+        },
+        .Provide { layers, body } => {
+            enter(mut w, n.at)
+            emit_provide(mut w, layers, body, .Drop)
+            leave(mut w)
+        },
+        .Handled { body, arms, passes_on } => {
+            enter(mut w, n.at)
+            emit_try(mut w, body, arms, passes_on, .Drop)
+            leave(mut w)
+        },
+        .Defer { word, step, is_safe } => {
+            enter(mut w, n.at)
+            emit_defer(mut w, word, step, is_safe)
+            leave(mut w)
+        },
+        .Do(_) | .Let { .. } => block(mut w, n, .Drop),
+        _ => typed(mut w, n),
+    }
+    put(mut w, ";")
+    w.suffix = move suffix
+}
+
+priv fn emit_if(mut w: Writer, cond: Node, yes: Node, no: Node, end: End) {
+    put(mut w, "if ")
+    let suffix = std.mem.replace(mut w.suffix, "")
+    atom(mut w, cond)
+    w.suffix = move suffix
+    put(mut w, " ")
+    block(mut w, yes, end)
+    if no.expr is .Unit && !(end is .Loop) { return }
+    put(mut w, " else ")
+    if no.expr is .If { cond: c, yes: y, no: n } {
+        enter(mut w, no.at)
+        emit_if(mut w, c, y, n, end)
+        leave(mut w)
+    } else {
+        block(mut w, no, end)
+    }
+}
+
+priv fn emit_match(mut w: Writer, value: Node, arms: Vec<Arm>, end: End) {
+    let suffix = std.mem.replace(mut w.suffix, "")
+    put(mut w, "match ")
+    if literal_type(value) is .Some(_) { typed(mut w, value) } else { atom(mut w, value) }
+    w.suffix = move suffix
+    put(mut w, " {")
+    w.indent += 1
+    for arm in arms {
+        start_line(mut w)
+        enter(mut w, arm.at)
+        put(mut w, "${arm.pattern} => ")
+        block(mut w, arm.body, end)
+        put(mut w, ",")
+        leave(mut w)
+    }
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+}
+
+priv fn emit_bindings(mut w: Writer, bindings: Vec<Binding>) {
+    for b in bindings {
+        start_line(mut w)
+        enter(mut w, b.at)
+        if b.keys.is_empty() {
+            put(mut w, "let ${b.name}")
+            if b.ty is .Some(ty) { put(mut w, ": ${ty}") }
+        } else {
+            put(mut w, "let ${type_head(b.ty ?? "")} { ${std.text.join(b.keys, ", ")}, .. }")
+        }
+        put(mut w, " = ")
+        emit_expr(mut w, b.init)
+        put(mut w, ";")
+        leave(mut w)
+    }
+}
+
+priv fn commas(mut w: Writer, xs: Vec<Node>) {
+    for i in 0..xs.len() {
+        if i > 0 { put(mut w, ", ") }
+        emit_expr(mut w, xs[i])
+    }
+}
+
+/// Writes `n` with a type on its numbers when nothing around it gives one.
+priv fn typed(mut w: Writer, n: Node) {
+    if literal_type(n) is .Some(ty) { w.suffix = ty.clone() }
+    emit_expr(mut w, n)
+    w.suffix = ""
+}
+
+/// Writes `n` so that Blood reads it as one operand.
+priv fn atom(mut w: Writer, n: Node) {
+    if needs_block(n) || n.expr is .Build { .. } { in_parens(mut w, n) } else { emit_expr(mut w, n) }
+}
+
+priv fn needs_block(n: Node) -> bool {
+    match n.expr {
+        .If { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Fold { .. } | .Provide { .. } | .Handled { .. } | .Fail(_) => true,
+        _ => false,
+    }
+}
+
+priv fn in_parens(mut w: Writer, n: Node) {
+    if n.expr is .Infix { .. } | .Prefix { .. } { return emit_expr(mut w, n) }
+    put(mut w, "(")
+    emit_expr(mut w, n)
+    put(mut w, ")")
+}
+
+priv fn emit_expr(mut w: Writer, n: Node) {
+    enter(mut w, n.at)
+    match n.expr {
+        .Unit => put(mut w, "()"),
+        .Bool(b) => put(mut w, "${b}"),
+        .Int(s) | .Float(s) => put(mut w, if s.ends_with("i64") || s.ends_with("f64") && !s.starts_with("0x") { s.clone() } else { "${s}${w.suffix}" }),
+        .Text(s) => put(mut w, quoted(s)),
+        .Key(s) => put(mut w, "${VAL}.Key(${quoted(s)})"),
+        .Name(s) => put(mut w, s),
+        .Shown(x) => emit_expr(mut w, x),
+        // `adapt` replaces these.
+        .Lambda { .. } | .IfSome { .. } | .Spread(_) => put(mut w, "()"),
+        // This is always a step, see `statement`.
+        .Defer { .. } | .Try { .. } | .Tasks { .. } => put(mut w, "()"),
+        .Go(_) | .Frame { .. } | .Sync(_) | .Store(_) => put(mut w, "()"),
+        .Code(text) => {
+            let lines = text.lines()
+            for i in 0..lines.len() {
+                if i > 0 { start_line(mut w) }
+                put(mut w, lines[i])
+            }
+        },
+        .Scoped { starter, body } => emit_scoped(mut w, starter, body),
+        .Concurrent { head, limit, calls } => emit_concurrent(mut w, head, limit, calls),
+        .Handled { body, arms, passes_on } => emit_try(mut w, body, arms, passes_on, .Value),
+        .Fail(x) => {
+            put(mut w, "fail ")
+            emit_expr(mut w, x)
+        },
+        .Provide { layers, body } => emit_provide(mut w, layers, body, .Value),
+        .Function { name, takes, has_rest, code, held } => {
+            put(mut w, "bloonk.data.function(${quoted(name)}, ${takes}, ${has_rest}, { held, args => try ${code}(held, args) }, [")
+            commas(mut w, held)
+            put(mut w, "])")
+        },
+        .As { ty, value } => {
+            put(mut w, "bloonk.data.to<${ty}>(")
+            emit_expr(mut w, value)
+            put(mut w, ")")
+        },
+        .Call { target, args } => {
+            put(mut w, "${target}(")
+            commas(mut w, args)
+            put(mut w, ")")
+        },
+        .Infix { op, args } => infix(mut w, op, args),
+        .Prefix { op, arg } => {
+            put(mut w, "(${op}")
+            atom(mut w, arg)
+            put(mut w, ")")
+        },
+        .Join(xs) => join(mut w, xs),
+        .If { cond, yes, no } => emit_if(mut w, cond, yes, no, .Value),
+        .Do(xs) if xs.len() == 1 => emit_expr(mut w, xs[0]),
+        .Do(_) | .Let { .. } => block(mut w, n, .Value),
+        .Loop { bindings, body } => {
+            put(mut w, "loop (")
+            for i in 0..bindings.len() {
+                let b = bindings[i]
+                if i > 0 { put(mut w, ", ") }
+                enter(mut w, b.at)
+                put(mut w, b.name)
+                if b.ty is .Some(ty) { put(mut w, ": ${ty}") }
+                put(mut w, " = ")
+                emit_expr(mut w, b.init)
+                leave(mut w)
+            }
+            put(mut w, ") ")
+            block(mut w, body, .Loop)
+        },
+        .Recur(xs) => {
+            put(mut w, "continue(")
+            commas(mut w, xs)
+            put(mut w, ")")
+        },
+        .Pass(x) => {
+            atom(mut w, x)
+            put(mut w, "?")
+        },
+        .Assert(x) if x.expr is .Call { target, .. } && target == DIFFERS => {
+            put(mut w, if w.in_test { "if " } else { "assert (" })
+            atom(mut w, x)
+            put(mut w, if w.in_test { " is .Some(bloonk_d) { std.r#test.fail_msg(bloonk_d) }" } else { " is .None)" })
+        },
+        .Assert(x) => {
+            put(mut w, "assert ")
+            in_parens(mut w, x)
+        },
+        .Field { base, name, .. } => {
+            atom(mut w, base)
+            put(mut w, ".${name}")
+        },
+        .Vector(xs) => {
+            put(mut w, "[")
+            commas(mut w, xs)
+            put(mut w, "]")
+        },
+        .Build { path, fields, base } if fields.is_empty() && base.is_empty() => put(mut w, "${path} {}"),
+        .Build { path, fields, base } => {
+            put(mut w, "${path} { ")
+            for i in 0..fields.len() {
+                if i > 0 { put(mut w, ", ") }
+                enter(mut w, fields[i].at)
+                put(mut w, "${fields[i].name}: ")
+                emit_expr(mut w, fields[i].value)
+                leave(mut w)
+            }
+            for b in base {
+                put(mut w, ", ..")
+                atom(mut w, b)
+            }
+            put(mut w, " }")
+        },
+        .Match { value, arms } => emit_match(mut w, value, arms, .Value),
+        .Each { item, source, keep, body, .. } => {
+            put(mut w, "[")
+            emit_expr(mut w, body)
+            put(mut w, " for ${item} in ")
+            atom(mut w, source)
+            if !(keep.expr is .Bool(true)) {
+                put(mut w, " if ")
+                atom(mut w, keep)
+            }
+            put(mut w, "]")
+        },
+        .Fold { acc, item, source, body } => {
+            put(mut w, "{")
+            w.indent += 1
+            emit_bindings(mut w, [acc.clone()])
+            start_line(mut w)
+            put(mut w, "for ${item} in ")
+            atom(mut w, source)
+            put(mut w, " {")
+            w.indent += 1
+            start_line(mut w)
+            put(mut w, "${acc.name} = ")
+            emit_expr(mut w, body)
+            put(mut w, ";")
+            w.indent -= 1
+            start_line(mut w)
+            put(mut w, "};")
+            start_line(mut w)
+            put(mut w, acc.name)
+            w.indent -= 1
+            start_line(mut w)
+            put(mut w, "}")
+        },
+        // `adapt` replaces these, or stops with a problem.
+        .Method { .. } | .Table(_) | .Core { .. } => put(mut w, "()"),
+        .Mut(x) => put(mut w, "mut ${x}"),
+        .Give(x) => put(mut w, "move ${x}"),
+        .Clone(x) => {
+            atom(mut w, x)
+            put(mut w, ".clone()")
+        },
+        .Owned(x) => {
+            atom(mut w, x)
+            put(mut w, ".to_owned()")
+        },
+    }
+    leave(mut w)
+}
+
+priv fn infix(mut w: Writer, op: str, args: Vec<Node>) {
+    // `adapt` does the same for literals with parts.
+    let compares = args.len() == 2 && literal_type(args[0]) is .Some(_) && literal_type(args[1]) is .Some(_)
+        && (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=")
+    if args.len() == 1 { return atom(mut w, args[0]) }
+    put(mut w, "(")
+    for i in 0..args.len() {
+        if i > 0 { put(mut w, " ${op} ") }
+        if compares { typed(mut w, args[i]) } else { atom(mut w, args[i]) }
+    }
+    put(mut w, ")")
+}
+
+/// `(str a "x" b)` is `"${a}x${b}"`. A part with a block in it gets its own line first,
+/// and then each part that does work does too, so that they still run from left to right.
+priv fn join(mut w: Writer, xs: Vec<Node>) {
+    let split = false
+    for x in xs {
+        if has_block(x) { split = true }
+    }
+    if !split { return interpolate(mut w, xs) }
+    let parts: Vec<Node> = []
+    put(mut w, "{")
+    w.indent += 1
+    for x in xs {
+        if x.expr is .Text(_) | .Unit | .Name(_) | .Int(_) | .Float(_) | .Bool(_) {
+            parts.push(x.clone())
+            continue
+        }
+        let name = "bloonk_${w.made}"
+        w.made += 1
+        start_line(mut w)
+        put(mut w, "let ${name} = ")
+        typed(mut w, x)
+        put(mut w, ";")
+        parts.push(Node { at: x.at, expr: .Name(move name) })
+    }
+    start_line(mut w)
+    interpolate(mut w, parts)
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+}
+
+priv fn interpolate(mut w: Writer, xs: Vec<Node>) {
+    put(mut w, "\"")
+    for x in xs {
+        match x.expr {
+            .Text(s) => put(mut w, escaped(s)),
+            .Unit => (),
+            _ => {
+                put(mut w, "$${")
+                typed(mut w, x)
+                put(mut w, "}")
+            },
+        }
+    }
+    put(mut w, "\"")
+}
+
+/// Blocks take several lines, which `${ }` in a Blood string does not allow.
+priv fn has_block(n: Node) -> bool {
+    if needs_block(n) { return true }
+    match n.expr {
+        .Call { args, .. } | .Infix { args, .. } | .Method { args, .. } => args.any { a => has_block(a) },
+        .Prefix { arg, .. } => has_block(arg),
+        .Pass(x) | .Clone(x) | .Owned(x) | .Shown(x) => has_block(x),
+        .As { value, .. } => has_block(value),
+        .Function { held, .. } => held.any { x => has_block(x) },
+        .Field { base, .. } => has_block(base),
+        .Vector(xs) => xs.any { x => has_block(x) },
+        .Build { fields, base, .. } => fields.any({ f => has_block(f.value) }) || base.any({ b => has_block(b) }),
+        .Each { source, keep, body, .. } => has_block(source) || has_block(keep) || has_block(body),
+        .Join(xs) => xs.any { x => has_block(x) },
+        _ => false,
+    }
+}
+
+priv fn quoted(s: str) -> str { "\"${escaped(s)}\"" }
+
+priv fn escaped(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            // `$name` in a Blood string is a variable, `$$` is the sign itself.
+            '$' => out.push("$$$$"),
+            _ if c < 32 || c == 127 => out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}}"),
+            _ => out.push(std.text.from_scalar(c)),
+        }
+    }
+    out
+}
+
+/// A line as the only function that the host calls. With a table, it also runs the text that the host gives it.
+priv fn emit_library(mut w: Writer, d: Defn, has_names: bool) {
+    enter(mut w, d.at)
+    put(mut w, "@export(\"bloonk_step\")")
+    line(mut w)
+    put(mut w, "pub fn ${d.name}(bloonk_text: [u8]) -> i32 {")
+    w.indent += 1
+    if has_names {
+        start_line(mut w)
+        put(mut w, "if bloonk_text.len() > 0 { return provide { std.sys.Host } { bloonk_session.run(${NAMES_OUT}(), bloonk_text) } }")
+    }
+    finish(mut w, d.body, .Value)
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+    leave(mut w)
+}

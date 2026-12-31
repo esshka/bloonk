@@ -1,0 +1,104 @@
+/// `map`, `filter` and `remove` on plain data that can be a lazy sequence.
+///
+/// Only the running program knows if it is one. So the code has both ways: a loop that makes all items at once, and a function
+/// value for a sequence that gives them one by one.
+namespace bloonk
+
+/// True for a loop that needs both ways.
+priv fn is_late(mut a: Adapter, n: Node) -> bool {
+    let .Each { item, source, keep, body, is_whole } = n.expr else { return false }
+    if is_whole || !is_val(type_of(mut a, source)) || makes_all(source) { return false }
+    let outer = without_all(join_names(free(keep), free(body)), [item.clone()])
+    if !is_pure(mut a, keep, outer) || !is_pure(mut a, body, outer) { return false }
+    for x in outer {
+        if find_local_type(a, x) is .Some(l) && !(l.ty is .Some(ty) && can_be_data(a, ty)) { return false }
+    }
+    true
+}
+
+/// `n` as a loop that makes all items at once.
+priv fn at_once(n: Node) -> Node {
+    match n.expr {
+        .Each { item, source, keep, body, .. } => Node { at: n.at, expr: .Each { item: item.clone(), source: source.clone(), keep: keep.clone(), body: body.clone(), is_whole: true } },
+        .Let { bindings, body } => Node { at: n.at, expr: .Let { bindings: bindings.clone(), body: at_once(body) } },
+        _ => n.clone(),
+    }
+}
+
+/// `n` with both ways.
+priv fn late_form(mut a: Adapter, n: Node) -> Node {
+    let .Each { item, source, keep, body, .. } = n.expr else { return n.clone() }
+    let at = n.at
+    let is_map = keep.expr is .Bool(true)
+    let bindings: Vec<Binding> = []
+    let whole = source.clone()
+    if !(source.expr is .Name(_)) {
+        whole = name_node(at, fresh(mut a, "xs"))
+        bindings.push(Binding { at, name: free(whole)[0].clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: source.clone() })
+    }
+    let f = item_function(at, item, if is_map { body } else { keep })
+    let later = call(at, if is_map { "bloonk.data.map_later" } else { "bloonk.data.filter_later" }, [f, whole.clone()])
+    let now = Node { at, expr: .Each { item: item.clone(), source: whole.clone(), keep: keep.clone(), body: body.clone(), is_whole: true } }
+    let choice = Node { at, expr: .If { cond: call(at, "bloonk.data.is_lazy", [whole]), yes: later, no: now } }
+    if bindings.is_empty() { choice } else { Node { at, expr: .Let { bindings: move bindings, body: choice } } }
+}
+
+/// The function that gives `body` for each `item`. `(f x)` alone needs no new one.
+priv fn item_function(at: Pos, item: str, body: Node) -> Node {
+    match body.expr {
+        .Call { target, args } if args.len() == 1 && args[0].expr is .Name(x) && x == item && !is_type_path(target) => name_node(at, target),
+        .Call { target, args } if target == "bloonk.data.run" && args[0].expr is .Text(name) && args[1].expr is .Vector(xs) && xs.len() == 1 && xs[0].expr is .Name(x) && x == item => call(at, "bloonk.data.core", [args[0].clone()]),
+        .Field { base, key, .. } if !key.is_empty() && base.expr is .Name(x) && x == item => Node { at, expr: .Key(key.clone()) },
+        _ => Node { at, expr: .Lambda { name: "fn:${at.line}:${at.col}", own: "", params: [Param { at, name: item.clone(), ty: VAL, mode: .Borrow }], rest: "", returns: VAL, body: body.clone() } },
+    }
+}
+
+/// True for a call that never gives a lazy sequence.
+priv fn makes_all(n: Node) -> bool {
+    let .Call { target, args } = n.expr else { return false }
+    if target != "bloonk.data.run" || args.len() != 2 { return target == "bloonk.data.set_from" }
+    let .Text(name) = args[0].expr else { return false }
+    match name {
+        "range" => args[1].expr is .Vector(xs) && !xs.is_empty(),
+        "take" | "vec" | "sort" | "reverse" | "subvec" | "split-at" | "vector" | "list" => true,
+        _ => false,
+    }
+}
+
+/// True when a function value can hold a local of type `ty`.
+priv fn can_be_data(a: Adapter, ty: str) -> bool {
+    let t = bare(ty)
+    if t == VAL || t == UNIT || t == "str" || is_scalar(t) { return true }
+    if find_type(a, t) is .Some(def) { return !def.is_linear && def.types.is_empty() && def.derive.contains(DATA) }
+    let args = type_args(t)
+    let head = last_part(type_head(t))
+    (head == "Vec" || head == "Map" || head == "Option") && !args.is_empty() && args.all({ x => can_be_data(a, x) })
+}
+
+/// True for code that a function value can have: it uses nothing from outside, and fails only when the data is wrong.
+/// When this is not sure, the answer is no. `outer` has the names from outside of the code.
+priv fn is_pure(mut a: Adapter, n: Node, outer: Vec<str>) -> bool {
+    match n.expr {
+        .Mut(_) | .Method { .. } | .Provide { .. } | .Tasks { .. } | .Go(_) | .Frame { .. } | .Sync(_) | .Store(_) | .Defer { .. } | .Concurrent { .. } | .Handled { .. }
+        | .Give(_) | .Code(_) | .Scoped { .. } | .Assert(_) | .Pass(_) => return false,
+        .Core { name, .. } if is_atom_form(name) || name == "ref" => return false,
+        .Fail(x) => if !(x.expr is .Call { target, .. } && target == "bloonk.data.ex_info") { return false },
+        .Call { target, .. } => if !is_type_path(target) && outer.contains(target) && find_local_type(a, target) is .None {
+            if open_path(a, target) is .Some(_) { return false }
+            let .Some(f) = find_function(mut a, target, a.ns) else { return false }
+            let needs = std.mem.replace(mut a.needs, [])
+            let failures = std.mem.replace(mut a.fails, [])
+            note_effects(mut a, f)
+            let is_free = a.needs.is_empty() && without_all(a.fails, [BAD]).is_empty() && !f.modes.any({ m => m is .Change })
+            a.needs = move needs
+            a.fails = move failures
+            if !is_free { return false }
+        },
+        // Its own check is in `own_lambda`.
+        .Lambda { .. } => return true,
+        _ => (),
+    }
+    let parts = inner_nodes(n)
+    for i in 0..parts.len() { if !is_pure(mut a, parts[i], outer) { return false } }
+    true
+}
