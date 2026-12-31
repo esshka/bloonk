@@ -7,6 +7,32 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Use `:while` in `for` and `doseq`: `(for [x xs :while (< x 9) y ys] [x y])`. It ends the walk through the list before it, and the lists around it go on.
+- `for` is lazy when one of its lists is: `(take 3 (for [x (range) :when (odd? x)] x))`, and `(take 3 (for [x [1 2] y (range)] [x y]))`. When all lists are whole, it works at once and gives a vector, as before. The [guide](GUIDE.md#lazy-sequences) has the rules.
+- Use `halt-when`: `(into [] (halt-when neg?) [1 -2 3])` gives `-2`, and `(halt-when neg? f)` gives what `f` makes from the result so far and the item. It works in each place for a transducer. In `sequence`, `eduction`, a channel and `pipeline`, it only ends the items. The [guide](GUIDE.md#transducers) has the rules.
+
+### Changed
+
+- A `for` must start with a name and its list, as in Clojure. `(for [:when true] 1)`, `(for [] 1)`, `(for [x] 1)` and `(for (x xs) x)` are refused. `doseq` refuses a name with no value and bindings with no `[ ]` too.
+- A `for` with a lazy sequence that ends gives a lazy sequence too, and not a vector. So `conj` puts a new item at its start. Write `(vec (for ..))` when you need a vector.
+- The steps of a `pipeline` that stand in the call are one loop now, with no lists between them.
+- In `sequence`, `eduction` and a channel, a transducer of your own gets no vector for the result so far, as in Clojure. `(count all)` fails there, and was always 0 before.
+
+### Fixed
+
+- `println` shows the first items of a sequence when only a later part of it has no end, such as `(mapcat (fn [x] (range)) (take-while (fn [x] (< x 2)) (range)))`. Before, it made 10,000,000 items first, and on the web page it was a failure.
+- On the web page, a `for` or a `doseq` that prints over a list with no end and has no `:while` is a failure. Before, it ran for ever.
+- A local with the name `conj` or `reduce` does not break `for` and `doseq` any more.
+- In a layer, the parts of a `case` can give the same function twice as a value: `(case x 1 inc-it 2 inc-it 0)`. Before, Blood refused it with `duplicate_definition`.
+- In `(into to xf xs)` and `(transduce xf conj to xs)`, a transducer of your own can look at the result so far. Before, it was always empty there, so `(if (< (count all) 2) ..)` was always true.
+- `into` and `transduce` with a transducer that is a function value use less memory.
+- `distinct` on a lazy sequence keeps only one `nil` and one `false`.
+- One function can have more than 21 `go`, or 6 and more `pipeline`. Before, Blood refused it.
+- On the web page, a `pipeline` with a transducer from a `let` waited for ever. Now it is an error with the reason.
+- An error about a value that is not a function no longer shows a name such as `bloonk_part1`.
+
 ## [0.32.0] - 2026-12-31
 
 ### Added

@@ -5,6 +5,18 @@ namespace bloonk
 priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
     if concurrent(mut s, at, head, items)? is .Some(expr) { return .Some(expr) }
     let n = items.len() - 1
+    if head == "bloonk.data/conj" || head == "bloonk.data/reduced" { return collection(mut s, at, head["bloonk.data/".len()..].clone(), items)? }
+    if head == FOR || head == DOSEQ {
+        if n != 4 { fail problem(at, "names of `bloonk.data` are kept for the compiler") }
+        let walk = collection(mut s, at, "reduce", [items[i].clone() for i in 0..4])?
+        if head == DOSEQ { return walk }
+        // The loops in a `for` start with the value of the loop around them.
+        return if walk is .Some(.Fold { acc, item, source, body, .. }) {
+            let is_first = items[2].kind is .Vector(_)
+            let acc = if is_first { Binding { ty: .Some(VAL), is_guess: false, ..acc.clone() } } else { acc }
+            .Some(.Fold { acc, item: item.clone(), source: source.clone(), body: body.clone(), ends: if is_first { .For } else { .ForPart } })
+        } else { .None }
+    }
     if n > most_values(head) || head == "transduce" && n < 3 { fail problem(at, "`${head}` cannot take ${n} values here") }
     // `run` has these for more lists, and for no start value.
     if head == "map" && n > 2 || head == "reduce" && n == 2 { return .None }
@@ -369,7 +381,11 @@ priv fn is_unknown(n: Node, ty: str) -> bool { ty.contains("?") && lacks_type(n)
 
 /// What a loop over `source` walks through.
 priv fn walked(mut a: Adapter, source: Node) -> Node {
-    if is_late(mut a, source) { return at_once(source) }
+    let source = source.clone()
+    if is_late(mut a, source) {
+        source = at_once(source)
+        if source.expr is .Each { .. } { return source }
+    }
     let ty = type_of(mut a, source)
     if is_val(ty) || ty is .Some(t) && (t == UNIT || is_unknown(source, t)) { call(source.at, "bloonk.data.items", [source.clone()]) } else { source.clone() }
 }

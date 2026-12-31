@@ -50,6 +50,12 @@ priv fn runtime_signature(path: str) -> str {
         "is_endless" => "pub fn is_endless(v: Val) -> bool",
         "ready" => "pub fn ready(v: Val) -> Vec<Val> fails { Bad }",
         "after_ready" => "pub fn after_ready(v: Val) -> Val",
+        "followed" => "pub fn followed(xs: Val, more: Val) -> Val fails { Bad }",
+        "known" => "pub fn known(v: Val) -> Val fails { Bad }",
+        "ending" => "pub fn ending(v: Val) -> Val fails { Bad }",
+        "for_later" => "pub fn for_later(f: Val, ends: bool, xs: Val) -> Val",
+        "take_ready" => "pub fn take_ready(mut v: Val) -> Vec<Val>",
+        "is_quiet" => "pub fn is_quiet(_f: Val, _xs: Val) -> bool",
         "map_later" => "pub fn map_later(f: Val, xs: Val) -> Val fails { Bad }",
         "filter_later" => "pub fn filter_later(f: Val, xs: Val) -> Val fails { Bad }",
         "reduced" => "pub fn reduced(move x: Val) -> Val",
@@ -60,6 +66,16 @@ priv fn runtime_signature(path: str) -> str {
         "remember" => "pub fn remember(move memory: Val, move acc: Val) -> Val",
         "memory" => "pub fn memory(mut acc: Val, start: Val) -> Val",
         "passed" => "pub fn passed(move acc: Val) -> Val",
+        "flow_start" => "pub fn flow_start() -> Val",
+        "chan_start" => "pub fn chan_start() -> Val",
+        "is_flow" => "pub fn is_flow(acc: Val) -> bool",
+        "goes_to_chan" => "pub fn goes_to_chan(acc: Val) -> bool",
+        "halted" => "pub fn halted(move x: Val) -> Val",
+        "is_halted" => "pub fn is_halted(acc: Val) -> bool",
+        "unhalted" => "pub fn unhalted(move acc: Val) -> Val",
+        "halted_at" => "pub fn halted_at(number: i64, move acc: Val, move x: Val) -> Val",
+        "is_halted_at" => "pub fn is_halted_at(acc: Val, number: i64) -> bool",
+        "halt_item" => "pub fn halt_item(mut acc: Val, number: i64) -> Val",
         "below" => "pub fn below(mut acc: Val) -> Val",
         "emptied" => "pub fn emptied(move acc: Val) -> Val",
         "count_down" => "pub fn count_down(mut left: Val) -> i64 fails { Bad }",
@@ -184,6 +200,7 @@ priv fn runtime_signature(path: str) -> str {
         "hold" => "pub fn hold(m: Chan, topic: Val, x: Val) fails { Bad }",
         "add_flow" => "pub fn add_flow(c: Chan) fails { Bad }",
         "run_flow" => "pub fn run_flow(c: Chan, xf: Val, place: str)",
+        "one_flow" => "pub fn one_flow(_to: Val, xf: Val, xs: Val, _place: str) -> Val fails { Bad }",
         "work" => "pub fn work(c: Chan, move turn: Val, place: str) -> Val fails { Bad }",
         "break_flow" => "pub fn break_flow(c: Chan, e: Bad)",
         "Code" => "pub struct Code",
@@ -287,6 +304,9 @@ priv fn runtime_signature(path: str) -> str {
         "core_concat_later_SINGLEQUOTE_" => "pub fn core_concat_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_flat_later_SINGLEQUOTE_" => "pub fn core_flat_later_SINGLEQUOTE_(parts: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_concat_all_later_SINGLEQUOTE_" => "pub fn core_concat_all_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
+        "core_for_SINGLEQUOTE_" => "pub fn core_for_SINGLEQUOTE_(f: bloonk.data.Val, r#all: bloonk.data.Val, xs: bloonk.data.Val, ends: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
+        "core_for_later_SINGLEQUOTE_" => "pub fn core_for_later_SINGLEQUOTE_(f: bloonk.data.Val, ends: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
+        "core_for_walk_SINGLEQUOTE_" => "pub fn core_for_walk_SINGLEQUOTE_(f: bloonk.data.Val, ends: bloonk.data.Val, r#all: bloonk.data.Val, more: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_interleave_later_SINGLEQUOTE_" => "pub fn core_interleave_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_interpose_later_SINGLEQUOTE_" => "pub fn core_interpose_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_partition_later_SINGLEQUOTE_" => "pub fn core_partition_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
@@ -315,11 +335,12 @@ priv fn runtime_signature(path: str) -> str {
         "core_dedupe" => "pub fn core_dedupe(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_take_nth" => "pub fn core_take_nth(n: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_completing" => "pub fn core_completing(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
+        "core_halt_when" => "pub fn core_halt_when(pred: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_transduce" => "pub fn core_transduce(xf: bloonk.data.Val, f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
-        "core_end_of_SINGLEQUOTE_" => "pub fn core_end_of_SINGLEQUOTE_(step: bloonk.data.Val, memory: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
-        "core_flow_SINGLEQUOTE_" => "pub fn core_flow_SINGLEQUOTE_(step: bloonk.data.Val, memory: bloonk.data.Val, r#all: bloonk.data.Val, is_last: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
-        "core_flow_later_SINGLEQUOTE_" => "pub fn core_flow_later_SINGLEQUOTE_(step: bloonk.data.Val, memory: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_into_with_SINGLEQUOTE_" => "pub fn core_into_with_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
+        "core_flow_SINGLEQUOTE_" => "pub fn core_flow_SINGLEQUOTE_(step: bloonk.data.Val, memory: bloonk.data.Val, r#all: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
+        "core_end_of_SINGLEQUOTE_" => "pub fn core_end_of_SINGLEQUOTE_(step: bloonk.data.Val, memory: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
+        "core_flow_later_SINGLEQUOTE_" => "pub fn core_flow_later_SINGLEQUOTE_(step: bloonk.data.Val, memory: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_sequence" => "pub fn core_sequence(xf_or_xs: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_eduction" => "pub fn core_eduction(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
         "core_reduce_later_SINGLEQUOTE_" => "pub fn core_reduce_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val fails { Bad }",
@@ -447,6 +468,8 @@ priv fn runtime_signature(path: str) -> str {
         "bloonk_fn_119" => "pub fn bloonk_fn_119(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val fails { Bad }",
         "bloonk_fn_120" => "pub fn bloonk_fn_120(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val fails { Bad }",
         "bloonk_fn_121" => "pub fn bloonk_fn_121(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val fails { Bad }",
+        "bloonk_fn_122" => "pub fn bloonk_fn_122(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val fails { Bad }",
+        "bloonk_fn_123" => "pub fn bloonk_fn_123(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val fails { Bad }",
         _ => "",
     }
 }
@@ -668,12 +691,7 @@ pub const CORE_FUNCTIONS: str = r###"
 
 (defn concat-later' [& [xs & more]]
   (cond (empty? more) xs
-        (bloonk.data/is_lazy xs)
-        (bloonk.data/later
-          (fn []
-            (let [left (seq xs)]
-              (if left (concat (bloonk.data/ready left) (apply concat-later' (bloonk.data/after_ready left) more)) (apply concat more))))
-          (not-every? (fn [x] (not (bloonk.data/is_endless x))) (cons xs more)))
+        (bloonk.data/is_lazy xs) (bloonk.data/followed xs more)
         :else (concat xs (apply concat-later' more))))
 
 (defn flat-later' [parts]
@@ -684,6 +702,30 @@ pub const CORE_FUNCTIONS: str = r###"
     (bloonk.data/is_endless parts)))
 
 (defn concat-all-later' [& [_ parts]] (flat-later' parts))
+
+; `for` in a machine, where `compiler/lazy.blood` does not work. `f` gives the items for `x`, or a `reduced` when a `:while` ends the
+; walk, and `ends` says if there is one. `all` is `nil` for the first loop. The others get a vector when all items are needed.
+(defn for' [f all xs ends]
+  (cond (or all (not (bloonk.data/is_quiet f xs))) (reduce f (or all []) (if ends xs (bloonk.data/ending xs)))
+        (bloonk.data/is_lazy xs) (for-later' f ends xs)
+        :else (for-walk' f ends (vec xs) nil)))
+
+(defn for-later' [f ends xs]
+  (bloonk.data/later
+    (fn []
+      (let [left (seq xs)]
+        (if left (for-walk' f ends (vec (bloonk.data/ready left)) (bloonk.data/after_ready left)) nil)))
+    (and (not ends) (bloonk.data/is_endless xs))))
+
+(defn for-walk' [f ends all more]
+  (let [n (count all)]
+    (loop [i 0 out []]
+      (if (= i n)
+        (if more (concat out (for-later' f ends more)) out)
+        (let [part (f nil (nth all i))]
+          (cond (reduced? part) out
+                (bloonk.data/is_lazy part) (concat out part (for-later' f ends (concat (subvec all (+ i 1)) more)))
+                :else (recur (+ i 1) (into out part))))))))
 
 (defn interleave-later' [& colls]
   (let [n (shortest' colls)]
@@ -714,7 +756,7 @@ pub const CORE_FUNCTIONS: str = r###"
 (defn new-ones' [seen xs]
   (bloonk.data/later
     (fn []
-      (let [left (drop-run' seen xs)]
+      (let [left (drop-run' (fn [x] (contains? seen x)) xs)]
         (if left (cons (first left) (new-ones' (conj seen (first left)) (rest left))) nil)))
     (bloonk.data/is_endless xs)))
 
@@ -722,8 +764,9 @@ pub const CORE_FUNCTIONS: str = r###"
 
 ; `x` for a text or a comparison: the machine must run the code of all sequences in it first.
 (defn whole' [x]
-  (cond (bloonk.data/is_endless x) (concat (take 10 x) (drop 10 x))
-        (bloonk.data/is_lazy x) (apply list (map whole' (vec x)))
+  (cond (bloonk.data/is_lazy x)
+        (let [x (bloonk.data/known x)]
+          (if (bloonk.data/is_endless x) (concat (take 10 x) (drop 10 x)) (apply list (map whole' (vec x)))))
         (map? x) (reduce (fn [all [k v]] (assoc all k (whole' v))) x x)
         (set? x) (set (map whole' x))
         (vector? x) (map whole' (vec x))
@@ -826,33 +869,48 @@ pub const CORE_FUNCTIONS: str = r###"
   (let [end (if more (first more) identity)]
     (fn ([] (f)) ([acc] (end acc)) ([acc x] (f acc x)))))
 
+; A `halt-when` ends all with a value of its own, which goes through no other step. In a flow, nobody gets that value.
+(defn halt-when [pred & more]
+  (let [end (first more)]
+    (fn [rf]
+      (fn ([] (rf))
+          ([acc]
+            (if (bloonk.data/is_halted acc)
+              (let [last (bloonk.data/unhalted acc)] (if (bloonk.data/goes_to_chan last) (rf last) last))
+              (rf acc)))
+          ([acc x]
+            (if (pred x)
+              (reduced (bloonk.data/halted
+                         (cond (not (bloonk.data/is_flow acc)) (if end (end (rf acc) x) x)
+                               end (let [done (rf acc)] (end nil x) done)
+                               :else acc)))
+              (rf acc x)))))))
+
 (defn transduce [xf f & more]
-  (let [start (if (next more) (first more) (f)) xs (last more)]
-    (if (= f conj)
-      (into-with' start xf xs)
-      (let [step (xf f)] (step (reduce step start xs))))))
+  (let [start (if (next more) (first more) (f)) step (xf f)]
+    (step (reduce step start (last more)))))
 
-(defn end-of' [step memory] (let [last (step memory)] (bloonk.data/below (mut last))))
+(defn into-with' [& [to xf xs]] (transduce xf conj to xs))
 
-; What `step` gives for the items of `all`, and its memory after them. After the last item, there is no memory.
-(defn flow' [step memory all is-last]
+; What `step` gives for the items of `all`, its memory after them, and true when a `reduced` ended it.
+(defn flow' [step memory all]
   (let [n (count all)]
     (loop [i 0 memory memory out []]
       (if (< i n)
         (let [next (step memory (get all i))]
           (if (reduced? next)
-            [(into out (end-of' step (unreduced next))) nil]
+            [out (unreduced next) true]
             (let [made (bloonk.data/below (mut next))] (recur (inc i) (bloonk.data/emptied next) (into out made)))))
-        (if is-last [(into out (end-of' step memory)) nil] [out memory])))))
+        [out memory false]))))
+
+; What a flow gives after its last item.
+(defn end-of' [step memory] (let [last (step (bloonk.data/unhalted memory))] (bloonk.data/below (mut last))))
 
 (defn flow-later' [step memory xs]
   (lazy-seq
     (let [left (seq xs)
-          [out memory] (if left (flow' step memory (bloonk.data/ready left) false) [(end-of' step memory) nil])]
-      (if (nil? memory) out (concat out (flow-later' step memory (bloonk.data/after_ready left)))))))
-
-(defn into-with' [& [to xf xs]]
-  (into to (if (bloonk.data/is_lazy xs) (flow-later' (xf conj) [] xs) (first (flow' (xf conj) [] (vec xs) true)))))
+          [out memory is-over] (if left (flow' step memory (bloonk.data/ready left)) [[] memory true])]
+      (if is-over (into out (end-of' step memory)) (concat out (flow-later' step memory (bloonk.data/after_ready left)))))))
 
 ; With more than one list, the first step gets an item of each.
 (defn sequence [xf-or-xs & more]
@@ -862,8 +920,10 @@ pub const CORE_FUNCTIONS: str = r###"
           (sequence
             (fn [rf] (let [step (xf-or-xs rf)] (fn ([] (step)) ([acc] (step acc)) ([acc all] (apply step acc all)))))
             (apply map vector more))
-          (bloonk.data/is_lazy xs) (flow-later' (xf-or-xs conj) [] xs)
-          :else (apply list (into-with' [] xf-or-xs xs)))))
+          (bloonk.data/is_lazy xs) (flow-later' (xf-or-xs conj) (bloonk.data/flow_start) xs)
+          :else (let [step (xf-or-xs conj)
+                      [out memory] (flow' step (bloonk.data/flow_start) (vec xs))]
+                  (apply list (into out (end-of' step memory)))))))
 
 (defn eduction [& more] (sequence (apply comp (butlast more)) (last more)))
 
@@ -1587,6 +1647,9 @@ priv const FRAME: str = "bloonk_frame"
 /// The task of a channel with a transducer. When the steps stand in the call, `flow_loop` makes its code.
 priv const RUN_FLOW: str = "bloonk.data.run_flow"
 
+/// What `pipeline` makes from one value. As in Clojure, a step that remembers something starts again for each value.
+priv const ONE_FLOW: str = "bloonk.data.one_flow"
+
 /// What a body uses.
 @derive(std.Copy, std.Eq)
 priv enum Traffic { None, Channels, Tasks }
@@ -1641,6 +1704,7 @@ priv fn async_shape(name: str, n: u64, items: Vec<Form>) -> str {
 /// `.None` when `head` is not from `clojure.core.async`.
 priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
     if head == RUN_FLOW && steps_in(s, items[2]) is .Some(steps) { return .Some(flow_loop(mut s, at, items[1], steps)?) }
+    if head == ONE_FLOW { return one_flow(mut s, at, items)? }
     let name = async_name(s.aliases, head) ?? return .None
     check_async(at, name)?
     if s.in_sync { fail problem(at, "a `dosync` cannot use channels, because all other transactions wait for it: do this before or after it") }
@@ -1651,7 +1715,8 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
     let hub = name_node(at, HUB)
     let me = name_node(at, FRAME)
     if name == "chan" && n == 1 && steps_in(s, items[1]) is .Some(_) { fail problem(items[1].at, "a transducer comes after the room of the channel: `(chan 10 (map f))`") }
-    if name == "chan" && n == 2 && items[2].kind is .Sym(x) && find_local(s, x) is .Some(_) { fail problem(items[2].at, LOCAL_STEPS) }
+    let steps_at: u64 = if name == "chan" { 2 } else if name.starts_with("pipeline") { 3 } else { 0 }
+    if steps_at > 0 && n >= steps_at && items[steps_at].kind is .Sym(x) && find_local(s, x) is .Some(_) { fail problem(items[steps_at].at, LOCAL_STEPS) }
     if name == "timeout" || name == "chan" && n < 2 {
         if s.traffic is .None { s.traffic = .Channels }
         let kind: str = if n == 1 && items[1].kind is .List(xs) && xs.len() == 2 { async_name(s.aliases, head_name(items[1])) ?? "" } else { "" }
@@ -1733,7 +1798,7 @@ priv fn traffic_form(mut s: Scope, at: Pos, name: str, items: Vec<Form>) -> Form
                   (do (let [<a> (bloonk.data.beside <in> <k>) <b> (bloonk.data.beside <out> <k>)]
                         (GO (loop []
                               (let [<x> (bloonk.data.take <a> <line>)]
-                                (if (= <x> nil) (bloonk.data.close <b>) (do (bloonk.data.put <b> <step> <line>) (recur)))))))
+                                (if (= <x> nil) (bloonk.data.close <b>) (do (bloonk.data.put <b> (${ONE_FLOW} [] <3> [<x>] <line>) <line>) (recur)))))))
                       (recur (+ <k> 1)))
                   nil))
               (GO (bloonk.data.collect <out> <n> <to> <ends> <line>)))
@@ -1751,7 +1816,6 @@ priv fn filled(mut s: Scope, mut made: Vec<Bound>, at: Pos, items: Vec<Form>, f:
             if (try std.num.parse_u64(word)).ok() is .Some(i) { return items[i].clone() }
             if word.starts_with("v") && (try std.num.parse_u64(word[1..])).ok() is .Some(i) && items[1].kind is .Vector(xs) { return xs[i - 1].clone() }
             if word == "line" { return Form { at, kind: .Text("line ${at.line}") } }
-            if word == "step" { return step_of(items[3], filled(mut s, mut made, at, items, sym(at, "<x>"))?)? }
             for b in made { if b.name == word { return sym(at, b.out) } }
             s.parts += 1
             made.push(Bound { name: word.clone(), out: "bloonk-part${s.parts}" })
@@ -1763,16 +1827,15 @@ priv fn filled(mut s: Scope, mut made: Vec<Bound>, at: Pos, items: Vec<Form>, f:
     }
 }
 
-/// `(filter g (map f [x]))` for `(comp (map f) (filter g))`: what a step of `pipeline` makes from one value. As in Clojure, a step
-/// that remembers something starts again for each value.
-priv fn step_of(f: Form, x: Form) -> Form fails { Error } {
-    let steps: Vec<Form> = if head_name(f) == "comp" && f.kind is .List(xs) { [xs[i].clone() for i in 1..xs.len()] } else { [f.clone()] }
-    let out = Form { at: f.at, kind: .Vector([x.clone()]) }
-    for one in steps {
-        let is_known = ["map", "filter", "remove", "keep", "mapcat"].any({ w => w == head_name(one) })
-        out = if is_known && one.kind is .List(xs) && xs.len() == 2 { list(one.at, [xs[0].clone(), xs[1].clone(), out]) } else { list(one.at, [sym(one.at, "into"), Form { at: one.at, kind: .Vector([]) }, one.clone(), out]) }
-    }
-    out
+/// When only some of the steps stand in the call, each step gives a list to the next one.
+priv fn one_flow(mut s: Scope, at: Pos, items: Vec<Form>) -> Option<Expr> fails { Error } {
+    let is_mixed = head_name(items[2]) == "comp" && is_free_name(s, "comp")
+    if steps_in(s, items[2]) is .Some(_) { return one_loop(mut s, at, ONE_FLOW, [items[i].clone() for i in 0..4])? }
+    if !is_mixed { return .None }
+    let .List(steps) = items[2].kind else { return .None }
+    let out = items[3].clone()
+    for i in 1..steps.len() { out = list(steps[i].at, [items[0].clone(), items[1].clone(), steps[i].clone(), out, items[4].clone()]) }
+    .Some(node(mut s, out, false)?.expr)
 }
 
 /// `(alts! [c [d value]] :priority true :default x)`
@@ -1843,6 +1906,18 @@ priv fn both<T: std.Clone>(xs: Vec<T>, ys: Vec<T>) -> Vec<T> {
 priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
     if concurrent(mut s, at, head, items)? is .Some(expr) { return .Some(expr) }
     let n = items.len() - 1
+    if head == "bloonk.data/conj" || head == "bloonk.data/reduced" { return collection(mut s, at, head["bloonk.data/".len()..].clone(), items)? }
+    if head == FOR || head == DOSEQ {
+        if n != 4 { fail problem(at, "names of `bloonk.data` are kept for the compiler") }
+        let walk = collection(mut s, at, "reduce", [items[i].clone() for i in 0..4])?
+        if head == DOSEQ { return walk }
+        // The loops in a `for` start with the value of the loop around them.
+        return if walk is .Some(.Fold { acc, item, source, body, .. }) {
+            let is_first = items[2].kind is .Vector(_)
+            let acc = if is_first { Binding { ty: .Some(VAL), is_guess: false, ..acc.clone() } } else { acc }
+            .Some(.Fold { acc, item: item.clone(), source: source.clone(), body: body.clone(), ends: if is_first { .For } else { .ForPart } })
+        } else { .None }
+    }
     if n > most_values(head) || head == "transduce" && n < 3 { fail problem(at, "`${head}` cannot take ${n} values here") }
     // `run` has these for more lists, and for no start value.
     if head == "map" && n > 2 || head == "reduce" && n == 2 { return .None }
@@ -2485,26 +2560,28 @@ priv fn joined_list(at: Pos, move first: Vec<Form>, move rest: Vec<Form>) -> For
 }
 
 /// `(take n)` has its count in `memory`. `f` is the function of the step, or what stands there in its place.
-priv struct Stage { at: Pos, word: str, f: Form, memory: str, key: str, value: str }
+/// `end` is the second function of a `halt-when`.
+priv struct Stage { at: Pos, word: str, f: Form, memory: str, key: str, value: str, end: Option<Form> = .None }
 
-/// What the loop does with an item after the last step. `.None` is `conj`.
-priv struct Adds { f: Option<Form>, end: Option<Form> }
+/// What the loop does with an item after the last step. `.None` is `conj`. In a channel (`is_flow`), the items go on one by one, so
+/// nobody gets the value of a `halt-when`.
+priv struct Adds { f: Option<Form>, end: Option<Form>, is_flow: bool = false }
 
 /// The steps that can stand in a loop: the ones with a function or a value, and the ones with nothing.
-priv const WITH_ONE: [str; 16] = [
-    "map", "filter", "remove", "keep", "mapcat", "take", "drop", "take-while", "drop-while", "map-indexed", "keep-indexed", "take-nth", "partition-by", "partition-all", "interpose", "replace",
+priv const WITH_ONE: [str; 17] = [
+    "map", "filter", "remove", "keep", "mapcat", "take", "drop", "take-while", "drop-while", "map-indexed", "keep-indexed", "take-nth", "partition-by", "partition-all", "interpose", "replace", "halt-when",
 ]
 
 priv const WITH_NONE: [str; 2] = ["distinct", "dedupe"]
 
 /// The most values that a function of `core/functions.bloonk` takes, when its `& more` is only there for a transducer.
 priv fn most_values(head: str) -> u64 {
-    match head { "dedupe" => 1, "keep" | "keep-indexed" | "map-indexed" | "take-while" | "drop-while" | "take-nth" | "partition-by" | "completing" => 2, "transduce" => 4, _ => std.u64.MAX }
+    match head { "dedupe" => 1, "keep" | "keep-indexed" | "map-indexed" | "take-while" | "drop-while" | "take-nth" | "partition-by" | "halt-when" | "completing" => 2, "transduce" => 4, _ => std.u64.MAX }
 }
 
-/// `(into to xf xs)` and `(transduce xf f start xs)` as a loop. `.None` when a step is not in the call.
+/// `(into to xf xs)` and `(transduce xf f start xs)` as a loop, and what `pipeline` makes from one value, `(one_flow [] xf [x])`. `.None` when a step is not in the call.
 priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
-    let is_into = head == "into"
+    let is_into = head != "transduce"
     let steps = steps_in(s, items[if is_into { 2u64 } else { 1u64 }]) ?? return .None
     let kept = s.locals.len()
     let bindings: Vec<Binding> = []
@@ -2514,7 +2591,7 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     // These come last, so that a loop with no wait in it has them for itself. WebAssembly needs that.
     let memories: Vec<Binding> = []
     let stages = [stage_of(mut s, mut bindings, mut memories, f)? for f in steps]
-    let adds = Adds { f: .None, end: .None }
+    let adds = Adds { f: .None, end: .None, is_flow: head == ONE_FLOW }
     if !is_into {
         adds = adds_of(mut s, mut bindings, items[2])?
         let first = if items.len() == 5 { items[3].clone() } else { start_of(s, items[2], adds) }
@@ -2527,28 +2604,62 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     let item = new_part(mut s)
     let body = stage(mut s, stages, 0, item, acc, adds)?
     let out = Node { at, expr: .Fold { acc: Binding { at, name: acc, keys: [], labels: [], ty: literal_type(to), is_guess: true, init: to }, item, source, body, ends: .Loop } }
-    out = with_last_parts(mut s, at, stages, adds, out)?
-    if adds.end is .Some(f) {
-        let sum = new_part(mut s)
-        out = with_name(at, sum, .None, out, applied(mut s, f, [sum.clone()], head)?)
-    }
+    out = with_end(mut s, at, stages, adds, out)?
     s.locals.truncate(kept)
     if !memories.is_empty() { out = Node { at, expr: .Let { bindings: move memories, body: out } } }
     .Some(if bindings.is_empty() { out.expr } else { .Let { bindings: move bindings, body: out } })
 }
 
-/// `out` with the items that a step has at the end, because they did not go on yet.
-priv fn with_last_parts(mut s: Scope, at: Pos, stages: Vec<Stage>, adds: Adds, out: Node) -> Node fails { Error } {
-    let all = out.clone()
-    for i in 0..stages.len() {
-        if !stages[i].word.starts_with("partition") { continue }
-        let sum = new_part(mut s)
-        let part = new_part(mut s)
-        let rest = call(at, "bloonk.data.unreduced", [stage(mut s, stages, i + 1, part, sum, adds)?])
-        let last = with_name(at, part, .Some(VAL), call(at, "bloonk.data.rest_of_part", [changing(at, stages[i].memory)]), unless_nil(at, part, sum, rest))
-        all = with_name(at, sum, .None, all, last)
+/// `out`, and then what the steps do after the last item.
+priv fn with_end(mut s: Scope, at: Pos, stages: Vec<Stage>, adds: Adds, out: Node) -> Node fails { Error } {
+    let sum = new_part(mut s)
+    let end = end_from(mut s, at, stages, 0, sum, adds)?
+    if end.expr is .Name(_) { return out.clone() }
+    with_name(at, sum, .None, out, end)
+}
+
+/// What the steps from number `i` on make from the value so far after the last item. A step can have items that did not go on yet.
+priv fn end_from(mut s: Scope, at: Pos, all: Vec<Stage>, i: u64, acc: str, adds: Adds) -> Node fails { Error } {
+    if i == all.len() { return if adds.end is .Some(f) { applied(mut s, f, [acc.clone()], "transduce")? } else { name_node(at, acc) } }
+    let word = all[i].word.clone()
+    if word == "halt-when" && !(adds.is_flow && all[i].end is .None) { return end_of_halt(mut s, at, all, i, acc, adds)? }
+    if !word.starts_with("partition") { return end_from(mut s, at, all, i + 1, acc, adds)? }
+    let sum = new_part(mut s)
+    let part = new_part(mut s)
+    let rest = call(at, "bloonk.data.unreduced", [stage(mut s, all, i + 1, part, acc, adds)?])
+    let last = with_name(at, part, .Some(VAL), call(at, "bloonk.data.rest_of_part", [changing(at, all[i].memory)]), unless_nil(at, part, acc, rest))
+    with_name(at, sum, .None, last, end_from(mut s, at, all, i + 1, sum, adds)?)
+}
+
+/// The end for the `halt-when` with number `i`: when it ended the loop, the later steps give what they still have, and then its
+/// second function makes the value. The loop only keeps the item: with this code in each such place, the code would explode.
+priv fn end_of_halt(mut s: Scope, at: Pos, all: Vec<Stage>, i: u64, acc: str, adds: Adds) -> Node fails { Error } {
+    let number = Node { at, expr: .Int("${i}") }
+    let ends = new_part(mut s)
+    let left = new_part(mut s)
+    let is_over = name_node(at, ends)
+    let taken = call(at, "bloonk.data.halt_item", [changing(at, left), number.clone()])
+    let rest = end_from(mut s, at, all, i + 1, left, adds)?
+    let out = if all[i].end is .Some(f) { with_halt_value(mut s, at, f, is_over, taken, rest, adds)? } else { choice(at, is_over, taken, rest) }
+    with_name(at, ends, .None, call(at, "bloonk.data.is_halted_at", [name_node(at, acc), number]), with_name(at, left, .Some(VAL), name_node(at, acc), out))
+}
+
+/// `rest`, or what the second function `f` of a `halt-when` makes from it when `is_over`. In a flow, that value goes away.
+priv fn with_halt_value(mut s: Scope, at: Pos, f: Form, is_over: Node, taken: Node, rest: Node, adds: Adds) -> Node fails { Error } {
+    let x = new_part(mut s)
+    let sum = new_part(mut s)
+    // The value of a local can be `nil`, which is the same as no function.
+    let is_there = if f.kind is .Sym(name) && find_local(s, name) is .Some(_) { node(mut s, f, false)? } else { Node { at, expr: .Bool(true) } }
+    let runs = Node { at, expr: .Infix { op: "&&", args: [is_over.clone(), is_there.clone()] } }
+    if adds.is_flow {
+        let none = new_part(mut s)
+        let work = with_name(at, none, .Some(VAL), Node { at, expr: .Unit }, applied(mut s, f, [none.clone(), x.clone()], "halt-when")?)
+        return with_name(at, x, .Some(VAL), taken, with_name(at, sum, .None, rest, choice(at, runs, Node { at, expr: .Do([work, name_node(at, sum)]) }, name_node(at, sum))))
     }
-    all
+    let made = call(at, "bloonk.data.made", [applied(mut s, f, [sum.clone(), x.clone()], "halt-when")?])
+    let whole = with_name(at, sum, .None, rest, choice(at, is_over, made, name_node(at, sum)))
+    let is_plain = Node { at, expr: .Infix { op: "&&", args: [is_over.clone(), Node { at, expr: .Prefix { op: "!", arg: is_there.clone() } }] } }
+    with_name(at, x, .Some(VAL), taken, if is_there.expr is .Bool(_) { whole } else { choice(at, is_plain, name_node(at, x), whole) })
 }
 
 /// `(chan 10 (comp (map f) (take 3)))`: the loop in the task of the channel `c`, see `runtime/chan_flow.blood`. What the steps
@@ -2560,7 +2671,7 @@ priv fn flow_loop(mut s: Scope, at: Pos, c: Form, steps: Vec<Form>) -> Expr fail
     let bindings: Vec<Binding> = []
     let memories: Vec<Binding> = []
     let stages = [stage_of(mut s, mut bindings, mut memories, f)? for f in steps]
-    let adds = Adds { f: .None, end: .None }
+    let adds = Adds { f: .None, end: .None, is_flow: true }
     let nothing = Node { at, expr: .Vector([]) }
     let turn = new_part(mut s)
     let given = new_part(mut s)
@@ -2580,7 +2691,7 @@ priv fn flow_loop(mut s: Scope, at: Pos, c: Form, steps: Vec<Form>) -> Expr fail
         opened.push(binding(at, x, .Some(VAL), call(at, "bloonk.data.next_item", [changing(at, left)])))
     }
     opened.push(binding(at, out, .Some(VAL), choice(at, is_end, call(at, "bloonk.data.reduced", [nothing.clone()]), made)))
-    let last = Node { at, expr: .Vector([with_last_parts(mut s, at, stages, adds, call(at, "bloonk.data.unreduced", [name_node(at, out)]))?]) }
+    let last = Node { at, expr: .Vector([with_end(mut s, at, stages, adds, call(at, "bloonk.data.unreduced", [name_node(at, out)]))?]) }
     let next = Node { at, expr: .Vector([name_node(at, out), Node { at, expr: .Vector([name_node(at, m.name) for m in memories]) }]) }
     let work = Node { at, expr: .Let { bindings: move opened, body: choice(at, call(at, "bloonk.data.is_reduced", [name_node(at, out)]), last, next) } }
     let ask = call(at, "bloonk.data.work", [chan.clone(), name_node(at, turn), Node { at, expr: .Text("line ${at.line}") }])
@@ -2605,7 +2716,7 @@ priv fn steps_in(s: Scope, f: Form) -> Option<Vec<Form>> {
         for i in 1..xs.len() { out.append_move(steps_in(s, xs[i]) ?? return .None) }
         return .Some(move out)
     }
-    if xs.len() == 2 && WITH_ONE.any({ x => x == head }) || xs.len() == 1 && WITH_NONE.any({ x => x == head }) { .Some([f.clone()]) } else { .None }
+    if (xs.len() == 2 || xs.len() == 3 && head == "halt-when") && WITH_ONE.any({ x => x == head }) || xs.len() == 1 && WITH_NONE.any({ x => x == head }) { .Some([f.clone()]) } else { .None }
 }
 
 /// True for a name of Clojure that the user did not give to something else.
@@ -2631,7 +2742,11 @@ priv fn kept_node(mut s: Scope, mut bindings: Vec<Binding>, init: Node, ty: Opti
 /// `f` when its code can go into the loop, or else a name for its value, which is made once.
 priv fn ready_code(mut s: Scope, mut bindings: Vec<Binding>, f: Form) -> Form fails { Error } {
     if is_inline(f) && !(f.kind is .List(xs) && xs.len() > 2 && xs[2].kind is .Key(_)) { return f.clone() }
-    let out = kept_value(mut s, mut bindings, f, if f.kind is .Map(_) | .Vector(_) { .Some(VAL) } else { .None })?
+    kept_form(mut s, mut bindings, f, if f.kind is .Map(_) | .Vector(_) { .Some(VAL) } else { .None })?
+}
+
+priv fn kept_form(mut s: Scope, mut bindings: Vec<Binding>, f: Form, ty: Option<str>) -> Form fails { Error } {
+    let out = kept_value(mut s, mut bindings, f, ty)?
     // No user name starts with a blank.
     s.locals.push(Bound { name: " ${out}", out: out.clone() })
     sym(f.at, " ${out}")
@@ -2647,6 +2762,10 @@ priv fn stage_of(mut s: Scope, mut bindings: Vec<Binding>, mut memories: Vec<Bin
         "take" | "drop" | "take-nth" | "partition-all" | "interpose" | "replace" => { out.value = kept_value(mut s, mut bindings, xs[1], .Some(VAL))? },
         "distinct" | "dedupe" => (),
         _ => { out.f = ready_code(mut s, mut bindings, xs[1])? },
+    }
+    if xs.len() == 3 && !(xs[2].kind is .Nil | .Bool(false)) {
+        let is_local = xs[2].kind is .Sym(name) && find_local(s, name) is .Some(_)
+        out.end = .Some(if is_local { kept_form(mut s, mut bindings, xs[2], .Some(VAL))? } else { ready_code(mut s, mut bindings, xs[2])? })
     }
     let first: Option<Node> = match out.word {
         "take" | "drop" => .Some(name_node(at, out.value)),
@@ -2745,7 +2864,7 @@ priv fn stage(mut s: Scope, all: Vec<Stage>, i: u64, x: str, acc: str, adds: Add
         let at = if all.is_empty() { Pos { line: 1, col: 1 } } else { all[i - 1].at }
         return Node { at, expr: .Core { name: "conj", args: [name_node(at, acc), name_node(at, x)] } }
     }
-    let Stage { at, word, f, memory, key, value } = all[i].clone()
+    let Stage { at, word, f, memory, key, value, end } = all[i].clone()
     let same = name_node(at, acc)
     let item = name_node(at, x)
     let state = changing(at, memory)
@@ -2780,6 +2899,8 @@ priv fn stage(mut s: Scope, all: Vec<Stage>, i: u64, x: str, acc: str, adds: Add
     match word {
         "filter" => choice(at, applied(mut s, f, [x.clone()], word)?, next, same),
         "remove" => choice(at, applied(mut s, f, [x.clone()], word)?, same, next),
+        "halt-when" if adds.is_flow && end is .None => choice(at, applied(mut s, f, [x.clone()], word)?, over, next),
+        "halt-when" => choice(at, applied(mut s, f, [x.clone()], word)?, call(at, "bloonk.data.reduced", [call(at, "bloonk.data.halted_at", [Node { at, expr: .Int("${i}") }, same, item])]), next),
         "take-while" => choice(at, applied(mut s, f, [x.clone()], word)?, next, over),
         "drop-while" => {
             let stops = Node { at, expr: .Infix { op: "&&", args: [name_node(at, memory), applied(mut s, f, [x.clone()], word)?] } }
@@ -2804,6 +2925,9 @@ pub enum Ends {
     Loop,
     /// The loop ends with the `reduced` itself, so that the loop around it ends too.
     LoopsAround,
+    /// The first loop of a `for`, and a loop inside of it. Each one ends as a `Loop`, see also `lazy.blood`.
+    For,
+    ForPart,
 }
 
 /// Longer code could need too much time before its first step.
@@ -2972,7 +3096,23 @@ priv fn at_once(n: Node) -> Node {
     match n.expr {
         .Each { item, source, keep, body, .. } => Node { at: n.at, expr: .Each { item: item.clone(), source: source.clone(), keep: keep.clone(), body: body.clone(), is_whole: true } },
         .Let { bindings, body } => Node { at: n.at, expr: .Let { bindings: bindings.clone(), body: at_once(body) } },
+        .Fold { acc, item, source, body, .. } => Node { at: n.at, expr: .Fold { acc: acc.clone(), item: item.clone(), source: source.clone(), body: body.clone(), ends: .Loop } },
         _ => n.clone(),
+    }
+}
+
+/// The form that the macro `for` makes for each of its loops: `reduce`, but with a lazy way.
+priv const FOR: str = "bloonk.data/for'"
+
+/// The same for `doseq`, which needs all items.
+priv const DOSEQ: str = "bloonk.data/doseq'"
+
+/// The same for the function `name` of Clojure with `count` values.
+priv fn gives_all(name: str, count: u64) -> bool {
+    match name {
+        "range" => count > 0,
+        "take" | "vec" | "sort" | "reverse" | "subvec" | "split-at" | "vector" | "list" => true,
+        _ => false,
     }
 }
 
@@ -3303,6 +3443,8 @@ priv fn make_steps(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { E
         .List(items) => {
             if items.is_empty() { return push_value(mut m, .List([])) }
             let head = head_name(f)
+            if head == FOR { return make_for(mut g, mut m, items)? }
+            if head == DOSEQ { return make_walk(mut g, mut m, items)? }
             if !head.is_empty() && !is_bound(g, m, head) && make_form(mut g, mut m, f, head, items, wants)? { return }
             // A `fn` in one of these belongs to the function around it.
             let word: str = match head { "mapv" if items.len() == 3 => "map", "filterv" if items.len() == 3 => "filter", _ => head.clone() }
@@ -3318,6 +3460,69 @@ priv fn make_steps(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { E
             if is_vector { put_step(mut m, .Call(1)) }
         },
         _ => push_value(mut m, data_of(f)?),
+    }
+}
+
+/// A loop of a `for`. As in `lazy.blood`, it can be lazy only when nobody sees when its code runs, and the machine finds that out. But
+/// channels belong to the function around the loop, so code with them is a part of it.
+priv fn make_for(mut g: Program, mut m: Maker, items: Vec<Form>) fails { Error } {
+    let is_first = items[2].kind is .Vector(_)
+    if is_first && (!g.core.contains(LATE_FOR) || !has_late_list(g, items) || has_traffic(g, items[1])) {
+        if inner_code(items[1]) is .Some(n) { use_whole_loops(mut g, n) }
+        return make_walk(mut g, mut m, items)?
+    }
+    push_value(mut m, bloonk.data.code_value(g.ready, g.core.lookup(LATE_FOR) ?? 0, []))
+    if inner_code(items[1]) is .Some(n) { make_close(mut g, mut m, n, false)? } else { make(mut g, mut m, items[1], true)? }
+    if is_first { push_value(mut m, .Nil) } else { make(mut g, mut m, items[2], true)? }
+    for i in 3..5 { make(mut g, mut m, items[i], true)? }
+    put_step(mut m, .Call(4))
+}
+
+/// A `reduce` that needs all items, or else the last item says that it can end early.
+priv fn make_walk(mut g: Program, mut m: Maker, items: Vec<Form>) fails { Error } {
+    push_value(mut m, bloonk.data.core("reduce"))
+    if inner_code(items[1]) is .Some(n) { make_close(mut g, mut m, n, true)? } else { make(mut g, mut m, items[1], true)? }
+    for i in 2..4 { make(mut g, mut m, items[i], true)? }
+    if items[4].kind is .Bool(false) { put_step(mut m, .Plain("ending", 1)) }
+    put_step(mut m, .Call(3))
+}
+
+/// The function of `core/functions.bloonk` for such a loop.
+priv const LATE_FOR: str = "for'"
+
+/// True when the collection of a loop, or of a loop in it, can be lazy.
+priv fn has_late_list(g: Program, items: Vec<Form>) -> bool {
+    let xs = items[3]
+    let is_whole = match xs.kind { .List(parts) if !parts.is_empty() => !g.functions.contains(head_name(xs)) && gives_all(head_name(xs), parts.len() - 1), .Sym(_) => false, _ => true }
+    !is_whole || inner_code(items[1]) is .Some(n) && has_late_part(g, g.codes[n].body)
+}
+
+priv fn has_late_part(g: Program, f: Form) -> bool {
+    let .List(xs) = f.kind else { return false }
+    if head_name(f) == FOR && xs[2].kind is .Sym(_) { has_late_list(g, xs) } else { xs.any({ x => has_late_part(g, x) }) }
+}
+
+priv fn use_whole_loops(mut g: Program, n: u64) {
+    let body = g.codes[n].body.clone()
+    g.codes[n].body = with_whole_loops(mut g, body)
+}
+
+/// `f` where each loop that belongs to the `for` around it needs all items.
+priv fn with_whole_loops(mut g: Program, f: Form) -> Form {
+    let .List(xs) = f.kind else { return f.clone() }
+    if head_name(f) == FOR && xs[2].kind is .Sym(_) {
+        if inner_code(xs[1]) is .Some(n) { use_whole_loops(mut g, n) }
+        return list(f.at, [if i == 0 { sym(f.at, DOSEQ) } else { xs[i].clone() } for i in 0..xs.len()])
+    }
+    list(f.at, [with_whole_loops(mut g, x) for x in xs])
+}
+
+/// True for code with a channel or a task, also in a loop inside of it.
+priv fn has_traffic(g: Program, f: Form) -> bool {
+    match f.kind {
+        .Sym(name) => name.starts_with("bloonk.data.") || async_name(g.aliases, name) is .Some(_),
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => if inner_code(f) is .Some(n) { has_traffic(g, g.codes[n].body) } else { !is_quoted(f) && xs.any({ x => has_traffic(g, x) }) },
+        _ => false,
     }
 }
 
@@ -3466,6 +3671,10 @@ priv fn make_form(mut g: Program, mut m: Maker, f: Form, head: str, items: Vec<F
 }
 
 priv fn make_plain(mut g: Program, mut m: Maker, name: str, items: Vec<Form>) fails { Error } {
+    if (name == "pull" || name == "has_count") && items[1].kind is .Sym(all) && place_of_name(m, all) is .Some(at) && items[2].kind is .Int(text) {
+        let n = std.num.parse_u64(text) ?? 0
+        return put_step(mut m, if name == "pull" { .Pull(at, n) } else { .HasCount(at, n, items[3].kind is .Bool(true)) })
+    }
     for i in 1..items.len() { make(mut g, mut m, items[i], true)? }
     put_step(mut m, .Plain(name.clone(), items.len() - 1))
 }
@@ -3666,7 +3875,7 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
                 "add_flow" => .AddFlow, "work" => .Work, "break_flow" => .BreakFlow, _ => .Any,
             }, place))
         },
-        "pass_on" | "put_all" | "take_all" | "deal" | "collect" | "run_flow" => {
+        "pass_on" | "put_all" | "take_all" | "deal" | "collect" | "run_flow" | "one_flow" => {
             push_value(mut m, bloonk.data.code_value(g.ready, g.core.lookup("${name}'") ?? return false, []))
             for i in 1..items.len() - 1 { make(mut g, mut m, items[i], true)? }
             put_step(mut m, .Call(items.len() - 2))
@@ -3716,7 +3925,7 @@ priv const TRAFFIC: str = """
     (defn run_flow' [c xf]
       (try
         (let [step (xf conj)]
-          (loop [turn [[] []]]
+          (loop [turn [[] (bloonk.data/chan_start)]]
             (let [[acc x] (bloonk.data.work c turn "")]
               (if (nil? acc)
                 nil
@@ -3725,6 +3934,8 @@ priv const TRAFFIC: str = """
                            [(whole' (end-of' step (unreduced next)))]
                            [(whole' (bloonk.data/below next)) (bloonk.data/emptied next)])))))))
         (catch Exception e (bloonk.data.break_flow c e))))
+    (defn one_flow' [_ xf xs]
+      (let [step (xf conj) [out memory] (flow' step (bloonk.data/chan_start) xs)] (into out (end-of' step memory))))
     """
 
 /// `(defmethod area :circle [x] ..)`
@@ -4721,7 +4932,7 @@ priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
         note_names(f, mut used)
         note_steps(f, mut used)
     }
-    if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { for name in ["pass_on'", "put_all'", "take_all'", "deal'", "collect'", "run_flow'", "into-with'"] { used.push(name.clone()) } }
+    if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { for name in ["pass_on'", "put_all'", "take_all'", "deal'", "collect'", "run_flow'", "one_flow'"] { used.push(name.clone()) } }
     if forms.any({ f => makes_lazy(f) }) { for name in LAZY_CODES { used.push(name.clone()) } }
     let is_in = [false for _ in all]
     let is_done = false
@@ -4749,9 +4960,9 @@ priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
 }
 
 /// The functions that `lazy_name` and `begin_whole` of the runtime call by their names.
-priv const LAZY_CODES: [str; 15] = [
+priv const LAZY_CODES: [str; 16] = [
     "whole'", "reduce-later'", "count-up'", "repeat-later'", "map-later'", "map-all-later'", "filter-later'", "concat-later'", "concat-all-later'", "interleave-later'", "interpose-later'",
-    "partition-later'", "partition-all-later'", "distinct-later'", "zipmap-later'",
+    "partition-later'", "partition-all-later'", "distinct-later'", "zipmap-later'", LATE_FOR,
 ]
 
 /// The functions that `lazy_name` of the runtime calls for a transducer such as `(map f)`, and the number of its values.
@@ -6639,6 +6850,44 @@ pub fn case_pattern(x: bloonk.data.Val) -> bloonk.data.Val
     }
 }
 
+pub fn check_bindings(bindings: bloonk.data.Val, text: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    if ((!bloonk.data.is_true(bloonk.data.run("vector?", [bindings])?)) || ((bloonk.data.count(bindings)? % 2) != 0)) {
+        fail bloonk.data.ex_info(text, bloonk.data.table([]))
+    } else {
+        bloonk.data.Val.Nil
+    }
+}
+
+pub fn has_while(parts: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    bloonk.data.run("some?", [bloonk.data.core_some(bloonk.data.set_from([bloonk.data.Val.Key("while")]), bloonk.data.core_take_while(bloonk.data.core("keyword?"), bloonk.data.Val.List([bloonk.data.core_take_nth(bloonk.data.Val.Int(2), bloonk.data.Val.List([parts.clone()]))?]))?)?])?
+}
+
+pub fn doseq_steps(bindings: bloonk.data.Val, body: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = bindings.clone();
+    let name = bloonk.data.item(bloonk_part1, 0)?;
+    let value = bloonk.data.item(bloonk_part1, 1)?;
+    let more = bloonk.data.after(bloonk_part1, 2)?;
+    if bloonk.data.is_true(bloonk.data.run("empty?", [bindings])?) {
+        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do")]), body.clone(), bloonk.data.Val.Vector([bloonk.data.Val.Bool(true)])])?
+    } else if (name == bloonk.data.Val.Key("when")) {
+        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("if"), value, doseq_steps(more, body)?, bloonk.data.Val.Bool(true)])])?
+    } else if (name == bloonk.data.Val.Key("let")) {
+        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), value, doseq_steps(more, body)?])])?
+    } else if (name == bloonk.data.Val.Key("while")) {
+        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("if"), value, doseq_steps(more, body)?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("bloonk.data/reduced"), bloonk.data.Val.Bool(true)])])?])])?
+    } else if bloonk.data.is_true(bloonk.data.run("keyword?", [name])?) {
+        fail bloonk.data.ex_info(bloonk.data.Val.Text("`doseq` knows only `:when`, `:let` and `:while`"), bloonk.data.table([]))
+    } else {
+        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("bloonk.data/doseq'"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("fn"), bloonk.data.vector_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("done__98_13__auto__"), name])])?, doseq_steps(more, body)?])])?, bloonk.data.Val.Bool(true), value, has_while(more)?])])?, bloonk.data.Val.Bool(true)])])?
+    }
+}
+
 pub fn for_steps(bindings: bloonk.data.Val, r#all: bloonk.data.Val, body: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
@@ -6647,16 +6896,28 @@ pub fn for_steps(bindings: bloonk.data.Val, r#all: bloonk.data.Val, body: bloonk
     let value = bloonk.data.item(bloonk_part1, 1)?;
     let more = bloonk.data.after(bloonk_part1, 2)?;
     if bloonk.data.is_true(bloonk.data.run("empty?", [bindings])?) {
-        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("conj"), r#all.clone(), body.clone()])])?
+        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("bloonk.data/conj"), r#all.clone(), body.clone()])])?
     } else if (name == bloonk.data.Val.Key("when")) {
         bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("if"), value, for_steps(more, r#all, body)?, r#all.clone()])])?
     } else if (name == bloonk.data.Val.Key("let")) {
         bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), value, for_steps(more, r#all, body)?])])?
+    } else if (name == bloonk.data.Val.Key("while")) {
+        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("if"), value, for_steps(more, r#all, body)?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("bloonk.data/reduced"), r#all.clone()])])?])])?
     } else if bloonk.data.is_true(bloonk.data.run("keyword?", [name])?) {
-        fail bloonk.data.ex_info(bloonk.data.Val.Text("`for` knows only `:when` and `:let`"), bloonk.data.table([]))
+        fail bloonk.data.ex_info(bloonk.data.Val.Text("`for` knows only `:when`, `:let` and `:while`"), bloonk.data.table([]))
     } else {
-        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("reduce"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("fn"), bloonk.data.vector_of([bloonk.data.Val.Vector([r#all.clone(), name])])?, for_steps(more, r#all, body)?])])?, r#all.clone(), value])])?
+        for_loop(bindings, r#all, r#all, body)?
     }
+}
+
+pub fn for_loop(bloonk_part1: bloonk.data.Val, r#all: bloonk.data.Val, start: bloonk.data.Val, body: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part2 = bloonk_part1.clone();
+    let name = bloonk.data.item(bloonk_part2, 0)?;
+    let value = bloonk.data.item(bloonk_part2, 1)?;
+    let more = bloonk.data.after(bloonk_part2, 2)?;
+    bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("bloonk.data/for'"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("fn"), bloonk.data.vector_of([bloonk.data.Val.Vector([r#all.clone(), name])])?, for_steps(more, r#all, body)?])])?, start.clone(), value, has_while(more)?])])?
 }
 
 pub fn condp_steps(f: bloonk.data.Val, x: bloonk.data.Val, clauses: bloonk.data.Val) -> bloonk.data.Val
@@ -6688,7 +6949,7 @@ pub fn letfn_body(names: bloonk.data.Val, r#all: bloonk.data.Val, hidden: bloonk
 {
     let used = bloonk.data.run("set", [symbols_in(body)?])?;
     let own = bloonk.data.run("set", [symbols_in(hidden)?])?;
-    let lets = bloonk.data.run("vec", [bloonk.data.apply([bloonk.data.core("concat"), bloonk.data.core_map_indexed(bloonk.data.function("bloonk.core/fn:133:46", 2, false, { move held, move args => try bloonk_fn_2(mut held, mut args) }, [used, own, r#all.clone()]), bloonk.data.Val.List([names.clone()]))?])?])?;
+    let lets = bloonk.data.run("vec", [bloonk.data.apply([bloonk.data.core("concat"), bloonk.data.core_map_indexed(bloonk.data.function("bloonk.core/fn:155:46", 2, false, { move held, move args => try bloonk_fn_2(mut held, mut args) }, [used, own, r#all.clone()]), bloonk.data.Val.List([names.clone()]))?])?])?;
     if bloonk.data.is_true(bloonk.data.run("empty?", [lets])?) {
         body.clone()
     } else {
@@ -6710,7 +6971,7 @@ pub fn letfn_list(names: bloonk.data.Val, r#all: bloonk.data.Val, name: bloonk.d
 }
 
 pub fn bloonk_table() -> bloonk.data.Val {
-    bloonk.data.table([bloonk.data.Val.Text("when"), bloonk.data.function("bloonk.core/fn:6:1", 1, true, { move held, move args => try bloonk_fn_3(mut held, mut args) }, []), bloonk.data.Val.Text("cond"), bloonk.data.function("bloonk.core/fn:9:1", 0, true, { move held, move args => try bloonk_fn_4(mut held, mut args) }, []), bloonk.data.Val.Text("->"), bloonk.data.function("bloonk.core/fn:19:1", 1, true, { move held, move args => try bloonk_fn_5(mut held, mut args) }, []), bloonk.data.Val.Text("->>"), bloonk.data.function("bloonk.core/fn:22:1", 1, true, { move held, move args => try bloonk_fn_6(mut held, mut args) }, []), bloonk.data.Val.Text("when-let"), bloonk.data.function("bloonk.core/fn:25:1", 1, true, { move held, move args => try bloonk_fn_7(mut held, mut args) }, []), bloonk.data.Val.Text("when-not"), bloonk.data.function("bloonk.core/fn:28:1", 1, true, { move held, move args => try bloonk_fn_8(mut held, mut args) }, []), bloonk.data.Val.Text("if-not"), bloonk.data.function("bloonk.core/fn:31:1", 2, true, { move held, move args => try bloonk_fn_9(mut held, mut args) }, []), bloonk.data.Val.Text("if-some"), bloonk.data.function("bloonk.core/fn:34:1", 2, true, { move held, move args => try bloonk_fn_10(mut held, mut args) }, []), bloonk.data.Val.Text("when-some"), bloonk.data.function("bloonk.core/fn:38:1", 1, true, { move held, move args => try bloonk_fn_11(mut held, mut args) }, []), bloonk.data.Val.Text("as->"), bloonk.data.function("bloonk.core/fn:41:1", 2, true, { move held, move args => try bloonk_fn_12(mut held, mut args) }, []), bloonk.data.Val.Text("some->"), bloonk.data.function("bloonk.core/fn:44:1", 1, true, { move held, move args => try bloonk_fn_13(mut held, mut args) }, []), bloonk.data.Val.Text("some->>"), bloonk.data.function("bloonk.core/fn:49:1", 1, true, { move held, move args => try bloonk_fn_14(mut held, mut args) }, []), bloonk.data.Val.Text("cond->"), bloonk.data.function("bloonk.core/fn:54:1", 1, true, { move held, move args => try bloonk_fn_15(mut held, mut args) }, []), bloonk.data.Val.Text("cond->>"), bloonk.data.function("bloonk.core/fn:58:1", 1, true, { move held, move args => try bloonk_fn_16(mut held, mut args) }, []), bloonk.data.Val.Text("comment"), bloonk.data.function("bloonk.core/fn:62:1", 0, true, { move held, move args => try bloonk_fn_17(mut held, mut args) }, []), bloonk.data.Val.Text("case"), bloonk.data.function("bloonk.core/fn:77:1", 1, true, { move held, move args => try bloonk_fn_18(mut held, mut args) }, []), bloonk.data.Val.Text("doseq"), bloonk.data.function("bloonk.core/fn:80:1", 1, true, { move held, move args => try bloonk_fn_19(mut held, mut args) }, []), bloonk.data.Val.Text("dotimes"), bloonk.data.function("bloonk.core/fn:89:1", 1, true, { move held, move args => try bloonk_fn_20(mut held, mut args) }, []), bloonk.data.Val.Text("for"), bloonk.data.function("bloonk.core/fn:104:1", 2, false, { move held, move args => try bloonk_fn_21(mut held, mut args) }, []), bloonk.data.Val.Text("condp"), bloonk.data.function("bloonk.core/fn:114:1", 2, true, { move held, move args => try bloonk_fn_22(mut held, mut args) }, []), bloonk.data.Val.Text("doto"), bloonk.data.function("bloonk.core/fn:118:1", 1, true, { move held, move args => try bloonk_fn_23(mut held, mut args) }, []), bloonk.data.Val.Text("letfn"), bloonk.data.function("bloonk.core/fn:143:1", 1, true, { move held, move args => try bloonk_fn_24(mut held, mut args) }, []), bloonk.data.Val.Text("lazy-seq"), bloonk.data.function("bloonk.core/fn:158:1", 0, true, { move held, move args => try bloonk_fn_25(mut held, mut args) }, []), bloonk.data.Val.Text("lazy-cat"), bloonk.data.function("bloonk.core/fn:161:1", 0, true, { move held, move args => try bloonk_fn_26(mut held, mut args) }, [])])
+    bloonk.data.table([bloonk.data.Val.Text("when"), bloonk.data.function("bloonk.core/fn:6:1", 1, true, { move held, move args => try bloonk_fn_3(mut held, mut args) }, []), bloonk.data.Val.Text("cond"), bloonk.data.function("bloonk.core/fn:9:1", 0, true, { move held, move args => try bloonk_fn_4(mut held, mut args) }, []), bloonk.data.Val.Text("->"), bloonk.data.function("bloonk.core/fn:19:1", 1, true, { move held, move args => try bloonk_fn_5(mut held, mut args) }, []), bloonk.data.Val.Text("->>"), bloonk.data.function("bloonk.core/fn:22:1", 1, true, { move held, move args => try bloonk_fn_6(mut held, mut args) }, []), bloonk.data.Val.Text("when-let"), bloonk.data.function("bloonk.core/fn:25:1", 1, true, { move held, move args => try bloonk_fn_7(mut held, mut args) }, []), bloonk.data.Val.Text("when-not"), bloonk.data.function("bloonk.core/fn:28:1", 1, true, { move held, move args => try bloonk_fn_8(mut held, mut args) }, []), bloonk.data.Val.Text("if-not"), bloonk.data.function("bloonk.core/fn:31:1", 2, true, { move held, move args => try bloonk_fn_9(mut held, mut args) }, []), bloonk.data.Val.Text("if-some"), bloonk.data.function("bloonk.core/fn:34:1", 2, true, { move held, move args => try bloonk_fn_10(mut held, mut args) }, []), bloonk.data.Val.Text("when-some"), bloonk.data.function("bloonk.core/fn:38:1", 1, true, { move held, move args => try bloonk_fn_11(mut held, mut args) }, []), bloonk.data.Val.Text("as->"), bloonk.data.function("bloonk.core/fn:41:1", 2, true, { move held, move args => try bloonk_fn_12(mut held, mut args) }, []), bloonk.data.Val.Text("some->"), bloonk.data.function("bloonk.core/fn:44:1", 1, true, { move held, move args => try bloonk_fn_13(mut held, mut args) }, []), bloonk.data.Val.Text("some->>"), bloonk.data.function("bloonk.core/fn:49:1", 1, true, { move held, move args => try bloonk_fn_14(mut held, mut args) }, []), bloonk.data.Val.Text("cond->"), bloonk.data.function("bloonk.core/fn:54:1", 1, true, { move held, move args => try bloonk_fn_15(mut held, mut args) }, []), bloonk.data.Val.Text("cond->>"), bloonk.data.function("bloonk.core/fn:58:1", 1, true, { move held, move args => try bloonk_fn_16(mut held, mut args) }, []), bloonk.data.Val.Text("comment"), bloonk.data.function("bloonk.core/fn:62:1", 0, true, { move held, move args => try bloonk_fn_17(mut held, mut args) }, []), bloonk.data.Val.Text("case"), bloonk.data.function("bloonk.core/fn:77:1", 1, true, { move held, move args => try bloonk_fn_18(mut held, mut args) }, []), bloonk.data.Val.Text("doseq"), bloonk.data.function("bloonk.core/fn:100:1", 1, true, { move held, move args => try bloonk_fn_19(mut held, mut args) }, []), bloonk.data.Val.Text("dotimes"), bloonk.data.function("bloonk.core/fn:104:1", 1, true, { move held, move args => try bloonk_fn_20(mut held, mut args) }, []), bloonk.data.Val.Text("for"), bloonk.data.function("bloonk.core/fn:124:1", 2, false, { move held, move args => try bloonk_fn_21(mut held, mut args) }, []), bloonk.data.Val.Text("condp"), bloonk.data.function("bloonk.core/fn:136:1", 2, true, { move held, move args => try bloonk_fn_22(mut held, mut args) }, []), bloonk.data.Val.Text("doto"), bloonk.data.function("bloonk.core/fn:140:1", 1, true, { move held, move args => try bloonk_fn_23(mut held, mut args) }, []), bloonk.data.Val.Text("letfn"), bloonk.data.function("bloonk.core/fn:165:1", 1, true, { move held, move args => try bloonk_fn_24(mut held, mut args) }, []), bloonk.data.Val.Text("lazy-seq"), bloonk.data.function("bloonk.core/fn:180:1", 0, true, { move held, move args => try bloonk_fn_25(mut held, mut args) }, []), bloonk.data.Val.Text("lazy-cat"), bloonk.data.function("bloonk.core/fn:183:1", 0, true, { move held, move args => try bloonk_fn_26(mut held, mut args) }, [])])
 }
 
 pub fn bloonk_fn_0(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
@@ -6965,21 +7226,8 @@ pub fn bloonk_fn_19(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<
     let bindings: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     let body = bloonk_rest;
-    let bloonk_part1 = bindings.clone();
-    let name = bloonk.data.item(bloonk_part1, 0)?;
-    let value = bloonk.data.item(bloonk_part1, 1)?;
-    let more = bloonk.data.after(bloonk_part1, 2)?;
-    if bloonk.data.is_true(bloonk.data.run("empty?", [bindings])?) {
-        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do")]), body, bloonk.data.Val.Vector([bloonk.data.Val.Nil])])?
-    } else if (name == bloonk.data.Val.Key("when")) {
-        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("when"), value, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("doseq"), more]), body])?])])?
-    } else if (name == bloonk.data.Val.Key("let")) {
-        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), value, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("doseq"), more]), body])?])])?
-    } else if bloonk.data.is_true(bloonk.data.run("keyword?", [name])?) {
-        fail bloonk.data.ex_info(bloonk.data.Val.Text("`doseq` knows only `:when` and `:let`"), bloonk.data.table([]))
-    } else {
-        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("reduce"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("fn"), bloonk.data.vector_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("done__87_13__auto__"), name])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("doseq"), more]), body])?, bloonk.data.Val.Bool(true)])])?, bloonk.data.Val.Bool(true), value])])?, bloonk.data.Val.Nil])])?
-    }
+    check_bindings(bindings, bloonk.data.Val.Text("`doseq` takes names and their collections: `(doseq [x xs :when (odd? x)] (println x))`"))?;
+    bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do"), doseq_steps(bindings, body)?, bloonk.data.Val.Nil])])?
 }
 
 pub fn bloonk_fn_20(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
@@ -6991,7 +7239,7 @@ pub fn bloonk_fn_20(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<
     let bloonk_part1 = binding;
     let name = bloonk.data.item(bloonk_part1, 0)?;
     let n = bloonk.data.item(bloonk_part1, 1)?;
-    bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), bloonk.data.vector_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("n__91_5__auto__"), n])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("loop"), bloonk.data.vector_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("i__91_5__auto__"), bloonk.data.Val.Int(0)])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("if"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("<"), bloonk.data.Val.Sym("i__91_5__auto__"), bloonk.data.Val.Sym("n__91_5__auto__")])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), bloonk.data.vector_of([bloonk.data.Val.Vector([name, bloonk.data.Val.Sym("i__91_5__auto__")])])?]), body])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("recur"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("+"), bloonk.data.Val.Sym("i__91_5__auto__"), bloonk.data.Val.Int(1)])])?])])?])])?, bloonk.data.Val.Nil])])?])])?])])?
+    bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), bloonk.data.vector_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("n__106_5__auto__"), n])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("loop"), bloonk.data.vector_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("i__106_5__auto__"), bloonk.data.Val.Int(0)])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("if"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("<"), bloonk.data.Val.Sym("i__106_5__auto__"), bloonk.data.Val.Sym("n__106_5__auto__")])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), bloonk.data.vector_of([bloonk.data.Val.Vector([name, bloonk.data.Val.Sym("i__106_5__auto__")])])?]), body])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("recur"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("+"), bloonk.data.Val.Sym("i__106_5__auto__"), bloonk.data.Val.Int(1)])])?])])?])])?, bloonk.data.Val.Nil])])?])])?])])?
 }
 
 pub fn bloonk_fn_21(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
@@ -6999,8 +7247,12 @@ pub fn bloonk_fn_21(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<
 {
     let bindings: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     let body: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
-    let r#all = bloonk.data.Val.Sym("for__all");
-    bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), bloonk.data.vector_of([bloonk.data.Val.Vector([r#all.clone(), bloonk.data.Val.Key("-"), bloonk.data.Val.Sym("Val"), bloonk.data.vector_of([])?])])?, for_steps(bindings, r#all, body)?])])?
+    let text = "`for` starts with a name and its collection, and each name has a value: `(for [x xs :when (odd? x)] x)`";
+    check_bindings(bindings, bloonk.data.val(text))?;
+    if (bloonk.data.is_true(bloonk.data.run("empty?", [bindings])?) || bloonk.data.is_true(bloonk.data.run("keyword?", [bloonk.data.run("first", [bindings])?])?)) {
+        fail bloonk.data.ex_info(bloonk.data.val(text), bloonk.data.table([]))
+    };
+    for_loop(bindings, bloonk.data.Val.Sym("for__all"), bloonk.data.Val.Vector([]), body)?
 }
 
 pub fn bloonk_fn_22(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
@@ -7022,7 +7274,7 @@ pub fn bloonk_fn_23(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<
     let steps = bloonk_rest;
     let value = bloonk.data.Val.Sym("doto__x");
     bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), bloonk.data.vector_of([bloonk.data.Val.Vector([value.clone(), x])])?]), if bloonk.data.is_lazy(steps) {
-        bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:121:10", 1, false, { move held, move args => try bloonk_fn_27(mut held, mut args) }, [value.clone()]), steps)?
+        bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:143:10", 1, false, { move held, move args => try bloonk_fn_27(mut held, mut args) }, [value.clone()]), steps)?
     } else {
         bloonk.data.val([if bloonk.data.is_true(bloonk.data.run("seq?", [step])?) {
             bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.run("first", [step])?, value.clone()]), bloonk.data.run("rest", [step])?])?
@@ -7048,13 +7300,13 @@ pub fn bloonk_fn_24(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<
         bloonk.data.val([bloonk.data.run("first", [bloonk_item0])? for bloonk_item0 in bloonk.data.items(functions)?])
     };
     let plain = if bloonk.data.is_lazy(functions) {
-        bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:147:15", 1, false, { move held, move args => try bloonk_fn_28(mut held, mut args) }, []), functions)?
+        bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:169:15", 1, false, { move held, move args => try bloonk_fn_28(mut held, mut args) }, []), functions)?
     } else {
         bloonk.data.val([bloonk.data.run("cons", [bloonk.data.Val.Sym("fn"), f])? for f in bloonk.data.items(functions)?])
     };
-    let is_circle = bloonk.data.core_some(bloonk.data.core("identity"), bloonk.data.core_map_indexed(bloonk.data.function("bloonk.core/fn:148:47", 2, false, { move held, move args => try bloonk_fn_29(mut held, mut args) }, [names.clone()]), bloonk.data.Val.List([functions.clone()]))?)?;
+    let is_circle = bloonk.data.core_some(bloonk.data.core("identity"), bloonk.data.core_map_indexed(bloonk.data.function("bloonk.core/fn:170:47", 2, false, { move held, move args => try bloonk_fn_29(mut held, mut args) }, [names.clone()]), bloonk.data.Val.List([functions.clone()]))?)?;
     let codes = if bloonk.data.is_lazy(functions) {
-        bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:149:15", 1, false, { move held, move args => try bloonk_fn_30(mut held, mut args) }, [names.clone(), r#all.clone()]), functions)?
+        bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:171:15", 1, false, { move held, move args => try bloonk_fn_30(mut held, mut args) }, [names.clone(), r#all.clone()]), functions)?
     } else {
         bloonk.data.val([{
             let bloonk_part2 = bloonk_part1.clone();
@@ -7063,14 +7315,14 @@ pub fn bloonk_fn_24(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<
             bloonk.data.run("concat", [bloonk.data.run("list", [bloonk.data.Val.Sym("fn"), name])?, bloonk.data.made(if bloonk.data.is_true(bloonk.data.run("vector?", [bloonk.data.run("first", [code])?])?) {
                 letfn_list(names, r#all, name, code)?
             } else if bloonk.data.is_lazy(code) {
-                bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:151:90", 1, false, { move held, move args => try bloonk_fn_31(mut held, mut args) }, [names.clone(), r#all.clone(), name.clone()]), code)?
+                bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:173:90", 1, false, { move held, move args => try bloonk_fn_31(mut held, mut args) }, [names.clone(), r#all.clone(), name.clone()]), code)?
             } else {
                 bloonk.data.val([letfn_list(names, r#all, name, part)? for part in bloonk.data.items(code)?])
             })])?
         } for bloonk_part1 in bloonk.data.items(functions)?])
     };
     if bloonk.data.is_true(is_circle) {
-        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), bloonk.data.vector_of([bloonk.data.Val.Vector([r#all.clone(), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("fn"), r#all.clone(), bloonk.data.vector_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("i__154_7__auto__")])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("case"), bloonk.data.Val.Sym("i__154_7__auto__")]), bloonk.data.run("interleave", [bloonk.data.run("range", [bloonk.data.val(bloonk.data.count(codes)?)])?, codes])?])?])])?])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do")]), letfn_body(names, r#all, bloonk.data.Val.Vector([]), body)?])?])])?
+        bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), bloonk.data.vector_of([bloonk.data.Val.Vector([r#all.clone(), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("fn"), r#all.clone(), bloonk.data.vector_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("i__176_7__auto__")])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("case"), bloonk.data.Val.Sym("i__176_7__auto__")]), bloonk.data.run("interleave", [bloonk.data.run("range", [bloonk.data.val(bloonk.data.count(codes)?)])?, codes])?])?])])?])])?, bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("do")]), letfn_body(names, r#all, bloonk.data.Val.Vector([]), body)?])?])])?
     } else {
         bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("let"), bloonk.data.run("vec", [bloonk.data.run("interleave", [names, plain])?])?]), body])?
     }
@@ -7090,7 +7342,7 @@ pub fn bloonk_fn_26(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<
     let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     let colls = bloonk_rest;
     bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("concat")]), if bloonk.data.is_lazy(colls) {
-        bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:162:14", 1, false, { move held, move args => try bloonk_fn_32(mut held, mut args) }, []), colls)?
+        bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:184:14", 1, false, { move held, move args => try bloonk_fn_32(mut held, mut args) }, []), colls)?
     } else {
         bloonk.data.val([bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("lazy-seq"), xs.clone()])])? for xs in bloonk.data.items(colls)?])
     }])?
@@ -7136,7 +7388,7 @@ pub fn bloonk_fn_30(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<
     bloonk.data.run("concat", [bloonk.data.run("list", [bloonk.data.Val.Sym("fn"), name])?, bloonk.data.made(if bloonk.data.is_true(bloonk.data.run("vector?", [bloonk.data.run("first", [code])?])?) {
         letfn_list(names, r#all, name, code)?
     } else if bloonk.data.is_lazy(code) {
-        bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:151:90", 1, false, { move held, move args => try bloonk_fn_31(mut held, mut args) }, [names, r#all, name.clone()]), code)?
+        bloonk.data.map_later(bloonk.data.function("bloonk.core/fn:173:90", 1, false, { move held, move args => try bloonk_fn_31(mut held, mut args) }, [names, r#all, name.clone()]), code)?
     } else {
         bloonk.data.val([letfn_list(names, r#all, name, part)? for part in bloonk.data.items(code)?])
     })])?

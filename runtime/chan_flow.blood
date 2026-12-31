@@ -30,7 +30,7 @@ pub fn run_flow(c: Chan, xf: Val, place: str) { if (try flow_turns(c, xf, place)
 
 priv fn flow_turns(c: Chan, xf: Val, place: str) fails { Bad } {
     let step = call(xf, [core("conj")])?
-    let turn: Val = .Vector([.Vector([]), .Vector([])])
+    let turn: Val = .Vector([.Vector([]), chan_start()])
     loop {
         turn = work(c, move turn, place)?
         if turn is .Nil { return }
@@ -39,10 +39,22 @@ priv fn flow_turns(c: Chan, xf: Val, place: str) fails { Bad } {
         let x = next_item(mut turn)
         acc = if x is .Nil { reduced(move acc) } else { call(step, [move acc, move x])? }
         let is_over = is_reduced(acc)
-        if is_over { acc = call(step, [unreduced(move acc)])? }
+        if is_over { acc = call(step, [unhalted(unreduced(move acc))])? }
         let made = below(mut acc)
         turn = .Vector(if is_over { [move made] } else { [move made, move acc] })
     }
+}
+
+/// What the steps of a function value make from the items of `xs`, for `pipeline`.
+pub fn one_flow(_to: Val, xf: Val, xs: Val, _place: str) -> Val fails { Bad } {
+    let step = call(xf, [core("conj")])?
+    let acc = chan_start()
+    for x in items(xs)? {
+        acc = call(step, [move acc, x.clone()])?
+        if is_reduced(acc) { break }
+    }
+    let last = call(step, [unhalted(unreduced(move acc))])?
+    below(mut last)
 }
 
 /// One turn of the task. `turn` has what the steps made, and what they remember if they go on. Gives what they remember and the

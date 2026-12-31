@@ -2,7 +2,7 @@
 namespace bloonk.data
 
 /// The functions that only code from a macro, a pattern or a template calls.
-priv fn call_plain(name: str, args: Vec<Val>) -> Val fails { Bad } {
+priv fn call_plain(name: str, move args: Vec<Val>) -> Val fails { Bad } {
     let n = args.len()
     match name {
         "ex-info" if n == 1 || n == 2 => failure_value(ex_info(args[0], if n == 2 { args[1].clone() } else { .Nil })),
@@ -22,11 +22,24 @@ priv fn call_plain(name: str, args: Vec<Val>) -> Val fails { Bad } {
         "later" if n == 2 => if args[0] is .Fn(f) && code_of(f) is .Some(_) { later(args[0], is_true(args[1]))? } else { fail wrong("a function", args[0]) },
         "ready" if n == 1 => .Vector(ready(args[0])?),
         "after_ready" if n == 1 => after_ready(args[0]),
-        "remember" if n == 2 => remember(args[0].clone(), args[1].clone()),
-        "memory" if n == 2 => { let acc = args[0].clone(); memory(mut acc, args[1]) },
-        "passed" if n == 1 => passed(args[0].clone()),
-        "below" if n == 1 => { let acc = args[0].clone(); below(mut acc) },
-        "emptied" if n == 1 => emptied(args[0].clone()),
+        "followed" if n == 2 => followed(args[0], args[1])?,
+        "ending" if n == 1 => ending(args[0])?,
+        // Its sequence is known already.
+        "known" if n == 1 => args[0].clone(),
+        "reduced" if n == 1 => reduced(args[0].clone()),
+        // The value so far can be long, so these move it.
+        "remember" if n == 2 => { let memory = next_of(mut args); remember(move memory, next_of(mut args)) },
+        "memory" if n == 2 => { let acc = next_of(mut args); memory(mut acc, args[0]) },
+        "passed" if n == 1 => passed(next_of(mut args)),
+        "below" if n == 1 => { let acc = next_of(mut args); below(mut acc) },
+        "emptied" if n == 1 => emptied(next_of(mut args)),
+        "flow_start" if n == 0 => flow_start(),
+        "chan_start" if n == 0 => chan_start(),
+        "is_flow" if n == 1 => .Bool(is_flow(args[0])),
+        "goes_to_chan" if n == 1 => .Bool(goes_to_chan(args[0])),
+        "halted" if n == 1 => halted(args[0].clone()),
+        "is_halted" if n == 1 => .Bool(is_halted(args[0])),
+        "unhalted" if n == 1 => unhalted(args[0].clone()),
         "is_lazy" if n == 1 => .Bool(is_lazy(args[0])),
         "is_endless" if n == 1 => .Bool(is_endless(args[0])),
         "has_type" if n == 2 => .Bool(has_type(args[0], "${args[1]}")),

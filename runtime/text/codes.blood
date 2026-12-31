@@ -8,6 +8,24 @@ priv fn who_prints(codes: Vec<Code>) -> Vec<bool> {
     with_users(codes, [c.steps.any({ s => s is .Plain(name, _) && name == "println" || s is .Leaf(_, _, _, true) }) for c in codes])
 }
 
+/// For each code, if somebody can see when it runs: it prints, waits or asks for an effect, or calls code that does.
+priv fn who_acts(codes: Vec<Code>) -> Vec<bool> {
+    with_users(codes, [c.steps.any({ s => s is .Plain(name, _) && name == "println" || s is .Leaf(_, _, _, true) | .Traffic(_, _) | .TrafficNamed(_, _, _, _) | .Handle | .Perform(_, _) }) for c in codes])
+}
+
+/// True when no function in `v` is one of them.
+priv fn is_quiet_value(acts: Vec<bool>, v: Val) -> bool {
+    match v {
+        .Fn(f) => !(code_of(f) is .Some(n) && n < acts.len() && acts[n]) && f.held.all({ x => is_quiet_value(acts, x) }),
+        .List(xs) | .Vector(xs) => xs.all({ x => is_quiet_value(acts, x) }),
+        .Set(xs) => xs.items_view().all({ x => is_quiet_value(acts, x) }),
+        .Map(m) => m.keys_view().all({ x => is_quiet_value(acts, x) }) && m.values_view().all({ x => is_quiet_value(acts, x) }),
+        .Record(r) => r.view().fields.values_view().all({ x => is_quiet_value(acts, x) }),
+        .Lazy(l) => is_quiet_value(acts, .Fn(l.code.clone())) && l.ready.all({ x => is_quiet_value(acts, x) }) && l.after.all({ x => is_quiet_value(acts, x) }),
+        _ => true,
+    }
+}
+
 /// `some` with all codes that need one of them.
 priv fn with_users(codes: Vec<Code>, some: Vec<bool>) -> Vec<bool> {
     let out = some.clone()

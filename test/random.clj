@@ -100,15 +100,30 @@
     (let [e #(endless env (dec d))]
       (one-of (list 'map (pick '[inc - (partial * 2) (fn [x] (- x 3))]) (e)) (list 'map '+ (e) (e)) (list 'concat (expr :vec env (dec d)) (e)) (list 'cons (.nextInt random 9) (e))
              (list 'rest (e)) (list 'drop (.nextInt random 4) (e)) (list 'map-indexed '- (e)) (list 'interpose 0 (e)) (list 'interleave (e) (e)) (list 'mapcat '(fn [x] [x (- x)]) (e))
+             (list 'for ['x (e) :when '(int? x) 'y (pick '[[x] [x (- x)] (range 2) (take-while neg? (iterate inc -3))]) :let '[z (- x y)]] (pick '[z (* 2 z)])) (list 'for ['x '[1 2] 'y (e)] '(- y x))
              (list 'lazy-cat (expr :vec env (dec d)) (e)) (list 'map 'first (list 'partition 2 (e))) (list 'filter (pick '[int? (complement nil?)]) (e))
              (list (list 'fn 'walk ['xs] '(lazy-seq (cons (first xs) (walk (rest (rest xs)))))) (e))))))
+
+(defn walk
+  "A `for` whose first list is `xs`, with some more parts after it."
+  [env d xs]
+  (loop [env env parts [] from xs n (.nextInt random 4)]
+    (let [x (gensym "x") env (if from (assoc env x :int) env) parts (if from (conj parts x from) parts) part #(expr % env (max 0 (- d 2)))]
+      (if (zero? n)
+        (list 'for parts (part :int))
+        (one-of (recur env (conj parts :when (part :bool)) nil (dec n))
+                (recur env (conj parts :while (part :bool)) nil (dec n))
+                (recur env parts (part :vec) (dec n))
+                (let [y (gensym "y")] (recur (assoc env y :int) (conj parts :let [y (part :int)]) nil (dec n)))
+                (let [i (gensym "i")] (recur (assoc env i :int) (conj parts i (pick '[(range) (iterate dec 2) (iterate inc -2)]) :while (list '< (list '* i i) (.nextInt random 9))) nil (dec n))))))))
 
 (defn late
   "A lazy sequence of numbers that ends."
   [env d]
   (one-of (list 'take-while (list 'fn ['x] (list '< 'x (.nextInt random 6))) '(range)) (list 'remove (pick '[even? #{1 2}]) (list 'take-while (list 'fn ['x] (list '< 'x (.nextInt random 9))) '(iterate inc -2)))
          (list 'map '(fn [i x] (+ i x)) (endless env (max 0 (dec d))) (expr :vec env (max 0 (dec d))))
-         (list 'lazy-seq (expr :vec env (max 0 (dec d))))))
+         (list 'lazy-seq (expr :vec env (max 0 (dec d))))
+         (walk env d (list 'take-while (list 'fn ['x] (list '< 'x (.nextInt random 6))) '(range)))))
 
 (defn steps
   "A transducer whose items are numbers again."
@@ -118,7 +133,8 @@
       (one-of (list 'map (f :int)) (list 'filter (f :bool)) (list 'remove (f :bool)) (list 'map (pick '[inc - (partial * 2) {1 2, 2 3, 3 4}])) (list (pick '[take-while drop-while]) (f :bool))
               (list 'take (n)) (list 'drop (n)) (list 'keep (pick '[#{1 2 3} (fn [x] (if (even? x) (- x) nil))])) (list 'mapcat (list 'fn [x] [x (expr :int inner (max 0 (dec d)))]))
               (list 'map-indexed '(fn [i x] (- x i))) (list 'keep-indexed '(fn [i x] (if (odd? i) x nil))) '(distinct) '(dedupe) (list 'interpose (n)) (list 'take-nth (inc (.nextInt random 3)))
-              (list 'replace {1 5, 2 1}) (list 'comp (list 'partition-all (inc (.nextInt random 3))) (pick '[cat (map count) (map first) (mapcat reverse)]))
+              (list 'halt-when (f :bool)) (list 'halt-when (f :bool) (pick '[nil (fn [r x] r) (fn [_ x] [x]) (fn [r x] (if (vector? r) (conj r x) x))]))
+              (list 'replace {1 5, 2 1}) (list 'comp (list 'partition-all (pick [1 2 3 9])) (pick '[cat (map count) (map first) (mapcat reverse)]))
               (list 'comp (list 'partition-by (pick '[even? pos? (fn [x] (quot x 2))])) (pick '[cat (map count) (map last)])))
       (list* 'comp (repeatedly (inc (.nextInt random 3)) #(steps env (dec d)))))))
 
@@ -140,7 +156,7 @@
              (list 'vec (list 'sort (pick '[> < (fn [a b] (< a b)) (fn [a b] (compare b a))]) (v))) (list 'vec (list 'sort-by '- (v))) (list 'vec (list (pick '[remove take-while drop-while filterv]) (pick '[even? pos? #{1 2}]) (v)))
              (list 'into (list 'vec (v)) (v)) (list 'mapv '+ (v) (v)) (list 'vec (list 'mapcat (list 'fn [x] [x (expr :int inner (dec d))]) (v)))
              (list 'vec (list 'range (- (.nextInt random 9) 2) (.nextInt random 9) (inc (.nextInt random 3)))) (list 'vec (list 'interleave (v) (v)))
-             (list 'vec (list 'for [x (v) :when (expr :bool inner (dec d)) :let [(gensym "y") x]] (expr :int inner (dec d)))) (list 'vec (list 'map-indexed '(fn [i x] (- x i)) (v)))
+             (list 'vec (list 'for [x (v) :when (expr :bool inner (dec d)) :let [(gensym "y") x]] (expr :int inner (dec d)))) (list 'vec (walk env d (v))) (list 'vec (list 'map-indexed '(fn [i x] (- x i)) (v)))
              (list 'vec (list 'apply 'concat (list 'partition-by (pick '[even? pos?]) (v)))) (list 'vec (list 'keep '#{1 2 3} (v))) (list 'vec (list 'sort-by '(juxt even? -) (v)))
              (list 'vec (list 'take (.nextInt random 6) (endless env (dec d)))) (list 'vec (late env d)) (list 'let ['[a b & more] (endless env (dec d))] '[a b (first more)])
              (list 'vec (list (pick '[map filter keep]) (pick '[inc even? #{1 2 3}]) (late env d))) (list 'vec (list (pick '[rest reverse sort distinct]) (late env d)))

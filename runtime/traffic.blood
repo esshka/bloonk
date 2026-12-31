@@ -73,11 +73,11 @@ priv fn step_traffic(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64, wh
         },
         .Go(code, from, wants) => {
             let held = [t.calls[k].places[i].clone() for i in from]
+            // Values with a function in them cannot go into a task. This comes first: a task that never starts would never end.
+            for v in held { let _ = keep(v)? }
             let me = frame_of(codes, mut m.hub, mut t, k)
             let chans = [id for v in held if (try chan_in(v)).ok() is .Some(id)]
             let ticket = add_task(mut m.hub, me, wants, m.prints[code], chans)
-            // Values with a function in them cannot go into a task.
-            for v in held { let _ = keep(v)? }
             let new = Thread { job: ticket + 1, ticket, calls: [], stack: [], waits: .No, wait: 0, place: "", is_stopped: false, left: t.left, unseen: LOOK_AFTER, why: NO_STEPS }
             begin_whole(codes, mut new, code_value(codes, code, held), [])?
             begin_task(mut m.hub, ticket, ticket + 1)

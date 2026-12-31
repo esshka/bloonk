@@ -77,14 +77,29 @@
 (defmacro case [x & clauses]
   `(match ~x ~@(case-arms clauses)))
 
-(defmacro doseq [bindings & body]
+; What `for` and `doseq` say about their bindings.
+(defn check-bindings [bindings text]
+  (if (or (not (vector? bindings)) (odd? (count bindings))) (throw (ex-info text {})) nil))
+
+; True when the loop before `parts` can end early.
+(defn has-while [parts]
+  (some? (some #{:while} (take-while keyword? (take-nth 2 parts)))))
+
+; The names in `bloonk.data` are here because a local of the user can have the name `reduced`.
+; The value of the steps only says if the walk goes on.
+(defn doseq-steps [bindings body]
   (let [[name value & more] bindings]
     (cond
-      (empty? bindings) `(do ~@body nil)
-      (= name :when) `(when ~value (doseq ~more ~@body))
-      (= name :let) `(let ~value (doseq ~more ~@body))
-      (keyword? name) (throw (ex-info "`doseq` knows only `:when` and `:let`" {}))
-      :else `(do (reduce (fn [done# ~name] (doseq ~more ~@body) true) true ~value) nil))))
+      (empty? bindings) `(do ~@body true)
+      (= name :when) `(if ~value ~(doseq-steps more body) true)
+      (= name :let) `(let ~value ~(doseq-steps more body))
+      (= name :while) `(if ~value ~(doseq-steps more body) (bloonk.data/reduced true))
+      (keyword? name) (throw (ex-info "`doseq` knows only `:when`, `:let` and `:while`" {}))
+      :else `(do (bloonk.data/doseq' (fn [done# ~name] ~(doseq-steps more body)) true ~value ~(has-while more)) true))))
+
+(defmacro doseq [bindings & body]
+  (check-bindings bindings "`doseq` takes names and their collections: `(doseq [x xs :when (odd? x)] (println x))`")
+  `(do ~(doseq-steps bindings body) nil))
 
 (defmacro dotimes [binding & body]
   (let [[name n] binding]
@@ -95,15 +110,22 @@
 (defn for-steps [bindings all body]
   (let [[name value & more] bindings]
     (cond
-      (empty? bindings) `(conj ~all ~body)
+      (empty? bindings) `(bloonk.data/conj ~all ~body)
       (= name :when) `(if ~value ~(for-steps more all body) ~all)
       (= name :let) `(let ~value ~(for-steps more all body))
-      (keyword? name) (throw (ex-info "`for` knows only `:when` and `:let`" {}))
-      :else `(reduce (fn [~all ~name] ~(for-steps more all body)) ~all ~value))))
+      (= name :while) `(if ~value ~(for-steps more all body) (bloonk.data/reduced ~all))
+      (keyword? name) (throw (ex-info "`for` knows only `:when`, `:let` and `:while`" {}))
+      :else (for-loop bindings all all body))))
+
+; `for'` is a `reduce` that can be lazy, see `compiler/lazy.blood`. Its last value says if the loop has a `:while`.
+(defn for-loop [[name value & more] all start body]
+  `(bloonk.data/for' (fn [~all ~name] ~(for-steps more all body)) ~start ~value ~(has-while more)))
 
 (defmacro for [bindings body]
-  (let [all 'for__all]
-    `(let [~all :- Val []] ~(for-steps bindings all body))))
+  (let [text "`for` starts with a name and its collection, and each name has a value: `(for [x xs :when (odd? x)] x)`"]
+    (check-bindings bindings text)
+    (if (or (empty? bindings) (keyword? (first bindings))) (throw (ex-info text {})) nil)
+    (for-loop bindings 'for__all [] body)))
 
 (defn condp-steps [f x clauses]
   (cond

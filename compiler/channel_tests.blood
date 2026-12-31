@@ -8,6 +8,8 @@ priv fn channel_refusal(source: str) -> str { refusal_of_file(with_channels(sour
 test "the starter is the only fork near the code of the user" {
     let out = adapted_file(with_channels("(defn f [xs] {:needs [std.tasks.Tasks]} (let [c (chan)] (go (>! c xs)) (<! c)))"))?
     assert out.split("fork {").len() == 3 && out.contains("let bloonk_starter = fork { bloonk_starter_")
+    let many = adapted_file(with_channels("(defn f [] {:needs [std.tasks.Tasks]} (go 1) (go 2) (go 3) nil)"))?
+    assert many.split("fork {").len() == 3 && many.contains("if bloonk_place == 2 {")
     assert out.contains("defer bloonk.data.leave(bloonk_hub, bloonk_frame, bloonk_places, std.tasks.scope_token(), move bloonk_starter);")
 }
 
@@ -45,6 +47,16 @@ test "steps that stand in the call go into the task of the channel" {
     assert out.contains("bloonk.data.add_flow(") && out.contains("= show(") && out.contains("bloonk.data.break_flow(") && !out.contains("run_flow(")
     // What they remember comes back from each turn.
     assert out.contains("bloonk.data.Val.Vector([bloonk.data.Val.Vector([]), bloonk.data.Val.Vector([bloonk_part") && out.contains("bloonk.data.count_down(mut bloonk_part")
+}
+
+test "what a pipeline makes from one value" {
+    let user = "(defn show [x] {:needs [a.B]} x)\n(defn steps [] (halt-when neg?))\n"
+    let one = adapted_file(with_channels("${user}(defn f [c :- Chan d :- Chan] {:needs [a.B std.tasks.Tasks]} (a/pipeline 2 d (comp (map show) (halt-when show show)) c) nil)"))?
+    assert one.contains("= show(") && one.contains("bloonk.data.halt_item(") && !one.contains("one_flow")
+    // Only some of the steps are in the call, and these can still use the outside world.
+    let both = adapted_file(with_channels("${user}(defn f [c :- Chan d :- Chan] {:needs [a.B std.tasks.Tasks]} (a/pipeline 2 d (comp (map show) (steps)) c) nil)"))?
+    assert both.contains("= show(") && both.contains("bloonk.data.one_flow(")
+    assert channel_refusal("(defn f [c :- Chan d :- Chan xf] (a/pipeline 2 d xf c))").starts_with("2:50 a function value cannot go into the task of a channel")
 }
 
 test "a function that gives a transducer runs in the task of the channel" {

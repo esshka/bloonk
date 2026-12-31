@@ -16,6 +16,8 @@ priv const PLACES: str = "bloonk_places"
 
 /// The task of a channel with a transducer. When the steps stand in the call, `flow_loop` makes its code.
 priv const RUN_FLOW: str = "bloonk.data.run_flow"
+/// What `pipeline` makes from one value. As in Clojure, a step that remembers something starts again for each value.
+priv const ONE_FLOW: str = "bloonk.data.one_flow"
 
 /// What a body uses.
 @derive(std.Copy, std.Eq)
@@ -71,6 +73,7 @@ priv fn async_shape(name: str, n: u64, items: Vec<Form>) -> str {
 /// `.None` when `head` is not from `clojure.core.async`.
 priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
     if head == RUN_FLOW && steps_in(s, items[2]) is .Some(steps) { return .Some(flow_loop(mut s, at, items[1], steps)?) }
+    if head == ONE_FLOW { return one_flow(mut s, at, items)? }
     let name = async_name(s.aliases, head) ?? return .None
     check_async(at, name)?
     if s.in_sync { fail problem(at, "a `dosync` cannot use channels, because all other transactions wait for it: do this before or after it") }
@@ -81,7 +84,8 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
     let hub = name_node(at, HUB)
     let me = name_node(at, FRAME)
     if name == "chan" && n == 1 && steps_in(s, items[1]) is .Some(_) { fail problem(items[1].at, "a transducer comes after the room of the channel: `(chan 10 (map f))`") }
-    if name == "chan" && n == 2 && items[2].kind is .Sym(x) && find_local(s, x) is .Some(_) { fail problem(items[2].at, LOCAL_STEPS) }
+    let steps_at: u64 = if name == "chan" { 2 } else if name.starts_with("pipeline") { 3 } else { 0 }
+    if steps_at > 0 && n >= steps_at && items[steps_at].kind is .Sym(x) && find_local(s, x) is .Some(_) { fail problem(items[steps_at].at, LOCAL_STEPS) }
     if name == "timeout" || name == "chan" && n < 2 {
         if s.traffic is .None { s.traffic = .Channels }
         let kind: str = if n == 1 && items[1].kind is .List(xs) && xs.len() == 2 { async_name(s.aliases, head_name(items[1])) ?? "" } else { "" }
@@ -163,7 +167,7 @@ priv fn traffic_form(mut s: Scope, at: Pos, name: str, items: Vec<Form>) -> Form
                   (do (let [<a> (bloonk.data.beside <in> <k>) <b> (bloonk.data.beside <out> <k>)]
                         (GO (loop []
                               (let [<x> (bloonk.data.take <a> <line>)]
-                                (if (= <x> nil) (bloonk.data.close <b>) (do (bloonk.data.put <b> <step> <line>) (recur)))))))
+                                (if (= <x> nil) (bloonk.data.close <b>) (do (bloonk.data.put <b> (${ONE_FLOW} [] <3> [<x>] <line>) <line>) (recur)))))))
                       (recur (+ <k> 1)))
                   nil))
               (GO (bloonk.data.collect <out> <n> <to> <ends> <line>)))
@@ -181,7 +185,6 @@ priv fn filled(mut s: Scope, mut made: Vec<Bound>, at: Pos, items: Vec<Form>, f:
             if (try std.num.parse_u64(word)).ok() is .Some(i) { return items[i].clone() }
             if word.starts_with("v") && (try std.num.parse_u64(word[1..])).ok() is .Some(i) && items[1].kind is .Vector(xs) { return xs[i - 1].clone() }
             if word == "line" { return Form { at, kind: .Text("line ${at.line}") } }
-            if word == "step" { return step_of(items[3], filled(mut s, mut made, at, items, sym(at, "<x>"))?)? }
             for b in made { if b.name == word { return sym(at, b.out) } }
             s.parts += 1
             made.push(Bound { name: word.clone(), out: "bloonk-part${s.parts}" })
@@ -193,16 +196,15 @@ priv fn filled(mut s: Scope, mut made: Vec<Bound>, at: Pos, items: Vec<Form>, f:
     }
 }
 
-/// `(filter g (map f [x]))` for `(comp (map f) (filter g))`: what a step of `pipeline` makes from one value. As in Clojure, a step
-/// that remembers something starts again for each value.
-priv fn step_of(f: Form, x: Form) -> Form fails { Error } {
-    let steps: Vec<Form> = if head_name(f) == "comp" && f.kind is .List(xs) { [xs[i].clone() for i in 1..xs.len()] } else { [f.clone()] }
-    let out = Form { at: f.at, kind: .Vector([x.clone()]) }
-    for one in steps {
-        let is_known = ["map", "filter", "remove", "keep", "mapcat"].any({ w => w == head_name(one) })
-        out = if is_known && one.kind is .List(xs) && xs.len() == 2 { list(one.at, [xs[0].clone(), xs[1].clone(), out]) } else { list(one.at, [sym(one.at, "into"), Form { at: one.at, kind: .Vector([]) }, one.clone(), out]) }
-    }
-    out
+/// When only some of the steps stand in the call, each step gives a list to the next one.
+priv fn one_flow(mut s: Scope, at: Pos, items: Vec<Form>) -> Option<Expr> fails { Error } {
+    let is_mixed = head_name(items[2]) == "comp" && is_free_name(s, "comp")
+    if steps_in(s, items[2]) is .Some(_) { return one_loop(mut s, at, ONE_FLOW, [items[i].clone() for i in 0..4])? }
+    if !is_mixed { return .None }
+    let .List(steps) = items[2].kind else { return .None }
+    let out = items[3].clone()
+    for i in 1..steps.len() { out = list(steps[i].at, [items[0].clone(), items[1].clone(), steps[i].clone(), out, items[4].clone()]) }
+    .Some(node(mut s, out, false)?.expr)
 }
 
 /// `(alts! [c [d value]] :priority true :default x)`
@@ -395,14 +397,17 @@ priv fn scoped(mut a: Adapter, at: Pos, body: Node, ty: Option<str>, end: Want, 
     for i in 0..a.starts.len() {
         let g = a.starts[i]
         starter_needs = join_names(starter_needs, g.needs)
-        arms.push("            if bloonk_place == ${i} { bloonk_tasks.push(fork { if (try ${g.from}.recv()) is .Ok(it) { bloonk.data.begin(${HUB}, it.ticket); bloonk.data.finish(${HUB}, it.ticket, ${g.run}) } }) }")
+        arms.push("            if bloonk_place == ${i} { if (try ${g.from}.recv()) is .Ok(it) { bloonk.data.begin(${HUB}, it.ticket); bloonk.data.finish(${HUB}, it.ticket, ${g.run}) } }")
     }
+    // One `fork` for all places: Blood 0.0.28 refuses a loop with more than 21 of them.
     let lines = """
         scope {
             let bloonk_tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
             loop {
                 let bloonk_place = ${PLACES}.recv() ?? break
+                bloonk_tasks.push(fork {
         ${std.text.join(arms, "\n")}
+                })
             }
             std.Vec.drain_with(move bloonk_tasks) { move t => std.tasks.Task.join_ok(move t) }
         }

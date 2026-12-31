@@ -27,6 +27,42 @@ test "a step finds its own memory" {
     assert outer == remember(.Key("out"), remember(.Key("in"), .Vector([]))) && emptied(outer.clone()) == outer
 }
 
+test "a halt-when knows where the items go" {
+    let flow = remember(.Int(1), remember(.Int(2), flow_start()))
+    assert is_flow(flow) && !goes_to_chan(flow) && is_flow(chan_start()) && goes_to_chan(remember(.Int(1), chan_start()))
+    assert !is_flow(remember(.Int(1), .Vector([]))) && !is_flow(.Nil)
+    // Each item goes into an empty vector of the same kind.
+    let left = chan_start()
+    conj(mut left, .Int(7))?
+    assert below(mut left) == .Vector([.Int(7)]) && left == chan_start() && emptied(flow.clone()) == flow
+    let ends = reduced(flow_start())
+    assert below(mut ends) == .Vector([])
+    let no = core("inc")
+    assert (try conj(mut no, .Int(1))) is .Err(_)
+}
+
+test "what a step of the user cannot see" {
+    for v in [flow_start(), chan_start(), remember(.Int(1), .Vector([]))] {
+        assert (try run("count", lent([v.clone()]))) is .Err(e) && e.message == HIDDEN
+    }
+    assert (try run("count", lent([core("inc")]))) is .Err(e) && e.message == "wanted a collection, found `#<inc>`"
+}
+
+test "a loop keeps the item of a halt-when" {
+    let acc = halted_at(3, .Vector([.Int(1)]), .Int(7))
+    let same = acc.clone()
+    assert is_halted_at(acc, 3) && !is_halted_at(acc, 2) && !is_halted_at(halted(.Int(3)), 3) && !is_halted_at(.Int(3), 3)
+    assert halt_item(mut same, 2) == .Nil && same == acc
+    assert halt_item(mut acc, 3) == .Int(7) && acc == .Vector([.Int(1)])
+}
+
+test "the value of a halt-when" {
+    let x = halted(.Int(7))
+    assert is_halted(x) && !is_halted(remember(.Int(1), x.clone())) && !is_halted(reduced(.Int(7)))
+    assert unhalted(x.clone()) == .Int(7) && unhalted(.Int(7)) == .Int(7)
+    assert unhalted(remember(.Int(1), x)) == remember(.Int(1), .Int(7))
+}
+
 test "a reduced stays outside of all memories" {
     let end = remember(.Int(1), reduced(.Vector([])))
     assert is_reduced(end) && unreduced(end.clone()) == remember(.Int(1), .Vector([]))

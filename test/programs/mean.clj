@@ -168,6 +168,7 @@
                 (case head
                   fn (cons 'fn (function a (block (cons b more) nil)))
                   doseq (list* 'doseq (vec (bindings a)) (map mean (cons b more)))
+                  for (list 'vec (list 'for (vec (bindings a)) (mean b)))
                   pvalues (mapv mean (rest x))
                   (map pmap) (list 'mapv (mean a) (mean b))
                   filter (list 'filterv (mean a) (mean b))

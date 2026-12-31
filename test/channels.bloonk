@@ -209,3 +209,16 @@
 (deftest full-buffers
   (is (= (sliding) [3 4 nil]))
   (is (= (dropping) [1 2 nil])))
+
+; Blood refuses a loop with more than 21 places that start a task.
+(defn many-tasks []
+  {:needs [std.tasks.Tasks]}
+  (let [c (chan 30)]
+    (go (>! c 0)) (go (>! c 1)) (go (>! c 2)) (go (>! c 3)) (go (>! c 4)) (go (>! c 5))
+    (go (>! c 6)) (go (>! c 7)) (go (>! c 8)) (go (>! c 9)) (go (>! c 10)) (go (>! c 11))
+    (go (>! c 12)) (go (>! c 13)) (go (>! c 14)) (go (>! c 15)) (go (>! c 16)) (go (>! c 17))
+    (go (>! c 18)) (go (>! c 19)) (go (>! c 20)) (go (>! c 21)) (go (>! c 22)) (go (>! c 23))
+    (reduce + (map (fn [_] (<! c)) (range 24)))))
+
+(deftest many-tasks-in-one-function
+  (is (= (many-tasks) 276)))

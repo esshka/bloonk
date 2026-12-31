@@ -154,7 +154,7 @@
          (for [f (usable kind c) _ [1 2]] #(call f c))
          (when (has? c :print)
            [#(list 'do (list 'println (pick ["one" "two" "three"]) (gen (pick [:int :str :bool]) (deeper c))) (x))
-            #(list 'do (list 'doseq [n (gen [:vec :int] (deeper c))] (list 'println "item" (list 'small (gen :int (deeper (with-names c [n] [:int])))))) (x))
+            #(list 'do (list 'doseq (into [n (gen [:vec :int] (deeper c))] (when (chance 2) [:while (gen :bool (deeper (with-names c [n] [:int])))])) (list 'println "item" (list 'small (gen :int (deeper (with-names c [n] [:int])))))) (x))
             #(list 'let (typed-let n other (value)) (list (pick '[defer defer errdefer]) (list 'println "end" (leaf :int (with-names c [n] [other])))) (inner))])
          (when (and (has? c :tasks) (not= kind :fn) (not (exact kind)))
            [#(let [t (in-task c)] (list 'let [['p 'q] (list 'pvalues (gen kind (deeper t)) (gen :int (deeper t)))] (gen kind (deeper (with-names c '[p q] [kind :int])))))
@@ -194,6 +194,8 @@
     ((pick (cond-> [#(some-of 1 3 (fn [] (gen item (deeper c)))) #(list 'conj (v) (gen item (deeper c)))
                     #(list 'map (list 'fn [n] (body item (without c :tasks))) (gen [:vec from] (deeper c)))
                     #(list 'filter (list 'fn [n] (gen :bool (deeper (with-names (without c :tasks) [n] [item])))) (v))]
+             (#{:int :str :bool} item) (conj #(let [inner (without c :tasks)]
+                                                (list 'for [n (gen [:vec from] (deeper c)) (pick [:when :while]) (body :bool inner)] (body item inner))))
              (= item :int) (conj #(list 'map (gen :fn (deeper c)) (v)))
              (has? c :tasks) (conj #(list 'pmap (list 'fn [n] (body item (in-task c))) (gen [:vec from] (deeper c)))))))))
 

@@ -62,22 +62,18 @@ priv fn step_grow(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64) fails
             t.calls[k].at = i + 1
             return
         }
-        if t.calls[k].items[i] is .Lazy(old) && made is .Lazy(new) {
-            let next = Val.Lazy(Lazy { ready: [], code: new.code.clone(), is_endless: old.is_endless || new.is_endless })
-            t.calls[k].out.append_move(new.ready.clone())
-            t.calls[k].items[i] = move next
-        } else {
-            t.calls[k].out.append_move(items(made)?)
-            let all = t.calls[k].out.clone()
+        let .Lazy(l) = t.calls[k].items.remove(i) ?? .Nil else { return }
+        if !go_on_lazy(mut l, move made, mut t.calls[k].out)? {
+            t.calls[k].items.insert(i, .List(t.calls[k].out.clone())) ?? ()
             t.calls[k].out = []
-            t.calls[k].items[i] = .List(move all)
             t.calls[k].at = i + 1
             return
         }
+        t.calls[k].items.insert(i, .Lazy(move l)) ?? ()
     }
     if i >= t.calls[k].items.len() {
         let c = t.calls.pop() ?? no_call(.Grow)
-        if c.f is .Sym(plain) { return step_plain(mut m, mut t, plain, c.items)? }
+        if c.f is .Sym(plain) { return step_plain(codes, mut m, mut t, plain, c.items.clone())? }
         return if looks_inside(name) { give_call(mut t, name, c.f, c.items.clone())? } else { begin_call(codes, mut t, c.f, c.items.clone())? }
     }
     if looks_inside(name) {
@@ -89,27 +85,33 @@ priv fn step_grow(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64) fails
         let v = t.calls[k].items[i].clone()
         return begin_call(codes, mut t, find_code(codes, WHOLE), [v])?
     }
-    let .Lazy(l) = t.calls[k].items[i].clone() else {
+    if !(t.calls[k].items[i] is .Lazy(_)) {
         t.calls[k].at = i + 1
         return
     }
+    // Out of its place, so that no step copies what comes after it.
+    let .Lazy(l) = t.calls[k].items.remove(i) ?? .Nil else { return }
     if !l.ready.is_empty() {
-        t.calls[k].out = l.ready.clone()
-        t.calls[k].items[i] = after_ready(.Lazy(l.clone()))
+        t.calls[k].out = move l.ready
+        l.ready = []
     }
+    let is_known = name == "known" && l.is_endless
+    let is_endless = l.is_endless
+    let f = l.code.clone()
+    t.calls[k].items.insert(i, .Lazy(move l)) ?? ()
     let n = wants(name, lent(t.calls[k].items), i)
     let have = t.calls[k].out.len()
-    if n == ALL_ITEMS && l.is_endless { fail bad(NO_END) }
+    if n == ALL_ITEMS && is_endless && !is_known { fail bad(NO_END) }
     if n == ALL_ITEMS && have > MOST_STEPPED { fail too_long(MOST_STEPPED) }
-    if have >= n {
+    if have >= n || is_known {
         let ready = t.calls[k].out.clone()
         t.calls[k].out = []
-        t.calls[k].items[i] = .Lazy(Lazy { ready: move ready, ..l.clone() })
+        t.calls[k].items[i] = put_before(move ready, t.calls[k].items[i])
         t.calls[k].at = i + 1
         return
     }
     t.calls[k].code = 1
-    begin_call(codes, mut t, .Fn(l.code.clone()), [])?
+    begin_call(codes, mut t, .Fn(f), [])?
 }
 
 priv fn grown_name(f: Val) -> str { match f { .Fn(it) => it.name.clone(), .Sym(name) => name.clone(), _ => "" } }

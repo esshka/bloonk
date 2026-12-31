@@ -231,7 +231,7 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 - `more` is `nil` when there are no more arguments. With a type such as `(Vec i64)`, it is an empty vector.
 - `(if-let [x v] a b)` and `(when-let [x v] ..)` take plain data, or an `Option`, and then `x` keeps its type.
 - `(case x 1 "one" (2 3) "few" :key "k" "else")` compares with fixed values. With no last value, all else is a failure.
-- `(doseq [x xs :when (> x 1) y ys :let [z (+ x y)]] ..)` walks through all of them.
+- `(doseq [x xs :when (> x 1) y ys :let [z (+ x y)]] ..)` walks through all of them. `:while (< x 9)` ends the walk through the list before it, and the lists around it go on.
 - `:or` gives a value when the key is not there, and `:as` names the whole value. On a struct, `{a :a}` and `:as` work too. `:or` is only for plain data.
 - `loop` takes only plain names.
 
@@ -423,13 +423,14 @@ These work as in Clojure, on plain data and on typed values:
 | questions | `some`, `every?`, `not-any?`, `not-every?`, `contains?`, `empty?`, `seq`, `not-empty`, `empty`, `count`, `nil?`, `some?`, `true?`, `false?`, `number?`, `int?`, `integer?`, `float?`, `string?`, `keyword?`, `symbol?`, `map?`, `vector?`, `set?`, `seq?`, `coll?`, `record?`, `sequential?`, `fn?`, `ifn?` |
 | numbers | `max`, `min`, `abs`, `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `==`, `compare`, `int`, `long`, `double`, `parse-long`, `parse-double`, `bit-and`, `bit-or`, `bit-xor`, `bit-not`, `bit-shift-left`, `bit-shift-right` |
 | functions | `apply`, `partial`, `comp`, `complement`, `constantly`, `identity`, `juxt`, `fnil`, `every-pred`, `some-fn` |
-| [transducers](#transducers) | `transduce`, `sequence`, `eduction`, `completing`, `cat`, `reduced?`, `unreduced`, `ensure-reduced` |
+| [transducers](#transducers) | `transduce`, `sequence`, `eduction`, `completing`, `cat`, `halt-when`, `reduced?`, `unreduced`, `ensure-reduced` |
 | names and text | `str`, `pr-str`, `subs`, `format`, `name`, `keyword`, `symbol`, `boolean` |
 
 The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `cond`, `condp`, `case`, `for`, `doseq`, `dotimes`, `->`, `->>`, `as->`, `some->`, `some->>`, `cond->`, `cond->>`, `doto`, `letfn`, `lazy-seq`, `lazy-cat`, `comment`.
 
 ```clojure
 (for [x (range 4) :when (odd? x) y [:a :b]] [x y])     ; [[1 :a] [1 :b] [3 :a] [3 :b]]
+(for [x [1 2 3] y (range 9) :while (< y x)] [x y])     ; [[1 0] [2 0] [2 1] [3 0] [3 1] [3 2]]
 (reduce (fn [m w] (update m w (fnil inc 0))) {} words) ; how often each word is there
 (some-> user :address :city str/upper-case)            ; nil when one part is not there
 ```
@@ -442,7 +443,7 @@ The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `c
 - `(format "%5.2f %s" x name)` does what Java does, with `%s`, `%d`, `%f`, `%e`, `%x`, `%o`, `%b`, `%n`, `%%`, the flags `-`, `0`, `+`, `,` and a blank, and places such as `%2$s`.
 - `doto` is for steps that do something with a value, such as `println`. Values never change, so `(doto {} (assoc :a 1))` gives `{}`.
 - Text is not a list of characters: `(first "abc")` is a failure. Use `subs`, or `clojure.string`.
-- Not here yet: `:while` in `for`, `rand`, `printf` and `prn`.
+- Not here yet: `rand`, `printf` and `prn`.
 
 ## Lazy sequences
 
@@ -452,6 +453,8 @@ A list whose items are made only when somebody needs them. So it can have no end
 (take 5 (iterate inc 0))                       ; [0 1 2 3 4]
 (first (filter (fn [x] (> x 1000)) (map (fn [x] (* x x)) (range))))   ; 1024
 (map vector [:a :b] (range))                   ; [[:a 0] [:b 1]]
+(take 3 (for [x (range) :when (odd? x)] x))    ; [1 3 5]
+(for [x (range) :while (< x 3)] x)             ; (0 1 2)
 
 (defn fibs [a b]
   (lazy-seq (cons a (fibs b (+ a b)))))
@@ -460,14 +463,16 @@ A list whose items are made only when somebody needs them. So it can have no end
 ```
 
 - These make one: `(range)`, `(iterate f x)`, `(cycle xs)`, `(repeat x)`, `(repeatedly f)`, `lazy-seq` and `lazy-cat`.
-- These give a lazy sequence when they get one: `map`, `mapcat`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `take-while`, `drop`, `drop-while`, `rest`, `next`, `cons`, `conj`, `concat`, `interleave`, `interpose`, `partition`, `partition-all`, `partition-by`, `distinct`, `split-at` and `split-with`.
-- These stop early: `first`, `second`, `nth`, `take`, `some`, `every?`, `empty?`, `zipmap`, and a `reduce` that gets a [`reduced`](#transducers). All others need each item, such as `count`, `sort`, `vec`, `doseq` and `for`.
+- These give a lazy sequence when they get one: `map`, `mapcat`, `for`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `take-while`, `drop`, `drop-while`, `rest`, `next`, `cons`, `conj`, `concat`, `interleave`, `interpose`, `partition`, `partition-all`, `partition-by`, `distinct`, `split-at` and `split-with`.
+- These stop early: `first`, `second`, `nth`, `take`, `some`, `every?`, `empty?`, `zipmap`, and a `reduce` that gets a [`reduced`](#transducers). All others need each item, such as `count`, `sort`, `vec`, and a `doseq` with no `:while`.
 - **`(count (range))` does not hang.** It is a failure: ``this sequence has no end: use `take` to get a part of it``. `println` shows the first 10 items: `(0 1 2 3 4 5 6 7 8 9 ...)`. For a sequence of your own, Bloonk cannot know this, so the failure comes after 10,000,000 items. A `filter` that finds nothing more in `(range)` runs for ever, as in Clojure.
 - **A sequence does not keep its items.** Code that walks through it twice makes them twice. The result is the same, because a function value cannot use the outside world. When the work is slow, keep the part that you need: `(let [xs (vec (take 100 (primes)))] ..)`.
 - The code in it is a function value, with the same [rules](#plain-data-with-no-types). A `map` whose function prints or needs a service works at once, so its list must have an end.
+- **`for` can have a lazy list in each place**: `(take 3 (for [x [1 2] y (range)] [x y]))` gives `[[1 0] [1 1] [1 2]]`. One lazy list is enough for a lazy result, and then no list goes further than somebody needs. When all lists are whole, `for` works at once and gives a vector, and Clojure gives a lazy sequence.
+- A `for` that prints or needs a service works at once too, and a `:while` ends it also on a list with no end: `(for [x (range) :while (< x 3)] (show x))`.
 - In an atom, a ref, a channel, a task or a `def`, a lazy sequence becomes a list. One with no end is refused there.
 - A comparison cannot fail in Blood. So when the code of a sequence fails inside of an `=`, the program stops. `println` and `str` show `#<failed: ..>` then.
-- There is no `realized?`, and `for` is not lazy.
+- There is no `realized?`.
 
 The full example is `examples/lazy.bloonk`.
 
@@ -481,21 +486,25 @@ Steps for the items of a list, without the list. You can use the same steps for 
 (into {} (map (fn [w] [w (count w)])) ["a" "bcd"])        ; {"a" 1, "bcd" 3}
 (into [] (comp (map inc) (take 3)) (range))               ; [1 2 3]
 (sequence (partition-all 2) [1 2 3])                      ; ([1 2] [3])
+(into [] (halt-when neg?) [1 -2 3])                       ; -2
 
 (defn long-words [n]                                      ; a transducer is a value
   (comp (remove nil?) (filter (fn [w] (> (count w) n)))))
 (into #{} (long-words 2) ["a" nil "bcd"])                 ; #{"bcd"}
 ```
 
-- These make a step when you leave out the list: `map`, `filter`, `remove`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `drop-while`, `take-nth`, `map-indexed`, `keep-indexed`, `partition-all`, `partition-by`, `distinct`, `dedupe`, `interpose` and `replace`. `cat` is a step too. `comp` puts them in order: the first one gets each item first.
+- These make a step when you leave out the list: `map`, `filter`, `remove`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `drop-while`, `take-nth`, `map-indexed`, `keep-indexed`, `partition-all`, `partition-by`, `distinct`, `dedupe`, `interpose` and `replace`. `cat` and `halt-when` are steps too. `comp` puts them in order: the first one gets each item first.
 - These use them: `(into to xf xs)`, `(transduce xf f start xs)`, `(sequence xf xs)`, `(eduction xf xs)`, and for channels [`(chan 10 xf)`](#a-channel-with-a-transducer) and [`pipeline`](#more-functions-for-channels). `sequence` and `eduction` are lazy when `xs` is.
 - **Put the steps in the call when you can.** Then the compiler makes one loop from `into` and `transduce`, with no lists between the steps. The loop keeps the types, and its functions can print, read files and use services: `(into {} (map (fn [f] [f (std.sys.Fs/read_text f)])) files)`.
 - A transducer that is a value, such as `(long-words 2)`, has the [rules](#plain-data-with-no-types) of all function values: it cannot use the outside world. It is slower too, because each step is a call.
 - At the end, `transduce` calls `f` with one value. So `f` needs two lists of parameters: `(fn ([all] all) ([all x] ..))`. Or write `(completing (fn [all x] ..))`.
 - **`(reduced x)` ends a `reduce` at once**, with the value `x`. So a `reduce` can work on a list with no end: `(reduce (fn [sum x] (if (> sum 20) (reduced sum) (+ sum x))) 0 (range))`. `reduced?`, `unreduced` and `ensure-reduced` are there too.
+- **`(halt-when bad?)` ends all at the first item for which `bad?` is true, and that item is the value of the whole `into` or `transduce`**, with nothing around it. With a second function, `(halt-when bad? f)`, the value is `(f all item)`, where `all` is the result up to there: `(into [] (halt-when neg? conj) [1 -2 3])` gives `[1 -2]`. No other step sees this value, and `transduce` does not call its function with it.
+- In `sequence`, `eduction`, a channel and `pipeline`, there is no place for such a value. So a `halt-when` only ends there: the items before it stay, and a channel closes. `f` gets `nil` for `all`, and its value goes away. (In Clojure, `f` gets the inside of the channel, and an `into` or a `reduce` over an `eduction` can still give the item or fail.)
 - You can write a transducer of your own, as in Clojure. But a function value cannot change, so there is no `volatile!`: make a step that remembers something from the ones above.
-- `(((take 2) conj) [] 1)` gives a value that only `transduce`, `into` and `sequence` can use, because the count is in it. In Clojure, the function has the count.
-- Not here yet: `halt-when` and `random-sample`.
+- In `into` and `transduce`, your step can look at the result so far, such as `(count all)`. It cannot do this before a step that remembers something, such as `take`: `all` has what that step remembers too, so `(vector? all)` is false and `(count all)` fails. In `sequence`, `eduction` and a channel, there is no result so far.
+- `(((take 2) conj) [] 1)` gives a value that only `transduce`, `into` and `sequence` can use, because the count is in it. In Clojure, the function has the count. The same is true for `(((halt-when neg?) conj) [] -1)`.
+- Not here yet: `random-sample`.
 
 The full example is `examples/transducers.bloonk`.
 
@@ -699,6 +708,7 @@ Each value goes through the steps on its way into the channel, as in `core.async
 (chan 10 (partition-all 100))                   ; packs of 100. `close!` sends the last, smaller one
 (chan 10 (distinct))                            ; each value only once
 (chan 1 (take 3))                               ; closes itself after 3 values
+(chan 9 (halt-when bad?))                       ; closes itself at the first bad value, which goes away
 (chan (a/sliding-buffer 1) (map read-price))    ; only the newest one, after the step
 ```
 

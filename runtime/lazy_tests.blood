@@ -58,11 +58,29 @@ test "only the items that somebody needs are made" {
     assert edn(xs) == "#<failed: no more>"
 }
 
+test "a `for` goes no further than somebody needs" {
+    let pair = function("pair", 2, false, { move _held, move args => .Ok(if args[1] == Val.Int(1) { broken(2) } else { .Vector([args[1].clone()]) }) }, [])
+    let xs = for_later(pair, false, .Vector([.Int(7), .Int(1), .Int(8)]))
+    assert run("take", lent([.Int(3), xs.clone()]))? == read_edn("[7 0 1]")?
+    assert (try run("take", lent([.Int(4), xs]))) is .Err(e) && e.message == "no more"
+}
+
+test "one list after another" {
+    let xs = followed(numbers(0, 1, 3), read_edn("[[7] nil #{8}]")?)?
+    assert xs == read_edn("(0 1 2 7 8)")? && edn(xs) == "(0 1 2 7 8)" && xs == xs.clone()
+    assert run("take", lent([.Int(3), followed(xs, .Vector([broken(1)]))?]))? == read_edn("[0 1 2]")?
+    let open = followed(xs, .Vector([.List([]), run("range", [])?]))?
+    assert is_endless(open) && (try items(open)) is .Err(_) && known(open)? is .Lazy(_)
+    assert xs != followed(numbers(0, 1, 3), .Vector([]))?
+}
+
 test "a sequence with no end" {
     let xs = run("range", [])?
     assert edn(xs) == "(0 1 2 3 4 5 6 7 8 9 ...)" && "${xs}" == edn(xs)
     assert xs == xs && xs != Val.Vector([.Int(0)])
     assert (try items(xs)) is .Err(e) && e.message == NO_END
+    // Only the walk through the first part finds out that there is no end.
+    assert edn(core_flat_later_SINGLEQUOTE_(.List([numbers(0, 5, 12), xs.clone()]))?) == "(0 1 2 3 4 5 6 7 8 9 ...)"
     assert (try keep(xs)) is .Err(_)
     assert keep(numbers(0, 2, 3))? == Kept.List([.Int(0), .Int(1), .Int(2)])
 }

@@ -22,6 +22,25 @@
 ; This works for a list with an end, and for one with none.
 (defn pairs [xs] (map vector xs (rest xs)))
 
+; `for` is lazy too when one of its lists is. A `:while` ends the walk through the list before it.
+(defn triples []
+  (for [c (iterate inc 1)
+        b (range 1 c)
+        a (range 1 b)
+        :when (= (* c c) (+ (* a a) (* b b)))]
+    [a b c]))
+
+(defn small-products [n]
+  (for [a (iterate inc 2) :while (<= (* a a) n)
+        b (iterate inc a) :let [p (* a b)] :while (<= p n)
+        :when (odd? p)]
+    [a b p]))
+
+(deftest for-loops
+  (is (= (take 2 (triples)) [[3 4 5] [6 8 10]]))
+  (is (= (take 3 (for [x [:a :b] y (range)] [x y])) [[:a 0] [:a 1] [:a 2]]))
+  (is (= (small-products 21) [[3 3 9] [3 5 15] [3 7 21]])))
+
 (deftest no-end
   (is (= (take 5 (squares)) [0 1 4 9 16]))
   (is (= (take 8 (fibs 0 1)) [0 1 1 2 3 5 8 13]))

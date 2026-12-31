@@ -20,6 +20,48 @@ test "code that a function value cannot have runs at once" {
     assert !out.contains("_later(")
 }
 
+test "a `for` has two ways too" {
+    let out = dynamic("(defn f [xs n] (for [x xs :when (odd? x)] (+ x n)))")?
+    assert out.contains("if is_lazy(xs) {\n        for_later(function(\"t.a/fn:2:16\", 2, ") && out.contains("false, xs)\n    } else {")
+    // The loop for a whole list is a plain one, and looks for no end.
+    assert out.contains("for x in items(xs)? {") && !out.contains("is_reduced")
+    // With a `:while`, a list with no end can have one.
+    assert dynamic("(defn f [xs] (for [x xs :while (odd? x)] x))")?.contains("true, xs)")
+}
+
+test "a loop in a `for` can find a lazy list" {
+    let out = dynamic("(defn f [ys] (for [x [1 2] y ys] [x y]))")?
+    assert out.contains("if is_lazy(ys) {") && out.contains("for_later(")
+    assert !dynamic("(defn f [n] (for [x [1 2] y [n x] z (range y)] z))")?.contains("_later_")
+}
+
+test "a `for` has one way where all items are needed, or where the code uses the outside world" {
+    for code in ["(let [ys :- (Vec i64) (for [x xs] x)] (count ys))", "(do (for [x xs] x) 1)", "(for [x (range 3)] x)", "(for [x [1 2]] x)", "(for [x (vec xs) y [x 1]] y)"] {
+        assert !dynamic("(defn f [xs] ${code})")?.contains("_later_")
+    }
+    let show = "(defn f [xs] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (for [x xs :while (< x 3) y (range)"
+    let out = dynamic("${show} :while (< y x)] (do (println x) x)))")?
+    assert !out.contains("_later_") && out.contains("is_reduced")
+}
+
+test "a `for` keeps the types of its items" {
+    let out = dynamic("(defstruct P [n :- i64])\n(defn f [ps :- (Vec P)] (for [p ps :when (> (:n p) 1) :let [m (* 2 (.-n p))]] m))")?
+    assert out.contains("for p in ps {") && out.contains("(p.n > 1)") && out.contains("(2 * p.n)") && !out.contains("_later_")
+    assert dynamic("(defn f [xs :- (Vec i64) ys] (for [x xs y ys] (* x 2)))")?.contains("let x: i64 = ")
+}
+
+test "what `for` and `doseq` refuse" {
+    for code in ["(for [:when true] 1)", "(for [:let [a 1] x [a]] x)", "(for [] 1)", "(for [x] 1)", "(for [x [1] :while] x)"] {
+        assert refused("(defn f [] ${code})").contains("`for` starts with a name and its collection")
+    }
+    // Code for a `sandbox` can have this name, and must not break the program around it.
+    assert refused("(defn f [] (bloonk.data/for' 1))").contains("are kept for the compiler")
+    for code in ["(for (x [1 2]) x)", "(for 1 x)"] { assert refused("(defn f [] ${code})").contains("2:12 `for` starts with a name and its collection") }
+    for code in ["(doseq [x [1 2] :while] x)", "(doseq [x] x)", "(doseq (x [1 2]) x)"] { assert refused("(defn f [] ${code})").contains("2:12 `doseq` takes names and their collections") }
+    assert refused("(defn f [] (for [x [1] :until 2] x))").contains("`for` knows only `:when`, `:let` and `:while`")
+    assert refused("(defn f [] (doseq [x [1] :until 2] x))").contains("`doseq` knows only `:when`, `:let` and `:while`")
+}
+
 test "a function in a loop comes only once" {
     let out = dynamic("(defn f [xs] (map (fn [x] (map (fn [y] (partial + y)) x)) xs))")?
     assert out.split("pub fn bloonk_fn_").len() == 3

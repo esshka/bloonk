@@ -118,6 +118,8 @@ priv fn make_steps(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { E
         .List(items) => {
             if items.is_empty() { return push_value(mut m, .List([])) }
             let head = head_name(f)
+            if head == FOR { return make_for(mut g, mut m, items)? }
+            if head == DOSEQ { return make_walk(mut g, mut m, items)? }
             if !head.is_empty() && !is_bound(g, m, head) && make_form(mut g, mut m, f, head, items, wants)? { return }
             // A `fn` in one of these belongs to the function around it.
             let word: str = match head { "mapv" if items.len() == 3 => "map", "filterv" if items.len() == 3 => "filter", _ => head.clone() }
@@ -133,6 +135,69 @@ priv fn make_steps(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { E
             if is_vector { put_step(mut m, .Call(1)) }
         },
         _ => push_value(mut m, data_of(f)?),
+    }
+}
+
+/// A loop of a `for`. As in `lazy.blood`, it can be lazy only when nobody sees when its code runs, and the machine finds that out. But
+/// channels belong to the function around the loop, so code with them is a part of it.
+priv fn make_for(mut g: Program, mut m: Maker, items: Vec<Form>) fails { Error } {
+    let is_first = items[2].kind is .Vector(_)
+    if is_first && (!g.core.contains(LATE_FOR) || !has_late_list(g, items) || has_traffic(g, items[1])) {
+        if inner_code(items[1]) is .Some(n) { use_whole_loops(mut g, n) }
+        return make_walk(mut g, mut m, items)?
+    }
+    push_value(mut m, bloonk.data.code_value(g.ready, g.core.lookup(LATE_FOR) ?? 0, []))
+    if inner_code(items[1]) is .Some(n) { make_close(mut g, mut m, n, false)? } else { make(mut g, mut m, items[1], true)? }
+    if is_first { push_value(mut m, .Nil) } else { make(mut g, mut m, items[2], true)? }
+    for i in 3..5 { make(mut g, mut m, items[i], true)? }
+    put_step(mut m, .Call(4))
+}
+
+/// A `reduce` that needs all items, or else the last item says that it can end early.
+priv fn make_walk(mut g: Program, mut m: Maker, items: Vec<Form>) fails { Error } {
+    push_value(mut m, bloonk.data.core("reduce"))
+    if inner_code(items[1]) is .Some(n) { make_close(mut g, mut m, n, true)? } else { make(mut g, mut m, items[1], true)? }
+    for i in 2..4 { make(mut g, mut m, items[i], true)? }
+    if items[4].kind is .Bool(false) { put_step(mut m, .Plain("ending", 1)) }
+    put_step(mut m, .Call(3))
+}
+
+/// The function of `core/functions.bloonk` for such a loop.
+priv const LATE_FOR: str = "for'"
+
+/// True when the collection of a loop, or of a loop in it, can be lazy.
+priv fn has_late_list(g: Program, items: Vec<Form>) -> bool {
+    let xs = items[3]
+    let is_whole = match xs.kind { .List(parts) if !parts.is_empty() => !g.functions.contains(head_name(xs)) && gives_all(head_name(xs), parts.len() - 1), .Sym(_) => false, _ => true }
+    !is_whole || inner_code(items[1]) is .Some(n) && has_late_part(g, g.codes[n].body)
+}
+
+priv fn has_late_part(g: Program, f: Form) -> bool {
+    let .List(xs) = f.kind else { return false }
+    if head_name(f) == FOR && xs[2].kind is .Sym(_) { has_late_list(g, xs) } else { xs.any({ x => has_late_part(g, x) }) }
+}
+
+priv fn use_whole_loops(mut g: Program, n: u64) {
+    let body = g.codes[n].body.clone()
+    g.codes[n].body = with_whole_loops(mut g, body)
+}
+
+/// `f` where each loop that belongs to the `for` around it needs all items.
+priv fn with_whole_loops(mut g: Program, f: Form) -> Form {
+    let .List(xs) = f.kind else { return f.clone() }
+    if head_name(f) == FOR && xs[2].kind is .Sym(_) {
+        if inner_code(xs[1]) is .Some(n) { use_whole_loops(mut g, n) }
+        return list(f.at, [if i == 0 { sym(f.at, DOSEQ) } else { xs[i].clone() } for i in 0..xs.len()])
+    }
+    list(f.at, [with_whole_loops(mut g, x) for x in xs])
+}
+
+/// True for code with a channel or a task, also in a loop inside of it.
+priv fn has_traffic(g: Program, f: Form) -> bool {
+    match f.kind {
+        .Sym(name) => name.starts_with("bloonk.data.") || async_name(g.aliases, name) is .Some(_),
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => if inner_code(f) is .Some(n) { has_traffic(g, g.codes[n].body) } else { !is_quoted(f) && xs.any({ x => has_traffic(g, x) }) },
+        _ => false,
     }
 }
 
@@ -281,6 +346,10 @@ priv fn make_form(mut g: Program, mut m: Maker, f: Form, head: str, items: Vec<F
 }
 
 priv fn make_plain(mut g: Program, mut m: Maker, name: str, items: Vec<Form>) fails { Error } {
+    if (name == "pull" || name == "has_count") && items[1].kind is .Sym(all) && place_of_name(m, all) is .Some(at) && items[2].kind is .Int(text) {
+        let n = std.num.parse_u64(text) ?? 0
+        return put_step(mut m, if name == "pull" { .Pull(at, n) } else { .HasCount(at, n, items[3].kind is .Bool(true)) })
+    }
     for i in 1..items.len() { make(mut g, mut m, items[i], true)? }
     put_step(mut m, .Plain(name.clone(), items.len() - 1))
 }
@@ -481,7 +550,7 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
                 "add_flow" => .AddFlow, "work" => .Work, "break_flow" => .BreakFlow, _ => .Any,
             }, place))
         },
-        "pass_on" | "put_all" | "take_all" | "deal" | "collect" | "run_flow" => {
+        "pass_on" | "put_all" | "take_all" | "deal" | "collect" | "run_flow" | "one_flow" => {
             push_value(mut m, bloonk.data.code_value(g.ready, g.core.lookup("${name}'") ?? return false, []))
             for i in 1..items.len() - 1 { make(mut g, mut m, items[i], true)? }
             put_step(mut m, .Call(items.len() - 2))
@@ -531,7 +600,7 @@ priv const TRAFFIC: str = """
     (defn run_flow' [c xf]
       (try
         (let [step (xf conj)]
-          (loop [turn [[] []]]
+          (loop [turn [[] (bloonk.data/chan_start)]]
             (let [[acc x] (bloonk.data.work c turn "")]
               (if (nil? acc)
                 nil
@@ -540,4 +609,6 @@ priv const TRAFFIC: str = """
                            [(whole' (end-of' step (unreduced next)))]
                            [(whole' (bloonk.data/below next)) (bloonk.data/emptied next)])))))))
         (catch Exception e (bloonk.data.break_flow c e))))
+    (defn one_flow' [_ xf xs]
+      (let [step (xf conj) [out memory] (flow' step (bloonk.data/chan_start) xs)] (into out (end-of' step memory))))
     """

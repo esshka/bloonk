@@ -48,6 +48,22 @@
   (is (= (at-the-end true) "wanted a number, found `\"b\"`"))
   (is (= (try (at-the-end false) (catch Exception e (ex-message e))) "wanted a number, found `\"b\"`")))
 
+; The first step gives its items at the end, and there the `halt-when` ends. The step after it still has one item.
+(defn halts-late [] (comp (partition-all 9) cat (halt-when even?) (partition-all 2)))
+(defn all-of [c :- Chan] {:needs [std.tasks.Tasks]} (doseq [x [1 3 5 4]] (>! c x)) (close! c) (<! (a/into [] c)))
+(defn late-halts [] {:needs [std.tasks.Tasks]}
+  [(let [c (chan 9 (comp (partition-all 9) cat (halt-when even?) (partition-all 2)))] (all-of c))
+   (let [c (chan 9 (comp (partition-all 9) cat (halt-when even? (fn [all x] x)) (partition-all 2)))] (all-of c))
+   (let [c (chan 9 (halts-late))] (all-of c))
+   (let [out (chan 9)]
+     (a/pipeline 1 out (comp cat (partition-all 9) cat (halt-when even?) (partition-all 2)) (a/to-chan! [[1 3 5 4]]))
+     (<! (a/into [] out)))
+   (let [out (chan 9)]
+     (a/pipeline 1 out (comp cat (halts-late)) (a/to-chan! [[1 3 5 4]]))
+     (<! (a/into [] out)))])
+(deftest the-last-part-after-a-late-halt-when-comes-out
+  (is (= (set (late-halts)) #{[[1 3] [5]]})))
+
 (deftest a-transducer-needs-room
   (is (= (try (let [c (chan 0 (map inc))] (<! c)) (catch Exception e (ex-message e))) "a channel with a transducer needs room for 1 value or more, such as `(chan 1 (map f))`")))
 

@@ -1,0 +1,44 @@
+(ns test.loops
+  (:require [clojure.string :as str]))
+
+; `for` with types and with services. `forms.clj` has it for plain data.
+
+(defstruct User [age :- i64 tags :- (Vec str)] {:derive [Eq Show Data]})
+; A function value cannot hold this one.
+(defstruct Limit [n :- i64])
+
+(defservice Names (name-of [n] :- str {:fails [std.sys.IoError]}))
+(deflayer Loud :- Names {:needs [std.sys.Stdio]}
+  (name-of [n] (println "name of" n) (str "n" n)))
+
+(defn rows [users :- (Vec User)] (for [u users y (range) :while (< y 90)] [(.-age u) y (count (:tags u))]))
+(defn words [xs :- (Vec str)] (for [x xs :let [k (str/upper-case x)] y (iterate inc 0)] (str k y)))
+(defn small [limit :- Limit xs] (for [x xs :while (< x (:n limit))] x))
+(defn numbers [xs] :- (Vec i64) (for [x xs :while (< x 3)] x))
+(defn same-name [x] (for [x x y (range x)] [x y]))
+(defn names [xs] {:needs [Names] :fails [std.sys.IoError]}
+  (for [x xs :while (< x 3) y (range) :while (< y x)] [(Names/name-of x) y]))
+
+(defn queens [n]
+  ((fn place [k]
+     (if (= k 0)
+       [[]]
+       (for [others (place (dec k))
+             q (range n)
+             :when (not (some (fn [[i r]] (or (= q r) (= (inc i) (abs (- q r))))) (map-indexed vector others)))]
+         (cons q others))))
+   n))
+
+(deftest lists-with-types
+  (is (= (take 2 (drop 89 (rows [(User {:age 1 :tags ["a"]}) (User {:age 2 :tags []})]))) [[1 89 1] [2 0 0]]))
+  (is (= (take 2 (words ["a" "b"])) ["A0" "A1"]))
+  (is (= (numbers (range)) [0 1 2])))
+
+(deftest at-once-also-with-no-end
+  (is (= (small (Limit {:n 4}) (range)) [0 1 2 3]))
+  (is (= (provide [std.sys.Stdio.Null Loud] (names (range))) [["n1" 0] ["n2" 0] ["n2" 1]])))
+
+(deftest one-name-and-many-loops
+  (is (= (take 2 (same-name (range))) [[1 0] [2 0]]))
+  (is (= (same-name [1 2]) [[1 0] [2 0] [2 1]]))
+  (is (= (count (queens 6)) 4)))

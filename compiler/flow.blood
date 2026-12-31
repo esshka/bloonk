@@ -4,25 +4,27 @@
 namespace bloonk
 
 /// `(take n)` has its count in `memory`. `f` is the function of the step, or what stands there in its place.
-priv struct Stage { at: Pos, word: str, f: Form, memory: str, key: str, value: str }
+/// `end` is the second function of a `halt-when`.
+priv struct Stage { at: Pos, word: str, f: Form, memory: str, key: str, value: str, end: Option<Form> = .None }
 
-/// What the loop does with an item after the last step. `.None` is `conj`.
-priv struct Adds { f: Option<Form>, end: Option<Form> }
+/// What the loop does with an item after the last step. `.None` is `conj`. In a channel (`is_flow`), the items go on one by one, so
+/// nobody gets the value of a `halt-when`.
+priv struct Adds { f: Option<Form>, end: Option<Form>, is_flow: bool = false }
 
 /// The steps that can stand in a loop: the ones with a function or a value, and the ones with nothing.
-priv const WITH_ONE: [str; 16] = [
-    "map", "filter", "remove", "keep", "mapcat", "take", "drop", "take-while", "drop-while", "map-indexed", "keep-indexed", "take-nth", "partition-by", "partition-all", "interpose", "replace",
+priv const WITH_ONE: [str; 17] = [
+    "map", "filter", "remove", "keep", "mapcat", "take", "drop", "take-while", "drop-while", "map-indexed", "keep-indexed", "take-nth", "partition-by", "partition-all", "interpose", "replace", "halt-when",
 ]
 priv const WITH_NONE: [str; 2] = ["distinct", "dedupe"]
 
 /// The most values that a function of `core/functions.bloonk` takes, when its `& more` is only there for a transducer.
 priv fn most_values(head: str) -> u64 {
-    match head { "dedupe" => 1, "keep" | "keep-indexed" | "map-indexed" | "take-while" | "drop-while" | "take-nth" | "partition-by" | "completing" => 2, "transduce" => 4, _ => std.u64.MAX }
+    match head { "dedupe" => 1, "keep" | "keep-indexed" | "map-indexed" | "take-while" | "drop-while" | "take-nth" | "partition-by" | "halt-when" | "completing" => 2, "transduce" => 4, _ => std.u64.MAX }
 }
 
-/// `(into to xf xs)` and `(transduce xf f start xs)` as a loop. `.None` when a step is not in the call.
+/// `(into to xf xs)` and `(transduce xf f start xs)` as a loop, and what `pipeline` makes from one value, `(one_flow [] xf [x])`. `.None` when a step is not in the call.
 priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
-    let is_into = head == "into"
+    let is_into = head != "transduce"
     let steps = steps_in(s, items[if is_into { 2u64 } else { 1u64 }]) ?? return .None
     let kept = s.locals.len()
     let bindings: Vec<Binding> = []
@@ -32,7 +34,7 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     // These come last, so that a loop with no wait in it has them for itself. WebAssembly needs that.
     let memories: Vec<Binding> = []
     let stages = [stage_of(mut s, mut bindings, mut memories, f)? for f in steps]
-    let adds = Adds { f: .None, end: .None }
+    let adds = Adds { f: .None, end: .None, is_flow: head == ONE_FLOW }
     if !is_into {
         adds = adds_of(mut s, mut bindings, items[2])?
         let first = if items.len() == 5 { items[3].clone() } else { start_of(s, items[2], adds) }
@@ -45,28 +47,62 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     let item = new_part(mut s)
     let body = stage(mut s, stages, 0, item, acc, adds)?
     let out = Node { at, expr: .Fold { acc: Binding { at, name: acc, keys: [], labels: [], ty: literal_type(to), is_guess: true, init: to }, item, source, body, ends: .Loop } }
-    out = with_last_parts(mut s, at, stages, adds, out)?
-    if adds.end is .Some(f) {
-        let sum = new_part(mut s)
-        out = with_name(at, sum, .None, out, applied(mut s, f, [sum.clone()], head)?)
-    }
+    out = with_end(mut s, at, stages, adds, out)?
     s.locals.truncate(kept)
     if !memories.is_empty() { out = Node { at, expr: .Let { bindings: move memories, body: out } } }
     .Some(if bindings.is_empty() { out.expr } else { .Let { bindings: move bindings, body: out } })
 }
 
-/// `out` with the items that a step has at the end, because they did not go on yet.
-priv fn with_last_parts(mut s: Scope, at: Pos, stages: Vec<Stage>, adds: Adds, out: Node) -> Node fails { Error } {
-    let all = out.clone()
-    for i in 0..stages.len() {
-        if !stages[i].word.starts_with("partition") { continue }
-        let sum = new_part(mut s)
-        let part = new_part(mut s)
-        let rest = call(at, "bloonk.data.unreduced", [stage(mut s, stages, i + 1, part, sum, adds)?])
-        let last = with_name(at, part, .Some(VAL), call(at, "bloonk.data.rest_of_part", [changing(at, stages[i].memory)]), unless_nil(at, part, sum, rest))
-        all = with_name(at, sum, .None, all, last)
+/// `out`, and then what the steps do after the last item.
+priv fn with_end(mut s: Scope, at: Pos, stages: Vec<Stage>, adds: Adds, out: Node) -> Node fails { Error } {
+    let sum = new_part(mut s)
+    let end = end_from(mut s, at, stages, 0, sum, adds)?
+    if end.expr is .Name(_) { return out.clone() }
+    with_name(at, sum, .None, out, end)
+}
+
+/// What the steps from number `i` on make from the value so far after the last item. A step can have items that did not go on yet.
+priv fn end_from(mut s: Scope, at: Pos, all: Vec<Stage>, i: u64, acc: str, adds: Adds) -> Node fails { Error } {
+    if i == all.len() { return if adds.end is .Some(f) { applied(mut s, f, [acc.clone()], "transduce")? } else { name_node(at, acc) } }
+    let word = all[i].word.clone()
+    if word == "halt-when" && !(adds.is_flow && all[i].end is .None) { return end_of_halt(mut s, at, all, i, acc, adds)? }
+    if !word.starts_with("partition") { return end_from(mut s, at, all, i + 1, acc, adds)? }
+    let sum = new_part(mut s)
+    let part = new_part(mut s)
+    let rest = call(at, "bloonk.data.unreduced", [stage(mut s, all, i + 1, part, acc, adds)?])
+    let last = with_name(at, part, .Some(VAL), call(at, "bloonk.data.rest_of_part", [changing(at, all[i].memory)]), unless_nil(at, part, acc, rest))
+    with_name(at, sum, .None, last, end_from(mut s, at, all, i + 1, sum, adds)?)
+}
+
+/// The end for the `halt-when` with number `i`: when it ended the loop, the later steps give what they still have, and then its
+/// second function makes the value. The loop only keeps the item: with this code in each such place, the code would explode.
+priv fn end_of_halt(mut s: Scope, at: Pos, all: Vec<Stage>, i: u64, acc: str, adds: Adds) -> Node fails { Error } {
+    let number = Node { at, expr: .Int("${i}") }
+    let ends = new_part(mut s)
+    let left = new_part(mut s)
+    let is_over = name_node(at, ends)
+    let taken = call(at, "bloonk.data.halt_item", [changing(at, left), number.clone()])
+    let rest = end_from(mut s, at, all, i + 1, left, adds)?
+    let out = if all[i].end is .Some(f) { with_halt_value(mut s, at, f, is_over, taken, rest, adds)? } else { choice(at, is_over, taken, rest) }
+    with_name(at, ends, .None, call(at, "bloonk.data.is_halted_at", [name_node(at, acc), number]), with_name(at, left, .Some(VAL), name_node(at, acc), out))
+}
+
+/// `rest`, or what the second function `f` of a `halt-when` makes from it when `is_over`. In a flow, that value goes away.
+priv fn with_halt_value(mut s: Scope, at: Pos, f: Form, is_over: Node, taken: Node, rest: Node, adds: Adds) -> Node fails { Error } {
+    let x = new_part(mut s)
+    let sum = new_part(mut s)
+    // The value of a local can be `nil`, which is the same as no function.
+    let is_there = if f.kind is .Sym(name) && find_local(s, name) is .Some(_) { node(mut s, f, false)? } else { Node { at, expr: .Bool(true) } }
+    let runs = Node { at, expr: .Infix { op: "&&", args: [is_over.clone(), is_there.clone()] } }
+    if adds.is_flow {
+        let none = new_part(mut s)
+        let work = with_name(at, none, .Some(VAL), Node { at, expr: .Unit }, applied(mut s, f, [none.clone(), x.clone()], "halt-when")?)
+        return with_name(at, x, .Some(VAL), taken, with_name(at, sum, .None, rest, choice(at, runs, Node { at, expr: .Do([work, name_node(at, sum)]) }, name_node(at, sum))))
     }
-    all
+    let made = call(at, "bloonk.data.made", [applied(mut s, f, [sum.clone(), x.clone()], "halt-when")?])
+    let whole = with_name(at, sum, .None, rest, choice(at, is_over, made, name_node(at, sum)))
+    let is_plain = Node { at, expr: .Infix { op: "&&", args: [is_over.clone(), Node { at, expr: .Prefix { op: "!", arg: is_there.clone() } }] } }
+    with_name(at, x, .Some(VAL), taken, if is_there.expr is .Bool(_) { whole } else { choice(at, is_plain, name_node(at, x), whole) })
 }
 
 /// `(chan 10 (comp (map f) (take 3)))`: the loop in the task of the channel `c`, see `runtime/chan_flow.blood`. What the steps
@@ -78,7 +114,7 @@ priv fn flow_loop(mut s: Scope, at: Pos, c: Form, steps: Vec<Form>) -> Expr fail
     let bindings: Vec<Binding> = []
     let memories: Vec<Binding> = []
     let stages = [stage_of(mut s, mut bindings, mut memories, f)? for f in steps]
-    let adds = Adds { f: .None, end: .None }
+    let adds = Adds { f: .None, end: .None, is_flow: true }
     let nothing = Node { at, expr: .Vector([]) }
     let turn = new_part(mut s)
     let given = new_part(mut s)
@@ -98,7 +134,7 @@ priv fn flow_loop(mut s: Scope, at: Pos, c: Form, steps: Vec<Form>) -> Expr fail
         opened.push(binding(at, x, .Some(VAL), call(at, "bloonk.data.next_item", [changing(at, left)])))
     }
     opened.push(binding(at, out, .Some(VAL), choice(at, is_end, call(at, "bloonk.data.reduced", [nothing.clone()]), made)))
-    let last = Node { at, expr: .Vector([with_last_parts(mut s, at, stages, adds, call(at, "bloonk.data.unreduced", [name_node(at, out)]))?]) }
+    let last = Node { at, expr: .Vector([with_end(mut s, at, stages, adds, call(at, "bloonk.data.unreduced", [name_node(at, out)]))?]) }
     let next = Node { at, expr: .Vector([name_node(at, out), Node { at, expr: .Vector([name_node(at, m.name) for m in memories]) }]) }
     let work = Node { at, expr: .Let { bindings: move opened, body: choice(at, call(at, "bloonk.data.is_reduced", [name_node(at, out)]), last, next) } }
     let ask = call(at, "bloonk.data.work", [chan.clone(), name_node(at, turn), Node { at, expr: .Text("line ${at.line}") }])
@@ -123,7 +159,7 @@ priv fn steps_in(s: Scope, f: Form) -> Option<Vec<Form>> {
         for i in 1..xs.len() { out.append_move(steps_in(s, xs[i]) ?? return .None) }
         return .Some(move out)
     }
-    if xs.len() == 2 && WITH_ONE.any({ x => x == head }) || xs.len() == 1 && WITH_NONE.any({ x => x == head }) { .Some([f.clone()]) } else { .None }
+    if (xs.len() == 2 || xs.len() == 3 && head == "halt-when") && WITH_ONE.any({ x => x == head }) || xs.len() == 1 && WITH_NONE.any({ x => x == head }) { .Some([f.clone()]) } else { .None }
 }
 
 /// True for a name of Clojure that the user did not give to something else.
@@ -149,7 +185,11 @@ priv fn kept_node(mut s: Scope, mut bindings: Vec<Binding>, init: Node, ty: Opti
 /// `f` when its code can go into the loop, or else a name for its value, which is made once.
 priv fn ready_code(mut s: Scope, mut bindings: Vec<Binding>, f: Form) -> Form fails { Error } {
     if is_inline(f) && !(f.kind is .List(xs) && xs.len() > 2 && xs[2].kind is .Key(_)) { return f.clone() }
-    let out = kept_value(mut s, mut bindings, f, if f.kind is .Map(_) | .Vector(_) { .Some(VAL) } else { .None })?
+    kept_form(mut s, mut bindings, f, if f.kind is .Map(_) | .Vector(_) { .Some(VAL) } else { .None })?
+}
+
+priv fn kept_form(mut s: Scope, mut bindings: Vec<Binding>, f: Form, ty: Option<str>) -> Form fails { Error } {
+    let out = kept_value(mut s, mut bindings, f, ty)?
     // No user name starts with a blank.
     s.locals.push(Bound { name: " ${out}", out: out.clone() })
     sym(f.at, " ${out}")
@@ -165,6 +205,10 @@ priv fn stage_of(mut s: Scope, mut bindings: Vec<Binding>, mut memories: Vec<Bin
         "take" | "drop" | "take-nth" | "partition-all" | "interpose" | "replace" => { out.value = kept_value(mut s, mut bindings, xs[1], .Some(VAL))? },
         "distinct" | "dedupe" => (),
         _ => { out.f = ready_code(mut s, mut bindings, xs[1])? },
+    }
+    if xs.len() == 3 && !(xs[2].kind is .Nil | .Bool(false)) {
+        let is_local = xs[2].kind is .Sym(name) && find_local(s, name) is .Some(_)
+        out.end = .Some(if is_local { kept_form(mut s, mut bindings, xs[2], .Some(VAL))? } else { ready_code(mut s, mut bindings, xs[2])? })
     }
     let first: Option<Node> = match out.word {
         "take" | "drop" => .Some(name_node(at, out.value)),
@@ -263,7 +307,7 @@ priv fn stage(mut s: Scope, all: Vec<Stage>, i: u64, x: str, acc: str, adds: Add
         let at = if all.is_empty() { Pos { line: 1, col: 1 } } else { all[i - 1].at }
         return Node { at, expr: .Core { name: "conj", args: [name_node(at, acc), name_node(at, x)] } }
     }
-    let Stage { at, word, f, memory, key, value } = all[i].clone()
+    let Stage { at, word, f, memory, key, value, end } = all[i].clone()
     let same = name_node(at, acc)
     let item = name_node(at, x)
     let state = changing(at, memory)
@@ -298,6 +342,8 @@ priv fn stage(mut s: Scope, all: Vec<Stage>, i: u64, x: str, acc: str, adds: Add
     match word {
         "filter" => choice(at, applied(mut s, f, [x.clone()], word)?, next, same),
         "remove" => choice(at, applied(mut s, f, [x.clone()], word)?, same, next),
+        "halt-when" if adds.is_flow && end is .None => choice(at, applied(mut s, f, [x.clone()], word)?, over, next),
+        "halt-when" => choice(at, applied(mut s, f, [x.clone()], word)?, call(at, "bloonk.data.reduced", [call(at, "bloonk.data.halted_at", [Node { at, expr: .Int("${i}") }, same, item])]), next),
         "take-while" => choice(at, applied(mut s, f, [x.clone()], word)?, next, over),
         "drop-while" => {
             let stops = Node { at, expr: .Infix { op: "&&", args: [name_node(at, memory), applied(mut s, f, [x.clone()], word)?] } }
@@ -322,11 +368,14 @@ pub enum Ends {
     Loop,
     /// The loop ends with the `reduced` itself, so that the loop around it ends too.
     LoopsAround,
+    /// The first loop of a `for`, and a loop inside of it. Each one ends as a `Loop`, see also `lazy.blood`.
+    For,
+    ForPart,
 }
 
 /// `n` as code that looks for a `reduced`. `.None` when none can come. The items of a lazy sequence come part by part, because
-/// there can be no end.
-priv fn ended_fold(mut a: Adapter, n: Node) -> Option<Node> {
+/// there can be no end. Without `can_change`, as in a function that waits in WebAssembly, each part is a copy.
+priv fn ended_fold(mut a: Adapter, n: Node, can_change: bool) -> Option<Node> {
     let .Fold { acc, item, source, body, ends } = n.expr else { return .None }
     if ends == Ends.Nothing || !is_val(type_of(mut a, n)) || !can_end(mut a, body, [acc.name.clone(), item.clone()]) { return .None }
     let at = n.at
@@ -337,8 +386,9 @@ priv fn ended_fold(mut a: Adapter, n: Node) -> Option<Node> {
     let sum = fresh(mut a, "acc")
     let left = fresh(mut a, "left")
     let some = fresh(mut a, "some")
-    part = .Fold { acc: Binding { init: name_node(at, sum), ..start }, item: item.clone(), source: call(at, "bloonk.data.ready", [name_node(at, some)]), body: next, ends: .Nothing }
-    let again = Node { at, expr: .Recur([Node { at, expr: part }, call(at, "bloonk.data.after_ready", [name_node(at, some)])]) }
+    part = .Fold { acc: Binding { init: name_node(at, sum), ..start }, item: item.clone(), source: if can_change { call(at, "bloonk.data.take_ready", [changing(at, some)]) } else { call(at, "bloonk.data.ready", [name_node(at, some)]) }, body: next, ends: .Nothing }
+    let more = if can_change { name_node(at, some) } else { call(at, "bloonk.data.after_ready", [name_node(at, some)]) }
+    let again = Node { at, expr: .Recur([Node { at, expr: part }, more]) }
     // After a `reduced`, nobody asks for the next items: there can be none, and then the search for them never ends.
     let walk = with_name(at, some, .Some(VAL), call(at, "bloonk.data.started", [name_node(at, left)]), unless_nil(at, some, sum, again))
     .Some(Node { at, expr: .Loop {
@@ -347,7 +397,7 @@ priv fn ended_fold(mut a: Adapter, n: Node) -> Option<Node> {
     } })
 }
 
-priv fn opened_end(n: Node, ends: Ends) -> Node { if ends == Ends.Loop { call(n.at, "bloonk.data.unreduced", [n.clone()]) } else { n.clone() } }
+priv fn opened_end(n: Node, ends: Ends) -> Node { if ends != Ends.LoopsAround { call(n.at, "bloonk.data.unreduced", [n.clone()]) } else { n.clone() } }
 
 /// True when the value of `n` can be a `reduced`. The names in `plain` never are one.
 priv fn can_end(mut a: Adapter, n: Node, plain: Vec<str>) -> bool {

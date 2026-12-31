@@ -122,6 +122,7 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     let maker = "${code}_value"
     let given = [name_node(at, "bloonk_v${i}") for i in 0..held.len()]
     let .Function { name: whole, takes, has_rest, code: _, held: _ } = made else { return made }
+    if a.done.any({ x => x is .Fn(d) && d.name == maker }) { return call(at, maker, values).expr }
     a.done.push(.Fn(Defn {
         at, name: maker.clone(), doc: "", types: [], needs: [], fails: [], pre: [], post: [], returns: VAL,
         params: [Param { at, name: "bloonk_v${i}", ty: VAL, mode: .Take } for i in 0..held.len()],

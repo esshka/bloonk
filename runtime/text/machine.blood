@@ -29,6 +29,10 @@ pub enum Step {
     /// From a place to the stack, and back.
     Get(u64),
     Put(u64),
+    /// For the list of all arguments in a place: argument number `n`, and if there are `n` of them, or more. They only look at
+    /// the list. A copy of it for each question would make a `reduce` slow.
+    Pull(u64, u64),
+    HasCount(u64, u64, bool),
     Drop,
     Make(Group, u64),
     /// The function with this code, and the places of what it holds.
@@ -138,6 +142,8 @@ pub linear struct Machine {
     priv hub: Hub
     priv threads: Vec<Thread>
     priv prints: Vec<bool>
+    /// What `who_acts` says, when somebody asked.
+    priv is_loud: Vec<bool>
     pub out: str
     /// How many steps ran, and before which one all stops. Then the task of that step is the last one in `threads`.
     priv steps: u64
@@ -152,7 +158,7 @@ pub linear struct Machine {
 }
 
 priv fn new_machine(codes: Vec<Code>, stop_at: u64 = std.u64.MAX) -> Machine {
-    Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), out: "", steps: 0, stop_at, failure: .None, failed_at: 0, answers: [], taken: [], taken_first: 0 }
+    Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), is_loud: [], out: "", steps: 0, stop_at, failure: .None, failed_at: 0, answers: [], taken: [], taken_first: 0 }
 }
 
 /// The failure in the data of a `catch`.
@@ -352,8 +358,11 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
         c.code = n
         for i in 2..it.held.len() { c.places.push(it.held[i].clone()) }
         if codes[n].knows_itself { c.places.push(f.clone()) }
-        for i in 0..codes[n].takes { c.places.push(args[i].clone()) }
-        if codes[n].has_rest { c.places.push(rest_from(args, codes[n].takes)) }
+        // The values move, because a copy of a value so far in each call of a `reduce` would be slow.
+        let more: Vec<Val> = if codes[n].has_rest { [rest_from(args, codes[n].takes)] } else { [] }
+        args.truncate(codes[n].takes)
+        c.places.append_move(move args)
+        c.places.append_move(move more)
         while c.places.len() < codes[n].places { c.places.push(.Nil) }
         return t.calls.push(move c)
     }
@@ -362,7 +371,7 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
         // What `partial` and `comp` made.
         if it.name == "partial" {
             let all = [it.held[i].clone() for i in 1..it.held.len()]
-            for x in args { all.push(x.clone()) }
+            all.append_move(move args)
             return begin_call(codes, mut t, it.held[0], move all)?
         }
         if it.name == "comp" {
@@ -383,7 +392,7 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
         "map" | "filter" if n == 2 => walk(mut t, if it.name == "map" { .Map } else { .Filter }, args[0], items(args[1])?),
         "reduce" if n == 3 => {
             walk(mut t, .Reduce, args[0], items(args[2])?)
-            t.stack.push(args[1].clone())
+            t.stack.push(args.swap_remove(1) ?? .Nil)
         },
         "apply" if n > 1 => {
             let all = [args[i].clone() for i in 1..n - 1]
@@ -517,6 +526,8 @@ priv fn step_code(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<
         .Value(name) => give(mut t, values.lookup(name) ?? .Nil)?,
         .Get(i) => { let v = t.calls[k].places[i].clone(); give(mut t, move v)? },
         .Put(i) => t.calls[k].places[i] = t.stack.pop() ?? .Nil,
+        .Pull(i, number) => { let v = item(t.calls[k].places[i], number)?; give(mut t, move v)? },
+        .HasCount(i, number, or_more) => t.stack.push(.Bool(has_count(t.calls[k].places[i], number.to_i64(), or_more))),
         .Drop => { let _ = try t.stack.pop() },
         .Make(group, count) => {
             let xs = pop_many(mut t, count)
@@ -534,7 +545,7 @@ priv fn step_code(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<
         },
         .Plain(name, count) => {
             let args = pop_many(mut t, count)
-            if !prepare(codes, mut t, name, .Sym(name.clone()), args) { step_plain(mut m, mut t, name, args)? }
+            if !prepare(codes, mut t, name, .Sym(name.clone()), args) { step_plain(codes, mut m, mut t, name, move args)? }
         },
         .Guard(to) => { let height = t.stack.len(); t.calls[k].guards.push((to, height)) },
         .EndGuard => { let _ = try t.calls[k].guards.pop() },
@@ -562,14 +573,18 @@ priv fn step_code(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<
 }
 
 priv fn pop_many(mut t: Thread, n: u64) -> Vec<Val> {
-    let from = t.stack.len() - n
-    let out = [t.stack[i].clone() for i in from..t.stack.len()]
-    t.stack.truncate(from)
+    let out: Vec<Val> = []
+    for _ in 0..n { out.push(t.stack.pop() ?? .Nil) }
+    out.reverse()
     out
 }
 
-priv fn step_plain(mut m: Machine, mut t: Thread, name: str, args: Vec<Val>) fails { Bad } {
-    if name != "println" { return give(mut t, call_plain(name, args)?)? }
+priv fn step_plain(codes: Vec<Code>, mut m: Machine, mut t: Thread, name: str, move args: Vec<Val>) fails { Bad } {
+    if name == "is_quiet" {
+        if m.is_loud.is_empty() { m.is_loud = who_acts(codes) }
+        return t.stack.push(.Bool(args.all({ x => is_quiet_value(m.is_loud, x) })))
+    }
+    if name != "println" { return give(mut t, call_plain(name, move args)?)? }
     m.out.push("${std.text.join([print(v) for v in args], " ")}\n")
     t.stack.push(.Nil)
 }

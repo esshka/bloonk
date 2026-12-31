@@ -27,7 +27,9 @@ pub struct Bad { pub message: str, pub data: Kept }
 /// A failure with only a text.
 pub fn bad(message: str) -> Bad { Bad { message: message.clone(), data: .Nil } }
 
-pub fn wrong(wanted: str, v: Val) -> Bad { bad("wanted ${wanted}, found `${short_edn(v)}`") }
+pub fn wrong(wanted: str, v: Val) -> Bad { bad(if is_hidden(v) { HIDDEN } else { "wanted ${wanted}, found `${short_edn(v)}`" }) }
+
+priv const HIDDEN: str = "a step of a transducer cannot look at the result so far here: a `sequence` and a channel have none, and a later step that remembers something, such as `take`, hides it"
 
 priv fn short_edn(v: Val) -> str {
     let text = edn(v)
@@ -394,6 +396,12 @@ pub fn conj(mut m: Val, move x: Val) fails { Bad } {
         .Lazy(l) => {
             m = .Nil
             m = run_lazy("conj", lent([Val.Lazy(move l), move x]))?
+        },
+        .Fn(f) => {
+            m = .Nil
+            if !is_flow_name(f.name) { fail wrong("a collection", .Fn(f)) }
+            conj(mut f.held[0], move x)?
+            m = .Fn(move f)
         },
         other => {
             m = .Nil

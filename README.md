@@ -144,12 +144,12 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | Today | Not yet |
 |---|---|
 | functions, more than one list of parameters, `& more`, `{:keys [a] :or {a 1}}`, `[a b :as all]` | |
-| `loop`, `cond`, `case`, `if-let`, `for`, `doseq`, `->`, `some->`, `letfn` | `:while` in `for` |
-| [lazy sequences](GUIDE.md#lazy-sequences): `lazy-seq`, `iterate`, `cycle`, `(range)` | a lazy `for` |
+| `loop`, `cond`, `case`, `if-let`, `for`, `doseq`, `->`, `some->`, `letfn` | |
+| [lazy sequences](GUIDE.md#lazy-sequences): `lazy-seq`, `iterate`, `cycle`, `(range)`, `(for [x (range)] ..)` | `realized?` |
 | [protocols and records](GUIDE.md#protocols-and-records): `defprotocol`, `defrecord`, `extend-type` | `reify` |
 | [methods](GUIDE.md#methods): `defmulti`, `defmethod` | `derive`, methods in other files |
 | about 170 [functions of Clojure](GUIDE.md#functions-and-macros-of-clojure): `range`, `sort-by`, `group-by`, `update`, `format` .. | |
-| [transducers](GUIDE.md#transducers): `transduce`, `(into [] (map f) xs)`, `reduced`. The compiler makes one loop from the steps | `halt-when` |
+| [transducers](GUIDE.md#transducers): `transduce`, `(into [] (map f) xs)`, `reduced`. The compiler makes one loop from the steps | `random-sample` |
 | `clojure.string`, and patterns such as `#"\s+"` | other libraries |
 | a REPL: `bloonk repl FILE.bloonk` | names and documentation in the editor |
 | a server for editors: `bloonk nrepl` | |

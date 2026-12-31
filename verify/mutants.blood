@@ -306,15 +306,15 @@ fn breaks() -> Vec<Break> { [
         broken: r#"let .Some((i, k)) = find_wait(h, { op => op is .Take(x) && x == id + 1000 }) else { break }"#,
     },
     Break {
-        what: "a channel takes one value too many", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
-        right: r#"if c.items.len() >= c.room {"#,
-        broken: r#"if c.items.len() > c.room {"#,
+        what: "a channel takes one value too many", file: "runtime/chan_flow.blood", check: .Laws("runtime/channel_tests.blood"),
+        right: r#"|| c.items.len() < c.room }"#,
+        broken: r#"|| c.items.len() <= c.room }"#,
     },
     Break {
         what: "nobody looks if all tasks wait", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
-        right: r#"ends_at, flag: move flag })
+        right: r#"begin_rest(mut h, c), _ => () } }
     settle(mut h)"#,
-        broken: r#"ends_at, flag: move flag })"#,
+        broken: r#"begin_rest(mut h, c), _ => () } }"#,
     },
     Break {
         what: "a sliding buffer drops the last value", file: "runtime/channel.blood", check: .Channels(12),
@@ -564,14 +564,84 @@ fn breaks() -> Vec<Break> { [
         broken: r#"if keep.expr is .Bool(true) || is_whole || !is_val"#,
     },
     Break {
+        what: "a `for` needs the end of its first list", file: "compiler/lazy.blood", check: .Forms,
+        right: r#"let is_open = can_be_lazy(mut a, source)"#,
+        broken: r#"let is_open = false && can_be_lazy(mut a, source)"#,
+    },
+    Break {
+        what: "the loop of a `for` goes on after an inner list with no end", file: "compiler/lazy.blood", check: .Forms,
+        right: r#"with_name(at, xs, .Some(VAL), source, choice(at, is_lazy,"#,
+        broken: r#"with_name(at, xs, .Some(VAL), source, choice(at, Node { at, expr: .Bool(false) },"#,
+    },
+    Break {
+        what: "a lazy `for` with a `:while` has no end", file: "compiler/lazy.blood", check: .Forms,
+        right: r#"expr: .Bool(ends) }"#,
+        broken: r#"expr: .Bool(false) }"#,
+    },
+    Break {
+        what: "a `for` that prints is lazy on the page", file: "runtime/codes.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"name == "println" || s is .Leaf(_, _, _, true) | .Traffic"#,
+        broken: r#"s is .Leaf(_, _, _, true) | .Traffic"#,
+    },
+    Break {
+        what: "a `for` on the page does not see that a function value prints", file: "runtime/codes.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"&& acts[n]) && f.held"#,
+        broken: r#"&& acts[n] && false) && f.held"#,
+    },
+    Break {
+        what: "the lists after a lazy one come in the wrong order", file: "runtime/lazy.blood", check: .Laws("runtime/lazy_tests.blood"),
+        right: r#"next[next.len() - 1 - i].clone()"#,
+        broken: r#"next[i].clone()"#,
+    },
+    Break {
+        what: "a `for` makes items that nobody needs", file: "runtime/lazy.blood", check: .Laws("runtime/lazy_tests.blood"),
+        right: r#"while ready.len() < n && !(n"#,
+        broken: r#"while ready.len() < n + 1 && !(n"#,
+    },
+    Break {
         what: "a `take` in a loop ends too early", file: "compiler/flow.blood", check: .Forms,
         right: r#"op: "<", args: [left, zero]"#,
         broken: r#"op: "<", args: [zero, left]"#,
     },
     Break {
         what: "the last part of a `partition-by` gets lost", file: "compiler/flow.blood", check: .Forms,
-        right: r#"word.starts_with("partition") { continue }"#,
-        broken: r#"word.starts_with("partition-all") { continue }"#,
+        right: r#"if !word.starts_with("partition") {"#,
+        broken: r#"if !word.starts_with("partition-all") {"#,
+    },
+    Break {
+        what: "the value of a `halt-when` goes through the last function of a `transduce`", file: "compiler/flow.blood", check: .Forms,
+        right: r#"else { choice(at, is_over, taken, rest) }"#,
+        broken: r#"else { choice(at, is_over, with_name(at, "halt", .None, taken, end_from(mut s, at, all, all.len(), "halt", adds)?), rest) }"#,
+    },
+    Break {
+        what: "the second function of a `halt-when` does not get the result so far", file: "compiler/flow.blood", check: .Forms,
+        right: r#"applied(mut s, f, [sum.clone(), x.clone()], "halt-when")?"#,
+        broken: r#"applied(mut s, f, [x.clone(), x.clone()], "halt-when")?"#,
+    },
+    Break {
+        what: "the end of one `halt-when` runs for another one", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
+        right: r#" && xs[0] == Val.Int(number) }"#,
+        broken: r#" && number >= 0 }"#,
+    },
+    Break {
+        what: "a late `halt-when` in a channel takes the last part of the steps after it", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
+        right: r#"name_below(acc) == TO_CHAN"#,
+        broken: r#"name_below(acc) == FLOW"#,
+    },
+    Break {
+        what: "`distinct` on a lazy sequence keeps each `nil`", file: "core/functions.blood", check: .Forms,
+        right: r#"bloonk.data.val(bloonk.data.contains(seen, x)?)"#,
+        broken: r#"bloonk.data.call(seen, [x.clone()])?"#,
+    },
+    Break {
+        what: "the steps before a `halt-when` lose their memory", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
+        right: r#"remember(move memory, unhalted(move inner))"#,
+        broken: r#"unhalted(move inner)"#,
+    },
+    Break {
+        what: "after its first item, a `halt-when` does not know where the items go", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
+        right: r#"acc = holder(name, .Vector([]))"#,
+        broken: r#"acc = .Vector([])"#,
     },
     Break {
         what: "a `reduced` ends only the inner loop", file: "compiler/flow.blood", check: .Forms,
@@ -639,7 +709,7 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "the last part of a channel gets lost", file: "compiler/flow.blood", check: .Channels(7),
-        right: r#"let last = Node { at, expr: .Vector([with_last_parts(mut s, at, stages, adds, call(at, "bloonk.data.unreduced", [name_node(at, out)]))?]) }"#,
+        right: r#"let last = Node { at, expr: .Vector([with_end(mut s, at, stages, adds, call(at, "bloonk.data.unreduced", [name_node(at, out)]))?]) }"#,
         broken: r#"let last = Node { at, expr: .Vector([call(at, "bloonk.data.unreduced", [name_node(at, out)])]) }"#,
     },
 ] }

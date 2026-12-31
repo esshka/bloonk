@@ -91,7 +91,6 @@ const refused = String.raw`(defn- f [x] x)
 (with-redefs [] 1)
 (binding [] 1)
 (volatile! 1)
-(for [x [1 2] :while (< x 2)] x)
 (first "abc")
 (seq "abc")
 (re-find #"a" "a")
@@ -111,8 +110,8 @@ const refused = String.raw`(defn- f [x] x)
 (/ 7 2)`.split("\n")
 
 const works = [
-  ['(into [] (comp (map (fn [p] (std.sys.Fs/read_text p))) (map count) (map pos?) (take 1)) ["main.bloonk" "none"])', "[true]"], ["(transduce (map inc) + 0 [1 2])", "5"],
-  ['(->> [1 2] (map inc) (reduce + 0))', "5"], ['(for [x (take-while (fn [x] (< x 2)) [1 2])] x)', "[1]"], ['(str/split "abc" #"")', '["a" "b" "c"]'],
+  ['(into [] (comp (map (fn [p] (std.sys.Fs/read_text p))) (map count) (map pos?) (take 1)) ["main.bloonk" "none"])', "[true]"], ["(transduce (map inc) + 0 [1 2])", "5"], ["[(into [] (halt-when neg?) [1 -2 3]) (sequence (halt-when neg?) [1 -2 3])]", "[-2 (1)]"],
+  ['(->> [1 2] (map inc) (reduce + 0))', "5"], ['(for [x (take-while (fn [x] (< x 2)) [1 2])] x)', "[1]"], ['(first (for [x [1 2] y (range) :while (< y 9)] [x y]))', "[1 0]"], ['(str/split "abc" #"")', '["a" "b" "c"]'],
   ['(let [a #{1 2} b #{2 3}] [(into a b) (set (filter a b)) (set (remove b a))])', "[#{1 2 3} #{2} #{1}]"], ['(count (std.sys.Fs/read_text "main.bloonk"))', ""],
   ['(count (std.sys.Random/bytes 2))', "2"], ['(> (std.sys.Clock/now) 0)', "true"], ["[(quot 7 2) (/ 7.0 2)]", "[3 3.5]"], ["(conj (map inc [1 2]) 9)", "[2 3 9]"],
   ['(println (pr-str "a"))', '"a"'],

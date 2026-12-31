@@ -49,6 +49,33 @@ test "what a transduce refuses" {
     assert refused("(defn f [xs] (into [] (map-indexed (fn [a] a)) xs))") == "2:36 `map-indexed` needs a function that takes 2 values here"
 }
 
+test "a halt-when has a value of its own" {
+    let out = dynamic("(defn show [x] {:needs [a.B]} x)\n(defn f [xs] {:needs [a.B]} (into [] (comp (partition-all 2) (halt-when show (fn [all x] (show all))) (map show)) xs))")?
+    assert out.contains("is_true(show(bloonk_part") && out.contains("reduced(halted_at(1, ") && out.contains("made(show(") && !out.contains("bloonk_fn_") && out.contains("halt_item(mut bloonk_part")
+    assert !dynamic("(defn f [xs] (into [] (comp (partition-all 2) (take-while pos?)) xs))")?.contains("halted")
+    // No second function is the same as `nil`, and only a local can have that value.
+    assert body_of("(into [] (halt-when pos? nil) [1])")? == body_of("(into [] (halt-when pos?) [1])")?
+    assert body_of("(into [] (halt-when pos? false) [1])")? == body_of("(into [] (halt-when pos?) [1])")?
+    assert body_of("(into [] (halt-when pos? x) [1])")?.contains("&& (!is_true(") && !body_of("(into [] (halt-when pos? conj) [1])")?.contains("(!")
+    assert body_of("(into [] (comp (halt-when pos?) x) [1])")?.contains("run(\"into\", [")
+    assert refused("(defn f [xs] (into [] (halt-when neg? (fn [x] x)) xs))") == "2:39 `halt-when` needs a function that takes 2 values here"
+    assert refused("(defn f [xs] (into [] (halt-when neg? conj 1) xs))") == "2:23 `halt-when` cannot take 3 values here"
+    // A local can be `false`, and no text names a local that the user did not write.
+    assert dynamic("(defn f [xs] (let [g false] (into [] (halt-when neg? g) xs)))")?.contains("halted_at(")
+    assert refused("(defn f [xs] (into [] (halt-when neg? 5) xs))") == "2:39 this has the type `i64`, so it is not a function"
+    assert refused("(defn f [xs] (into [] (map 5) xs))") == "2:28 this has the type `i64`, so it is not a function"
+}
+
+test "the code of many steps does not explode" {
+    let sizes: Vec<u64> = []
+    for k in [2u64, 4, 8] {
+        let steps = std.text.join(["(halt-when neg? (fn [r x] r)) (partition-all 2) cat" for _ in 0..k], " ")
+        sizes.push(dynamic("(defn f [xs] (into [] (comp ${steps}) xs))")?.len())
+    }
+    // Each step has the code of the later ones at its end, so twice as many steps can be four times as much code.
+    assert sizes[1] < sizes[0] * 5 && sizes[2] < sizes[1] * 5
+}
+
 test "a value too much is a mistake" {
     assert refused("(defn f [g xs] (keep g xs xs))") == "2:16 `keep` cannot take 3 values here"
     assert refused("(defn f [xs] (dedupe xs xs))") == "2:14 `dedupe` cannot take 2 values here"

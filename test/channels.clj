@@ -20,6 +20,7 @@
   []
   (let [one #(pick ['(map (fn [x] [x x])) '(map str) '(filter number?) '(remove number?) '(keep #{1 2 "a" 7}) '(mapcat (fn [x] [x 1 x])) '(distinct) '(dedupe)
                     '(take-while number?) '(drop-while number?) '(partition-by number?) '(map-indexed vector) '(interpose :then) '(comp (partition-all 3) cat)
+                    '(halt-when #{7 [1 2]}) '(halt-when string? (fn [_ x] x)) '(halt-when (fn [x] (= x 2)) nil)
                     (list 'take (upto 5)) (list 'drop (upto 4)) (list 'partition-all (inc (upto 4))) (list 'take-nth (inc (upto 3)))])
         all (let [xs (vec (repeatedly (inc (upto 3)) one))] (if (next xs) (cons 'comp xs) (first xs)))]
     (if (chance 2) all (list 'identity all))))
@@ -154,7 +155,18 @@
               (~'go ~@(map (fn [v] (list '>! 'c v)) (pick [[{:k 1} {:k 3} {:k 2 :v 5}] [{:k 2 :v 1} {:k 1}] [{:k 1 :v 7} {:k 2}]])) (~'close! ~'c))
               [(~'<!! ~'y) (~'<!! ~'x) (~'<!! ~'x)])])))
 
-(def programs (vec (repeatedly total #((pick [pipeline pipeline pipeline many-to-one results choices helpers helpers helpers taps taps taps flows flows flows flows])))))
+(def late-halts
+  "A `halt-when` that ends after the last value, and a step after it that still has an item. Nobody waits at the `close!`: in
+  Clojure, such a reader can get `nil` before that item."
+  (vec (for [halt '[(halt-when even?) (halt-when even? (fn [_ x] x))]
+             end '[(partition-all 2) (identity (partition-all 2))]
+             x [(let [steps (list 'comp '(partition-all 9) 'cat halt end)]
+                  `(~'let [~'c (~'chan 9 ~steps)] ~@(map (fn [x] (list '>!! 'c x)) [1 3 5 4]) (~'close! ~'c) ~(read-all 'c)))
+                (let [steps (list 'comp 'cat '(partition-all 9) 'cat halt end)]
+                  `(~'let [~'c (~'chan 9) ~'to (~'chan 9)] (~'>!! ~'c [1 3 5 4]) (~'close! ~'c) (~'a/pipeline 1 ~'to ~steps ~'c) ~(read-all 'to)))]]
+         x)))
+
+(def programs (into late-halts (repeatedly total #((pick [pipeline pipeline pipeline many-to-one results choices helpers helpers helpers taps taps taps flows flows flows flows])))))
 
 (def lib '[clojure.core.async :as a :refer [chan go go-loop thread >! <! >!! <!! close! timeout alts! alts!!]])
 
@@ -188,12 +200,12 @@
 (let [{:keys [exit out err]} ((if (str/ends-with? bloonk "play.mjs") on-the-page in-bloonk) programs)
       want (vec (pmap in-clojure programs))
       got (if (zero? exit) (mapv edn/read-string (str/split-lines out)) [])
-      wrong (when (zero? exit) (remove (fn [i] (= (want i) (get got i ::nothing))) (range total)))]
+      wrong (when (zero? exit) (remove (fn [i] (= (want i) (get got i ::nothing))) (range (count programs))))]
   (when-not (zero? exit) (println "Bloonk refused the program in" (str folder)) (println out err))
   (doseq [i (take 5 wrong)]
     (println "DIFFERENT, seed" seed "number" i)
     (println "  " (pr-str (programs i)))
     (println "   Clojure:" (pr-str (want i)) " Bloonk:" (pr-str (get got i ::nothing))))
-  (println total "random programs with channels," (count wrong) "are different")
+  (println (count programs) "random programs with channels," (count wrong) "are different")
   (shutdown-agents)
   (System/exit (if (and (zero? exit) (empty? wrong)) 0 1)))

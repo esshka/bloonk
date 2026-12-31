@@ -60,5 +60,16 @@
     (is (= (Agents/ask "[(perform :seen) (perform :seen)]") [1 2]))
     (is (= (Agents/ask "(perform :seen)") 3))))
 
+(deflayer Noting :- Agents
+  {:let [seen (atom [])]}
+  (ask [code] (let [n (sandbox code {:steps 100000} (:seen [x] (do (swap! seen conj x) x)))] [n (deref seen)])))
+
+; A function value that asks for an effect does it once for each item, also next to a lazy list.
+(deftest in-a-for
+  (provide [Noting]
+    (is (= (Agents/ask "(let [g (fn [x] (perform :seen x))]
+                          (count (for [x [1 2 3] :let [z (g x)] y (if (= x 1) [7] (take-while (fn [i] (< i 5)) (range)))] z)))")
+           [11 [1 2 3]]))))
+
 (deftest in-tasks
   (is (= (pmap (fn [n] (sandbox "(* 2 (perform :n))" {:steps 1000} (:n [] n))) [1 2 3]) [2 4 6])))

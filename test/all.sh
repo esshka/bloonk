@@ -222,6 +222,12 @@ flows() {
     ./bloonk test "$folder/flows.bloonk"
 }
 
+# `for` with types, services and lists with no end.
+loops() {
+    folder=$(own_folder test/loops.bloonk)
+    ./bloonk test "$folder/loops.bloonk"
+}
+
 # What the program around a sandbox sees.
 sandbox() {
     folder=$(own_folder test/sandbox.bloonk)
@@ -372,6 +378,7 @@ not enough money
 {:ann 70, :bob 80}'
 job channels-too channels
 job flows flows
+job loops loops
 job channels example channels '4950 [1 4 9]
 :answer :too-late'
 job editor editor

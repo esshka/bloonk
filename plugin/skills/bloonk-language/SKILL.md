@@ -85,7 +85,6 @@ Bloonk refuses these. Write the other form at once:
 | `with-redefs`, `binding` | a service, and another layer in the test |
 | `volatile!` in a transducer of your own | the steps that are there: `(distinct)`, `(take n)`, `(partition-all n)`, `(map-indexed f)`, in a `comp` |
 | `(let [xf (map f)] (chan 10 xf))`, `(chan 10 xf on-failure)` | `(chan 10 (map f))`, or a function that gives the steps: `(chan 10 (steps))`. For failures, a `try` in `f` |
-| `:while` in `for` | `(take-while f xs)` as the list |
 | `(first "abc")`, `(seq "abc")` | `subs`, or `(str/split "abc" #"")` |
 | `re-find`, `re-seq`, `re-matches`, groups `( )` | `str/split`, `str/includes?`, `str/index-of`. To check a text: `(and (not= s "") (= "" (str/replace s #"^[a-z]+$" "")))`. For numbers: `parse-long` |
 | `(Long/parseLong s)` | `(parse-long s)`. It gives `nil` for a wrong text, and does not fail |
@@ -97,7 +96,7 @@ Bloonk refuses these. Write the other form at once:
 
 These run, but they do something else than in Clojure, so they are worse:
 
-- `map` and `filter` on a vector work **at once** and give a **vector**, so `conj` puts a new item at the end. They are lazy only on a lazy sequence, such as `(range)`.
+- `map`, `filter` and `for` on a vector work **at once** and give a **vector**, so `conj` puts a new item at the end. They are lazy only on a lazy sequence, such as `(range)`. In a `for`, one lazy list in any place is enough. Code that prints or uses a service always works at once.
 - A lazy sequence does not keep its items: a second walk calculates them again. Keep slow work with `(vec (take n xs))`.
 - In a place with a type, `if`, `and` and `or` take only `true` and `false`. On plain data, only `nil` and `false` are false.
 - `(get xs 0)` on a typed vector or map gives an `Option`. `(get xs 0 default)` gives the value.
@@ -106,6 +105,7 @@ These run, but they do something else than in Clojure, so they are worse:
 - `a-b` and `a_b` are the same name for Blood, so use only one of them.
 - A function that you store or pass, such as `(partial f 1)`, cannot print or use files. Call such a function by its name, in a `doseq` or a `map`.
 - The steps of a transducer can print and use files when they stand **in the call**: `(into [] (comp (map read-one) (take 3)) files)`. Then they are one fast loop too. A transducer from a function or a `let` cannot.
+- `(into [] (halt-when bad?) xs)` gives the first bad item as the whole result, as in Clojure. In `sequence`, `eduction`, a channel and `pipeline`, a `halt-when` only ends the items, and its second function gets `nil` for the result so far.
 - A failure in the steps of `(chan 10 (map f))` goes to the `>!` with the bad value, and breaks the channel. Clojure prints it and goes on. Catch it in `f` to skip a bad value: `(keep (fn [s] (try (read-one s) (catch Exception _ nil))))`.
 
 ## A program for the terminal

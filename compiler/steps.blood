@@ -84,7 +84,7 @@ priv fn add_step(mut w: Walk, move s: bloonk.data.Step) { put_step(mut w.maker, 
 /// The steps that put the value of `n` on the stack, as a value of the type `slot` when there is one.
 priv fn walk(mut a: Adapter, mut w: Walk, n: Node, slot: Option<str>, wants: bool) {
     if !waits(mut a, n) && !has_recur(n) { return walk_leaf(mut a, mut w, n, slot) }
-    if ended_fold(mut a, n) is .Some(new) { return walk(mut a, mut w, new, slot, wants) }
+    if ended_fold(mut a, n, false) is .Some(new) { return walk(mut a, mut w, new, slot, wants) }
     let at = n.at
     match n.expr {
         .Frame { body, .. } => walk(mut a, mut w, body, slot, wants),
@@ -596,7 +596,7 @@ priv fn step_text(codes: Vec<bloonk.data.Code>, s: bloonk.data.Step) -> str {
     match s {
         .Push(v) => if bloonk.data.code_name(codes, v) is .Some(name) { ".Named(${quoted(name)})" } else { ".Push(${value_text(v)})" },
         .Value(name) => ".Value(${quoted(name)})",
-        .Get(i) => ".Get(${i})", .Put(i) => ".Put(${i})", .Drop => ".Drop",
+        .Get(i) => ".Get(${i})", .Put(i) => ".Put(${i})", .Pull(i, n) => ".Pull(${i}, ${n})", .HasCount(i, n, or_more) => ".HasCount(${i}, ${n}, ${or_more})", .Drop => ".Drop",
         .Make(group, n) => ".Make(${match group { .Vector => ".Vector", .Map => ".Map", .Set => ".Set" }}, ${n})",
         .Close(n, from) => ".Close(${n}, ${numbers_text(from)})",
         .Jump(to) => ".Jump(${to})", .JumpUnless(to) => ".JumpUnless(${to})", .JumpIf(to) => ".JumpIf(${to})", .JumpIfNot(to) => ".JumpIfNot(${to})",

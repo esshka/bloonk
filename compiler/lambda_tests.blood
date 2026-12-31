@@ -44,3 +44,8 @@ test "what a function value refuses" {
     assert refused("(defn f [] (1 2))") == "2:13 this is not a function"
     assert refused("(defn f [] [g])\n(defn g [] {:needs [a.B] :fails [c.D]} 1)").contains("2:13 a function value cannot use the outside world yet")
 }
+
+test "a layer has the maker of a function value only once" {
+    let out = dynamic("(defn small [x] x)\n(defservice S (look [x]))\n(deflayer A :- S (look [x] (case x 0 5 6 small small)))")?
+    assert out.split("pub fn bloonk_fn_0_value(").len() == 2
+}

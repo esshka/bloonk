@@ -61,6 +61,8 @@ test "channels on the page" {
         == "nil\nfailed: no {:a 1}\nfailed: all tasks wait for each other, so the one at line 1 waits for ever. A `go` ends with its function\n"
     // The code around a wait goes on where it was.
     assert with_channels_on_page(["(let [c (chan 9)] (doseq [i (range 5)] (>! c i)) [(+ 1 (* 10 (<! c)) (<! c)) (map (fn [x] (+ x (<! c))) [100 200])])"]) == "[2 [102 203]]\n"
+    // A task that never started would keep all others waiting.
+    assert with_channels_on_page(["(let [out (chan 9) c (chan) xf (map inc)] (a/pipeline 1 out (comp xf (map inc)) c) (<! out))"]).starts_with("failed: wanted data with no function in it")
 }
 
 test "functions as values" {
@@ -128,6 +130,37 @@ test "lazy sequences on the page" {
     assert on_page(["(try (first (map (fn [x] (quot 1 x)) (range))) (catch Exception e (ex-message e)))"]) == "\"a number cannot be divided by zero\"\n"
     // A value keeps only items, and no code.
     assert on_page(["(def xs (take-while (fn [x] (< x 2)) (range)))", "xs", "(def ys (range))"]) == "#'user/xs\n(0 1)\nfailed: the REPL cannot keep a sequence with no end: write `(defn ys [] ..)`\n"
+}
+
+test "`for` on the page" {
+    // Code that prints works at once, and also ends a list with no end.
+    assert on_page(["[(do (for [x (range) :while (< x 2) y (range) :while (< y 2)] (println x y)) nil)]"]) == "0 0\n0 1\n1 0\n1 1\n[nil]\n"
+    assert on_page(["(defn show [x] (println x) x)", "[(do (for [x [1 2] y (range) :while (< y x)] (show y)) nil)]", "(for [x [1 2]] (do (show x) (take 2 (for [y (range)] (+ x y)))))"]) == "#'user/show\n0\n0\n1\n[nil]\n1\n2\n[[1 2] [2 3]]\n"
+    // Each lazy list makes the result lazy, also one that ends soon.
+    let nums = "(defn nums [n] (lazy-seq (cons n (nums (inc n)))))"
+    assert on_page([nums, "(map vector? [(for [x [1 2] y (take-while (fn [y] (< y 100)) (nums 0))] y) (for [x [1 2] y (nums 0)] y) (for [x (range)] x)])", "(take 2 (for [x [1 2] y (nums x)] [x y]))"]) == "#'user/nums\n[false false false]\n[[1 1] [1 2]]\n"
+    // The first list is lazy, so an inner one makes no items before somebody needs them.
+    assert on_page(["(take 1 (for [x (iterate inc 1) y (take-while (fn [y] (> y -2)) (iterate dec 1))] (quot 6 y)))"]) == "[6]\n"
+    // The name of the user wins.
+    assert on_page(["(defn take [n] (iterate inc n))", "(first (for [x (take 3)] x))"]) == "#'user/take\n3\n"
+    assert on_page(["(count (for [x [1 2] y (range)] y))", "(count (for [x (range) :while (< x 2)] x))"]) == "failed: this sequence has no end: use `take` to get a part of it\n2\n"
+}
+
+test "a `for` on the page works at once when a function value in it prints or asks for an effect" {
+    let low = "(take-while (fn [i] (< i 2)) (range))"
+    assert on_page(["(let [g (fn [x] (println x) x)] (count (for [x [1 2] :let [z (g x)] y ${low}] z)))"]) == "1\n2\n4\n"
+    let answer = "(:a [v k] (k (* 10 v)))"
+    assert on_page(["(let [g (fn [x] (perform :a x)) xs (handle (for [x ${low}] (g x)) ${answer})] (vec xs))"]) == "[0 10]\n"
+    let ask = "(defn ask [f xs] (for [x xs] (f x)))"
+    assert on_page([ask, "(handle (ask (partial (fn [_ x] (perform :a x)) 1) ${low}) ${answer})", "(take 2 (ask inc (range)))"]) == "#'user/ask\n[0 10]\n[1 2]\n"
+    assert on_page(["(letfn [(say [x] (println x) x)] (vector? (for [f [say] x ${low}] (f x))))"]) == "0\n1\ntrue\n"
+}
+
+test "what has no end on the page" {
+    let no_end = "failed: this sequence has no end: use `take` to get a part of it\n"
+    for code in ["(for [x (range)] (println x))", "(doseq [x (range)] (println x))", "(doseq [x (range) y [1 2] :while (< y 2)] (println x))"] { assert on_page([code.clone()]) == no_end }
+    assert on_page(["(println (for [x [1 2] y (range)] x))"]) == "(1 1 1 1 1 1 1 1 1 1 ...)\nnil\n"
+    assert on_page(["(for [x [1 2] y (range)] x)", "[(mapcat (fn [x] (range)) (take-while (fn [x] (< x 2)) (range)))]"]) == "(1 1 1 1 1 1 1 1 1 1 ...)\n[(0 1 2 3 4 5 6 7 8 9 ...)]\n"
 }
 
 test "records on the page" {

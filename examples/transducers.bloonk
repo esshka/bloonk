@@ -26,6 +26,17 @@
 (defn first-two-people [lines]
   (into [] (comp (map read-order) (map :who) (distinct) (take 2)) lines))
 
+; All orders, or the first bad line. The other lines do not count then.
+(defn orders-or-bad-line [lines]
+  (into [] (comp (halt-when (fn [line] (nil? (:n (read-order line)))))
+                 (map read-order))
+        lines))
+
+; The second function of `halt-when` gets the result so far too.
+(defn sum-before-bad-line [lines]
+  (transduce (comp (map read-order) (halt-when (fn [order] (nil? (:n order))) (fn [sum order] {:sum sum :bad (:who order)})) (map :n))
+             + 0 lines))
+
 ; A transducer of your own: each item comes twice.
 (defn twice [rf]
   (fn ([] (rf))
@@ -46,6 +57,14 @@
   (is (= (first-two-people (orders)) ["ann" "bo"]))
   (is (= (into [] (comp (filter odd?) (map (fn [x] (* x x))) (take 3)) (range)) [1 9 25]))
   (is (= (first-sum-over 20 (range)) 21)))
+
+(deftest one-bad-item-is-the-result
+  (is (= (orders-or-bad-line (orders)) "bo;pear;x"))
+  (is (= (orders-or-bad-line ["ann;apple;3"]) [{:who "ann" :what "apple" :n 3}]))
+  (is (= (sum-before-bad-line (orders)) {:sum 3 :bad "bo"}))
+  (is (= (sum-before-bad-line ["ann;apple;3" "bo;pear;4"]) 7))
+  ; In a list there is no place for the bad item, so the list only ends.
+  (is (= (sequence (halt-when neg?) [1 2 -3 4]) [1 2])))
 
 (deftest steps-that-remember
   (is (= (into [] (partition-all 2) [1 2 3]) [[1 2] [3]]))
