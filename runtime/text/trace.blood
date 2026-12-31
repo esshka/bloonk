@@ -1,0 +1,102 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_TRACE: str = r###"
+
+/// A call that did not end. `code` is `.None` for a function of Clojure, such as `map`.
+pub struct Level {
+    pub code: Option<u64>
+    /// The step that runs now.
+    pub at: u64
+    pub places: Vec<Val>
+    pub name: str
+    /// For `map`, `filter` and `reduce`: the number of the item, from 1 on, and how many there are.
+    pub item: u64
+    pub count: u64
+}
+
+/// The program right before a failure.
+pub struct Stopped {
+    pub failure: Bad
+    /// The first one is the call in which the failure comes.
+    pub levels: Vec<Level>
+    /// The call that fails: a function and its values, or an empty name when the step is no call.
+    pub name: str
+    pub args: Vec<Val>
+}
+
+/// `leaf` fails with this for work that a machine cannot do. No `catch` of the code gets it.
+pub const OUTSIDE: str = "bloonk: outside of the machine"
+
+/// Keeps the step of a failure. True for a failure that ends all.
+priv fn note_failure(codes: Vec<Code>, mut m: Machine, t: Thread, e: Bad) -> bool {
+    // A `finally`, or a `catch` that throws the same failure again.
+    let is_same = m.failure is .Some(old) && old.message == e.message && old.data == e.data
+    if !(is_same && !t.calls.is_empty() && step_now(codes, t.calls[t.calls.len() - 1], 1) is .Some(.Fail)) { m.failed_at = m.steps }
+    m.failure = .Some(e.clone())
+    e.message == OUTSIDE
+}
+
+/// The step of a call that is `back` before the next one.
+priv fn step_now(codes: Vec<Code>, c: Call, back: u64) -> Option<Step> {
+    if !(c.kind is .Code) || c.at < back { return .None }
+    codes[c.code].steps.get_cloned(c.at - back)
+}
+
+/// Runs `f`, and gives what the program was right before it failed. `.None` when that costs more than `most`, see `cost.blood`.
+pub fn stop_at_failure(codes: Vec<Code>, values: Map<str, Val>, f: Val, most: u64) -> Option<Stopped> {
+    let first = new_machine(codes)
+    let result = run_all(codes, values, no_outside, mut first, f, [], .Some(most))
+    let step = first.failed_at
+    end_machine(move first)
+    let .Err(failure) = result else { return .None }
+    if failure.message == NO_STEPS || failure.message == NO_ROOM { return .None }
+    let m = new_machine(codes, step - 1)
+    let _ = run_all(codes, values, no_outside, mut m, f, [], .Some(most))
+    let t: Option<Thread> = try m.threads.pop()
+    end_machine(move m)
+    if t is .Some(x) { .Some(stopped(codes, x, failure)) } else { .None }
+}
+
+priv fn no_outside(name: str, count: u64, args: Vec<Val>) -> Result<Val, Bad> { .Err(bad(OUTSIDE)) }
+
+priv fn stopped(codes: Vec<Code>, t: Thread, failure: Bad) -> Stopped {
+    let levels: Vec<Level> = []
+    for i in 0..t.calls.len() {
+        let c = t.calls[t.calls.len() - 1 - i]
+        // The top call did not begin its step yet.
+        let at = if i == 0 || c.at == 0 { c.at } else { c.at - 1 }
+        levels.push(match c.kind {
+            .Code => Level { code: .Some(c.code), at, places: c.places.clone(), name: codes[c.code].name.clone(), item: 0, count: 0 },
+            .Map | .Filter | .Reduce => Level { code: .None, at: 0, places: [], name: match c.kind { .Map => "map", .Filter => "filter", _ => "reduce" }, item: at + 1, count: c.items.len() },
+            _ => continue,
+        })
+    }
+    let (name, args) = next_call(codes, t)
+    Stopped { failure: failure.clone(), levels: move levels, name, args }
+}
+
+/// The function and the values of the next step.
+priv fn next_call(codes: Vec<Code>, t: Thread) -> (str, Vec<Val>) {
+    if t.calls.is_empty() { return ("", []) }
+    let c = t.calls[t.calls.len() - 1]
+    let n = t.stack.len()
+    let left = c.items.len()
+    match c.kind {
+        .Code => match step_now(codes, c, 0) {
+            .Some(.Call(count)) if n > count => (called_name(t.stack[n - count - 1]), last_of(t.stack, count)),
+            .Some(.Plain(name, count) | .Perform(name, count)) if n >= count => (name.clone(), last_of(t.stack, count)),
+            _ => ("", []),
+        },
+        .Map | .Filter if c.at < left => (called_name(c.f), [c.items[c.at].clone()]),
+        .Reduce if c.at < left && n > 0 => (called_name(c.f), [t.stack[n - 1].clone(), c.items[c.at].clone()]),
+        .Comp if left > 0 && n > 0 => (called_name(c.items[left - 1]), [t.stack[n - 1].clone()]),
+        .Grow => (grown_name(c.f), c.items.clone()),
+        _ => ("", []),
+    }
+}
+
+priv fn last_of(xs: Vec<Val>, count: u64) -> Vec<Val> { [xs[i].clone() for i in xs.len() - count..xs.len()] }
+
+priv fn called_name(f: Val) -> str { if f is .Fn(it) { it.name.clone() } else { edn(f) } }
+"###;

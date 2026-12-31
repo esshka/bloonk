@@ -7,6 +7,22 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- See why your code failed. After a failure or a stop, the REPL, `bloonk eval` and `bloonk test` show the call that failed with its values, the line of each function on the way, and the locals there. The [guide](GUIDE.md#why-did-it-fail) shows it, and says for which code this works.
+- Ask the REPL about your code: `(source f)`, `(doc f)`, and `(callers f)`, which finds each use in all files of the package.
+- Let `bloonk dev` run your tests. After you save a file, it runs the tests that need the changed code, and the next answer tells you when a test fails or passes again. `(run-tests)` shows the result. A question never waits for the tests.
+- See both values of a failed `(is (= a b))` also for plain data.
+
+### Changed
+
+- `bloonk dev` runs tests without a question. If your tests change real files or use a network, give them a fake layer, such as `std.sys.MemFs`.
+- A crash in the REPL shows no list of places in memory any more. Set `BLOOD_BACKTRACE=1` to see it.
+
+### Fixed
+
+- A change that breaks one file does not stop `bloonk test` and the REPL for another file that does not need it.
+
 ## [0.27.0] - 2026-12-31
 
 ### Added

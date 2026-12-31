@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 out=${1:-text}
 mkdir -p "$out"
-for name in data record lazy derive edn function atom pattern string core format channel mult machine handler cost lazy_steps held heap trie table grow held_core refs; do
+for name in data record lazy derive edn function atom pattern string core format channel mult machine handler cost lazy_steps plain trace held heap trie table grow held_core refs; do
     {
         echo '/// Made by `runtime/embed.sh`: do not change it here.'
         echo 'namespace bloonk'

@@ -35,13 +35,15 @@ priv struct Writer {
     suffix: str
     /// Makes compiler-made local names unique.
     made: u64
+    /// Only the block of a test can fail with a text of its own.
+    in_test: bool
 }
 
 /// The first line of each generated file. `main` overwrites only files that start with it.
 pub const HEADER: str = "// Made by Bloonk"
 
 pub fn emit(m: Module, source_name: str) -> Emitted {
-    let w = Writer { text: "", line: 1, col: 1, indent: 0, marks: [], open: [], suffix: "", made: 0 }
+    let w = Writer { text: "", line: 1, col: 1, indent: 0, marks: [], open: [], suffix: "", made: 0, in_test: false }
     enter(mut w, m.at)
     put(mut w, "${HEADER} from ${source_name}. Change that file, not this one.")
     line(mut w)
@@ -92,11 +94,13 @@ priv fn emit_item(mut w: Writer, item: Item) {
         .Test { at, title, fails: failures, body } => {
             enter(mut w, at)
             put(mut w, "test ${quoted(title)} ")
+            w.in_test = true
             if failures.contains(BAD) {
                 explained(mut w, body, .Drop, failures, "std.r#test.fail_msg(message)")
             } else {
                 block(mut w, body, .Drop)
             }
+            w.in_test = false
             leave(mut w)
         },
         .Type(t) => emit_type(mut w, t),
@@ -474,6 +478,11 @@ priv fn emit_expr(mut w: Writer, n: Node) {
         .Pass(x) => {
             atom(mut w, x)
             put(mut w, "?")
+        },
+        .Assert(x) if x.expr is .Call { target, .. } && target == DIFFERS => {
+            put(mut w, if w.in_test { "if " } else { "assert (" })
+            atom(mut w, x)
+            put(mut w, if w.in_test { " is .Some(bloonk_d) { std.r#test.fail_msg(bloonk_d) }" } else { " is .None)" })
         },
         .Assert(x) => {
             put(mut w, "assert ")

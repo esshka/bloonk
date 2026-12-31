@@ -47,6 +47,12 @@ priv struct Program {
     values: Map<str, bloonk.data.Val>
     /// The names from `(require '[clojure.string :as str])`.
     aliases: Vec<Alias>
+    /// Where the steps of each code come from.
+    notes: Map<u64, Notes>
+}
+
+priv fn new_program(aliases: Vec<Alias>) -> Program {
+    Program { codes: [], ready: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: aliases.clone(), notes: Map.new() }
 }
 
 /// `(bloonk-fn 3)` stands for a `fn` whose code has the number 3.
@@ -54,7 +60,7 @@ priv const CODE: str = "bloonk-fn"
 
 priv fn answer_line(asked: Asked) -> Answered {
     let session: str = if asked.session.is_empty() { "(ns user)\n" } else { asked.session.clone() }
-    let g = Program { codes: [], ready: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: [] }
+    let g = new_program([])
     let out = ""
     if (try bloonk.data.read_edn(if asked.values.is_empty() { "{}" } else { asked.values })).ok() is .Some(.Map(all)) {
         for (k, v) in all.entries() { if k is .Text(name) { g.values.insert(name.clone(), v.clone()) } }
@@ -103,18 +109,7 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
     let whole = with_new(old, group, "user")?
     let aliases = read_head(whole)?.aliases
     for f in group { refuse(f, true, aliases)? }
-    let expanded = expand_here(whole)?
-    let is_after = false
-    let top = [expanded[0].clone()].to_vec()
-    let names: Vec<str> = []
-    let steps: Vec<Form> = []
-    for i in 1..expanded.len() {
-        let f = expanded[i]
-        if f.kind is .Nil && !is_after { is_after = true } else if is_definition(f) {
-            top.push(f.clone())
-            if is_after && head_name(f) != VALUE && !is_extension(f) && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
-        } else if is_after { steps.push(f.clone()) }
-    }
+    let (top, names, steps) = split_steps(expand_here(whole)?)
     let is_step = [false for _ in top]
     for s in steps { top.push(s.clone()); is_step.push(true) }
     let opened = with_effects(top, ["perform", "handle"])?
@@ -254,7 +249,7 @@ priv fn expand_here(forms: Vec<Form>) -> Vec<Form> fails { Error } {
     if state.asks.is_empty() { return state.forms }
     let part = expand_all(macro_file(forms, own)?, names, known)?
     if !part.asks.is_empty() { fail problem(part.asks[0].at, "a macro cannot run another macro of its own file, only make code that uses it: write a function for the shared part") }
-    let g = Program { codes: [], ready: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: read_head(forms)?.aliases }
+    let g = new_program(read_head(forms)?.aliases)
     let out = ""
     load_functions(mut g, part.forms)?
     load_core(mut g, part.forms)?

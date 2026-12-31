@@ -1,0 +1,108 @@
+/// What a REPL tells about the code itself: `(source f)`, `(doc f)` and `(callers f)`. This needs no compiler, so it is fast.
+namespace bloonk
+
+/// A file of the package, or the text of a session.
+priv struct Page {
+    shown: str
+    below: Vec<Below>
+    text: str
+    forms: Vec<Form>
+    head: Head
+}
+
+/// The word and the name in `(source f)`, when `forms` do not have a function of their own with this word.
+priv fn look_of(group: Vec<Form>, forms: Vec<Form>) -> Option<(str, str)> fails { Error } {
+    if group.len() != 1 { return .None }
+    let word = head_name(group[0])
+    if !["source", "doc", "callers"].any({ w => w == word }) || top_names(forms).contains(word) || referred(read_head(forms)?.aliases, word) is .Some(_) { return .None }
+    if group[0].kind is .List(xs) && xs.len() == 2 {
+        let name = if is_quoted(xs[1]) && xs[1].kind is .List(ys) && ys.len() == 2 { ys[1].clone() } else { xs[1].clone() }
+        if name.kind is .Sym(n) { return .Some((word, n.clone())) }
+    }
+    fail problem(group[0].at, "write this as `(${word} name)`")
+}
+
+/// The answer. `pages[0]` is the session, and its names need no namespace.
+priv fn look(at: Pos, word: str, name: str, pages: Vec<Page>) -> str fails { Error } {
+    let path = full_path(name, pages[0])
+    let found: Option<(u64, Form)> = .None
+    for i in 0..pages.len() { for f in pages[i].forms { if found is .None && defines(f) is .Some(own) && "${pages[i].head.name}.${own}" == path { found = .Some((i, f.clone())) } } }
+    let .Some((n, f)) = found else {
+        fail problem(at, if is_core(name) { "`${name}` is from Clojure, and works as it does there" } else if name.contains(".") || name.contains("/") { "`${name}` is not in the `.bloonk` files here: for code of Blood, use `blood show ${unalias(pages[0].head.aliases, name)}`" } else { "`${name}` is not defined here" })
+    }
+    if word == "source" { return "; ${place_in_page(pages[n], f.at)}\n${source_text(pages[n], f)}" }
+    if word == "doc" { return doc_text(pages[n], f) }
+    let out: Vec<str> = []
+    for p in pages {
+        for g in p.forms {
+            if g.at == f.at && p.shown == pages[n].shown { continue }
+            let hidden: Vec<str> = []
+            note_locals(g, mut hidden)
+            let uses: Vec<Form> = []
+            note_uses(g, g, path, p, hidden, mut uses)
+            for u in uses { out.push("${place_in_page(p, u.at)}  ${defines(g) ?? "ns"}  ${cut_text(form_text(u))}") }
+        }
+    }
+    if out.is_empty() { "nothing here uses `${name}`" } else { std.text.join(out, "\n") }
+}
+
+priv fn full_path(name: str, p: Page) -> str {
+    if referred(p.head.aliases, name) is .Some(path) { return path.clone() }
+    if name.contains("/") || name.contains(".") { unalias(p.head.aliases, name) } else { "${p.head.name}.${name}" }
+}
+
+/// The name that a form at the top gives to something, also for a test.
+priv fn defines(f: Form) -> Option<str> {
+    if (is_definition(f) || is_test(f) || head_name(f) == "def") && f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) { .Some(name.clone()) } else { .None }
+}
+
+priv fn place_in_page(p: Page, at: Pos) -> str {
+    let (shown, line) = text_place(p.shown, p.below, at.line)
+    "${shown}:${line}"
+}
+
+/// The text of `f` without the notes that stand before the next form.
+priv fn source_text(p: Page, f: Form) -> str {
+    let next: Option<Pos> = .None
+    for g in p.forms { if next is .None && comes_after(g.at, f.at) { next = .Some(g.at) } }
+    let lines = cut(p.text, f.at, next).split("\n")
+    while !lines.is_empty() && (lines[lines.len() - 1].trim().is_empty() || lines[lines.len() - 1].trim().starts_with(";")) { let _ = try lines.pop() }
+    std.text.join(lines, "\n")
+}
+
+/// The name, each list of parameters with its types and rules, the text, and the place.
+priv fn doc_text(p: Page, f: Form) -> str {
+    let .List(xs) = f.kind else { return "" }
+    let out: Vec<str> = ["${p.head.name}/${defines(f) ?? ""}"]
+    let from: u64 = 2
+    let texts: Vec<str> = []
+    while from < xs.len() && xs[from].kind is .Text(text) { texts.push("  ${text}"); from += 1 }
+    let lists = lists_of(xs, from)
+    if lists.is_empty() { out.push(head_text(xs, from)) }
+    for l in lists { if l.kind is .List(ys) { out.push(head_text(ys, 0)) } }
+    out.append_move(move texts)
+    out.push("  ${place_in_page(p, f.at)}")
+    std.text.join(out.filter({ x => !x.is_empty() }), "\n")
+}
+
+/// `([a :- i64]) :- i64 {:pre [(> a 0)]}`
+priv fn head_text(xs: Vec<Form>, from: u64) -> str {
+    if from >= xs.len() || !(xs[from].kind is .Vector(_)) { return "" }
+    let out = "(${form_text(xs[from])})"
+    let i = from + 1
+    if type_at(xs, i).len() > 0 {
+        out.push(" :- ${form_text(xs[i + 1])}")
+        i += 2
+    }
+    if i + 1 < xs.len() && xs[i].kind is .Map(_) { out.push(" ${form_text(xs[i])}") }
+    out
+}
+
+/// The smallest call or collection around each use of `path` in `f`. `around` is the one that is open now.
+priv fn note_uses(f: Form, around: Form, path: str, p: Page, hidden: Vec<str>, mut out: Vec<Form>) {
+    match f.kind {
+        .Sym(name) => if !hidden.contains(name) && full_path(name, p) == path && !out.any({ u => u.at == around.at }) { out.push(around.clone()) },
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { note_uses(x, if f.kind is .List(_) { f } else { around }, path, p, hidden, mut out) } },
+        _ => (),
+    }
+}

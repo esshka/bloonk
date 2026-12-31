@@ -32,7 +32,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Proces
         std.sys.Stdio.eprintln("bloonk: cannot read `${file}` as text")
         return 1
     }
-    try { if args[0] == "nrepl" || args[0] == "dev" { provide { std.tasks.PoolTasks } { nrepl(if args[0] == "dev" { file } else { "" })? } } else if args[0] == "eval" { provide { std.tasks.PoolTasks } { ask(args)? } } else if !is_repl { run(args)? } else if args.len() == 7 { repl_line(args)? } else { repl(args)? } } catch {
+    try { if args[0] == "nrepl" || args[0] == "dev" { provide { std.tasks.PoolTasks } { nrepl(if args[0] == "dev" { file } else { "" })? } } else if args[0] == "eval" { provide { std.tasks.PoolTasks } { ask(args)? } } else if !is_repl { run(args)? } else if args.len() == 7 { repl_line(args)? } else if args.len() > 2 && args[1] == "--why" {
+        // No reason is better than a second mistake.
+        let _: Option<()> = try tell_why(args[2], args.len() > 3)
+        0
+    } else { repl(args)? } } catch {
         NoPackage {} => {
             std.sys.Stdio.eprintln("bloonk: there is no `package.blood` next to `${file}` or above it: make one with the line `Package { name: \"app\" }`")
             1
@@ -57,7 +61,7 @@ priv fn is_usage_ok(args: Vec<str>) -> bool {
     if args.is_empty() { return false }
     if args[0] == "nrepl" { return args.len() == 1 }
     // `--line` is for the program that `bloonk repl` starts, and `--serve` for `bloonk nrepl`.
-    if args[0] == "repl" && (args.len() == 1 || args.len() == 7 && args[1].starts_with("--")) { return true }
+    if args[0] == "repl" && (args.len() == 1 || args.len() == 7 && args[1].starts_with("--") || args.len() > 2 && args[1] == "--why") { return true }
     if args.len() > 2 && args[0] == "repl" && args[1] == "--serve" { return args.len() < 5 }
     if args.len() < 2 || !args[1].ends_with(".bloonk") { return false }
     match args[0] {
@@ -177,7 +181,12 @@ priv fn work(args: Vec<str>, source: str, program: str) -> u8
         "test" => {
             // `--show-output` prints each failure twice, so a failure runs again without it.
             if has_proofs(module) && blood(origins, folder, ["test", made_name.clone(), "--show-output"], .Proofs)? == 0 { return 0 }
-            blood(origins, folder, ["test", made_name], .All)?
+            let others = [sources[i].clone() for i in 0..sources.len() - 1]
+            let (code, results, messages) = blood_said(origins, folder, ["test", made_name])?
+            std.sys.Stdio.write_out(results)?
+            // Blood shows the failures here.
+            if !messages.is_empty() { std.sys.Stdio.eprintln((if code == 0 { messages } else { with_reasons(messages, this, others) }).trim_end()) }
+            code
         },
         "build" => {
             let out: str = option(args, "-o") ?? if is_wasm { "${stem}.wasm" } else { stem.clone() }
@@ -194,12 +203,37 @@ priv fn work(args: Vec<str>, source: str, program: str) -> u8
 /// Runs `blood check` on the files that have code. Blood refuses a file with nothing in it, but each new file starts like that.
 priv fn check_made(all: Vec<Translated>, folder: str, shows: Shows) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
-    fails { std.sys.IoError }
+    fails { std.Malformed, std.sys.IoError }
 {
     let files: Vec<str> = ["check"]
     for t in all { if !t.module.items.is_empty() { files.push(t.made.clone()) } }
     if files.len() == 1 { return 0 }
-    blood([origin_of(t) for t in all], folder, move files, shows)?
+    let own = [t.made.clone() for t in all]
+    let origins = [origin_of(t) for t in all]
+    loop {
+        let (code, results, messages) = blood_said(origins, folder, files.clone())?
+        if code != 0 && empties_old(folder, "${results}${messages}", own)? { continue }
+        show_said(code, results, messages, shows)?
+        break code
+    }
+}
+
+/// Blood loads all files of a package, so a file that Bloonk made from old code can stop the others. Such a file stays empty
+/// until a command needs it. True when `output` names one. `own` are the files of this command, whose mistakes count.
+priv fn empties_old(folder: str, output: str, own: Vec<str>) -> bool needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let root = package_root(folder)?
+    let files: Vec<str> = []
+    list_files(root, ".bloonk", mut files)?
+    let is_new = false
+    for path in files {
+        let made = "${path[..path.len() - ".bloonk".len()]}.blood"
+        if own.contains(made) || !output.contains("(${std.path.relative(root, made)}) at ") || !std.sys.Fs.exists(made)? { continue }
+        let lines = std.sys.Fs.read_text(made)?.lines()
+        if lines.len() < 3 || !lines[0].starts_with(HEADER) || !lines[1].starts_with("namespace ") { continue }
+        std.sys.Fs.write_atomic(made, "${lines[0]}\n${lines[1]}\n")?
+        is_new = true
+    }
+    is_new
 }
 
 /// Blood's name for WebAssembly with text in and out.
@@ -338,7 +372,7 @@ priv fn write_runtime(folder: str, needs_machine: bool = false, needs_guest: boo
     // An old one must change with the other file.
     let guest = std.path.join(home, "bloonk_guest.blood")
     let has_guest = needs_guest || std.sys.Fs.exists(guest)?
-    if needs_machine || has_guest || std.sys.Fs.exists(machine)? { write_ours(machine, "${RUNTIME_HEAD}${RUNTIME_MACHINE}${RUNTIME_HANDLER}${RUNTIME_COST}${RUNTIME_LAZY_STEPS}")? }
+    if needs_machine || has_guest || std.sys.Fs.exists(machine)? { write_ours(machine, "${RUNTIME_HEAD}${RUNTIME_MACHINE}${RUNTIME_HANDLER}${RUNTIME_COST}${RUNTIME_LAZY_STEPS}${RUNTIME_PLAIN}${RUNTIME_TRACE}")? }
     if has_guest {
         write_ours(guest, "${GUEST_HEAD}namespace bloonk\n${RUNTIME_GUEST}")?
         write_ours(std.path.join(home, "bloonk_core.blood"), "${GUEST_HEAD}namespace bloonk.core\n${RUNTIME_MACROS}")?
@@ -435,6 +469,25 @@ priv fn blood(origins: Vec<Origin>, folder: str, move args: Vec<str>, shows: Sho
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError }
 {
+    let (code, results, messages) = blood_said(origins, folder, move args)?
+    show_said(code, results, messages, shows)?
+    code
+}
+
+priv fn show_said(code: u8, results: str, messages: str, shows: Shows) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if code == 0 && shows is .Proofs {
+        std.sys.Stdio.write_out(proof_notes(results))?
+    } else if (code != 0 && !(shows is .Proofs)) || shows is .All {
+        std.sys.Stdio.write_out(results)?
+        if !messages.is_empty() { std.sys.Stdio.eprintln(messages.trim_end()) }
+    }
+}
+
+/// The exit code of `blood ARGS`, and its two outputs with `.bloonk` places.
+priv fn blood_said(origins: Vec<Origin>, folder: str, move args: Vec<str>) -> (u8, str, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError }
+{
     let c = std.sys.command(find_blood()?)
     c.args = move args
     c.cwd = folder.clone()
@@ -444,20 +497,13 @@ priv fn blood(origins: Vec<Origin>, folder: str, move args: Vec<str>, shows: Sho
         c.program = "env"
     }
     let o = std.sys.Process.run_status(c)?
-    let code = exit_code(o.status)
-    if code == 0 && shows is .Proofs {
-        std.sys.Stdio.write_out(proof_notes(o.stdout))?
-    } else if (code != 0 && !(shows is .Proofs)) || shows is .All {
-        let results = o.stdout.clone()
-        let messages = o.stderr.clone()
-        for x in origins {
-            results = locate(x, results)
-            messages = locate(x, messages)
-        }
-        std.sys.Stdio.write_out(results)?
-        if !messages.is_empty() { std.sys.Stdio.eprintln(messages.trim_end()) }
+    let results = o.stdout.clone()
+    let messages = o.stderr.clone()
+    for x in origins {
+        results = locate(x, results)
+        messages = locate(x, messages)
     }
-    code
+    (exit_code(o.status), results, messages)
 }
 
 /// Blood finds `wasm-ld` only on `PATH`. The one that comes with Rust is not there.

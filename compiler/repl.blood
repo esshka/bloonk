@@ -116,20 +116,59 @@ priv fn repl(args: Vec<str>) -> u8
     }
     let argv0 = std.os.argv0_bytes() ?? std.bytes.Bytes.from_vec(std.bytes.of_str("bloonk"))
     let own = argv0.to_str() ?? "bloonk"
-    let words: Vec<str> = [host, if own.contains("/") { std.path.resolve(own)? } else { own.clone() }, work, name, "first"]
+    let me: str = if own.contains("/") { std.path.resolve(own)? } else { own.clone() }
+    let words: Vec<str> = [host, me.clone(), work.clone(), name, "first"]
+    // The places in memory say nothing about the code of the user.
+    if std.sys.Env.var("BLOOD_BACKTRACE") is .None { for x in ["BLOOD_BACKTRACE=0", "env"] { words.insert(0, x.clone()) ?? () } }
+    let last = words.len() - 1
     if std.sys.Stdio.is_tty(0) { std.sys.Stdio.write_out("Write code, or `:quit`.\n")? }
     let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     loop {
         let argv = [std.bytes.Bytes.from_vec(std.bytes.of_str(w)) for w in words]
-        match std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)? {
-            .Code(0) => break 0,
-            .Code(3) => break 1,
-            _ => {
-                words[4] = "again"
-                std.sys.Stdio.eprintln("\nThe program stopped, so it starts again. Your functions and values are still here.")
-            },
-        }
+        let end = std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)?
+        if end is .Code(0) { break 0 }
+        if end is .Code(3) { break 1 }
+        words[last] = "again"
+        std.sys.Stdio.eprintln("\nThe program stopped, so it starts again. Your functions and values are still here.")
+        // A person stopped it with this signal.
+        if end is .Signal(2) { continue }
+        let c = std.sys.command(me)
+        c.args = ["repl", "--why", work.clone(), "crash"]
+        c.stdout = .Inherit
+        c.stderr = .Inherit
+        c.timeout_ns = 5_000_000_000
+        let _ = try std.sys.Process.run_status(c)
+        continue
     }
+}
+
+/// `bloonk repl --why WORK [crash]`: tells about the line that failed last. It is a process of its own, so nothing can go wrong here.
+priv fn tell_why(work: str, is_crash: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Error, Shown, std.Malformed, std.sys.IoError } {
+    let failed_path = std.path.join(work, "failed")
+    let failed: str = if is_crash { "" } else { std.sys.Fs.read_text(failed_path)? }
+    if !is_crash { std.sys.Fs.remove(failed_path)? }
+    let running = std.sys.Fs.read_text(std.path.join(work, "running"))?
+    let end = running.find("\n") ?? running.len()
+    let space = running.find(" ") ?? 0
+    let input = running[end + 1..].clone()
+    let text = std.sys.Fs.read_text(std.path.join(work, "session"))?
+    let s = read_session(work)?
+    let values: Map<str, bloonk.data.Val> = Map.new()
+    let saved = std.path.join(work, "saved.edn")
+    if std.sys.Fs.exists(saved)? && (try bloonk.data.read_edn(std.sys.Fs.read_text(saved)?)).ok() is .Some(.Map(all)) {
+        for (k, v) in all.entries() { if k is .Text(name) { values.insert(name.clone(), v.clone()) } }
+    }
+    let files: Vec<str> = []
+    let seen: Vec<str> = []
+    let others: Vec<Source> = []
+    let forms = with_new(read(text)?, [], "")?
+    add_source(Source { shown: "repl", folder: work.clone(), stem: s.stem.clone(), text: text.clone(), head: read_head(forms)?, forms: move forms }, s.root, mut files, mut seen, mut others)?
+    others.truncate(others.len() - 1)
+    let reason = why(Asking {
+        part: std.num.parse_u64(running[..space]) ?? 0, values, others, place: running[space + 1..end].clone(), below: below(s, input), failed, most: MOST_TOLD,
+        input, session: text,
+    })?
+    if !reason.is_empty() { std.sys.Stdio.eprintln(reason) }
 }
 
 /// The text that a server sends before all else: its length, a new line, and the text.
@@ -176,7 +215,7 @@ priv fn prepare(home: str, work: str, session: Session, text: str) -> (str, str)
         ("version", version.clone()),
         ("known", known_text(known)),
         ("bloonk_session.blood", REPL_SESSION),
-        ("bloonk_place.blood", "namespace bloonk_session\npub const SAVED: str = ${quoted(std.path.join(work, "saved.edn"))}\npub const MARK: str = ${quoted(session.mark)}\n"),
+        ("bloonk_place.blood", "namespace bloonk_session\npub const SAVED: str = ${quoted(std.path.join(work, "saved.edn"))}\npub const FAILED: str = ${quoted(std.path.join(work, "failed"))}\npub const MARK: str = ${quoted(session.mark)}\n"),
         ("bloonk_raw.blood", "namespace bloonk_session\npub const RAW: u64 = 0\n"),
     ]
     for (name, content) in put { std.sys.Fs.write_atomic(std.path.join(work, name), content)? }
@@ -292,22 +331,35 @@ priv fn needed_files(work: str, s: Session, source: Source, is_start: bool) -> V
 }
 
 /// Copies the code of the package to the session folder, but not `skipped`, which the session makes itself.
-/// True when a file changed.
-priv fn copy_package(root: str, work: str, skipped: str) -> bool needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
-    let is_changed = copy_folder(root, work, "", skipped)?
+/// `needed` are the files that Bloonk made for the session. True when a file changed.
+priv fn copy_package(root: str, work: str, skipped: str, needed: Vec<str>) -> bool needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let (_, blood) = own_files(root)?
+    let texts = [(try std.sys.Fs.read_text(path)).ok() ?? "" for path in blood]
+    let is_changed = copy_folder(root, work, "", skipped, needed, texts)?
     std.sys.Fs.make_dir_all(std.path.join(work, std.path.parent(skipped) ?? ""))?
     write_changed(std.path.join(work, "package.blood"), with_ffi(std.sys.Fs.read_text(std.path.join(root, "package.blood"))?))?
     is_changed
 }
 
-priv fn copy_folder(root: str, work: str, folder: str, skipped: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+/// `texts` has the code in Blood that people wrote.
+priv fn copy_folder(root: str, work: str, folder: str, skipped: str, needed: Vec<str>, texts: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let is_changed = false
-    for e in std.sys.Fs.list(std.path.join(root, folder))? {
+    let all = std.sys.Fs.list(std.path.join(root, folder))?
+    for e in all {
         let path = std.path.join(folder, e.name)
         let from = std.path.join(root, path)
         if e.name.starts_with(".") || path == "package.blood" || path == skipped { continue }
+        let source = e.name.replace(".blood", ".bloonk")
+        if source != e.name && all.any({ x => x.name == source }) && !needed.contains(from) && !is_called(from, texts)? {
+            // A mistake in a file that nobody here needs must not stop the session.
+            if std.sys.Fs.exists(std.path.join(work, path))? {
+                std.sys.Fs.remove(std.path.join(work, path))?
+                is_changed = true
+            }
+            continue
+        }
         if e.kind is .Dir {
-            if !std.sys.Fs.exists(std.path.join(from, "package.blood"))? { is_changed = copy_folder(root, work, path, skipped)? || is_changed }
+            if !std.sys.Fs.exists(std.path.join(from, "package.blood"))? { is_changed = copy_folder(root, work, path, skipped, needed, texts)? || is_changed }
         } else if [".blood", ".c", ".h", ".m", ".lock"].any({ end => e.name.ends_with(end) }) {
             let to = std.path.join(work, path)
             let bytes = std.sys.Fs.read(from)?
@@ -318,6 +370,15 @@ priv fn copy_folder(root: str, work: str, folder: str, skipped: str) -> bool nee
         }
     }
     is_changed
+}
+
+/// True when code in Blood has the namespace of the file that Bloonk made at `path`.
+priv fn is_called(path: str, texts: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if texts.is_empty() { return false }
+    let text = (try std.sys.Fs.read_text(path)).ok() ?? return true
+    let from = text.find("\nnamespace ") ?? return true
+    let name = text[from + "\nnamespace ".len()..].lines()[0].trim().clone()
+    texts.any({ t => t.contains(name) })
 }
 
 priv fn write_changed(path: str, text: str) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {

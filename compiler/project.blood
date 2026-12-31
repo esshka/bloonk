@@ -142,7 +142,7 @@ pub fn translate(sources: Vec<Source>, has_threads: bool = true) -> (Vec<Transla
     let is_circle = has_circle(sources)
     if !is_circle {
         let (done, is_complete) = generate_all(sources, modules, has_threads)?
-        if is_complete || sources.len() == 1 { return (move done, is_complete) }
+        if is_complete { return (move done, true) }
     }
     // An old Blood file can call a name that another file does not have any more. With only the new
     // signatures in all of them, the package loads.
@@ -160,6 +160,9 @@ pub fn translate(sources: Vec<Source>, has_threads: bool = true) -> (Vec<Transla
         if is_same { break }
     }
     if is_ok { return (move done, true) }
+    let own = [t.made.clone() for t in outlines]
+    let (_, results, messages) = blood_said([], sources[0].folder, ["check", own[0].clone()])?
+    if empties_old(sources[0].folder, "${results}${messages}", own)? { return translate(sources, has_threads)? }
     for t in outlines { std.sys.Fs.write_atomic(t.made, t.emitted.text)? }
     (move outlines, false)
 }

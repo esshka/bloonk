@@ -47,17 +47,24 @@ done
 
 ## From a failed test to the reason
 
-A failed `is` shows the line, and not the two values:
+A failed `(is (= a b))` shows the line and both values. When the code under the test failed, you see where, and with which values:
 
 ```text
-fail cases=1: blood failure: assert failed in app:app.main.a-total (main.bloonk:22:9)
+app.main.a-total (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in app:app.main.a-total (main.bloonk:22:9)
+660 != 600
+app.main.a-price (depth 0, Direct) native
+  fail cases=1: blood failure: assert failed in app:app.main.a-price (main.bloonk:25:1)
+a number cannot be divided by zero
+  (/ (:total item) (:count item)) is (/ 6 0)
+  at price, main.bloonk:4
+      item = {:total 6, :count 0}
+  at main.bloonk:26
 ```
 
-1. Copy the left side of the `=` from this line, and ask the live program: `bloonk eval main.bloonk '(with-tax (total items))'`. It shows the value.
-2. If the value is wrong, send the inner parts, from the inside out, until one is wrong.
-3. Correct the file, ask again, and then `bloonk test`.
-
-With `wanted a number, found ..` under the message, the test did not get to its `=`: the data was wrong before that.
+1. For two values: which one is wrong, the code or the test? Ask the live program for the inner parts of the left side, from the inside out, until one is wrong.
+2. For a story: start at the top, and go down until you see who made the wrong value.
+3. Correct the file. In a live program the tests run again by themselves, and `bloonk eval main.bloonk '(run-tests)'` shows the result.
 
 ## Messages
 

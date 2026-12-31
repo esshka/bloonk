@@ -72,7 +72,14 @@ bloonk eval main.bloonk '(total {:items [{:cents "300" :n 1}]})'         # faile
 
 **6. The next function.** Build it on the one that works now. When the shape of the data is clear, add types and contracts (skill `bloonk-verify`), and ask the same questions again.
 
-Run `bloonk test main.bloonk` after each function or two, and not only at the end: it takes 3 seconds, and it sees the file as others will see it.
+The tests run by themselves after each save, in all files that need the changed code. You do not wait for them: the next answer has a line such as ``a test fails in `main.bloonk`: totals``, and later `pass again`. So a line about a file that you did not touch means that your change broke it. `(run-tests)` shows the result with the values:
+
+```text
+$ bloonk eval main.bloonk '(run-tests)'
+FAILED totals, main.bloonk:12
+600 != 500
+{:pass 1, :fail 1}
+```
 
 Do you know all of the code already, as in a short port? Then ask the live program only about the forms that you are not sure of, write the file, and ask its functions.
 
@@ -105,6 +112,26 @@ So write functions into the file. Send a `defn` only to try another version, and
 
 Do not read the code again and again, and do not put `println` into it: that changes the signature of the function and of all its callers. Ask.
 
+**A failure tells you where and why.** Read it from the top: the call that failed with its code and its values, and then each function on the way with its locals.
+
+```text
+$ bloonk eval main.bloonk '(vec (report orders))'
+failed: a number cannot be divided by zero
+  (/ (:total item) (:count item)) is (/ 5 0)
+  at price, main.bloonk:4
+      item = {:total 5, :count 0}
+  at map, item 2 of 2
+  at report, main.bloonk:7
+      items = [{:total 10, :count 2} {:total 5, :count 0}]
+  at repl:1
+```
+
+So here the code of `price` is right, and the second item is not: go up until you see who made this value. `needs more than plain data` means that the steps end at this call, because it uses files, atoms or code of Blood. Then ask this function by itself.
+
+**Before you change a function, ask who uses it**: `(callers price)` gives each use in all files, with its line. `(source t/price)` and `(doc price)` show the code and the parameters.
+
+**A wrong value with no failure** needs questions:
+
 1. Call the function with the data that goes wrong. `def` this data.
 2. Send its inner parts with this data, from the inside out. The first part with a wrong value is the place.
 3. When the part needs many locals, throw them. Send this version, and do not write it into the file:
@@ -117,8 +144,6 @@ Do not read the code again and again, and do not put `println` into it: that cha
 
 A call then says `failed: look {:sums [600], :order ..}`. The next save of the file brings the real one back.
 
-A failed `is` shows only its line, and not the two values. Send the left side of its `=`, and you see the value.
-
 ## Read the answer
 
 | You see | It means |
@@ -127,7 +152,7 @@ A failed `is` shows only its line, and not the two values. Send the left side of
 | `[check] rejected ..`, `[bloonk] ..` | the code was refused, and this form did not run |
 | `unreachable_catch_arm` next to another message | skip it: it comes from the code around your line, and goes away with the other one |
 | `unbound_name: re_find` | Bloonk does not have this function. `bloonk-language` has a table with other ways |
-| `blood trap: .. at main.blood:23` | the program stopped. The line is one of a copy, and not of your file. Put the call into a `deftest`, and `bloonk test` shows the line of the `.bloonk` file |
+| `blood trap: .. at main.blood:23` | the program stopped, and starts again. The line is one of a copy, and not of your file. The lines under it have the right place |
 
 `another command works on this package, so this one waits` is no mistake: `bloonk dev` compiles your last save, and your command goes on after it.
 
@@ -135,9 +160,10 @@ A failed `is` shows only its line, and not the two values. Send the left side of
 
 - `def` works here, and not in a file. In a file, a constant is `(defn limit [] 10)`.
 - `def` keeps plain data and types with `{:derive [Data]}`: `(def ann :- User (User {:name "Ann" :age 41}))`. It keeps no functions, atoms, refs or channels.
-- `deftest` does not run here: use `bloonk test`.
+- A `deftest` must be in the file. `(run-tests)` runs the tests of the file that you name in `bloonk eval`.
+- A test that runs by itself can also be stopped by your next question, and start again. So it must not change real files: use `std.sys.MemFs`.
 - The code has the **real** files, clock and output. For a try that writes nothing: `(provide [std.sys.MemFs] ..)`.
-- `*1`, `doc`, `source`, `time`, `macroexpand` and `eval` are not there. To see what a macro makes, call it.
+- `*1`, `time`, `macroexpand` and `eval` are not there. To see what a macro makes, call it.
 - Each file has a REPL of its own: `bloonk eval lib/prices.bloonk '(price ..)'`. A `def` is only in the REPL of its file.
 - One question runs at a time, so do not send them side by side.
 - The code runs with the rights of the user. Send only code that you or the user wrote. For other code there is `sandbox`.

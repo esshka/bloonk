@@ -114,7 +114,22 @@ priv enum Waits { No, Take, Put, Alts(Vec<u64>), Turn(u64), End }
 /// looks how much data there is.
 priv struct Thread { job: u64, ticket: u64, calls: Vec<Call>, stack: Vec<Val>, waits: Waits, wait: u64, place: str, is_stopped: bool, left: Option<u64>, unseen: u64, why: str }
 
-pub linear struct Machine { priv hub: Hub, priv threads: Vec<Thread>, priv prints: Vec<bool>, pub out: str }
+pub linear struct Machine {
+    priv hub: Hub
+    priv threads: Vec<Thread>
+    priv prints: Vec<bool>
+    pub out: str
+    /// How many steps ran, and before which one all stops. Then the task of that step is the last one in `threads`.
+    priv steps: u64
+    priv stop_at: u64
+    /// The last failure and its step, see `trace.blood`.
+    priv failure: Option<Bad>
+    priv failed_at: u64
+}
+
+priv fn new_machine(codes: Vec<Code>, stop_at: u64 = std.u64.MAX) -> Machine {
+    Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), out: "", steps: 0, stop_at, failure: .None, failed_at: 0 }
+}
 
 /// For each code, if it prints or calls code that does.
 priv fn who_prints(codes: Vec<Code>) -> Vec<bool> {
@@ -178,7 +193,19 @@ pub fn code_value(codes: Vec<Code>, n: u64, held: Vec<Val>) -> Val {
 /// Calls `f`, and runs all tasks that it starts. What they print goes to `out`. `leaf` also answers each effect that the code
 /// does not handle: then it gets the name and the number of the values.
 pub fn play(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, f: Val, args: Vec<Val>, mut out: str, limit: Option<u64> = .None) -> Val fails { Bad } {
-    let m = Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), out: "" }
+    let m = new_machine(codes)
+    let result = run_all(codes, values, leaf, mut m, f, args, limit)
+    out.push(m.out)
+    end_machine(move m)
+    result?
+}
+
+priv fn end_machine(move m: Machine) {
+    let Machine { hub: h, .. } = move m
+    drop_hub(move h)
+}
+
+priv fn run_all(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, mut m: Machine, f: Val, args: Vec<Val>, limit: Option<u64>) -> Result<Val, Bad> {
     m.hub.clock = .Some(0)
     let main = Thread { job: 1, ticket: 0, calls: [], stack: [], waits: .No, wait: 0, place: "", is_stopped: false, left: limit, unseen: LOOK_AFTER, why: NO_STEPS }
     let result: Option<Result<Val, Bad>> = match try begin_whole(codes, mut main, f, args) { .Ok(_) => .None, .Err(e) => .Some(.Err(e.clone())) }
@@ -193,6 +220,10 @@ pub fn play(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) 
                 is_idle = false
                 ended = run_some(codes, values, leaf, mut m, mut t)
             }
+            if m.steps == m.stop_at {
+                m.threads.push(move t)
+                return .Ok(.Nil)
+            }
             if ended is .Some(r) {
                 if t.ticket == 0 { result = .Some(r.clone()) } else { end_task(mut m.hub, t.ticket, kept_result(r)) }
                 continue
@@ -202,10 +233,7 @@ pub fn play(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) 
         }
         if is_idle && result is .None { wait_for_timer(mut m.hub) }
     }
-    out.push(m.out)
-    let Machine { hub: h, .. } = move m
-    drop_hub(move h)
-    (result ?? .Ok(Val.Nil))?
+    result ?? .Ok(.Nil)
 }
 
 priv fn kept_result(r: Result<Val, Bad>) -> Result<Kept, Bad> { match r { .Ok(v) => try keep(v), .Err(e) => .Err(e.clone()) } }
@@ -244,6 +272,8 @@ priv fn take_answer(mut h: Hub, mut t: Thread, waits: Waits, i: u64, x: Option<K
 /// Runs `t` until it ends or waits, but not for ever, so that all tasks have their turn.
 priv fn run_some(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, mut m: Machine, mut t: Thread) -> Option<Result<Val, Bad>> {
     for _ in 0..2000u64 {
+        if m.steps == m.stop_at { return .None }
+        m.steps += 1
         let _ = try pay(mut t, 1)
         if t.unseen == 0 { look(mut t) }
         if t.calls.is_empty() { return .Some(.Ok(t.stack.pop() ?? .Nil)) }
@@ -254,7 +284,7 @@ priv fn run_some(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<V
         } else if (try step(codes, values, leaf, mut m, mut t)) is .Err(e) { failed = .Some(e.clone()) }
         // No `catch` of the code can stop the end of its steps.
         if t.left is .Some(0) { return .Some(.Err(bad(t.why))) }
-        if failed is .Some(e) && !go_to_guard(mut t, e) { return .Some(.Err(e.clone())) }
+        if failed is .Some(e) && (note_failure(codes, mut m, t, e) || !go_to_guard(mut t, e)) { return .Some(.Err(e.clone())) }
         if !(t.waits is .No) { return .None }
     }
     // Work needs time too, so that a loop can wait for the end of a timer.
@@ -529,45 +559,6 @@ priv fn step_plain(mut m: Machine, mut t: Thread, name: str, args: Vec<Val>) fai
     m.out.push("${std.text.join([print(v) for v in args], " ")}\n")
     t.stack.push(.Nil)
 }
-
-/// The functions that only code from a macro, a pattern or a template calls.
-priv fn call_plain(name: str, args: Vec<Val>) -> Val fails { Bad } {
-    let n = args.len()
-    match name {
-        "ex-info" if n == 1 || n == 2 => failure_value(ex_info(args[0], if n == 2 { args[1].clone() } else { .Nil })),
-        "ex-message" if n == 1 => get(args[0], .Key("message")),
-        "ex-data" if n == 1 => get(args[0], .Key("data")),
-        "list_of" if n == 1 => list_of(items(args[0])?)?,
-        "vector_of" if n == 1 => vector_of(items(args[0])?)?,
-        "map_of" if n == 1 => map_of(items(args[0])?)?,
-        "set_of" if n == 1 => set_of(items(args[0])?)?,
-        "pattern_of" if n == 1 => if args[0] is .Text(source) { pattern_of(source) } else { .Nil },
-        "same" if n == 2 => .Bool(args[0] == args[1]),
-        "has_count" if n == 3 => .Bool(has_count(args[0], place_in(args[1]).to_i64(), is_true(args[2]))),
-        "no_list" if n == 2 => failure_value(no_list("${args[0]}", args[1])),
-        "no_method" if n == 2 => failure_value(no_method("${args[0]}", args[1])),
-        "items" if n == 1 => .Vector(items(args[0])?),
-        // The code of a sequence must be steps: nothing else counts what it does.
-        "later" if n == 2 => if args[0] is .Fn(f) && code_of(f) is .Some(_) { later(args[0], is_true(args[1]))? } else { fail wrong("a function", args[0]) },
-        "ready" if n == 1 => .Vector(ready(args[0])?),
-        "after_ready" if n == 1 => after_ready(args[0]),
-        "is_lazy" if n == 1 => .Bool(is_lazy(args[0])),
-        "is_endless" if n == 1 => .Bool(is_endless(args[0])),
-        "has_type" if n == 2 => .Bool(has_type(args[0], "${args[1]}")),
-        "record_from" if n == 2 => record_from("${args[0]}", args[1])?,
-        "no_type" if n == 3 => failure_value(no_type("${args[0]}", "${args[1]}", args[2])),
-        "in" if n == 2 => .Bool(args[0] is .Int(i) && i < count(args[1])?),
-        "after-this" if n == 1 => add(args[0], .Int(1))?,
-        "conj" if n == 2 => { let out = args[0].clone(); conj(mut out, args[1].clone())?; out },
-        "item" if n == 2 => item(args[0], place_in(args[1]))?,
-        "after" if n == 2 => after(args[0], place_in(args[1]))?,
-        // What `println` prints, for a sandbox.
-        "shown" => .Text(std.text.join([print(v) for v in args], " ")),
-        _ => fail bad("`${name}` cannot run here"),
-    }
-}
-
-priv fn place_in(v: Val) -> u64 { if v is .Int(i) && i > 0 { i.to_u64() } else { 0 } }
 
 /// The number of the frame that a channel or a task of this call belongs to. It is made when the function needs it.
 priv fn frame_of(codes: Vec<Code>, mut h: Hub, mut t: Thread, k: u64) -> u64 {

@@ -1,0 +1,64 @@
+/// Tests for `source`, `doc` and `callers`.
+namespace bloonk
+
+priv const LOOKED: str = """
+    (ns shop.main (:require [shop.tools :as t :refer [half]]))
+
+    ; What one costs.
+    (defn price "What one costs." [item]
+      (/ (:total item)
+         (:count item))) ; not zero
+
+    ; All of them.
+    (defn report [items :- (Vec Val)] :- (Vec Val) {:pre [(seq items)]}
+      (mapv price items))
+    (defn many ([a] (price a)) ([a b] [(price a) {:b (price b)}]))
+    (defn other [price] (inc price))
+    (deftest prices (is (= (price {:total 6 :count 2}) 3)))
+    """
+
+priv fn page(shown: str, text: str) -> Page fails { Error } {
+    let forms = read(text)?
+    Page { shown: shown.clone(), below: [], text: text.clone(), head: read_head(forms)?, forms: move forms }
+}
+
+priv fn looked(line: str) -> str {
+    try {
+        let pages = [page("main.bloonk", LOOKED)?, page("lib/tools.bloonk", "(ns shop.tools (:require [shop.main :as m]))\n(defn half [x] (quot (m/price x) 2))\n(def-x)")?].to_vec()
+        let group = read(line)?
+        let .Some((word, name)) = look_of(group, pages[0].forms)? else { return "no look" }
+        look(group[0].at, word, name, pages)?
+    } catch { Error { message, .. } => "refused: ${message}" }
+}
+
+test "the source of a function" {
+    assert looked("(source price)") == "; main.bloonk:4\n(defn price \"What one costs.\" [item]\n  (/ (:total item)\n     (:count item))) ; not zero"
+    assert looked("(source t/half)") == "; lib/tools.bloonk:2\n(defn half [x] (quot (m/price x) 2))"
+    assert looked("(source 'half)") == looked("(source shop.tools/half)")
+}
+
+test "what a function takes" {
+    assert looked("(doc price)") == "shop.main/price\n([item])\n  What one costs.\n  main.bloonk:4"
+    assert looked("(doc report)") == "shop.main/report\n([items :- (Vec Val)]) :- (Vec Val) {:pre [(seq items)]}\n  main.bloonk:9"
+    assert looked("(doc many)") == "shop.main/many\n([a])\n([a b])\n  main.bloonk:11"
+}
+
+test "who uses a function" {
+    assert looked("(callers price)") == """
+        main.bloonk:10  report  (mapv price items)
+        main.bloonk:11  many  (price a)
+        main.bloonk:11  many  (price a)
+        main.bloonk:11  many  (price b)
+        main.bloonk:13  prices  (price {:total 6 :count 2})
+        lib/tools.bloonk:2  half  (m/price x)
+        """.trim_end()
+    assert looked("(callers other)") == "nothing here uses `other`"
+}
+
+test "names that have no code here" {
+    assert looked("(source map)") == "refused: `map` is from Clojure, and works as it does there"
+    assert looked("(doc std.text/trim)").contains("use `blood show std.text.trim`")
+    assert looked("(callers nope)") == "refused: `nope` is not defined here"
+    assert looked("(source 1)") == "refused: write this as `(source name)`"
+    assert looked("(price 1)") == "no look"
+}

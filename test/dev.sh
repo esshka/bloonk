@@ -66,6 +66,59 @@ expect 'kept' 0 21
 expect '(loop [i 0] (if (= i 2) i (recur (if (= i 1) 0 1))))' 3 'stopped after 1 seconds' --timeout 1
 expect '[(f 1) kept]' 0 '[6 21]'
 
+# A failure tells its place and its values, and the code tells about itself.
+echo '(ns dev.main (:require [dev.lib.tools :as t]))
+(defn share [x n]
+  (/ x n))
+(defn shares [xs] (map (fn [n] (share 10 n)) xs))
+(defn half [n :- i64] :- i64 {:pre [(> n 0)]} (quot n 2))
+(deftest halves (is (= (half 4) 2)) (is (= (t/g 1) 3)))' >main.bloonk
+expect '(vec (shares [5 0]))' 1 'failed: a number cannot be divided by zero
+  (/ x n) is (/ 10 0)
+  at share, main.bloonk:3
+      x = 10
+      n = 0
+  at fn in shares, main.bloonk:4
+      n = 0
+  at map, item 2 of 2
+  at shares, main.bloonk:4
+      xs = [5 0]
+  at repl:1'
+expect '(half -4)' 1 'failed: the `:pre` of `half` is false: (> n 0)
+  at half, main.bloonk:5
+      n = -4'
+expect '(source share)' 0 '; main.bloonk:2
+(defn share [x n]
+  (/ x n))'
+expect '(callers t/g)' 0 'main.bloonk:6  halves  (t/g 1)'
+expect '(doc half)' 0 '([n :- i64]) :- i64 {:pre [(> n 0)]}'
+
+# The tests run after a change of the code that they need. The next answer has the news, once.
+expect '(run-tests)' 0 '{:pass 1, :fail 0}'
+expect '(+ 1 2)' 0 3 # The other file has a REPL of its own now.
+"$bloonk" eval lib/tools.bloonk '(g 1)' >out 2>&1
+echo '(ns dev.lib.tools) (defn g [x] (+ x 3))' >lib/tools.bloonk
+said 1 'main.bloonk: 0 tests pass, 1 fail'
+expect '(t/g 1)' 0 '4
+bloonk: after the last change, a test fails in `main.bloonk`: halves.'
+[ "$("$bloonk" eval main.bloonk '(t/g 1)' 2>&1)" = 4 ] || { wrong=1; echo "WRONG: old news"; }
+expect '(run-tests)' 1 'FAILED halves, main.bloonk:6
+4 != 3
+{:pass 0, :fail 1}'
+echo '(ns dev.lib.tools) (defn g [x] (+ x 2))' >lib/tools.bloonk
+said 1 'main.bloonk: 1 tests pass, 0 fail'
+expect '(t/g 1)' 0 'bloonk: the tests of `main.bloonk` pass again'
+# A question does not wait for tests that need a long time.
+echo '(ns dev.slow) (deftest slow (std.tasks.sleep (std.time.millis 8000)) (is (= 1 1)))' >slow.bloonk
+sleep 1
+[ "$("$bloonk" eval main.bloonk '(t/g 1)' --timeout 4 2>&1)" = 3 ] || { wrong=1; echo "WRONG: a question waits for tests"; }
+rm slow.bloonk
+
+# A file that is broken by a change does not stop the REPL of another one.
+echo '(ns dev.lib.tools) (defn h [x] (+ x 2))' >lib/tools.bloonk
+said 1 'main.bloonk: the tests cannot run'
+[ "$("$bloonk" eval lib/tools.bloonk '(h 1)' 2>&1 | head -1)" = 3 ] || { wrong=1; echo "WRONG: a broken file stops another one"; }
+
 kill "$server"
 wait "$server" || { wrong=1; echo "WRONG: the server did not end well"; }
 [ ! -e .nrepl-port ] || { wrong=1; echo "WRONG: the file with the port is still there"; }

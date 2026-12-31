@@ -1,0 +1,63 @@
+/// Tests for what `bloonk test` adds to the output of Blood.
+namespace bloonk
+
+test "a test that failed in the code that it calls has a story" {
+    let text = "(ns a.b)\n(defn price [x]\n  (/ 6 (:n x)))\n(deftest free\n  (is (= (price {:n 2}) 3))\n  (is (= (price {:n 0}) 3)))"
+    let forms = read(text)?
+    let file = Source { shown: "b.bloonk", folder: "", stem: "b", text, head: read_head(forms)?, forms: move forms }
+    let start = "a.b.free (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in app:a.b.free (b.bloonk:4:1)\n"
+    let said = with_reasons("${start}a number cannot be divided by zero\n\n  rerun: blood\n", file, [])
+    assert said == "${start}a number cannot be divided by zero\n  (/ 6 (:n x)) is (/ 6 0)\n  at price, b.bloonk:3\n      x = {:n 0}\n  at b.bloonk:6\n\n  rerun: blood\n"
+    // These have no code to look into.
+    for message in ["3 != 4\n\n", "\n", "something else\n\n"] { assert with_reasons("${start}${message}", file, []) == "${start}${message}" }
+}
+
+test "the short form of the output" {
+    let text = "\nquery-v2 test scope=local\na.b.free (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in app:a.b.free (b.bloonk:4:1)\n3 != 4\n\n  rerun: blood test a.b.free\na.b.big (depth 0, Direct) native\n  fail cases=1: blood trap: integer_overflow in app:a.b.f at lib/b.bloonk:16:29\nbacktrace:\n  #0 app_main.too_big (0x1023fb808)\nfailed: too big\n\nlisted=0 picked=6 executed=5 passed=4 failed=2 skipped=0 refused=0 cached=1\n"
+    let t = read_tested(7, text, false)
+    assert t.passed == 4 && t.failed == ["free", "big"] && !t.is_refused && t.key == 7
+    assert t.text == "FAILED free, b.bloonk:4\n3 != 4\nFAILED big, lib/b.bloonk:16\nblood trap: integer_overflow in app:a.b.f at lib/b.bloonk:16:29\nfailed: too big"
+    let good = read_tested(7, "ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0\n", true)
+    assert is_good(good) && good.passed == 1 && good.text.is_empty()
+    let refused = read_tested(7, "[check] rejected type_mismatch: no\n", false)
+    assert refused.is_refused && !is_good(refused) && refused.text == "[check] rejected type_mismatch: no"
+}
+
+test "only news is told" {
+    let good = Tested { key: 1, passed: 1, failed: [], is_refused: false, text: "", is_told: false }
+    let bad = Tested { failed: ["a"], ..good.clone() }
+    let worse = Tested { failed: ["a", "b"], ..good.clone() }
+    let broken = Tested { is_refused: true, ..good.clone() }
+    let cases: Vec<(Option<Tested>, Tested, bool)> = [
+        (.None, good.clone(), true), (.None, bad.clone(), false), (.Some(good.clone()), bad.clone(), false),
+        // Nobody heard of the bad tests, so nobody needs to hear that they are good.
+        (.Some(bad.clone()), good.clone(), true), (.Some(bad.clone()), bad.clone(), false),
+        (.Some(Tested { is_told: true, ..bad.clone() }), good.clone(), false), (.Some(Tested { is_told: true, ..bad.clone() }), bad.clone(), true),
+        (.Some(Tested { is_told: true, ..bad.clone() }), worse.clone(), false), (.Some(Tested { is_told: true, ..bad.clone() }), broken.clone(), false),
+        (.Some(Tested { is_told: true, ..good.clone() }), good.clone(), true),
+    ]
+    for (old, new, is_told) in cases { assert after_tests(old, new.clone()).is_told == is_told }
+    assert test_news("b.bloonk", worse).starts_with("bloonk: after the last change, 2 tests fail in `b.bloonk`: a, b. See")
+    assert test_news("b.bloonk", good) == "bloonk: the tests of `b.bloonk` pass again\n"
+}
+
+/// The keys of four files, when the file `change` has one more function.
+priv fn keys_after(change: str) -> Map<str, u64> {
+    let all: Vec<Source> = []
+    for (name, text) in [
+        ("a", "(ns a (:require [b :as b])) (deftest t (is true))"), ("b", "(ns b (:require [c :as c]))"), ("c", "(ns c (:require [a :as a]))"), ("d", "(ns d) (deftest t (is true))"),
+    ] {
+        let source: Option<Source> = try read_source(name, "/${name}.bloonk", if name == change { "${text} (defn new [] 1)" } else { text.clone() })
+        if source is .Some(s) { all.push(s.clone()) }
+    }
+    keys_of(all, 1)
+}
+
+test "a test needs the code of other files" {
+    let before = keys_after("")
+    assert before.len() == 2
+    for (change, a, d) in [("a", true, false), ("b", true, false), ("c", true, false), ("d", false, true), ("", false, false)] {
+        let after = keys_after(change)
+        assert (after.lookup("a") != before.lookup("a")) == a && (after.lookup("d") != before.lookup("d")) == d
+    }
+}

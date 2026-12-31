@@ -34,6 +34,13 @@ priv fn short_edn(v: Val) -> str {
     if text.char_count() > 60 { "${std.text.from_utf8_lossy(std.bytes.of_str(text)[..60])}.." } else { text }
 }
 
+/// For a test: both values when they are not equal.
+pub fn differs(a: Val, b: Val) -> Option<str> {
+    if a == b { return .None }
+    let (x, y) = (edn(a), edn(b))
+    .Some(if x.char_count() + y.char_count() > 80 { "   ${x}\n!= ${y}" } else { "${x} != ${y}" })
+}
+
 /// As in Clojure, a list and a vector with the same items are equal, and `1` is not `1.0`.
 impl std.Eq for Val {
     fn eq(a: Val, b: Val) -> bool {

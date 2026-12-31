@@ -10,6 +10,7 @@ priv fn runtime_signature(path: str) -> str {
         "Bad" => "pub struct Bad",
         "bad" => "pub fn bad(message: str) -> Bad",
         "wrong" => "pub fn wrong(wanted: str, v: Val) -> Bad",
+        "differs" => "pub fn differs(a: Val, b: Val) -> Option<str>",
         "val" => "pub fn val<T: Data>(x: T) -> Val",
         "found_or" => "pub fn found_or<T: Data>(found: Option<T>, other: Val) -> Val",
         "to" => "pub fn to<T: Data>(v: Val) -> T fails { Bad }",
@@ -2202,7 +2203,7 @@ priv const MOST_MACROS: u64 = 1_000_000
 /// Runs `text` with at most `steps` steps. `answer` gets each effect that the code does not handle itself: its name, the number
 /// of its values, and the values. Before the first step, it is known that the program has an answer for each of them.
 pub fn run_guest(text: str, steps: i64, effects: Vec<(str, u64)>, answer: (str, u64, Vec<bloonk.data.Val>) -> Result<bloonk.data.Val, bloonk.data.Bad>) -> bloonk.data.Val fails { bloonk.data.Bad } {
-    let g = Program { codes: [], ready: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: [] }
+    let g = new_program([])
     let n = try { guest_code(mut g, text, effects)? } catch {
         Error { at, message } => fail bloonk.data.Bad { message: "line ${at.line}, column ${at.col}: ${message}", data: .Nil },
     }
@@ -2578,9 +2579,24 @@ priv struct Maker {
     start: u64
     targets: Vec<u64>
     is_core: bool
+    /// The place of the form that the next step belongs to.
+    at: Pos
+    notes: Notes
 }
 
-priv fn new_maker(is_core: bool) -> Maker { Maker { names: [], next: 0, most: 0, steps: [], start: 0, targets: [], is_core } }
+/// Where the steps of a function come from, for `why.blood`.
+priv struct Notes {
+    /// For each step: the place of its form, and how many names the code sees there.
+    spots: Vec<(Pos, u64)>
+    locals: Vec<Spotted>
+}
+
+/// The name number `depth` of the ones that the code sees, from the step `from` on, and the place of its value.
+priv struct Spotted { name: str, place: u64, depth: u64, from: u64 }
+
+priv fn new_maker(is_core: bool) -> Maker {
+    Maker { names: [], next: 0, most: 0, steps: [], start: 0, targets: [], is_core, at: Pos { line: 1, col: 1 }, notes: Notes { spots: [], locals: [] } }
+}
 
 /// Makes the steps of all functions in `g` that have none.
 priv fn make_ready(mut g: Program) fails { Error } {
@@ -2610,23 +2626,32 @@ priv fn make_code(mut g: Program, n: u64, around: Vec<str>, is_part: bool) fails
     g.ready[n].places = m.most
     g.ready[n].is_part = is_part
     g.ready[n].steps = m.steps.clone()
+    g.notes.insert(n, m.notes.clone())
 }
 
 priv fn new_place(mut m: Maker, name: str) -> u64 {
     let at = m.next
-    m.names.push((name.clone(), at))
+    name_place(mut m, name, at)
     m.next += 1
     m.most = std.num.max(m.most, m.next)
     at
 }
 
-priv fn put_step(mut m: Maker, move s: bloonk.data.Step) { m.steps.push(move s) }
+priv fn name_place(mut m: Maker, name: str, place: u64) {
+    m.notes.locals.push(Spotted { name: name.clone(), place, depth: m.names.len(), from: m.steps.len() })
+    m.names.push((name.clone(), place))
+}
 
-priv fn push_value(mut m: Maker, move v: bloonk.data.Val) { m.steps.push(.Push(move v)) }
+priv fn put_step(mut m: Maker, move s: bloonk.data.Step) {
+    m.notes.spots.push((m.at, m.names.len()))
+    m.steps.push(move s)
+}
+
+priv fn push_value(mut m: Maker, move v: bloonk.data.Val) { put_step(mut m, .Push(move v)) }
 
 /// A jump whose goal comes later. `land` sets it.
 priv fn leap(mut m: Maker, move s: bloonk.data.Step) -> u64 {
-    m.steps.push(move s)
+    put_step(mut m, move s)
     m.steps.len() - 1
 }
 
@@ -2644,6 +2669,13 @@ priv fn data_of(f: Form) -> bloonk.data.Val fails { Error } {
 
 /// The steps that put the value of `f` on the stack. Without `wants`, nobody uses it.
 priv fn make(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { Error } {
+    let outer = m.at
+    m.at = f.at
+    make_steps(mut g, mut m, f, wants)?
+    m.at = outer
+}
+
+priv fn make_steps(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { Error } {
     match f.kind {
         .Sym(name) => make_name(g, mut m, f.at, name)?,
         .Vector(items) => make_group(mut g, mut m, .Vector, items)?,
@@ -2891,7 +2923,7 @@ priv fn make_match(mut g: Program, mut m: Maker, items: Vec<Form>, wants: bool) 
             }
         }
         let names = m.names.len()
-        if pattern.kind is .Sym(name) { m.names.push((name.clone(), value)) }
+        if pattern.kind is .Sym(name) { name_place(mut m, name, value) }
         make(mut g, mut m, items[i * 2 + 1], wants)?
         m.names.truncate(names)
         ends.push(leap(mut m, .Jump(0)))
@@ -3922,6 +3954,12 @@ priv struct Program {
     values: Map<str, bloonk.data.Val>
     /// The names from `(require '[clojure.string :as str])`.
     aliases: Vec<Alias>
+    /// Where the steps of each code come from.
+    notes: Map<u64, Notes>
+}
+
+priv fn new_program(aliases: Vec<Alias>) -> Program {
+    Program { codes: [], ready: [], functions: Map.new(), core: Map.new(), values: Map.new(), aliases: aliases.clone(), notes: Map.new() }
 }
 
 /// `(bloonk-fn 3)` stands for a `fn` whose code has the number 3.

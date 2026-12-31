@@ -421,7 +421,12 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             if inner.expr is .Pass(_) | .Owned(_) { return inner }
             .Pass(move inner)
         },
-        .Assert(x) => .Assert(own_test(mut a, x, live)),
+        .Assert(x) => {
+            let done = own_test(mut a, x, live)
+            // Blood shows the two values of a failed `==` only for its own simple types.
+            let is_data = x.expr is .Infix { op, args } && op == "==" && args.len() == 2 && has_val(mut a, args)
+            .Assert(if is_data && done.expr is .Infix { args, .. } { call(at, DIFFERS, args.clone()) } else { done })
+        },
         .Field { base, name, key } => {
             if name.is_empty() { fault(mut a, at, "only a map can have the key `:${key}`") }
             let field = Expr.Field { base: own(mut a, base, .Read, live), name: name.clone(), key: key.clone() }

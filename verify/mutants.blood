@@ -404,6 +404,31 @@ fn breaks() -> Vec<Break> { [
         broken: r#"!all[i].is_broken"#,
     },
     Break {
+        what: "a question waits for the tests", file: "compiler/nrepl.blood", check: .Dev,
+        right: r#"{ desk.with { d => !d.turns.is_empty() } }"#,
+        broken: r#"{ false }"#,
+    },
+    Break {
+        what: "a test does not run after a change in a file that it needs", file: "compiler/tester.blood", check: .Laws("compiler/tester_tests.blood"),
+        right: r#"if !todo.contains(name) { todo.push(name.clone()) }"#,
+        broken: r#"if todo.contains(name) { todo.push(name.clone()) }"#,
+    },
+    Break {
+        what: "the story of another failure", file: "compiler/why.blood", check: .Laws("compiler/why_tests.blood"),
+        right: r#"&& !shown_failure(s.failure).starts_with(a.failed)"#,
+        broken: r#"&& !shown_failure(s.failure).starts_with("failed")"#,
+    },
+    Break {
+        what: "the story ends where a failure was thrown again", file: "runtime/trace.blood", check: .Laws("compiler/why_tests.blood"),
+        right: r#"let is_same = m.failure is .Some(old) && old.message"#,
+        broken: r#"let is_same = m.failure is .Some(old) && old.message != old.message && old.message"#,
+    },
+    Break {
+        what: "a local of another place in the story", file: "compiler/why.blood", check: .Laws("compiler/why_tests.blood"),
+        right: r#"x.depth == depth && (x.from < l.at || x.from == 0)"#,
+        broken: r#"x.depth == depth"#,
+    },
+    Break {
         what: "an editor stops the wrong line", file: "compiler/nrepl.blood", check: .Editor,
         right: r#"        if id is .Some(x) && d.turns[i].to.id != x { continue }
 "#,

@@ -32,6 +32,10 @@ priv struct Desk {
     sessions: Map<str, str>
     turns: Vec<Turn>
     count: u64
+    /// What the tests of each file said last. The key is the path.
+    tests: Map<str, Tested>
+    /// Tests run now, without a question.
+    is_testing: bool
 }
 
 /// The REPL of one file. The path is empty for the one with no file.
@@ -76,7 +80,7 @@ priv fn nrepl(live: str) -> u8
     std.sys.Fs.write_atomic(".nrepl-port", port)?
     defer { if (try std.sys.Fs.read_text(".nrepl-port")).ok() is .Some(p) && p == port { remove_quiet(".nrepl-port") } }
     std.sys.Stdio.write_out("nREPL server started on port ${port} on host localhost - nrepl://localhost:${port}\n")?
-    let desk = std.sync.Mutex.new(Desk { clients: Map.new(), sessions: Map.new(), turns: [], count: 0 })
+    let desk = std.sync.Mutex.new(Desk { clients: Map.new(), sessions: Map.new(), turns: [], count: 0, tests: Map.new(), is_testing: false })
     let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
     scope {
         let runner = fork { run_jobs(desk, jobs, !live.is_empty()) }
@@ -94,32 +98,95 @@ priv fn nrepl(live: str) -> u8
 }
 
 /// Asks for a `nil` in `file` at the start, and after each change of the code in the package. So the file is loaded and
-/// compiled before the next line comes.
-priv fn watch(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, file: str) needs { std.sys.Fs, std.tasks.Tasks } {
+/// compiled before the next line comes. After a change, it also runs the tests that need the new code.
+priv fn watch(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, file: str) needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     if file.is_empty() { return }
     let to = To { client: WATCHER, session: "", id: .Int(0) }
     let _: Option<()> = try {
         let root = package_root(std.path.parent(std.path.resolve(file)?) ?? "/")?
+        // The tests of the code from before the start wait until somebody asks.
+        let known = (try test_keys(root)).ok() ?? Map.new()
+        let waiting: Vec<str> = []
         loop (seen: u64 = 0) {
             // A file can go away between two looks.
             let now = (try stamp(root)).ok() ?? seen
-            if now != seen { wait_in_line(desk, jobs, Job { to: to.clone(), is_load: false, code: "nil", ns: "", file: file.clone(), line: 0, column: 0 }) }
+            if now != seen {
+                wait_in_line(desk, jobs, Job { to: to.clone(), is_load: false, code: "nil", ns: "", file: file.clone(), line: 0, column: 0 })
+                for (path, key) in ((try test_keys(root)).ok() ?? known.clone()).entries() {
+                    if known.lookup(path) == .Some(key) { continue }
+                    known.insert(path.clone(), key)
+                    if !waiting.contains(path) { waiting.push(path.clone()) }
+                }
+            }
+            if !waiting.is_empty() && can_test(desk) {
+                let path = waiting[0].clone()
+                let result: Option<Option<Tested>> = try run_tests(path, known.lookup(path) ?? 0) { desk.with { d => !d.turns.is_empty() } }
+                desk.with { mut d => { d.is_testing = false } }
+                // A question came first, and after its answer the tests start again.
+                if result is .Some(.Some(t)) { keep_tests(desk, path, t) }
+                if !(result is .Some(.None)) { let _ = try waiting.remove(0) }
+            }
             std.tasks.sleep(std.time.millis(200))?
             continue(now)
         }
     }
 }
 
-/// Another number after each change of the code that people wrote. The files that Bloonk makes do not count.
+/// True when nobody waits for an answer. Then the next question waits until the tests are over.
+priv fn can_test(desk: std.sync.Mutex<Desk>) -> bool {
+    desk.with { mut d => {
+        d.is_testing = d.turns.is_empty()
+        d.is_testing
+    } }
+}
+
+/// Keeps a result, and shows it in the terminal of the server.
+priv fn keep_tests(desk: std.sync.Mutex<Desk>, path: str, t: Tested) needs { std.sys.Fs, std.sys.Stdio } {
+    let new = after_tests(desk.with({ d => d.tests.lookup(path) }), t.clone())
+    desk.with { mut d => { d.tests.insert(path.clone(), new.clone()) } }
+    let shown = (try shown_path(path)).ok() ?? path.clone()
+    let _ = try std.sys.Stdio.write_out(if t.is_refused { "${shown}: the tests cannot run\n" } else { "${shown}: ${t.passed} tests pass, ${t.failed.len()} fail\n" })
+}
+
+/// Adds the news of the tests to the answer of a question.
+priv fn tell_tests(desk: std.sync.Mutex<Desk>, to: To) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    let news: Vec<(str, Tested)> = []
+    desk.with { mut d => {
+        for path in std.Map.keys(d.tests) {
+            let .Some(t) = d.tests.lookup(path) else { continue }
+            if t.is_told { continue }
+            news.push((path.clone(), t.clone()))
+            d.tests.insert(path.clone(), Tested { is_told: true, ..t.clone() })
+        }
+    } }
+    for (path, t) in news { reply(desk, to, [entry("err", test_news((try shown_path(path)).ok() ?? path.clone(), t))]) }
+}
+
+/// `(run-tests)`: the tests of the file, as `bloonk test` runs them. A result for the same code is there already.
+priv fn answer_tests(desk: std.sync.Mutex<Desk>, job: Job, path: str) -> bool
+    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio }
+    fails { std.Malformed, std.sys.IoError }
+{
+    let shown = shown_path(path)?
+    let old = desk.with { d => d.tests.lookup(path) }
+    let key = test_keys(package_root(std.path.parent(path) ?? "/")?)?.lookup(path) ?? 0
+    if key == 0 && (try read(std.sys.Fs.read_text(path)?)) is .Ok(forms) && !forms.any({ f => is_test(f) }) {
+        reply(desk, job.to, [entry("err", "bloonk: `${shown}` has no tests: write one with `deftest`\n")])
+        return false
+    }
+    let t: Tested = if old is .Some(o) && key != 0 && o.key == key { o.clone() } else { run_tests(path, key) { is_stopped(desk) }? ?? return false }
+    desk.with { mut d => { d.tests.insert(path.clone(), Tested { is_told: true, ..t.clone() }) } }
+    if !t.text.is_empty() { reply(desk, job.to, [entry(if is_good(t) { "out" } else { "err" }, "${t.text}\n")]) }
+    if !t.is_refused { reply(desk, job.to, [entry("value", "{:pass ${t.passed}, :fail ${t.failed.len()}}"), entry("ns", ns_in(std.sys.Fs.read_text(path)?))]) }
+    is_good(t)
+}
+
+/// Another number after each change of the code that people wrote.
 // ponytail: this looks at each file five times a second. For a package with many thousands of files, ask the system for changes.
 priv fn stamp(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
-    let files: Vec<str> = []
-    list_files(root, ".bloonk", mut files)?
-    let own = files.clone()
-    list_files(root, ".blood", mut files)?
+    let (files, blood) = own_files(root)?
     let out: u64 = 1
-    for path in files {
-        if path.ends_with(".blood") && (own.contains(path.replace(".blood", ".bloonk")) || path.ends_with("/bloonk_data.blood")) { continue }
+    for path in both(files, blood) {
         let s = std.sys.Fs.stat(path)?
         out = std.hash.xxh64(std.bytes.of_str("${path} ${s.len} ${s.modified.ns}"), out)
     }
@@ -284,15 +351,18 @@ priv fn go_to(desk: std.sync.Mutex<Desk>, session: str, ns: str) {
 
 /// Runs the lines of all editors, one after another.
 priv fn run_jobs(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, is_live: bool)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
     let all: Vec<Running> = []
     loop {
         let .Some(job) = (try jobs.recv()).ok() else { break }
+        // Tests hold the lock of the package, and they end when they see this question.
+        while desk.with({ d => d.is_testing }) { let _ = try std.tasks.sleep(std.time.millis(1)) }
         let is_ok = !is_stopped(desk) && run_job(desk, mut all, job, is_live)
         let was_stopped = !is_ok && is_stopped(desk)
         if !is_ok && !was_stopped { reply(desk, job.to, [status(["eval-error"]), entry("ex", "bloonk"), entry("root-ex", "bloonk")]) }
         desk.with { mut d => { let _ = try d.turns.remove(0) } }
+        if job.to.client != WATCHER { tell_tests(desk, job.to) }
         if is_ok && job.to.client == WATCHER { reply(desk, job.to, [entry("out", "${job.file} is loaded\n")]) }
         reply(desk, job.to, [status(if was_stopped { ["done", "interrupted"] } else { ["done"] })])
         continue
@@ -327,6 +397,7 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job, is_
             reply(desk, job.to, [entry("value", "nil"), entry("ns", wanted)])
             return true
         }
+        if job.code.trim() == "(run-tests)" && !path.is_empty() { return answer_tests(desk, job, path)? }
         let i: u64 = 0
         while i < all.len() && all[i].path != path { i += 1 }
         let shown = shown_path(path)?

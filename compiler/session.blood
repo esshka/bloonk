@@ -116,6 +116,22 @@ priv fn latest(forms: Vec<Form>) -> Vec<Form> {
     out
 }
 
+/// What `with_new` made, after all macros: the definitions with the `ns` first, the names of the new ones, and the code that runs.
+priv fn split_steps(forms: Vec<Form>) -> (Vec<Form>, Vec<str>, Vec<Form>) {
+    let is_after = false
+    let top = [forms[0].clone()].to_vec()
+    let names: Vec<str> = []
+    let steps: Vec<Form> = []
+    for i in 1..forms.len() {
+        let f = forms[i]
+        if f.kind is .Nil && !is_after { is_after = true } else if is_definition(f) {
+            top.push(f.clone())
+            if is_after && head_name(f) != VALUE && !is_extension(f) && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
+        } else if is_after { steps.push(f.clone()) }
+    }
+    (top, names, steps)
+}
+
 /// `top` and `steps` with functions for records, protocols and methods.
 priv fn opened_types(top: Vec<Form>, steps: Vec<Form>) -> (Vec<Form>, Vec<Form>) fails { Error } {
     let out = open_multis(open_records(both(top, [joined_list(top[0].at, [sym(top[0].at, "do")], steps.clone())]))?)?
@@ -234,6 +250,23 @@ priv fn group_text(input: str, forms: Vec<Form>, group: Vec<Form>) -> str {
     cut(input, group[0].at, after)
 }
 
+/// The other files of the package. One with a mistake is not there.
+priv fn pages_of(s: Session) -> Vec<Page> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let files: Vec<str> = []
+    list_files(s.root, ".bloonk", mut files)?
+    let out: Vec<Page> = []
+    for path in files {
+        if path == std.path.join(s.root, std.path.join(s.folder, "${s.stem}.bloonk")) { continue }
+        let text = std.sys.Fs.read_text(path)?
+        let shown = shown_path(path)?
+        let _: Option<()> = try {
+            let forms = read(text)?
+            out.push(Page { shown, below: [], text: text.clone(), head: read_head(forms)?, forms: move forms })
+        }
+    }
+    out
+}
+
 /// Compiles part `part` of `input`, after all code in `text`. With no input, it only checks `text`.
 ///
 /// The new text of the session goes to `next`, and the host makes it `session` when the code ran well.
@@ -255,6 +288,12 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
         if is_test(f) { fail problem(f.at, "a REPL cannot run tests yet: put this into a file, and use `bloonk test`") }
     }
 
+    if look_of(group, old)? is .Some((word, name)) {
+        let session = Page { shown: s.shown.clone(), below: below(s, ""), text: text.clone(), forms: latest(read(text)?), head: read_head(with_new(old, [], ns)?)? }
+        std.sys.Stdio.write_out("${look(group[0].at, word, name, both([session].to_vec(), pages_of(s)?))?}\n")?
+        tell(s, "nil")?
+        return SAME
+    }
     let forms = with_new(old, group, ns)?
     if group.len() == 1 && head_name(group[0]) == "ns" && form_text(forms[0]) == form_text(with_new(old, [], ns)?[0]) {
         tell(s, "nil")?
@@ -263,27 +302,14 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     let source = Source { shown: "repl", folder: std.path.join(work, s.folder), stem: s.stem.clone(), text: whole.clone(), head: read_head(forms)?, forms: move forms }
     let needed = needed_files(work, s, source, input.is_empty())?
     let known_path = std.path.join(work, "known")
-    let is_changed = copy_package(s.root, work, std.path.join(s.folder, "${s.stem}.blood"))?
+    let is_changed = copy_package(s.root, work, std.path.join(s.folder, "${s.stem}.blood"), [made_path(x) for x in needed])?
     let known = read_known(known_path)?
     if is_changed { known = lasting(known) }
     let count = known.len()
     write_runtime(source.folder)?
     needed.push(source.clone())
-    let is_after = false
-    let top = [source.forms[0].clone()].to_vec()
-    let names: Vec<str> = []
-    let steps: Vec<Form> = []
-    let expanded = expand_file(source, needed)?
-    for i in 1..expanded.len() {
-        let f = expanded[i]
-        if f.kind is .Nil && !is_after { is_after = true } else if is_definition(f) {
-            top.push(f.clone())
-            if is_after && head_name(f) != VALUE && !is_extension(f) && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
-        } else if is_after { steps.push(f.clone()) }
-    }
-    let (opened, ready) = opened_types(latest(top), steps)?
-    top = opened
-    steps = ready
+    let (all_top, names, all_steps) = split_steps(expand_file(source, needed)?)
+    let (top, steps) = opened_types(latest(all_top), all_steps)?
     let has_names = with_names && !steps.is_empty()
     let names_form = names_function(top[0].at, ns, top)?
     if !steps.is_empty() { top.push(line_function(steps[0].at, [inline_main(f, top) for f in steps])) }

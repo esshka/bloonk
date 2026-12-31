@@ -1,0 +1,119 @@
+/// Tests for the story of a line that failed. `test/dev.sh` has the same in a live program.
+namespace bloonk
+
+priv const SHOP: str = """
+    (ns shop.main (:require [shop.tools :as t :refer [half]]))
+    (defn price [item]
+      (/ (:total item) (:count item)))
+    (defn report [items]
+      (map price items))
+    (defn sum-to [n :- i64] :- i64
+      {:pre [(>= n 0)] :post [(< % 100)]}
+      (loop [i :- i64 0, acc :- i64 0]
+        (if (> i n) acc (recur (+ i 1) (+ acc i)))))
+    (defn load-orders [path :- str] {:needs [std.sys.Fs] :fails [std.sys.IoError]}
+      (let [start (count path)]
+        (+ start (count (std.sys.Fs/read_text path)))))
+    (defn counted [{:keys [n] :as all}]
+      (let [twice (* 2 n) twice (inc twice)] (nth [1 2] twice)))
+    (defstruct User [name :- str age :- i64] {:derive [Data]})
+    (defn older [u :- User] :- i64 (+ (.-age u) (:years u)))
+    (defn lay [x] (let [a (atom 0)] (swap! a inc) (/ x @a)))
+    (defn deep [n] (if (= n 0) (+ 1 "a") (+ 1 (deep (- n 1)))))
+    (defmacro twice [x] `(let [v# ~x] (+ v# v#)))
+    (deftest prices (is (= 1 1)))
+    """
+
+priv const TOOLS: str = """
+    (ns shop.tools)
+    (defn cents [x]
+      (* 100 (:euros x)))
+    (defn half [x] (quot (cents x) (:by x)))
+    (defn first-of [cents] (nth cents 3))
+    """
+
+/// The story of the last part of `line`.
+priv fn reason_of(line: str, failed: str = "", values: str = "{}") -> str {
+    let kept: Map<str, bloonk.data.Val> = Map.new()
+    if (try bloonk.data.read_edn(values)).ok() is .Some(.Map(all)) { for (k, v) in all.entries() { if k is .Key(name) { kept.insert(name.clone(), v.clone()) } } }
+    try {
+        let tools = read(TOOLS)?
+        let other = Source { shown: "lib/tools.bloonk", folder: "", stem: "tools", text: TOOLS, head: read_head(tools)?, forms: move tools }
+        let above = (line.split("\n").len()).to_u32()
+        why(Asking {
+            input: "${line}\n", session: SHOP, part: line_parts(read(line)?).len() - 1, values: kept, others: [other], place: "repl",
+            below: [Below { shown: "main.bloonk", above }], failed: failed.clone(), most: 20_000,
+        })?
+    } catch { Error { message, .. } => "refused: ${message}" }
+}
+
+test "the call that fails, with the values around it" {
+    assert reason_of("(vec (report [{:total 10 :count 2} {:total 5 :count 0}]))") == """
+        failed: a number cannot be divided by zero
+          (/ (:total item) (:count item)) is (/ 5 0)
+          at price, main.bloonk:3
+              item = {:total 5, :count 0}
+          at map, item 2 of 2
+          at report, main.bloonk:5
+              items = [{:total 10, :count 2} {:total 5, :count 0}]
+          at repl:1
+        """
+}
+
+test "a value from the session, and locals" {
+    assert reason_of("(counted basket)", "", "{:basket {:n 3}}").contains("at counted, main.bloonk:14\n      all = {:n 3}\n      n = 3\n      twice = 7\n")
+    assert reason_of("1\n(def x (counted basket))", "", "{:basket {:n 3}}").ends_with("  at repl:2")
+}
+
+test "a local of another `let` is not in the story" {
+    assert reason_of("(do (let [a 1] (nth [] a)) (let [b 2] b))").ends_with("at repl:1\n      a = 1")
+    assert reason_of("(let [a (let [b 7] b)] (nth [] a))").ends_with("at repl:1\n      a = 7")
+}
+
+test "a function of another file" {
+    let said = reason_of("(half {:euros 3 :by 0})")
+    assert said.contains("(quot (cents x) (:by x)) is (quot 300 0)")
+    assert said.contains("at shop.tools/half, lib/tools.bloonk:4\n      x = {:euros 3, :by 0}")
+    // A parameter hides the function with the same name.
+    assert reason_of("(t/first-of [1 2])").contains("(nth cents 3) is (nth [1 2] 3)")
+}
+
+test "a contract" {
+    assert reason_of("(sum-to -1)") == "failed: the `:pre` of `sum-to` is false: (>= n 0)\n  at sum-to, main.bloonk:7\n      n = -1\n  at repl:1"
+    assert reason_of("(sum-to 50)").contains("at sum-to, main.bloonk:7\n      n = 50\n      % = 1275")
+}
+
+test "work outside ends the steps" {
+    assert reason_of("(load-orders \"no.edn\")") == "  (std.sys.Fs/read_text \"no.edn\") needs more than plain data, so the failure is in it or comes after it\n  at load-orders, main.bloonk:12\n      path = \"no.edn\"\n      start = 6\n  at repl:1"
+    assert reason_of("(map lay [1 0])") == "  (lay 1) needs more than plain data, so the failure is in it or comes after it\n  at map, item 1 of 2\n  at repl:1"
+    // No `catch` hides it.
+    assert reason_of("(try (lay 1) (catch Exception _ (+ 1 \"a\")))").starts_with("  (lay 1) needs")
+}
+
+test "a struct is a map" { assert reason_of("(older (User {:name \"Ann\" :age 41}))").contains("(+ (.-age u) (:years u)) is (+ 41 nil)") }
+
+test "the place of a failure that code gives on" {
+    assert reason_of("(try (price {:total 1 :count 0}) (finally (println 1)))").contains("at price, main.bloonk:3")
+    assert reason_of("(do (try (price {:total 1 :count 0}) (catch Exception _ 1)) (price {:total 2 :count 0}))").contains("item = {:total 2, :count 0}")
+    assert reason_of("(do (try (price {:total 1 :count 0}) (catch Exception _ 1)) (+ 1 \"a\"))") == "failed: wanted a number, found `\"a\"`\n  (+ 1 \"a\")\n  at repl:1"
+}
+
+test "many calls and long values are short" {
+    let said = reason_of("(deep 100)")
+    assert said.contains(".. and 95 more calls") && said.split("\n").len() < 20
+    assert reason_of("(+ 1 (vec (range 500)))").split("\n")[1].len() < 200
+}
+
+test "a macro, and a function in a function" {
+    assert reason_of("(twice (+ 1 \"a\"))") == "failed: wanted a number, found `\"a\"`\n  (+ 1 \"a\")\n  at repl:1"
+    assert reason_of("(map (fn [x] (nth x 5)) [[1] [2]])") == "failed: there is no place 5 in a collection of 1\n  (nth x 5) is (nth [1] 5)\n  at fn, repl:1\n      x = [1]\n  at map, item 1 of 2\n  at repl:1"
+}
+
+test "no story is better than a wrong one" {
+    // The program did not fail like this, or not at all.
+    assert reason_of("(price {:total 1 :count 0})", "failed: something else") == ""
+    assert reason_of("(price {:total 1 :count 0})", "failed: a number cannot be divided by zero") != ""
+    assert reason_of("(throw (ex-info \"no\" {:a 1}))", "failed: no {:a 1}") == ""
+    assert reason_of("(+ 1 2)") == ""
+    assert reason_of("(loop [i 0] (recur (inc i)))") == ""
+}

@@ -1,0 +1,379 @@
+/// Tells why a line failed: the call that fails, its place in the files, and the values around it.
+///
+/// The compiled code is fast, and its failure has only a message. So after a failure the same forms run once more, step by step,
+/// in the machine of `runtime/machine.blood`. This changes nothing outside: a call that needs more than plain data ends the steps.
+namespace bloonk
+
+/// What the steps can cost. A longer calculation, or one with more data, gets no story: the steps are slower than the compiled code.
+priv const MOST_TOLD: u64 = 10_000_000
+
+/// A line that failed, as `compile` got it.
+priv struct Asking {
+    input: str
+    /// The text of the session.
+    session: str
+    part: u64
+    values: Map<str, bloonk.data.Val>
+    /// The other files that the session needs.
+    others: Vec<Source>
+    /// The names of the texts, see `text_place`.
+    place: str
+    below: Vec<Below>
+    /// What the user saw, or empty after a crash.
+    failed: str
+    /// What the steps can cost.
+    most: u64
+}
+
+/// The function that some code belongs to, as people write it, and its file: 0 is the session, and 1 the first of `others`.
+priv struct Owner { name: str, file: u64 }
+
+/// A file or the session, with the names that its code can use.
+priv struct Known {
+    aliases: Vec<Alias>
+    /// The key in `Program.functions` for each function: `price` in the session, and `app:tools:price` in another file.
+    keys: Map<str, str>
+    /// The structs that are plain data too.
+    structs: Vec<str>
+}
+
+/// The story of a line, or empty when the steps end in another way than the program did.
+priv fn why(a: Asking) -> str fails { Error } {
+    let mine = read(a.input)?
+    let all = read("${a.input}${a.session}")?
+    let old = [all[i].clone() for i in mine.len()..all.len()]
+    let parts = line_parts(mine)
+    if a.part >= parts.len() { return "" }
+    reason(a, all, old, parts[a.part])?
+}
+
+/// The same for the test `name` of the file `session`. There is no `input`.
+priv fn why_test(a: Asking, name: str) -> str fails { Error } {
+    let all = read(a.session)?
+    for f in all {
+        if head_name(f) != "deftest" || !(defines(f) is .Some(own) && own == name) { continue }
+        let .List(xs) = f.kind else { continue }
+        return reason(a, all, all, [joined_list(f.at, [sym(f.at, "do")], [plain_test(xs[i])? for i in 2..xs.len()])])?
+    }
+    ""
+}
+
+/// `f` with a failure for each `is` that is false.
+priv fn plain_test(f: Form) -> Form fails { Error } {
+    let .List(xs) = f.kind else { return f.clone() }
+    if head_name(f) == "is" && xs.len() == 2 {
+        return list(f.at, [sym(f.at, "if"), thrown(xs[1])?, Form { at: f.at, kind: .Nil }, list(f.at, [sym(f.at, "throw"), list(f.at, [sym(f.at, "ex-info"), text_form(f.at, "a test is false")])])])
+    }
+    list(f.at, [plain_test(x)? for x in xs])
+}
+
+/// `group` has the forms that ran after the code in `old`, and `all` is the text for the places.
+priv fn reason(a: Asking, all: Vec<Form>, old: Vec<Form>, group: Vec<Form>) -> str fails { Error } {
+    let whole = with_new(old, group, read_head(old)?.name)?
+    let (top, _, steps) = split_steps(expand_here(whole)?)
+    let (opened, ready) = opened_types(latest(top), steps)?
+    let files = [(opened.clone(), read_head(whole)?)].to_vec()
+    for o in a.others { files.push((opened_types(expand_here([f.clone() for f in o.forms if !is_test(f)])?, [])?.0, o.head.clone())) }
+    let line: Vec<Form> = [sym(opened[0].at, "do")]
+    for s in ready { line.push(if head_name(s) == "bloonk_session/put" && s.kind is .List(xs) { xs[2].clone() } else { inline_main(s, opened) }) }
+    let (g, owners, start) = told_program(files, list(opened[0].at, line), a.values)?
+    let found = bloonk.data.stop_at_failure(g.ready, g.values, bloonk.data.code_value(g.ready, start, []), a.most)
+    let .Some(s) = found else { return "" }
+    if s.failure.message != bloonk.data.OUTSIDE && !shown_failure(s.failure).starts_with(a.failed) { return "" }
+    let sources = [all.clone()].to_vec()
+    for o in a.others { sources.push(o.forms.clone()) }
+    let told = story(g, owners, s, a, sources)
+    if a.failed.is_empty() && s.failure.message != bloonk.data.OUTSIDE { "${shown_failure(s.failure)}\n${told}".trim_end().clone() } else { told }
+}
+
+/// As `show_failure` in `runtime/repl/session.blood.in`.
+priv fn shown_failure(e: bloonk.data.Bad) -> str {
+    let data = bloonk.data.kept(e.data)
+    if data is .Nil { "failed: ${e.message}" } else { "failed: ${e.message} ${bloonk.data.edn(data)}" }
+}
+
+/// The program for the machine, whose code it is, and the number of the code for `line`.
+priv fn told_program(files: Vec<(Vec<Form>, Head)>, line: Form, values: Map<str, bloonk.data.Val>) -> (Program, Map<u64, Owner>, u64) fails { Error } {
+    let keys: Map<str, str> = Map.new()
+    let structs: Vec<str> = []
+    for i in 0..files.len() {
+        for f in files[i].0 {
+            let .List(xs) = f.kind else { continue }
+            if xs.len() < 3 { continue }
+            let .Sym(name) = xs[1].kind else { continue }
+            let path = if i == 0 { name.clone() } else { "${files[i].1.name}.${name}" }
+            if head_name(f) == "defn" { keys.insert(path.clone(), path.replace(".", ":")) }
+            if head_name(f) == "defstruct" && derives_data(xs[xs.len() - 1]) { structs.push(path.clone()) }
+        }
+    }
+    // The first round finds the functions that need more than plain data, and then each of them only says so.
+    let closed: Vec<str> = []
+    loop {
+        let g = new_program(files[0].1.aliases)
+        g.values = values.clone()
+        let owners: Map<u64, Owner> = Map.new()
+        let used = [line.clone()].to_vec()
+        let more: Vec<str> = []
+        for i in 0..files.len() {
+            let known = known_names(files[i].0, files[i].1, i == 0, keys, structs)
+            for f in files[i].0 {
+                let .List(xs) = f.kind else { continue }
+                if head_name(f) != "defn" { continue }
+                let .Sym(name) = xs[1].kind else { continue }
+                let key = known.keys.lookup(name) ?? name.clone()
+                let from = g.codes.len()
+                let n: Option<u64> = if closed.contains(key) { .None } else { try add_told(mut g, mut used, f, key, known) }
+                if n is .None {
+                    let args = sym(f.at, REST)
+                    g.codes.push(PageCode { name: key.clone(), own: "", params: [REST], has_rest: true, body: outside_call(f.at, key, [args]), is_core: false, is_inner: false })
+                }
+                g.functions.insert(key.clone(), n ?? g.codes.len() - 1)
+                for k in from..g.codes.len() { owners.insert(k, Owner { name: if i == 0 { name.clone() } else { "${files[i].1.name}/${name}" }, file: i }) }
+            }
+        }
+        let own = known_names(files[0].0, files[0].1, true, keys, structs)
+        let from = g.codes.len()
+        let scope = part_scope()
+        let body = plain_code(line, own)?
+        refuse(body, false, own.aliases)?
+        let ready = lowered(mut g, mut scope, body)?
+        used.push(ready.clone())
+        g.codes.push(PageCode { name: "", own: "", params: [], has_rest: false, body: move ready, is_core: false, is_inner: false })
+        let start = g.codes.len() - 1
+        for k in from..g.codes.len() { owners.insert(k, Owner { name: "", file: 0 }) }
+        load_core(mut g, used)?
+        for i in 0..g.codes.len() { g.ready.push(header(g.codes[i])) }
+        let i: u64 = 0
+        while i < g.codes.len() {
+            if !g.codes[i].is_inner && g.ready[i].steps.is_empty() && (try make_code(mut g, i, [], false)) is .Err(e) {
+                if i == start || closed.contains(g.codes[i].name) { fail e.clone() }
+                more.push(g.codes[i].name.clone())
+            }
+            i += 1
+        }
+        if more.is_empty() { return (move g, move owners, start) }
+        closed.append_move(move more)
+        continue
+    }
+}
+
+priv fn known_names(forms: Vec<Form>, head: Head, is_session: bool, keys: Map<str, str>, structs: Vec<str>) -> Known {
+    let out = Known { aliases: head.aliases.clone(), keys: keys.clone(), structs: structs.clone() }
+    if is_session { return out }
+    for name in top_names(forms) {
+        if keys.lookup("${head.name}.${name}") is .Some(key) { out.keys.insert(name.clone(), key.clone()) }
+        if structs.contains("${head.name}.${name}") { out.structs.push(name.clone()) }
+    }
+    out
+}
+
+/// Adds the code of `f` without its types. Gives its number.
+priv fn add_told(mut g: Program, mut used: Vec<Form>, f: Form, key: str, k: Known) -> u64 fails { Error } {
+    let .List(xs) = f.kind else { fail problem(f.at, "") }
+    let from: u64 = 2
+    while from < xs.len() && xs[from].kind is .Text(_) { from += 1 }
+    let lists = lists_of(xs, from)
+    let items = [sym(f.at, "defn"), sym(f.at, key)].to_vec()
+    if lists.is_empty() { items.append_move(plain_list([xs[i].clone() for i in from..xs.len()], key, k)?) }
+    for l in lists { if l.kind is .List(ys) { items.push(list(l.at, plain_list(ys, key, k)?)) } }
+    for i in 2..items.len() { refuse(items[i], false, k.aliases)? }
+    let scope = part_scope()
+    let one = one_list(mut scope, f.at, items, 2, key)?
+    let n = add_code(mut g, mut scope, f.at, key, one, 2)?
+    used.push(g.codes[n].body.clone())
+    n
+}
+
+/// `[a b] body` for `[a :- T b] :- R {:needs [..] :pre [..] :post [..]} body`. A rule becomes a check.
+priv fn plain_list(xs: Vec<Form>, name: str, known: Known) -> Vec<Form> fails { Error } {
+    let .Vector(params) = xs[0].kind else { fail problem(xs[0].at, "") }
+    let k = known.clone()
+    let hidden: Vec<str> = []
+    note_locals(joined_list(xs[0].at, [sym(xs[0].at, "fn")], xs.clone()), mut hidden)
+    for x in hidden { let _ = k.keys.remove(x) }
+    // `(mut x)` changes what the caller has.
+    if params.any({ p => p.kind is .List(_) }) { fail problem(xs[0].at, "") }
+    let from = 1 + type_at(xs, 1).len()
+    let before: Vec<Form> = []
+    let after: Vec<Form> = []
+    if from + 1 < xs.len() && xs[from].kind is .Map(options) {
+        for i in 0..options.len() / 2 {
+            let .Key(word) = options[i * 2].kind else { continue }
+            if !(word == "pre" || word == "post") { continue }
+            let .Vector(rules) = options[i * 2 + 1].kind else { continue }
+            for r in rules {
+                let message = "the `:${word}` of `${told_name(name)}` is false: ${form_text(r)}"
+                let check = list(r.at, [sym(r.at, "if"), plain_code(r, k)?, Form { at: r.at, kind: .Nil }, list(r.at, [sym(r.at, "throw"), list(r.at, [sym(r.at, "ex-info"), text_form(r.at, message)])])])
+                if word == "pre" { before.push(check) } else { after.push(check) }
+            }
+        }
+        from += 1
+    }
+    let at = xs[0].at
+    let body: Vec<Form> = [plain_code(xs[i], k)? for i in from..xs.len()]
+    if !after.is_empty() {
+        after.push(sym(at, "%"))
+        body = [joined_list(at, [sym(at, "let"), Form { at, kind: .Vector([sym(at, "%"), joined_list(at, [sym(at, "do")], body.clone())]) }], move after)]
+    }
+    let out = [Form { at, kind: .Vector(without_types(params)) }].to_vec()
+    out.append_move(move before)
+    out.append_move(move body)
+    out
+}
+
+/// The names that a `let`, a `fn` or another form in `f` gives to its values. They hide functions.
+priv fn note_locals(f: Form, mut out: Vec<str>) {
+    if is_quoted(f) { return }
+    let .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) = f.kind else { return }
+    match head_name(f) {
+        "let" | "loop" | "if-let" => if xs.len() > 1 && xs[1].kind is .Vector(all) {
+            let pairs = without_types(all)
+            for i in 0..pairs.len() { if i % 2 == 0 { note_names(pairs[i], mut out) } }
+        },
+        "fn" | "defn" | "defmacro" => {
+            for x in xs {
+                if x.kind is .List(ys) && !ys.is_empty() && ys[0].kind is .Vector(_) { note_names(ys[0], mut out) }
+                if !(x.kind is .Vector(_)) { continue }
+                note_names(x, mut out)
+                break
+            }
+        },
+        "catch" => if xs.len() > 2 { note_names(xs[2], mut out) },
+        "match" => { for i in 1..xs.len() / 2 { note_names(xs[i * 2], mut out) } },
+        _ => (),
+    }
+    for x in xs { note_locals(x, mut out) }
+}
+
+priv fn without_types(xs: Vec<Form>) -> Vec<Form> { [xs[i].clone() for i in 0..xs.len() if type_at(xs, i).is_empty() && (i == 0 || type_at(xs, i - 1).is_empty())] }
+
+/// The call for the machine that ends the steps.
+priv fn outside_call(at: Pos, name: str, args: Vec<Form>) -> Form { joined_list(at, [sym(at, PERFORM), Form { at, kind: .Key(name.clone()) }], args.clone()) }
+
+/// `f` with the keys of functions for their names, and with no types. A call of anything else of Blood ends the steps.
+priv fn plain_code(f: Form, k: Known) -> Form fails { Error } {
+    if is_quoted(f) { return f.clone() }
+    match f.kind {
+        .Sym(name) => sym(f.at, k.keys.lookup(name) ?? k.keys.lookup(referred(k.aliases, name) ?? unalias(k.aliases, name)) ?? name.clone()),
+        .Vector(xs) => Form { at: f.at, kind: .Vector([plain_code(x, k)? for x in without_types(xs)]) },
+        .Map(xs) => Form { at: f.at, kind: .Map([plain_code(x, k)? for x in xs]) },
+        .Set(xs) => Form { at: f.at, kind: .Set([plain_code(x, k)? for x in xs]) },
+        .List(xs) => {
+            let head = head_name(f)
+            if head == "?" && xs.len() == 2 { return plain_code(xs[1], k)? }
+            // A struct is a map here.
+            if xs.len() == 2 && (k.structs.contains(head) || k.structs.contains(unalias(k.aliases, head))) { return plain_code(xs[1], k)? }
+            if xs.len() == 2 && head.len() > 2 && head.starts_with(".-") { return list(f.at, [Form { at: xs[0].at, kind: .Key(head[2..].clone()) }, plain_code(xs[1], k)?]) }
+            if head == "match" { for i in 1..xs.len() / 2 { check_pattern(xs[i * 2])? } }
+            let args: Vec<Form> = [plain_code(xs[i], k)? for i in 1..xs.len()]
+            if is_far(head, k) { return outside_call(f.at, head, args) }
+            joined_list(f.at, if xs.is_empty() { [] } else { [plain_code(xs[0], k)?] }, args)
+        },
+        _ => f.clone(),
+    }
+}
+
+/// The machine knows only patterns that are plain data.
+priv fn check_pattern(p: Form) fails { Error } {
+    if is_quoted(p) { return }
+    if p.kind is .Sym(name) && (is_upper(name) || name.contains(".") || name.contains("/")) { fail problem(p.at, "") }
+    if p.kind is .List(xs) {
+        if head_name(p) != "or" { fail problem(p.at, "") }
+        for i in 1..xs.len() { check_pattern(xs[i])? }
+    }
+}
+
+/// True for a name of Blood, or of another package.
+priv fn is_far(name: str, k: Known) -> bool {
+    if name.len() < 2 || !(name.contains("/") || name.contains(".")) || name.ends_with(".") { return false }
+    let path = unalias(k.aliases, name)
+    !k.keys.contains(path) && !name.starts_with("bloonk.data/") && !path.starts_with(STRING_HOME) && kind_name(name) is .None && async_name(k.aliases, name) is .None && !is_task_word(name)
+}
+
+/// `app.tools/price` for the key `app:tools:price`. The runtime has names such as `map-later'` for parts of `map`.
+priv fn told_name(key: str) -> str {
+    let last = key.rfind(":") ?? return key.replace("'", "")
+    let path = key.replace(":", ".")
+    "${path[..last]}/${path[last + 1..]}"
+}
+
+/// More calls than this are the same function again and again.
+priv const MOST_LEVELS: u64 = 8
+
+priv fn story(g: Program, owners: Map<u64, Owner>, s: bloonk.data.Stopped, a: Asking, sources: Vec<Vec<Form>>) -> str {
+    let is_outside = s.failure.message == bloonk.data.OUTSIDE
+    let call = "(${std.text.join(both([told_name(s.name)], [short(v) for v in told_args(g, s)]), " ")})"
+    let out: Vec<str> = []
+    if is_outside { out.push("  ${call} needs more than plain data, so the failure is in it or comes after it") }
+    let levels: Vec<str> = []
+    for i in 0..s.levels.len() {
+        let l = s.levels[i]
+        let .Some(n) = l.code else { levels.push("  at ${l.name}, item ${l.item} of ${l.count}"); continue }
+        let .Some(owner) = owners.lookup(n) else {
+            if !g.codes[n].name.ends_with("'") && !g.codes[n].is_inner { levels.push("  at ${g.codes[n].name}") }
+            continue
+        }
+        let .Some(notes) = g.notes.lookup(n) else { continue }
+        let .Some((at, seen)) = notes.spots.get_cloned(l.at) else { continue }
+        // The code of a function that only ends the steps.
+        if is_outside && i == 0 && g.codes[n].name == s.name { continue }
+        if i == 0 && !is_outside && !s.name.is_empty() {
+            let form = find_form(sources[owner.file], at)
+            out.push(if form is .Some(f) && form_text(f) != call && f.kind is .List(_) { "  ${cut_text(form_text(f))} is ${call}" } else { "  ${call}" })
+        }
+        let (shown, line) = if owner.file == 0 { text_place(a.place, a.below, at.line) } else { (a.others[owner.file - 1].shown.clone(), at.line) }
+        let who = if g.codes[n].is_inner { "fn${if owner.name.is_empty() { "" } else { " in ${owner.name}" }}, " } else if owner.name.is_empty() { "" } else { "${owner.name}, " }
+        levels.push("  at ${who}${shown}:${line}${told_locals(notes, l, seen)}")
+    }
+    if out.is_empty() && !s.name.is_empty() { out.push("  ${call}") }
+    let n = levels.len()
+    // The user sees this line already.
+    if out.is_empty() && n == 1 && levels[0].starts_with("  at ${a.place}:") && !levels[0].contains("\n") { return "" }
+    for i in 0..n {
+        if n > MOST_LEVELS && i == MOST_LEVELS - 2 { out.push("  .. and ${n - MOST_LEVELS + 1} more calls") }
+        if n <= MOST_LEVELS || i < MOST_LEVELS - 2 || i == n - 1 { out.push(levels[i].clone()) }
+    }
+    std.text.join(out, "\n")
+}
+
+/// The values of the call that fails. A function that ends the steps has all of them in one list.
+priv fn told_args(g: Program, s: bloonk.data.Stopped) -> Vec<bloonk.data.Val> {
+    if s.args.len() == 1 && s.args[0] is .List(xs) && !s.levels.is_empty() && s.levels[0].code is .Some(n) && g.codes[n].name == s.name && g.codes[n].has_rest { return xs.clone() }
+    s.args.clone()
+}
+
+/// The names that the code sees, each on a line of its own.
+priv fn told_locals(notes: Notes, l: bloonk.data.Level, seen: u64) -> str {
+    let out: Vec<(str, str)> = []
+    for depth in 0..seen {
+        let last: Option<Spotted> = .None
+        for x in notes.locals { if x.depth == depth && (x.from < l.at || x.from == 0) { last = .Some(x.clone()) } }
+        let .Some(x) = last else { continue }
+        if x.name.is_empty() || x.name == "_" || x.name.starts_with("bloonk-") || x.name.ends_with("__auto__") || x.place >= l.places.len() { continue }
+        if l.places[x.place] is .Fn(_) { continue }
+        // The inner one of two locals with the same name counts.
+        out.retain({ o => o.0 != x.name })
+        out.push((x.name.clone(), short(l.places[x.place])))
+    }
+    std.text.join(["\n      ${name} = ${value}" for (name, value) in out], "")
+}
+
+priv fn short(v: bloonk.data.Val) -> str { cut_text(bloonk.data.edn(v)) }
+
+/// The start of a long text.
+priv fn cut_text(text: str) -> str {
+    let one = std.text.join(text.split("\n"), " ")
+    if one.char_count() <= 160 { return one }
+    let out = ""
+    for c in one.chars() { if out.char_count() < 160 { out.push_char(c) } }
+    "${out} .."
+}
+
+/// The form at a place, as the user wrote it.
+priv fn find_form(forms: Vec<Form>, at: Pos) -> Option<Form> {
+    for f in forms {
+        if f.at == at { return .Some(f.clone()) }
+        if f.kind is .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) && find_form(xs, at) is .Some(x) { return .Some(x.clone()) }
+    }
+    .None
+}

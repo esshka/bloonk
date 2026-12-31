@@ -52,12 +52,44 @@ How it works: a simple line, such as `(older ann)` or `(map six [1 2])`, runs at
 - These need the compiler: `let`, `fn`, macros, names such as `t/trim`, functions with `:needs`, `:fails` or `:types`, a new name for `def`, and the first line after a change of your code.
 - A simple line works on plain data, so wrong data is a failure when it runs. A compiled line with types can be refused before it runs.
 
+**Ask about the code** with `(source f)`, `(doc f)` and `(callers f)`. These answer at once, and know all files of the package:
+
+```text
+app.main=> (callers price)
+main.bloonk:7  report  (map price items)
+main.bloonk:19  prices  (price {:total 6 :count 2})
+```
+
 Limits:
 
 - `def` keeps plain data and types with `{:derive [Data]}`. For a function, write `defn`, or `(def f (fn [x] ..))`.
 - Blood checks all code together. If a new `defn` takes other parameters, give the functions that call it in the same line: `(defn f [a b] ..) (defn g [] (f 1 2))`.
-- There is no `*1`, no `run-tests`, and no atom outside a layer yet.
+- There is no `*1` and no atom outside a layer yet. `(run-tests)` works in [a live program](#a-live-program) and in editors.
 - Code in C of your own package cannot run in a REPL yet.
+
+### Why did it fail?
+
+After a failure, you see the call that failed, and the way to it:
+
+```text
+app.main=> (vec (report [{:total 10 :count 2} {:total 5 :count 0}]))
+failed: a number cannot be divided by zero
+  (/ (:total item) (:count item)) is (/ 5 0)
+  at price, main.bloonk:4
+      item = {:total 5, :count 0}
+  at map, item 2 of 2
+  at report, main.bloonk:7
+      items = [{:total 10, :count 2} {:total 5, :count 0}]
+  at repl:1
+```
+
+`is` stands between the code and its values. Under each function are its parameters and locals. `bloonk test` shows the same for a test that failed in the code that it calls. When the program stops, for example because of a `:pre`, you see which rule was false.
+
+How it works: your code runs as fast as before, and only a failure costs more. Then Bloonk runs the same line once more, step by step, in a small machine that keeps all values. This second run changes nothing outside:
+
+- It ends at the first call that needs more than plain data, such as a file, an atom or a function of Blood. You then see this call with its values, and `needs more than plain data`. The failure is in this call, or it comes after it.
+- When the second run ends in another way than your program did, you see only the message. A wrong story is worse than none. This happens with numbers of types such as `u8`, which have limits that the machine does not know.
+- A long calculation, or one with much data, has no story.
 
 ## A live program
 
@@ -76,6 +108,8 @@ main.bloonk is loaded
 - The values go to the output, and the mistakes to the error output. The exit code is 0, or 1 when the code failed, 2 when no server runs, and 3 when the code took too long.
 - Code can run for 60 seconds, or `--timeout 5`. `Ctrl-C` stops it too.
 - It is the same server as `bloonk nrepl`, so your [editor](#editors) can connect to it at the same time. All [rules of the REPL](#the-repl) count here.
+- **Your tests run by themselves.** After you save a file, the server runs the tests that need the changed code, in all files. The next answer says when a test fails, and when it passes again. `bloonk eval main.bloonk '(run-tests)'` shows the result of a file: `{:pass 3, :fail 0}`, or each failed test with its reason and the exit code 1.
+- A question does not wait for these tests: it stops them, and they start again after the answer. So a test should not change real files. Give it a fake layer, such as `std.sys.MemFs`.
 - Only the file that you name is ready before you ask. Another one, `bloonk eval lib/tools.bloonk '(f 1)'`, starts with its first question.
 
 This is also how a coding agent can work with Bloonk. The [plugin](README.md#for-coding-agents) for Claude Code and Codex teaches it.

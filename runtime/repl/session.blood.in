@@ -150,6 +150,9 @@ priv fn eval(names: bloonk.data.Val, v: bloonk.data.Val) -> bloonk.data.Val fail
     }
 }
 
-pub fn show_failure(message: str, data: bloonk.data.Val) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(if data is .Nil { "failed: ${message}" } else { "failed: ${message} ${bloonk.data.edn(data)}" })
+/// The file is for `compiler/why.blood`, which looks for the reason.
+pub fn show_failure(message: str, data: bloonk.data.Val) needs { std.sys.Fs, std.sys.Stdio } {
+    let text = if data is .Nil { "failed: ${message}" } else { "failed: ${message} ${bloonk.data.edn(data)}" }
+    std.sys.Stdio.eprintln(text)
+    let _ = try std.sys.Fs.write_atomic(FAILED, text)
 }

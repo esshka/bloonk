@@ -1,0 +1,41 @@
+/// The functions of the runtime that have no name in Clojure, for `machine.blood`.
+namespace bloonk.data
+
+/// The functions that only code from a macro, a pattern or a template calls.
+priv fn call_plain(name: str, args: Vec<Val>) -> Val fails { Bad } {
+    let n = args.len()
+    match name {
+        "ex-info" if n == 1 || n == 2 => failure_value(ex_info(args[0], if n == 2 { args[1].clone() } else { .Nil })),
+        "ex-message" if n == 1 => get(args[0], .Key("message")),
+        "ex-data" if n == 1 => get(args[0], .Key("data")),
+        "list_of" if n == 1 => list_of(items(args[0])?)?,
+        "vector_of" if n == 1 => vector_of(items(args[0])?)?,
+        "map_of" if n == 1 => map_of(items(args[0])?)?,
+        "set_of" if n == 1 => set_of(items(args[0])?)?,
+        "pattern_of" if n == 1 => if args[0] is .Text(source) { pattern_of(source) } else { .Nil },
+        "same" if n == 2 => .Bool(args[0] == args[1]),
+        "has_count" if n == 3 => .Bool(has_count(args[0], place_in(args[1]).to_i64(), is_true(args[2]))),
+        "no_list" if n == 2 => failure_value(no_list("${args[0]}", args[1])),
+        "no_method" if n == 2 => failure_value(no_method("${args[0]}", args[1])),
+        "items" if n == 1 => .Vector(items(args[0])?),
+        // The code of a sequence must be steps: nothing else counts what it does.
+        "later" if n == 2 => if args[0] is .Fn(f) && code_of(f) is .Some(_) { later(args[0], is_true(args[1]))? } else { fail wrong("a function", args[0]) },
+        "ready" if n == 1 => .Vector(ready(args[0])?),
+        "after_ready" if n == 1 => after_ready(args[0]),
+        "is_lazy" if n == 1 => .Bool(is_lazy(args[0])),
+        "is_endless" if n == 1 => .Bool(is_endless(args[0])),
+        "has_type" if n == 2 => .Bool(has_type(args[0], "${args[1]}")),
+        "record_from" if n == 2 => record_from("${args[0]}", args[1])?,
+        "no_type" if n == 3 => failure_value(no_type("${args[0]}", "${args[1]}", args[2])),
+        "in" if n == 2 => .Bool(args[0] is .Int(i) && i < count(args[1])?),
+        "after-this" if n == 1 => add(args[0], .Int(1))?,
+        "conj" if n == 2 => { let out = args[0].clone(); conj(mut out, args[1].clone())?; out },
+        "item" if n == 2 => item(args[0], place_in(args[1]))?,
+        "after" if n == 2 => after(args[0], place_in(args[1]))?,
+        // What `println` prints, for a sandbox.
+        "shown" => .Text(std.text.join([print(v) for v in args], " ")),
+        _ => fail bad("`${name}` cannot run here"),
+    }
+}
+
+priv fn place_in(v: Val) -> u64 { if v is .Int(i) && i > 0 { i.to_u64() } else { 0 } }
