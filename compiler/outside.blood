@@ -1,0 +1,59 @@
+/// Types from other files. Bloonk must see their fields, because plain data goes into them only through a check.
+namespace bloonk
+
+/// Asks Blood for each type in `ty` that this file does not define. `adapt` runs again when the answers are there.
+priv fn learn(mut a: Adapter, ty: str) {
+    if ty == VAL || !ty.contains(".") { return }
+    for word in type_words(ty) {
+        let parts = word.split(".")
+        let n = parts.len()
+        if n < 2 || parts[0] == "std" || parts[0] == "bloonk" || !is_upper(parts[n - 1]) { continue }
+        // `Shape.Circle` is a variant of `Shape`.
+        let owner = if is_upper(parts[n - 2]) { std.text.join([parts[i].clone() for i in 0..n - 1], ".") } else { word.clone() }
+        let key = "${DEFINITION}${owner}"
+        if find_type(a, owner) is .Some(_) || a.known.get_view(key) is .Some(_) || a.asks.contains(key) { continue }
+        a.asks.push(move key)
+    }
+}
+
+/// `random.p1.S`, `Vec` and `str` in `Vec<random.p1.S, str>`.
+priv fn type_words(ty: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < ty.len() {
+        let end = i
+        while end < ty.len() && (is_word(ty.byte(end)) || ty.byte(end) == '.' || ty.byte(end) == '#') { end += 1 }
+        if end > i { out.push(ty[i..end].clone()) }
+        i = end + 1
+    }
+    out
+}
+
+/// Puts the types that Blood told us about next to the types of this file.
+priv fn add_outside(mut a: Adapter) {
+    for key in std.Map.keys(a.known) {
+        if !key.starts_with(DEFINITION) || key.starts_with("${DEFINITION}std.") { continue }
+        let path = key[DEFINITION.len()..].clone()
+        let .Some(def) = read_definition(path, a.known.lookup(key) ?? "") else { continue }
+        a.types.push(TypeDef { shape: outside_shape(mut a, path, def.shape), ..def.clone() })
+    }
+}
+
+/// `shape` with full paths, and each type in it is learned too.
+priv fn outside_shape(mut a: Adapter, home: str, shape: Shape) -> Shape {
+    match shape {
+        .Struct(fields) => .Struct(outside_fields(mut a, home, fields)),
+        .Enum(variants) => .Enum([Variant { fields: outside_fields(mut a, home, v.fields), ..v.clone() } for v in variants]),
+        .Rule { .. } => shape.clone(),
+    }
+}
+
+priv fn outside_fields(mut a: Adapter, home: str, fields: Vec<Field>) -> Vec<Field> {
+    let out: Vec<Field> = []
+    for f in fields {
+        let ty = absolute(mut a, f.ty, home, [VAL, "Vec", "Map", "Option", "Set"])
+        learn(mut a, ty)
+        out.push(Field { ty: move ty, ..f.clone() })
+    }
+    out
+}

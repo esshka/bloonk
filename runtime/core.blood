@@ -1,0 +1,379 @@
+/// More functions of `clojure.core`. `core/functions.bloonk` has the ones that call a function of the user.
+namespace bloonk.data
+
+/// The names for `run_more`. `CORE` has the ones for `run`.
+pub const MORE: [str; 79] = [
+    "range", "into", "sort", "compare", "take", "drop", "take-last", "drop-last", "last", "butlast", "nth", "reverse", "distinct", "frequencies",
+    "partition", "partition-all", "interleave", "interpose", "zipmap", "flatten", "split-at", "get-in", "assoc-in", "merge", "select-keys", "find", "key", "val",
+    "max", "min", "abs", "even?", "odd?", "zero?", "pos?", "neg?", "identity", "keyword", "int", "long", "double", "number?", "integer?", "int?", "float?",
+    "fn?", "ifn?", "coll?", "sequential?", "some?", "true?", "false?", "boolean", "subs", "hash-map", "hash-set", "vector", "repeat", "peek", "pop", "subvec",
+    "replace", "seq", "not-empty", "empty", "ffirst", "parse-long", "parse-double", "bit-and", "bit-or", "bit-xor", "bit-not", "bit-shift-left", "bit-shift-right",
+    "list*", "==", "grouped'", "format", "record?",
+]
+
+pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
+    let n = args.len()
+    match name {
+        "range" if n == 0 => run_later("count-up'", .List([]))?,
+        "range" => range(args)?,
+        "into" if n == 0 => .Vector([]),
+        "into" if n == 1 => args[0].to_owned(),
+        "into" if n == 2 => into(args[0], items(args[1])?)?,
+        "sort" if n == 1 => .Vector(sorted(items(args[0])?)?),
+        "compare" if n == 2 => .Int(compared(args[0], args[1])?),
+        "take" if n == 2 => slice(args[1], 0, whole(args[0], std.i64.MIN, std.i64.MAX)?)?,
+        "drop" if n == 2 => slice(args[1], whole(args[0], std.i64.MIN, std.i64.MAX)?, std.i64.MAX)?,
+        "take-last" if n == 2 => if slice(args[1], count(args[1])? - std.num.max(whole(args[0], std.i64.MIN, std.i64.MAX)?, 0), std.i64.MAX)? is .Vector(xs) && !xs.is_empty() { .Vector(xs.clone()) } else { .Nil },
+        "drop-last" if n == 1 => slice(args[0], 0, count(args[0])? - 1)?,
+        "drop-last" if n == 2 => slice(args[1], 0, count(args[1])? - std.num.max(whole(args[0], std.i64.MIN, std.i64.MAX)?, 0))?,
+        "last" if n == 1 => {
+            let n = count(args[0])?
+            if n == 0 { .Nil } else { item(args[0], n.to_u64() - 1)? }
+        },
+        "butlast" if n == 1 => {
+            let xs = items(args[0])?
+            if xs.len() < 2 { .Nil } else { .List([xs[i].clone() for i in 0..xs.len() - 1]) }
+        },
+        "nth" if n == 2 || n == 3 => nth(args)?,
+        "reverse" if n == 1 => {
+            let xs = items(args[0])?
+            .List([xs[xs.len() - 1 - i].clone() for i in 0..xs.len()])
+        },
+        "distinct" if n == 1 => .Vector(items(set_from(items(args[0])?))?),
+        "frequencies" if n == 1 => {
+            let out: Map<Val, Val> = Map.new()
+            for x in items(args[0])? {
+                let before = if out.get_cloned(x) is .Some(.Int(k)) { k } else { 0 }
+                out.insert(x.clone(), .Int(before + 1))
+            }
+            .Map(move out)
+        },
+        "partition" if n >= 2 && n <= 4 => partition(args)?,
+        "partition-all" if n == 2 || n == 3 => parts(items(args[n - 1])?, amount(args[0])?, amount(args[n - 2])?, .None, true),
+        "interleave" => interleaved(args)?,
+        "interpose" if n == 2 => {
+            let out: Vec<Val> = []
+            for x in items(args[1])? {
+                if !out.is_empty() { out.push(args[0].to_owned()) }
+                out.push(x.clone())
+            }
+            .Vector(move out)
+        },
+        // The work of `group-by`, with the keys of all items.
+        "grouped'" if n == 2 => {
+            let ks = items(args[0])?
+            let xs = items(args[1])?
+            let out: Map<Val, Vec<Val>> = Map.new()
+            for i in 0..std.num.min(ks.len(), xs.len()) { out.push_entry(ks[i].clone(), xs[i].clone()) }
+            val(out)
+        },
+        "zipmap" if n == 2 => {
+            let ks = items(args[0])?
+            let xs = items(args[1])?
+            let out: Map<Val, Val> = Map.new()
+            for i in 0..std.num.min(ks.len(), xs.len()) { out.insert(ks[i].clone(), xs[i].clone()) }
+            .Map(move out)
+        },
+        "flatten" if n == 1 => {
+            let out: Vec<Val> = []
+            if args[0] is .List(_) | .Vector(_) { flatten(args[0], mut out)? }
+            .Vector(move out)
+        },
+        "split-at" if n == 2 => {
+            let at = whole(args[0], std.i64.MIN, std.i64.MAX)?
+            .Vector([slice(args[1], 0, at)?, slice(args[1], at, std.i64.MAX)?])
+        },
+        "get-in" if n == 2 || n == 3 => {
+            let at = args[0].to_owned()
+            for k in items(args[1])? {
+                let found = find(at, k)
+                if found is .None { return if n == 3 { args[2].to_owned() } else { .Nil } }
+                at = found ?? .Nil
+            }
+            at
+        },
+        "assoc-in" if n == 3 => assoc_in(args[0], items(args[1])?, 0, args[2])?,
+        "merge" => merge(args)?,
+        "select-keys" if n == 2 => {
+            let out: Map<Val, Val> = Map.new()
+            for k in items(args[1])? { if find(args[0], k) is .Some(x) { out.insert(k.clone(), x.clone()) } }
+            .Map(move out)
+        },
+        "find" if n == 2 => {
+            if !(args[0] is .Nil | .Map(_) | .Record(_) | .Vector(_)) { fail wrong("a map", args[0]) }
+            if find(args[0], args[1]) is .Some(x) { .Vector([args[1].to_owned(), x.clone()]) } else { .Nil }
+        },
+        "key" | "val" if n == 1 => if args[0] is .Vector(pair) && pair.len() == 2 { pair[if name == "key" { 0u64 } else { 1u64 }].clone() } else { fail wrong("an entry of a map", args[0]) },
+        "max" | "min" if n == 1 => args[0].to_owned(),
+        "max" | "min" if n > 1 => {
+            let out = args[0].to_owned()
+            if !is_number(out) { fail wrong("a number", out) }
+            for i in 1..n { if (if name == "max" { at_least(args[i], out)? } else { at_most(args[i], out)? }) { out = args[i].to_owned() } }
+            out
+        },
+        "abs" if n == 1 => if less(args[0], .Int(0))? { neg(args[0])? } else if args[0] is .Float(x) { .Float(std.f64.abs(x)) } else { args[0].to_owned() },
+        "even?" | "odd?" if n == 1 => .Bool((whole(args[0], std.i64.MIN, std.i64.MAX)? % 2 == 0) == (name == "even?")),
+        "zero?" if n == 1 => .Bool(at_least(args[0], .Int(0))? && at_most(args[0], .Int(0))?),
+        "pos?" if n == 1 => .Bool(more(args[0], .Int(0))?),
+        "neg?" if n == 1 => .Bool(less(args[0], .Int(0))?),
+        "==" if n > 0 => {
+            for x in args { if !is_number(x) { fail wrong("a number", x) } }
+            .Bool(in_order(args, { a, b => match try at_least(a, b) { .Ok(x) => if x { try at_most(a, b) } else { .Ok(false) }, .Err(e) => .Err(e.clone()) } })?)
+        },
+        "identity" if n == 1 => args[0].to_owned(),
+        "keyword" if n == 1 => match args[0] { .Key(_) => args[0].to_owned(), .Text(x) | .Sym(x) => .Key(x.clone()), _ => .Nil },
+        "int" | "long" if n == 1 => match args[0] {
+            .Int(_) => args[0].to_owned(),
+            .Float(x) => .Int(to_whole(x)?),
+            _ => fail wrong("a number", args[0]),
+        },
+        "double" if n == 1 => match args[0] { .Float(_) => args[0].to_owned(), .Int(x) => .Float(x.to_f64()), _ => fail wrong("a number", args[0]) },
+        "number?" if n == 1 => .Bool(is_number(args[0])),
+        "integer?" | "int?" if n == 1 => .Bool(args[0] is .Int(_)),
+        "float?" if n == 1 => .Bool(args[0] is .Float(_)),
+        "fn?" if n == 1 => .Bool(args[0] is .Fn(_)),
+        "ifn?" if n == 1 => .Bool(args[0] is .Fn(_) | .Key(_) | .Sym(_) | .Map(_) | .Set(_) | .Vector(_)),
+        "coll?" if n == 1 => .Bool(args[0] is .List(_) | .Vector(_) | .Map(_) | .Set(_) | .Record(_) | .Lazy(_)),
+        "sequential?" if n == 1 => .Bool(args[0] is .List(_) | .Vector(_) | .Lazy(_)),
+        "record?" if n == 1 => .Bool(args[0] is .Record(_)),
+        "some?" if n == 1 => .Bool(!(args[0] is .Nil)),
+        "true?" if n == 1 => .Bool(args[0] is .Bool(true)),
+        "false?" if n == 1 => .Bool(args[0] is .Bool(false)),
+        "boolean" if n == 1 => .Bool(is_true(args[0])),
+        "subs" if n == 2 || n == 3 => {
+            let .Text(s) = args[0] else { fail wrong("a string", args[0]) }
+            let cs = chars_of(s)
+            let to = if n == 3 { whole(args[2], 0, cs.len().to_i64())? } else { cs.len().to_i64() }
+            .Text(text_of(cs, whole(args[1], 0, to)?.to_u64(), to.to_u64()))
+        },
+        "hash-map" => {
+            if n % 2 != 0 { fail bad("`hash-map` has a key with no value") }
+            table(owned(args))
+        },
+        "hash-set" => set_from(owned(args)),
+        "vector" => .Vector(owned(args)),
+        "repeat" if n == 1 => run_later("repeat-later'", .List(owned(args)))?,
+        "repeat" if n == 2 => .Vector([args[1].to_owned() for _ in 0..std.num.max(whole(args[0], std.i64.MIN, 100_000_000)?, 0)]),
+        "peek" if n == 1 => match args[0] {
+            .Nil => .Nil,
+            .Vector(xs) => if xs.is_empty() { .Nil } else { xs[xs.len() - 1].clone() },
+            .List(xs) => xs.get_cloned(0) ?? .Nil,
+            _ => fail wrong("a vector or a list", args[0]),
+        },
+        "pop" if n == 1 => match args[0] {
+            .Nil => .Nil,
+            .Vector(xs) | .List(xs) => {
+                if xs.is_empty() { fail bad("`pop` of an empty collection") }
+                if args[0] is .Vector(_) { .Vector([xs[i].clone() for i in 0..xs.len() - 1]) } else { .List([xs[i].clone() for i in 1..xs.len()]) }
+            },
+            _ => fail wrong("a vector or a list", args[0]),
+        },
+        "subvec" if n == 2 || n == 3 => {
+            let .Vector(xs) = args[0] else { fail wrong("a vector", args[0]) }
+            let to = if n == 3 { whole(args[2], 0, xs.len().to_i64())? } else { xs.len().to_i64() }
+            let from = whole(args[1], 0, to)?
+            .Vector([xs[i.to_u64()].clone() for i in from..to])
+        },
+        "replace" if n == 2 => .Vector([find(args[0], x) ?? x.clone() for x in items(args[1])?]),
+        "seq" if n == 1 => rest_from(items(args[0])?, 0),
+        "not-empty" if n == 1 => if count(args[0])? == 0 { .Nil } else { args[0].to_owned() },
+        "empty" if n == 1 => match args[0] { .List(_) | .Lazy(_) => .List([]), .Vector(_) => .Vector([]), .Map(_) => table([]), .Set(_) => set_from([]), _ => .Nil },
+        "ffirst" if n == 1 => item(item(args[0], 0)?, 0)?,
+        "parse-long" if n == 1 => {
+            let .Text(s) = args[0] else { fail wrong("a string", args[0]) }
+            let digits = if s.starts_with("+") { s[1..].clone() } else { s.clone() }
+            let is_number_text = !digits.starts_with("+") && !(s.starts_with("+") && digits.starts_with("-"))
+            if is_number_text && (try std.num.parse_i64(digits)).ok() is .Some(x) { .Int(x) } else { .Nil }
+        },
+        "parse-double" if n == 1 => {
+            let .Text(s) = args[0] else { fail wrong("a string", args[0]) }
+            if (try std.num.parse_f64(string_trim(s))).ok() is .Some(x) { .Float(x) } else { .Nil }
+        },
+        "bit-and" | "bit-or" | "bit-xor" if n > 1 => {
+            let out = whole(args[0], std.i64.MIN, std.i64.MAX)?
+            for i in 1..n {
+                let x = whole(args[i], std.i64.MIN, std.i64.MAX)?
+                out = match name { "bit-and" => out & x, "bit-or" => out | x, _ => out ^ x }
+            }
+            .Int(out)
+        },
+        "bit-not" if n == 1 => .Int(whole(args[0], std.i64.MIN, std.i64.MAX)? ^ -1),
+        "bit-shift-left" | "bit-shift-right" if n == 2 => {
+            let x = whole(args[0], std.i64.MIN, std.i64.MAX)?
+            // As in Java, only the last 6 bits of the distance count.
+            let by = whole(args[1], std.i64.MIN, std.i64.MAX)? & 63
+            .Int(if name == "bit-shift-left" { x << by } else { x >> by })
+        },
+        "list*" if n > 0 => {
+            let last = items(args[n - 1])?
+            if n == 1 && last.is_empty() { return .Nil }
+            list_of([.Vector([args[i].to_owned() for i in 0..n - 1]), .Vector(last)])?
+        },
+        "format" if n > 0 => format(args)?,
+        _ => fail wrong_count(name, args.len()),
+    }
+}
+
+priv fn is_number(v: Val) -> bool { v is .Int(_) | .Float(_) }
+
+priv fn amount(v: Val) -> u64 fails { Bad } { whole(v, 1, std.i64.MAX)?.to_u64() }
+
+/// Items `from..to` as a vector. A place outside of `v` is no mistake.
+priv fn slice(v: Val, from: i64, to: i64) -> Val fails { Bad } {
+    if !(v is .Vector(_) | .List(_)) { return slice(.Vector(items(v)?), from, to)? }
+    let .Vector(xs) | .List(xs) = v else { return .Nil }
+    let end = std.num.min(to, xs.len().to_i64())
+    .Vector([xs[i.to_u64()].clone() for i in std.num.max(from, 0)..std.num.max(end, std.num.max(from, 0))])
+}
+
+priv fn range(args: [view Val]) -> Val fails { Bad } {
+    let n = args.len()
+    if n > 3 { fail wrong_count("range", args.len()) }
+    for x in args { if !is_number(x) { fail wrong("a number", x) } }
+    let at: Val = if n == 1 { .Int(0) } else { args[0].to_owned() }
+    let end = args[if n == 1 { 0u64 } else { 1u64 }].to_owned()
+    let by: Val = if n == 3 { args[2].to_owned() } else { .Int(1) }
+    let goes_up = more(by, .Int(0))?
+    let out: Vec<Val> = []
+    if !goes_up && !less(by, .Int(0))? {
+        if at == end { return .Vector([]) }
+        fail bad("`range` with the step 0 never ends")
+    }
+    while if goes_up { less(at, end)? } else { more(at, end)? } {
+        out.push(at.clone())
+        // The next number can be too big, and then this one was the last.
+        at = match try add(at, by) { .Ok(x) => x.clone(), .Err(_) => break }
+    }
+    .Vector(move out)
+}
+
+priv fn into(to: Val, xs: Vec<Val>) -> Val fails { Bad } {
+    let out = to.clone()
+    for x in xs { conj(mut out, x.clone())? }
+    out
+}
+
+/// `(into to from)` in place.
+pub fn pour(mut to: Val, from: Val) fails { Bad } { for x in items(from)? { conj(mut to, x.clone())? } }
+
+priv fn nth(args: [view Val]) -> Val fails { Bad } {
+    let i = whole(args[1], std.i64.MIN, std.i64.MAX)?
+    if args[0] is .Nil { return if args.len() == 3 { args[2].to_owned() } else { .Nil } }
+    let .List(xs) | .Vector(xs) = args[0] else { fail wrong("a vector or a list", args[0]) }
+    if i >= 0 && i < xs.len().to_i64() { return xs[i.to_u64()].clone() }
+    if args.len() == 3 { args[2].to_owned() } else { fail bad("there is no place ${i} in a collection of ${xs.len()}") }
+}
+
+/// `(partition n xs)`, `(partition n step xs)` and `(partition n step pad xs)`
+priv fn partition(args: [view Val]) -> Val fails { Bad } {
+    let n = args.len()
+    let size = amount(args[0])?
+    let step = if n > 2 { amount(args[1])? } else { size }
+    parts(items(args[n - 1])?, size, step, if n == 4 { .Some(items(args[2])?) } else { .None }, false)
+}
+
+priv fn parts(xs: Vec<Val>, size: u64, step: u64, pad: Option<Vec<Val>>, keeps_short: bool) -> Val {
+    let out: Vec<Val> = []
+    let from: u64 = 0
+    while from < xs.len() {
+        let part = [xs[i].clone() for i in from..std.num.min(xs.len() - from, size) + from]
+        if part.len() == size || keeps_short { out.push(.Vector(move part)) } else {
+            if pad is .Some(more) {
+                for x in more { if part.len() < size { part.push(x.clone()) } }
+                out.push(.Vector(move part))
+            }
+            break
+        }
+        if step >= xs.len() - from { break }
+        from += step
+    }
+    .Vector(move out)
+}
+
+priv fn interleaved(args: [view Val]) -> Val fails { Bad } {
+    let all = [items(x)? for x in args]
+    let out: Vec<Val> = []
+    let i: u64 = 0
+    while !all.is_empty() && all.all({ xs => i < xs.len() }) {
+        for xs in all { out.push(xs[i].clone()) }
+        i += 1
+    }
+    .Vector(move out)
+}
+
+priv fn flatten(v: Val, mut out: Vec<Val>) fails { Bad } {
+    match v { .List(_) | .Vector(_) | .Lazy(_) => { for x in items(v)? { flatten(x, mut out)? } }, _ => out.push(v.clone()) }
+}
+
+priv fn assoc_in(m: Val, ks: Vec<Val>, at: u64, x: Val) -> Val fails { Bad } {
+    let k = ks.get_cloned(at) ?? .Nil
+    let out = m.clone()
+    assoc(mut out, k.clone(), if at + 1 >= ks.len() { x.clone() } else { assoc_in(get(m, k), ks, at + 1, x)? })?
+    out
+}
+
+priv fn merge(args: [view Val]) -> Val fails { Bad } {
+    let out: Val = .Nil
+    for m in args {
+        if m is .Nil { continue }
+        if out is .Nil { out = m.to_owned() } else { conj(mut out, m.to_owned())? }
+    }
+    out
+}
+
+/// A whole number from one with a point: the part before the point.
+priv fn to_whole(x: f64) -> i64 fails { Bad } {
+    if !(x > -9223372036854775809.0 && x < 9223372036854775808.0) { fail bad(TOO_BIG) }
+    x.to_i64()
+}
+
+/// A stable order, with `compared`.
+priv fn sorted(xs: Vec<Val>) -> Vec<Val> fails { Bad } {
+    if xs.len() < 2 { return xs.clone() }
+    let half = xs.len() / 2
+    let a = sorted([xs[i].clone() for i in 0..half])?
+    let b = sorted([xs[i].clone() for i in half..xs.len()])?
+    let out: Vec<Val> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() || j < b.len() {
+        let takes_first = j >= b.len() || i < a.len() && compared(a[i], b[j])? <= 0
+        if takes_first {
+            out.push(a[i].clone())
+            i += 1
+        } else {
+            out.push(b[j].clone())
+            j += 1
+        }
+    }
+    out
+}
+
+/// Less than 0, 0, or more than 0, with the numbers of Java. Values of different kinds have no order.
+pub fn compared(a: Val, b: Val) -> i64 fails { Bad } {
+    match (a, b) {
+        (.Nil, .Nil) => 0,
+        (.Nil, _) => -1,
+        (_, .Nil) => 1,
+        (.Int(_) | .Float(_), .Int(_) | .Float(_)) => if less(a, b)? { -1 } else if more(a, b)? { 1 } else { 0 },
+        (.Text(x), .Text(y)) | (.Key(x), .Key(y)) | (.Sym(x), .Sym(y)) => compared_text(x, y),
+        (.Bool(x), .Bool(y)) => if x == y { 0 } else if x { 1 } else { -1 },
+        (.Vector(xs), .Vector(ys)) => {
+            if xs.len() != ys.len() { return if xs.len() < ys.len() { -1 } else { 1 } }
+            for i in 0..xs.len() {
+                let c = compared(xs[i], ys[i])?
+                if c != 0 { return c }
+            }
+            0
+        },
+        _ => fail bad("`${edn(a)}` and `${edn(b)}` have no order"),
+    }
+}
+
+/// The difference of the first two letters that are not the same, or of the lengths.
+priv fn compared_text(a: str, b: str) -> i64 {
+    let xs = chars_of(a)
+    let ys = chars_of(b)
+    for i in 0..std.num.min(xs.len(), ys.len()) { if xs[i] != ys[i] { return xs[i].to_i64() - ys[i].to_i64() } }
+    xs.len().to_i64() - ys.len().to_i64()
+}
