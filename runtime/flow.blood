@@ -1,0 +1,218 @@
+/// What transducers need: a value that ends a `reduce`, and what the steps remember. `core/functions.bloonk` has the steps as
+/// functions, and `compiler/flow.blood` puts them into one loop.
+namespace bloonk.data
+
+/// No function of the user can have a name with a blank.
+priv const REDUCED: str = "reduced value"
+priv const MEMORY: str = "value inside of a transducer"
+priv const HALTED: str = "value of a halt-when"
+priv const FLOW: str = "items on their way"
+priv const TO_CHAN: str = "items on their way into a channel"
+
+priv fn holder(name: str, move x: Val) -> Val { .Fn(Function { name: name.clone(), takes: 0, has_rest: true, code: { move _held, move _args => .Err(bad("this value is not a function")) }, held: [move x] }) }
+
+/// `(reduced x)`: a `reduce` ends with `x`.
+pub fn reduced(move x: Val) -> Val { holder(REDUCED, move x) }
+
+pub fn is_reduced(v: Val) -> bool { v is .Fn(f) && f.name == REDUCED }
+
+pub fn unreduced(move v: Val) -> Val {
+    if is_reduced(v) { held_in(move v) } else { v }
+}
+
+priv fn held_in(move v: Val) -> Val {
+    let .Fn(f) = move v else { return .Nil }
+    f.held.pop() ?? .Nil
+}
+
+pub fn ensure_reduced(move v: Val) -> Val { if is_reduced(v) { move v } else { reduced(move v) } }
+
+/// What a step gives after its last item.
+pub fn ended(is_last: bool, move acc: Val) -> Val { if is_last { ensure_reduced(move acc) } else { move acc } }
+
+// A function value cannot change. So a step that remembers something keeps it next to the value that goes through.
+
+/// `acc`, and what a step remembers until the next item. A `reduced` stays outside.
+pub fn remember(move memory: Val, move acc: Val) -> Val {
+    let is_end = is_reduced(acc)
+    let kept = holder(MEMORY, .Vector([move memory, unreduced(move acc)]))
+    if is_end { reduced(move kept) } else { kept }
+}
+
+/// The two parts of what `remember` made. `.None` for all else, and then `acc` stays as it is.
+priv fn opened(mut acc: Val) -> Option<(Val, Val)> {
+    let is_end = is_reduced(acc)
+    if is_end { acc = unreduced(move acc) }
+    let out: Option<(Val, Val)> = .None
+    if acc is .Fn(f) && f.name == MEMORY {
+        let whole = move acc
+        acc = .Nil
+        let .Fn(holds) = move whole else { return .None }
+        let .Vector(both) = holds.held.pop() ?? .Nil else { return .None }
+        let inner = both.pop() ?? .Nil
+        // A step of the user can go on with a `reduced`.
+        out = .Some((both.pop() ?? .Nil, if is_end { reduced(move inner) } else { inner }))
+    } else if is_end { acc = reduced(move acc) }
+    out
+}
+
+/// Takes out what the step remembers. At the first item, that is `start`. For a machine, `acc` stays as it was.
+pub fn memory(mut acc: Val, start: Val) -> Val {
+    let .Some((memory, inner)) = opened(mut acc) else { return start.clone() }
+    acc = remember(.Nil, move inner)
+    memory
+}
+
+pub fn passed(move acc: Val) -> Val { if opened(mut acc) is .Some((_, inner)) { inner } else { acc } }
+
+/// What the items of a `sequence` go into: a vector that is empty again after each item. A `halt-when` must know it, because
+/// there is no whole value.
+pub fn flow_start() -> Val { holder(FLOW, .Vector([])) }
+
+/// The same for a channel. As in `core.async`, a `halt-when` after the last item ends there without the last parts of the later
+/// steps, but the next `<!` asks all steps again and gets them.
+pub fn chan_start() -> Val { holder(TO_CHAN, .Vector([])) }
+
+pub fn is_flow(acc: Val) -> bool { is_flow_name(name_below(acc)) }
+
+pub fn goes_to_chan(acc: Val) -> bool { name_below(acc) == TO_CHAN }
+
+priv fn is_flow_name(name: str) -> bool { name == FLOW || name == TO_CHAN }
+
+/// True for a value so far that only the steps of Bloonk can read.
+priv fn is_hidden(v: Val) -> bool { v is .Fn(f) && (f.name == MEMORY || is_flow_name(f.name)) }
+
+/// The name of the function value below all memories. Empty for other values.
+priv fn name_below(acc: Val) -> str {
+    let .Fn(f) = acc else { return "" }
+    if f.name == MEMORY && f.held[0] is .Vector(both) && both.len() == 2 { name_below(both[1]) } else { f.name.clone() }
+}
+
+/// A `halt-when` ends with `x`. In a flow, `x` is the value so far.
+pub fn halted(move x: Val) -> Val { holder(HALTED, move x) }
+
+pub fn is_halted(acc: Val) -> bool { acc is .Fn(f) && f.name == HALTED }
+
+/// `acc` with the value of a `halt-when` in its place, below the memories of the steps before it.
+pub fn unhalted(move acc: Val) -> Val {
+    if opened(mut acc) is .Some((memory, inner)) { return remember(move memory, unhalted(move inner)) }
+    if is_halted(acc) { held_in(move acc) } else { acc }
+}
+
+/// The same in a loop: the `halt-when` with this number ends it with the item `x`, and `acc` waits for the end of the later steps.
+pub fn halted_at(number: i64, move acc: Val, move x: Val) -> Val { halted(.Vector([.Int(number), move acc, move x])) }
+
+pub fn is_halted_at(acc: Val, number: i64) -> bool { acc is .Fn(f) && f.name == HALTED && f.held[0] is .Vector(xs) && xs.len() == 3 && xs[0] == Val.Int(number) }
+
+/// Takes out that item, so that `acc` is the value so far again. Else it is `nil`.
+pub fn halt_item(mut acc: Val, number: i64) -> Val {
+    if !is_halted_at(acc, number) { return .Nil }
+    let whole = move acc
+    acc = .Nil
+    let .Vector(xs) = held_in(move whole) else { return .Nil }
+    let x = xs.pop() ?? .Nil
+    acc = xs.pop() ?? .Nil
+    x
+}
+
+/// Takes out the vector below the memories of all steps.
+pub fn below(mut acc: Val) -> Val {
+    let .Some((memory, inner)) = opened(mut acc) else {
+        let out = unreduced(move acc)
+        let name = name_below(out)
+        if !is_flow_name(name) {
+            acc = .Vector([])
+            return out
+        }
+        acc = holder(name, .Vector([]))
+        return held_in(move out)
+    }
+    let out = below(mut inner)
+    acc = remember(move memory, move inner)
+    out
+}
+
+/// `acc` with an empty vector there.
+pub fn emptied(move acc: Val) -> Val {
+    let _ = below(mut acc)
+    acc
+}
+
+// The same for the steps in a loop. There a memory is a local that changes in place.
+
+/// How many items can still pass after this one.
+pub fn count_down(mut left: Val) -> i64 fails { Bad } {
+    let n = std.i64.saturating_sub(whole(left, std.i64.MIN, std.i64.MAX)?, 1)
+    left = .Int(n)
+    n
+}
+
+/// The number of this item.
+pub fn count_up(mut next: Val) -> i64 {
+    let n = if next is .Int(i) { i } else { 0 }
+    next = .Int(n + 1)
+    n
+}
+
+/// True for the first item with this value.
+pub fn is_new(mut seen: Val, x: Val) -> bool fails { Bad } {
+    if contains(seen, x)? { return false }
+    conj(mut seen, x.clone())?
+    true
+}
+
+/// True when the item before was another one.
+pub fn is_other(mut last: Val, x: Val) -> bool {
+    if last is .Vector(xs) && xs.len() == 1 && xs[0] == x { return false }
+    last = .Vector([x.clone()])
+    true
+}
+
+pub fn let_all_pass(mut stops: Val) { stops = .Bool(false) }
+
+/// `x`, with `by` before it when it is not the first item.
+pub fn with_between(mut is_later: Val, by: Val, x: Val) -> Vec<Val> {
+    let out: Vec<Val> = if is_true(is_later) { [by.clone(), x.clone()] } else { [x.clone()] }
+    is_later = .Bool(true)
+    out
+}
+
+/// Puts `x` into `part`. When it has `n` items then, it is ready.
+pub fn add_to_part(mut part: Val, n: Val, x: Val) -> Val fails { Bad } {
+    conj(mut part, x.clone())?
+    if Val.Int(count(part)?) == n { rest_of_part(mut part) } else { .Nil }
+}
+
+/// Puts `x` with the key `k` into `part`. An item with another key makes the old part ready.
+pub fn add_by_key(mut part: Val, mut key: Val, k: Val, x: Val) -> Val fails { Bad } {
+    let done: Val = if key is .Vector(ks) && ks.len() == 1 && ks[0] != k { rest_of_part(mut part) } else { .Nil }
+    key = .Vector([k.clone()])
+    conj(mut part, x.clone())?
+    done
+}
+
+/// The items that are not in a ready part yet, or `nil`.
+pub fn rest_of_part(mut part: Val) -> Val {
+    if part is .Vector(xs) && xs.is_empty() { return .Nil }
+    let out = move part
+    part = .Vector([])
+    out
+}
+
+/// As in Clojure, the item after the last part of `partition-by` is gone when that part ended the `reduce`.
+pub fn after_part(mut part: Val, move acc: Val) -> Val {
+    if is_reduced(acc) { part = .Vector([]) }
+    move acc
+}
+
+/// `v` with an item that is ready, or `nil` when it has none.
+pub fn started(move v: Val) -> Val fails { Bad } {
+    match move v {
+        .Lazy(l) => {
+            let xs = grow(move l, 1)?
+            if xs is .List(ready) && ready.is_empty() { .Nil } else { xs }
+        },
+        .Vector(xs) => if xs.is_empty() { .Nil } else { .Vector(move xs) },
+        other => { let xs = items(other)?; if xs.is_empty() { .Nil } else { .Vector(move xs) } },
+    }
+}
