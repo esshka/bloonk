@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-31
+
 ### Added
 
 - See why your code failed. After a failure or a stop, the REPL, `bloonk eval` and `bloonk test` show the call that failed with its values, the line of each function on the way, and the locals there. The [guide](GUIDE.md#why-did-it-fail) shows it, and says for which code this works.
@@ -384,7 +386,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/esshka/bloonk/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/esshka/bloonk/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/esshka/bloonk/compare/v0.25.2...v0.26.0
 [0.25.2]: https://github.com/esshka/bloonk/compare/v0.25.1...v0.25.2
