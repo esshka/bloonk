@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.25.2] - 2026-12-31
+
 ### Fixed
 
 - Bloonk code inside a Blood file can print when the package `bloonk` comes from Git. Before, Blood refused it, and no right in your `package.blood` helped. Add the package again: `blood pkg remove bloonk`, then `blood pkg add github:esshka/bloonk@lib-v0.25.2 --caps Stdio`.
@@ -343,7 +345,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.25.1...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.25.2...HEAD
+[0.25.2]: https://github.com/esshka/bloonk/compare/v0.25.1...v0.25.2
 [0.25.1]: https://github.com/esshka/bloonk/compare/v0.25.0...v0.25.1
 [0.25.0]: https://github.com/esshka/bloonk/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/esshka/bloonk/compare/v0.23.1...v0.24.0
