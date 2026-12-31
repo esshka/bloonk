@@ -97,7 +97,8 @@ priv fn gives_part(a: Adapter, p: Parts, n: Node) -> bool {
         .Let { bindings, body } => if into_parts(n) is .Some(xs) { gives_part(a, p, xs[0]) } else { gives_part(a, seen_in(a, p, bindings), body) },
         .Loop { bindings, body } => gives_part(a, seen_in(a, p, bindings), body),
         .Match { arms, .. } => arms.any({ m => gives_part(a, hiding(p, [x.name.clone() for x in m.names]), m.body) }),
-        .Fold { acc, .. } => gives_part(a, p, acc.init),
+        // A `reduced` is no part.
+        .Fold { acc, body, ends, .. } => gives_part(a, p, acc.init) && (ends == Ends.Nothing || !has_reduced(a, body, [])),
         _ => false,
     }
 }
@@ -161,11 +162,11 @@ priv fn to_part(mut a: Adapter, p: Parts, n: Node) -> Node {
             }
             part_version(mut a, at, p, n.expr) ?? n.clone()
         },
-        .Fold { acc, item, source, body } => {
+        .Fold { acc, item, source, body, ends } => {
             let inner = Parts { slots: [], ..hiding(p, [acc.name.clone(), item.clone()]) }
             inner.names.push(acc.name.clone())
             let start = Binding { ty: .Some(HELD), is_guess: false, init: to_part(mut a, p, acc.init), ..acc.clone() }
-            Node { at, expr: .Fold { acc: start, item: item.clone(), source: to_value(mut a, p, source), body: to_part(mut a, inner, body) } }
+            Node { at, expr: .Fold { acc: start, item: item.clone(), source: to_value(mut a, p, source), body: to_part(mut a, inner, body), ends } }
         },
         .Loop { bindings, body } => {
             let (made, inner) = to_bindings(mut a, p, bindings)
@@ -213,9 +214,9 @@ priv fn to_value(mut a: Adapter, p: Parts, n: Node) -> Node {
             for b in bindings { inner = hiding(inner, bound_names(b)) }
             .Loop { bindings: move made, body: to_value(mut a, inner, body) }
         },
-        .Fold { acc, item, source, body } => {
+        .Fold { acc, item, source, body, ends } => {
             let inner = Parts { slots: [], ..hiding(p, [acc.name.clone(), item.clone()]) }
-            .Fold { acc: Binding { init: to_value(mut a, p, acc.init), ..acc.clone() }, item: item.clone(), source: to_value(mut a, p, source), body: to_value(mut a, inner, body) }
+            .Fold { acc: Binding { init: to_value(mut a, p, acc.init), ..acc.clone() }, item: item.clone(), source: to_value(mut a, p, source), body: to_value(mut a, inner, body), ends }
         },
         .Each { item, source, keep, body, is_whole } => {
             let inner = Parts { slots: [], ..hiding(p, [item.clone()]) }

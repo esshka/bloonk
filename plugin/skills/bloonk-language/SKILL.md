@@ -83,8 +83,7 @@ Bloonk refuses these. Write the other form at once:
 | `(run! println xs)`, `(map println xs)` | `(doseq [x xs] (println x))` |
 | `(for [[k v] m] ..)`, `doseq` or `map` over a map with a type, such as `{"a" 1}` | `(seq m)` in place of `m`. `{:a 1}` and all plain data need no `seq` |
 | `with-redefs`, `binding` | a service, and another layer in the test |
-| `(map inc)` with no list, `transduce` | `(->> xs (map inc) (reduce + 0))` |
-| `reduced` | `loop`, or `take-while` before the `reduce` |
+| `volatile!` in a transducer of your own | the steps that are there: `(distinct)`, `(take n)`, `(partition-all n)`, `(map-indexed f)`, in a `comp` |
 | `:while` in `for` | `(take-while f xs)` as the list |
 | `(first "abc")`, `(seq "abc")` | `subs`, or `(str/split "abc" #"")` |
 | `re-find`, `re-seq`, `re-matches`, groups `( )` | `str/split`, `str/includes?`, `str/index-of`. To check a text: `(and (not= s "") (= "" (str/replace s #"^[a-z]+$" "")))`. For numbers: `parse-long` |
@@ -105,6 +104,7 @@ These run, but they do something else than in Clojure, so they are worse:
 - A set and a map keep the order in which their items came. Clojure has another order, so `sort` before you compare the output of a port.
 - `a-b` and `a_b` are the same name for Blood, so use only one of them.
 - A function that you store or pass, such as `(partial f 1)`, cannot print or use files. Call such a function by its name, in a `doseq` or a `map`.
+- The steps of a transducer can print and use files when they stand **in the call**: `(into [] (comp (map read-one) (take 3)) files)`. Then they are one fast loop too. A transducer from a function or a `let` cannot.
 
 ## A program for the terminal
 
@@ -185,6 +185,7 @@ A function that prints, reads files or uses a clock says so. Plain calculations 
 | `defstruct`, `defenum`, `match`, `deftype` | Data and types |
 | records and protocols, or `defmulti` | Protocols and records, Methods |
 | which functions of Clojure are there | Functions and macros of Clojure |
+| `(into [] (map f) xs)`, `transduce`, `reduced` | Transducers |
 | `defmacro` | Macros |
 | `pmap`, `race`, `go`, `ref`, `dosync` | Tasks, Channels, Transactions |
 | code from an agent or a user, run safely | A sandbox for code that you do not trust |

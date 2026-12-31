@@ -11,24 +11,29 @@
 
 ; `(reduce f xs)`
 (defn reduce-first' [f xs]
-  (let [all (vec xs)]
-    (if (empty? all) (f) (reduce f (get all 0) (subvec all 1)))))
+  (if (bloonk.data/is_lazy xs)
+    (let [left (seq xs)] (if left (reduce f (first left) (rest left)) (f)))
+    (let [all (vec xs)]
+      (if (empty? all) (f) (reduce f (get all 0) (subvec all 1))))))
 
 (defn mapv [f & colls] (apply map f colls))
 (defn filterv [f xs] (filter f xs))
-(defn remove [f xs] (filter (fn [x] (not (f x))) xs))
+(defn remove [f & more] (if more (filter (fn [x] (not (f x))) (first more)) (filter-step' (fn [x] (not (f x))))))
 
-(defn map-indexed [f xs]
-  (if (bloonk.data/is_lazy xs)
-    (map f (range) xs)
-    (let [all (vec xs)]
-      (map (fn [i] (f i (get all i))) (range (count all))))))
+(defn map-indexed [f & more]
+  (let [xs (first more)]
+    (cond (nil? more) (map-indexed-step' f)
+          (bloonk.data/is_lazy xs) (map f (range) xs)
+          :else (let [all (vec xs)] (map (fn [i] (f i (get all i))) (range (count all)))))))
 
-(defn keep [f xs] (filter some? (map f xs)))
-(defn keep-indexed [f xs] (filter some? (map-indexed f xs)))
+(defn keep [f & more] (if more (filter some? (map f (first more))) (comp (map-step' f) (filter-step' some?))))
+(defn keep-indexed [f & more]
+  (if more (filter some? (map-indexed f (first more))) (comp (map-indexed-step' f) (filter-step' some?))))
 (defn mapcat [f & colls]
-  (let [parts (apply map f colls)]
-    (if (bloonk.data/is_lazy parts) (flat-later' parts) (vec (apply concat parts)))))
+  (if colls
+    (let [parts (apply map f colls)]
+      (if (bloonk.data/is_lazy parts) (flat-later' parts) (vec (apply concat parts))))
+    (comp (map-step' f) cat)))
 
 (defn some [f xs]
   (if (bloonk.data/is_lazy xs)
@@ -53,17 +58,20 @@
     (loop [i 0]
       (if (and (< i n) (f (get all i))) (recur (+ i 1)) i))))
 
-(defn take-while [f xs]
-  (if (bloonk.data/is_lazy xs)
-    (lazy-seq
-      (let [left (seq xs)]
-        (if (and left (f (first left))) (cons (first left) (take-while f (rest left))) nil)))
-    (let [all (vec xs)] (take (run-length' f all) all))))
+(defn take-while [f & more]
+  (let [xs (first more)]
+    (cond (nil? more) (take-while-step' f)
+          (bloonk.data/is_lazy xs)
+          (lazy-seq
+            (let [left (seq xs)]
+              (if (and left (f (first left))) (cons (first left) (take-while f (rest left))) nil)))
+          :else (let [all (vec xs)] (take (run-length' f all) all)))))
 
-(defn drop-while [f xs]
-  (if (bloonk.data/is_lazy xs)
-    (bloonk.data/later (fn [] (drop-run' f xs)) (bloonk.data/is_endless xs))
-    (let [all (vec xs)] (drop (run-length' f all) all))))
+(defn drop-while [f & more]
+  (let [xs (first more)]
+    (cond (nil? more) (drop-while-step' f)
+          (bloonk.data/is_lazy xs) (bloonk.data/later (fn [] (drop-run' f xs)) (bloonk.data/is_endless xs))
+          :else (let [all (vec xs)] (drop (run-length' f all) all)))))
 
 (defn drop-run' [f xs]
   (loop [left (seq xs)]
@@ -77,14 +85,16 @@
 (defn group-by [f xs] (grouped' (map f xs) xs))
 
 ; A part goes from `start` to the first item with another key.
-(defn partition-by [f xs]
-  (if (bloonk.data/is_lazy xs)
-    (runs-later' f xs)
-    (let [all (vec xs) ks (map f all) n (count all)]
-      (loop [i 1 start 0 out []]
-        (cond (> i n) out
-              (and (< i n) (= (get ks i) (get ks (- i 1)))) (recur (+ i 1) start out)
-              :else (recur (+ i 1) i (conj out (subvec all start i))))))))
+(defn partition-by [f & more]
+  (let [xs (first more)]
+    (cond (nil? more) (partition-by-step' f)
+          (bloonk.data/is_lazy xs) (runs-later' f xs)
+          :else
+          (let [all (vec xs) ks (map f all) n (count all)]
+            (loop [i 1 start 0 out []]
+              (cond (> i n) out
+                    (and (< i n) (= (get ks i) (get ks (- i 1)))) (recur (+ i 1) start out)
+                    :else (recur (+ i 1) i (conj out (subvec all start i)))))))))
 
 (defn runs-later' [f xs]
   (bloonk.data/later
@@ -264,3 +274,151 @@
         (vector? x) (map whole' (vec x))
         (seq? x) (apply list (map whole' x))
         :else x))
+
+; Transducers as values. When the steps stand in the call, such as in `(into [] (map f) xs)`, `compiler/flow.blood` makes one
+; loop from them. `lazy_name` calls the functions with one list of arguments, for `(map f)`, `(take n)` and others.
+
+; The function `f` of a step gets the next step, the value so far and an item.
+(defn step' [f]
+  (fn [rf]
+    (fn ([] (rf))
+        ([acc] (rf acc))
+        ([acc x] (f rf acc x)))))
+
+; A step that remembers something, `start` at first. `f` gets the memory too, and puts the new one next to the new value.
+; `end` gives the value after the last item. A `(mut acc)` moves the memory out: a copy for each item would be slow.
+(defn memory-step' [start f end]
+  (fn [rf]
+    (fn ([] (rf))
+        ([acc] (let [memory (bloonk.data/memory (mut acc) start)] (rf (end rf memory (bloonk.data/passed acc)))))
+        ([acc x] (let [memory (bloonk.data/memory (mut acc) start)] (f rf memory (bloonk.data/passed acc) x))))))
+
+(defn no-end' [rf memory acc] acc)
+(defn part-end' [rf part acc] (if (empty? part) acc (unreduced (rf acc part))))
+
+; These two are in most transducers, so they have one call less than with `step'`.
+(defn map-step' [& [f]]
+  (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (f x))) ([acc x & more] (rf acc (apply f x more))))))
+(defn filter-step' [& [f]] (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (if (f x) (rf acc x) acc)))))
+(defn replace-step' [& [m]] (map-step' (fn [x] (get m x x))))
+(defn take-while-step' [f] (step' (fn [rf acc x] (if (f x) (rf acc x) (reduced acc)))))
+(defn cat [rf] ((step' passing-reduce') rf))
+
+(defn take-step' [& [n]]
+  (memory-step' n
+    (fn [rf left acc x]
+      (let [next (if (pos? left) (rf acc x) acc)]
+        (bloonk.data/remember (dec left) (if (> left 1) next (ensure-reduced next)))))
+    no-end'))
+
+(defn drop-step' [& [n]]
+  (memory-step' n
+    (fn [rf left acc x] (if (pos? left) (bloonk.data/remember (dec left) acc) (bloonk.data/remember left (rf acc x))))
+    no-end'))
+
+(defn drop-while-step' [f]
+  (memory-step' true
+    (fn [rf drops acc x] (if (and drops (f x)) (bloonk.data/remember true acc) (bloonk.data/remember false (rf acc x))))
+    no-end'))
+
+(defn map-indexed-step' [f]
+  (memory-step' 0 (fn [rf i acc x] (bloonk.data/remember (inc i) (rf acc (f i x)))) no-end'))
+
+(defn distinct-step' [& _]
+  (memory-step' #{}
+    (fn [rf seen acc x]
+      (if (contains? seen x) (bloonk.data/remember seen acc) (bloonk.data/remember (conj seen x) (rf acc x))))
+    no-end'))
+
+(defn interpose-step' [& [by]]
+  (memory-step' false
+    (fn [rf is-later acc x]
+      (let [next (if is-later (rf acc by) acc)]
+        (bloonk.data/remember true (if (reduced? next) next (rf next x)))))
+    no-end'))
+
+(defn partition-all-step' [& [n]]
+  (memory-step' []
+    (fn [rf part acc x]
+      (let [part (conj part x)]
+        (if (= (count part) n) (bloonk.data/remember [] (rf acc part)) (bloonk.data/remember part acc))))
+    part-end'))
+
+; The memory has the key of a part before its items. As in Clojure, a `reduced` ends all without a new part.
+(defn partition-by-step' [f]
+  (memory-step' []
+    (fn [rf part acc x]
+      (let [k (f x)]
+        (cond (empty? part) (bloonk.data/remember [k x] acc)
+              (= (get part 0) k) (bloonk.data/remember (conj part x) acc)
+              :else (let [next (rf acc (subvec part 1))] (bloonk.data/remember (if (reduced? next) [] [k x]) next)))))
+    (fn [rf part acc] (if (empty? part) acc (unreduced (rf acc (subvec part 1)))))))
+
+; `(dedupe)` is a transducer, and the others here with a list are too when it is missing.
+(defn dedupe [& colls]
+  (if colls
+    (sequence (dedupe) (first colls))
+    (memory-step' []
+      (fn [rf last acc x] (if (= last [x]) (bloonk.data/remember last acc) (bloonk.data/remember [x] (rf acc x))))
+      no-end')))
+
+(defn take-nth [n & colls]
+  (if colls
+    (sequence (take-nth n) (first colls))
+    (comp (map-indexed-step' vector) (filter-step' (fn [[i _]] (zero? (rem i n)))) (map-step' second))))
+
+(defn completing [f & more]
+  (let [end (if more (first more) identity)]
+    (fn ([] (f)) ([acc] (end acc)) ([acc x] (f acc x)))))
+
+(defn transduce [xf f & more]
+  (let [start (if (next more) (first more) (f)) xs (last more)]
+    (if (= f conj)
+      (into-with' start xf xs)
+      (let [step (xf f)] (step (reduce step start xs))))))
+
+(defn end-of' [step memory] (let [last (step memory)] (bloonk.data/below (mut last))))
+
+; What `step` gives for the items of `all`, and its memory after them. After the last item, there is no memory.
+(defn flow' [step memory all is-last]
+  (let [n (count all)]
+    (loop [i 0 memory memory out []]
+      (if (< i n)
+        (let [next (step memory (get all i))]
+          (if (reduced? next)
+            [(into out (end-of' step (unreduced next))) nil]
+            (let [made (bloonk.data/below (mut next))] (recur (inc i) (bloonk.data/emptied next) (into out made)))))
+        (if is-last [(into out (end-of' step memory)) nil] [out memory])))))
+
+(defn flow-later' [step memory xs]
+  (lazy-seq
+    (let [left (seq xs)
+          [out memory] (if left (flow' step memory (bloonk.data/ready left) false) [(end-of' step memory) nil])]
+      (if (nil? memory) out (concat out (flow-later' step memory (bloonk.data/after_ready left)))))))
+
+(defn into-with' [& [to xf xs]]
+  (into to (if (bloonk.data/is_lazy xs) (flow-later' (xf conj) [] xs) (first (flow' (xf conj) [] (vec xs) true)))))
+
+; With more than one list, the first step gets an item of each.
+(defn sequence [xf-or-xs & more]
+  (let [xs (first more)]
+    (cond (nil? more) (if (bloonk.data/is_lazy xf-or-xs) xf-or-xs (apply list xf-or-xs))
+          (next more)
+          (sequence
+            (fn [rf] (let [step (xf-or-xs rf)] (fn ([] (step)) ([acc] (step acc)) ([acc all] (apply step acc all)))))
+            (apply map vector more))
+          (bloonk.data/is_lazy xs) (flow-later' (xf-or-xs conj) [] xs)
+          :else (apply list (into-with' [] xf-or-xs xs)))))
+
+(defn eduction [& more] (sequence (apply comp (butlast more)) (last more)))
+
+(defn reduce-later' [& [f start xs]]
+  (loop [acc start left xs]
+    (if (reduced? acc)
+      (unreduced acc)
+      (let [some (seq left)]
+        (if some (recur (passing-reduce' f acc (bloonk.data/ready some)) (bloonk.data/after_ready some)) acc)))))
+
+; `reduce`, but a `reduced` stays one, so that the work around it ends too.
+(defn passing-reduce' [f acc xs]
+  (reduce (fn [acc x] (let [next (f acc x)] (if (reduced? next) (reduced next) next))) acc xs))

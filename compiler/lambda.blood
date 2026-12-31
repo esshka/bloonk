@@ -91,13 +91,13 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     for i in 0..held.len() {
         let found: Option<str> = if find_local_type(a, held[i]) is .Some(l) { complete(l.ty) } else { .None }
         check_closed(mut a, at, found ?? VAL, "a function value")
-        bindings.push(taken(at, held[i], bare(found ?? VAL), "bloonk_held", first + i))
+        bindings.push(taken(a, at, held[i], bare(found ?? VAL), "bloonk_held", first + i))
     }
     // `bloonk.data.call` puts the value of the function after the ones that it holds.
-    if !own_name.is_empty() { bindings.push(taken(at, own_name, VAL, "bloonk_held", first + held.len())) }
-    for i in 0..params.len() { bindings.push(taken(params[i].at, params[i].name, params[i].ty, "bloonk_args", i)) }
+    if !own_name.is_empty() { bindings.push(taken(a, at, own_name, VAL, "bloonk_held", first + held.len())) }
+    for i in 0..params.len() { bindings.push(taken(a, params[i].at, params[i].name, params[i].ty, "bloonk_args", i)) }
     if !rest.is_empty() {
-        let more = call(at, "bloonk.data.rest_from", [name_node(at, "bloonk_args"), Node { at, expr: .Int("${params.len()}") }])
+        let more = if a.is_inside { call(at, "bloonk.data.rest_from", [name_node(at, "bloonk_args"), Node { at, expr: .Int("${params.len()}") }]) } else { call(at, "bloonk.data.left_of", [Node { at, expr: .Mut("bloonk_args") }]) }
         bindings.push(Binding { at, name: rest.clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: move more })
     }
     let result = body.clone()
@@ -108,7 +108,7 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     if bindings.len() > 0 { result = Node { at, expr: .Let { bindings: move bindings, body: move result } } }
     let item = Defn {
         at, name: code.clone(), doc: "", types: [], needs: [], fails: [BAD.clone()], pre: [], post: [], returns: VAL, body: move result,
-        params: [Param { at, name: "bloonk_held", ty: all.clone(), mode: .Borrow }, Param { at, name: "bloonk_args", ty: all.clone(), mode: .Borrow }],
+        params: [Param { at, name: x.clone(), ty: all.clone(), mode: if a.is_inside { .Borrow } else { .Change } } for x in ["bloonk_held", "bloonk_args"]],
     }
     // `late_form` writes the body of a `map` twice, and then a function in it comes twice too.
     let old = [l.item.name.clone() for l in a.lifted if l.item.at == at && l.item.body == item.body]
@@ -135,12 +135,12 @@ priv fn knowing(at: Pos, own_name: str, made: Expr) -> Expr {
     if own_name.is_empty() { made.clone() } else { call(at, "bloonk.data.named", [Node { at, expr: made.clone() }]).expr }
 }
 
-/// `name` as item `i` of the list `from`.
-priv fn taken(at: Pos, name: str, ty: str, from: str, i: u64) -> Binding {
-    Binding { at, name: name.clone(), keys: [], labels: [], ty: .Some(ty.clone()), is_guess: false, init: item_of(at, from, i) }
+/// `name` as item `i` of the list `from`. All of them come in this order, so each one is the first that is left. The code of all
+/// functions in a Blood file is one function, and it only reads its lists.
+priv fn taken(a: Adapter, at: Pos, name: str, ty: str, from: str, i: u64) -> Binding {
+    let init = if a.is_inside { call(at, "bloonk.data.at", [name_node(at, from), Node { at, expr: .Int("${i}") }]) } else { call(at, "bloonk.data.next_of", [Node { at, expr: .Mut(from.clone()) }]) }
+    Binding { at, name: name.clone(), keys: [], labels: [], ty: .Some(ty.clone()), is_guess: false, init }
 }
-
-priv fn item_of(at: Pos, from: str, i: u64) -> Node { call(at, "bloonk.data.at", [name_node(at, from), Node { at, expr: .Int("${i}") }]) }
 
 /// The functions from `own_lambda`, the ones after the first `from`. Each of them can make more.
 priv fn add_lifted(mut a: Adapter, from: u64, mut out: Vec<Item>) {

@@ -334,7 +334,9 @@ priv fn binder(name: str, at: Pos) -> str fails { Error } {
 }
 
 priv fn find_local(s: Scope, name: str) -> Option<str> {
-    for b in s.locals {
+    // The last one hides the others. `applied` in `flow.blood` gives a name another spelling.
+    for i in 0..s.locals.len() {
+        let b = s.locals[s.locals.len() - 1 - i]
         if b.name == name { return .Some(b.out.clone()) }
     }
     .None
@@ -509,6 +511,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         "ns" | "defn" | "defmulti" | "defmethod" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" => fail problem(at, "`${head}` can only be at the top level"),
         "instance?" | "satisfies?" => fail problem(at, "`${head}` takes the name of a type and a value"),
         "&" => fail problem(at, "`&` is not a function"),
+        _ if head.starts_with("bloonk.data/pull") => return pulled(mut s, at, head, items)?,
         _ if is_core_macro(head) || s.macros.contains(head) => fail problem(at, "`${head}` is a macro, not a value"),
         _ => (),
     }
@@ -644,9 +647,10 @@ priv fn operator(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     let is_ok = match head {
         "str" | "println" => true,
         "inc" | "dec" | "not" => n == 1,
-        "+" | "-" | "*" | "and" | "or" => n >= 1,
         // `is_core` has the function for the other numbers of values.
         "=" | "not=" | "<" | ">" | "<=" | ">=" if n > 0 && n != 2 => return .None,
+        "+" | "*" if n == 0 => return .None,
+        "+" | "-" | "*" | "and" | "or" => n >= 1,
         _ => n == 2,
     }
     if !is_ok { fail problem(at, "`${head}` cannot take ${n} values here") }

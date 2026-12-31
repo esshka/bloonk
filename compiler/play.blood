@@ -305,7 +305,10 @@ priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
     let all = (if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { "${CORE_FUNCTIONS}\n${TRAFFIC}" } else { CORE_FUNCTIONS }).split("\n(defn ")
     let chosen: Vec<Form> = []
     let used: Vec<str> = []
-    for f in forms { note_names(f, mut used) }
+    for f in forms {
+        note_names(f, mut used)
+        note_steps(f, mut used)
+    }
     if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { for name in ["pass_on'", "put_all'", "take_all'", "deal'", "collect'"] { used.push(name.clone()) } }
     if forms.any({ f => makes_lazy(f) }) { for name in LAZY_CODES { used.push(name.clone()) } }
     let is_in = [false for _ in all]
@@ -334,10 +337,32 @@ priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
 }
 
 /// The functions that `lazy_name` and `begin_whole` of the runtime call by their names.
-priv const LAZY_CODES: [str; 14] = [
-    "whole'", "count-up'", "repeat-later'", "map-later'", "map-all-later'", "filter-later'", "concat-later'", "concat-all-later'", "interleave-later'", "interpose-later'",
+priv const LAZY_CODES: [str; 15] = [
+    "whole'", "reduce-later'", "count-up'", "repeat-later'", "map-later'", "map-all-later'", "filter-later'", "concat-later'", "concat-all-later'", "interleave-later'", "interpose-later'",
     "partition-later'", "partition-all-later'", "distinct-later'", "zipmap-later'",
 ]
+
+/// The functions that `lazy_name` of the runtime calls for a transducer such as `(map f)`, and the number of its values.
+priv const STEP_CODES: [(str, u64, str); 9] = [
+    ("map", 1, "map-step'"), ("filter", 1, "filter-step'"), ("take", 1, "take-step'"), ("drop", 1, "drop-step'"), ("distinct", 0, "distinct-step'"),
+    ("interpose", 1, "interpose-step'"), ("partition-all", 1, "partition-all-step'"), ("replace", 1, "replace-step'"), ("into", 3, "into-with'"),
+]
+
+/// Adds the codes that `f` can need: for a call such as `(map f)`, and for `map` as a value.
+priv fn note_steps(f: Form, mut used: Vec<str>) {
+    if is_quoted(f) { return }
+    match f.kind {
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => {
+            for i in 0..xs.len() {
+                if xs[i].kind is .Sym(name) {
+                    let is_call = i == 0 && f.kind is .List(_)
+                    for (word, count, code) in STEP_CODES { if name == word && (!is_call || xs.len() == count + 1) && !used.contains(code) { used.push(code.clone()) } }
+                } else { note_steps(xs[i], mut used) }
+            }
+        },
+        _ => (),
+    }
+}
 
 /// True for code that can make a lazy sequence. All others come from one of these.
 priv fn makes_lazy(f: Form) -> bool {

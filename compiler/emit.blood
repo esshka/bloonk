@@ -431,7 +431,7 @@ priv fn emit_expr(mut w: Writer, n: Node) {
         },
         .Provide { layers, body } => emit_provide(mut w, layers, body, .Value),
         .Function { name, takes, has_rest, code, held } => {
-            put(mut w, "bloonk.data.function(${quoted(name)}, ${takes}, ${has_rest}, { held, args => try ${code}(held, args) }, [")
+            put(mut w, "bloonk.data.function(${quoted(name)}, ${takes}, ${has_rest}, { move held, move args => try ${code}(mut held, mut args) }, [")
             commas(mut w, held)
             put(mut w, "])")
         },
@@ -525,7 +525,7 @@ priv fn emit_expr(mut w: Writer, n: Node) {
             }
             put(mut w, "]")
         },
-        .Fold { acc, item, source, body } => {
+        .Fold { acc, item, source, body, .. } => {
             put(mut w, "{")
             w.indent += 1
             emit_bindings(mut w, [acc.clone()])

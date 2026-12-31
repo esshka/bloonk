@@ -201,7 +201,7 @@ priv fn built_type(mut a: Adapter, path: str, args: Vec<Node>) -> Option<str> {
 priv fn item_type(mut a: Adapter, source: Node) -> Option<str> {
     if is_late(mut a, source) { return item_type(mut a, at_once(source)) }
     let .Some(ty) = type_of(mut a, source) else { return .None }
-    if bare(ty) == VAL || is_unknown(source, ty) { return .Some(VAL) }
+    if bare(ty) == VAL || ty == UNIT || is_unknown(source, ty) { return .Some(VAL) }
     let args = type_args(ty)
     if last_part(type_head(ty)) == "Vec" && args.len() == 1 && args[0] != "?" { .Some(args[0].clone()) } else { .None }
 }
@@ -380,7 +380,7 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
             a.locals.truncate(kept)
             .Some("Vec<${ty ?? "?"}>")
         },
-        .Fold { acc, item, source, body } => fold_type(mut a, acc, item, source, body),
+        .Fold { acc, item, source, body, .. } => fold_type(mut a, acc, item, source, body),
         .Try { body, catches } => {
             let all: Vec<Beside> = [beside(mut a, body)]
             for c in catches {

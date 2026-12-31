@@ -65,7 +65,7 @@ priv fn plan_function(s: std.meta.Schema, info: std.meta.DefInfo, sig: std.meta.
     std.meta.items(w.b, [
         .Fn {
             name: "${info.name}_parts", needs: [], overflow: .Default, return_type: result, body: parts,
-            params: [std.meta.ParamSig { name: x.clone(), ty: vals, convention: .Read, attrs: [], refined: .None } for x in ["held", "args"]],
+            params: [std.meta.ParamSig { name: x.clone(), ty: vals, convention: .Move, attrs: [], refined: .None } for x in ["held", "args"]],
         },
         .Fn { name: "${info.name}_code", params: sig.params.clone(), return_type: sig.return_type, needs: move needs, overflow: .Default, body },
     ])
@@ -343,7 +343,7 @@ pub fn text_of<T: std.Show>(x: T) -> str { "${x}" }
 pub fn joined_text(parts: Vec<str>) -> str { std.text.join(parts, "") }
 
 /// A function value whose code is part number `n` of `code`. It holds the number, `code` itself, and then the values.
-pub fn inner_function(name: str, takes: u64, has_rest: bool, n: i64, values: Vec<bloonk.data.Val>, code: fn(Vec<bloonk.data.Val>, Vec<bloonk.data.Val>) -> Result<bloonk.data.Val, bloonk.data.Bad>) -> bloonk.data.Val {
+pub fn inner_function(name: str, takes: u64, has_rest: bool, n: i64, values: Vec<bloonk.data.Val>, code: fn(move Vec<bloonk.data.Val>, move Vec<bloonk.data.Val>) -> Result<bloonk.data.Val, bloonk.data.Bad>) -> bloonk.data.Val {
     let held: Vec<bloonk.data.Val> = [.Int(n), bloonk.data.function("", 0, false, code, [])]
     for v in values { held.push(v.clone()) }
     bloonk.data.function(name, takes, has_rest, code, move held)

@@ -11,12 +11,12 @@ priv fn count_on(held: Vec<Val>, _args: Vec<Val>) -> Val fails { Bad } {
 }
 
 priv fn numbers(from: i64, size: i64, end: i64) -> Val {
-    .Lazy(Lazy { ready: [], code: Function { name: "numbers", takes: 0, has_rest: false, code: { held, args => try count_on(held, args) }, held: [.Int(from), .Int(size), .Int(end)] }, is_endless: false })
+    .Lazy(Lazy { ready: [], code: Function { name: "numbers", takes: 0, has_rest: false, code: { move held, move args => try count_on(held, args) }, held: [.Int(from), .Int(size), .Int(end)] }, is_endless: false })
 }
 
 /// `n` items, and then code that fails.
 priv fn broken(n: i64) -> Val {
-    let code = Function { name: "broken", takes: 0, has_rest: false, code: { _, _ => .Err(bad("no more")) }, held: [] }
+    let code = Function { name: "broken", takes: 0, has_rest: false, code: { move _held, move _args => .Err(bad("no more")) }, held: [] }
     .Lazy(Lazy { ready: [Val.Int(i) for i in 0..n], code, is_endless: false })
 }
 

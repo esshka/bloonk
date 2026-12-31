@@ -1,0 +1,61 @@
+(ns demo.transducers (:require [clojure.string :as str]))
+
+; Steps for the items of a list, with no list between them. The tests also run on real Clojure.
+
+(defn orders []
+  ["ann;apple;3" "bo;pear;x" "ann;plum;4" "cy;apple;0" "bo;apple;2" "ann;pear;1"])
+
+(defn read-order [line]
+  (let [[who what n] (str/split line #";")]
+    {:who who :what what :n (parse-long n)}))
+
+; A transducer is a value: this one reads lines, and drops the bad ones.
+(defn good-orders []
+  (comp (map read-order)
+        (filter (fn [order] (and (:n order) (pos? (:n order)))))))
+
+(defn count-of [lines]
+  (transduce (comp (good-orders) (map :n)) + 0 lines))
+
+(defn by-person [lines]
+  (transduce (good-orders)
+             (completing (fn [all order] (update all (:who order) (fnil + 0) (:n order))))
+             {} lines))
+
+; The steps stand in the call, so the compiler makes one loop from them.
+(defn first-two-people [lines]
+  (into [] (comp (map read-order) (map :who) (distinct) (take 2)) lines))
+
+; A transducer of your own: each item comes twice.
+(defn twice [rf]
+  (fn ([] (rf))
+      ([all] (rf all))
+      ([all x] (let [once (rf all x)] (if (reduced? once) once (rf once x))))))
+
+; `reduced` ends a `reduce` at once, also on a list with no end.
+(defn first-sum-over [limit xs]
+  (reduce (fn [sum x] (if (> sum limit) (reduced sum) (+ sum x))) 0 xs))
+
+(deftest the-same-steps-for-many-results
+  (is (= (count-of (orders)) 10))
+  (is (= (by-person (orders)) {"ann" 8 "bo" 2}))
+  (is (= (into #{} (comp (good-orders) (map :what)) (orders)) #{"apple" "plum" "pear"}))
+  (is (= (sequence (comp (good-orders) (map :n)) (orders)) [3 4 2 1])))
+
+(deftest the-loop-ends-early
+  (is (= (first-two-people (orders)) ["ann" "bo"]))
+  (is (= (into [] (comp (filter odd?) (map (fn [x] (* x x))) (take 3)) (range)) [1 9 25]))
+  (is (= (first-sum-over 20 (range)) 21)))
+
+(deftest steps-that-remember
+  (is (= (into [] (partition-all 2) [1 2 3]) [[1 2] [3]]))
+  (is (= (into [] (comp (partition-by odd?) (map count)) [1 3 2 5 7 9]) [2 1 3]))
+  (is (= (into [] (comp (dedupe) (interpose 0)) [1 1 2 2 1]) [1 0 2 0 1])))
+
+(deftest your-own-step
+  (is (= (into [] twice [1 2]) [1 1 2 2]))
+  (is (= (into [] (comp (map inc) twice (take 3)) [1 2 3]) [2 2 3])))
+
+(defn main []
+  (println (by-person (orders)))
+  (println (first-two-people (orders))))

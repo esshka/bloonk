@@ -251,8 +251,7 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "a function with a name does not get its own value", file: "runtime/function.blood", check: .Laws("runtime/data_tests.blood"),
-        right: r#"                held.push(f.clone())
-"#,
+        right: r#"if it.knows_itself { held.push(f.clone()) }"#,
         broken: "",
     },
     Break {
@@ -563,5 +562,50 @@ fn breaks() -> Vec<Break> { [
         what: "a `map` with code of its own needs the end of each list", file: "compiler/lazy.blood", check: .Forms,
         right: r#"if is_whole || !is_val"#,
         broken: r#"if keep.expr is .Bool(true) || is_whole || !is_val"#,
+    },
+    Break {
+        what: "a `take` in a loop ends too early", file: "compiler/flow.blood", check: .Forms,
+        right: r#"op: "<", args: [left, zero]"#,
+        broken: r#"op: "<", args: [zero, left]"#,
+    },
+    Break {
+        what: "the last part of a `partition-by` gets lost", file: "compiler/flow.blood", check: .Forms,
+        right: r#"word.starts_with("partition") { continue }"#,
+        broken: r#"word.starts_with("partition-all") { continue }"#,
+    },
+    Break {
+        what: "a `reduced` ends only the inner loop", file: "compiler/flow.blood", check: .Forms,
+        right: r#"body, ends: .LoopsAround }"#,
+        broken: r#"body, ends: .Loop }"#,
+    },
+    Break {
+        what: "a name in a step of a transducer is the one from around it", file: "compiler/analyze.blood", check: .Laws("compiler/flow_tests.blood"),
+        right: r#"s.locals[s.locals.len() - 1 - i]"#,
+        broken: r#"s.locals[i]"#,
+    },
+    Break {
+        what: "a `reduced` goes into a ref", file: "compiler/part.blood", check: .Laws("compiler/flow_tests.blood"),
+        right: r#"|| !has_reduced(a, body, []))"#,
+        broken: r#"|| !has_reduced(a, acc.init, []))"#,
+    },
+    Break {
+        what: "a step of a transducer takes the memory of the next one too", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
+        right: r#"acc = remember(.Nil, move inner)"#,
+        broken: r#"acc = move inner"#,
+    },
+    Break {
+        what: "a `reduced` gets lost in the memory of a step", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
+        right: r#"if is_end { reduced(move kept) } else { kept }"#,
+        broken: r#"kept"#,
+    },
+    Break {
+        what: "a function value gets its arguments in the wrong order", file: "runtime/function.blood", check: .Laws("runtime/flow_tests.blood"),
+        right: r#"xs.remove(0) ?? .Nil"#,
+        broken: r#"xs.pop() ?? .Nil"#,
+    },
+    Break {
+        what: "a `reduce` in a machine does not end at a `reduced`", file: "runtime/machine.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"is_reduced(t.stack[t.stack.len() - 1]) && i > 0"#,
+        broken: r#"is_reduced(t.stack[t.stack.len() - 1]) && i > 9"#,
     },
 ] }

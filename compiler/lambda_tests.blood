@@ -2,11 +2,11 @@ namespace bloonk
 
 test "a function value holds copies of the locals that it uses" {
     let out = dynamic("(defn f [n :- i64, s] (fn [x] (g x n s)))\n(defn g [a b c] a)")?
-    assert out.contains("function(\"t.a/fn:2:23\", 1, false, { held, args => try bloonk_fn_0(held, args) }, [val(n), s.clone()])")
+    assert out.contains("function(\"t.a/fn:2:23\", 1, false, { move held, move args => try bloonk_fn_0(mut held, mut args) }, [val(n), s.clone()])")
     let made = out[(out.find("pub fn bloonk_fn_0") ?? 0)..]
-    assert made.starts_with("pub fn bloonk_fn_0(bloonk_held: Vec<Val>, bloonk_args: Vec<Val>) -> Val\n    fails { Bad }")
-    assert made.contains("let n: i64 = to<i64>(at(bloonk_held, 0))?;")
-    assert made.contains("let x: Val = at(bloonk_args, 0);")
+    assert made.starts_with("pub fn bloonk_fn_0(mut bloonk_held: Vec<Val>, mut bloonk_args: Vec<Val>) -> Val\n    fails { Bad }")
+    assert made.contains("let n: i64 = to<i64>(next_of(mut bloonk_held))?;")
+    assert made.contains("let x: Val = next_of(mut bloonk_args);")
 }
 
 test "names of functions are values" {
@@ -28,8 +28,8 @@ test "a function in a loop stays in the loop" {
 
 test "a function with a name gets its own value after the ones that it holds" {
     let out = dynamic("(defn f [k] (fn down [n] (if (= n 0) k (down (- n 1)))))")?
-    assert out.contains("named(function(\"t.a/fn:2:13\", 1, false, { held, args => try bloonk_fn_0(held, args) }, [k.clone()]))")
-    assert out.contains("let k: Val = at(bloonk_held, 0);") && out.contains("let down: Val = at(bloonk_held, 1);")
+    assert out.contains("named(function(\"t.a/fn:2:13\", 1, false, { move held, move args => try bloonk_fn_0(mut held, mut args) }, [k.clone()]))")
+    assert out.contains("let k: Val = next_of(mut bloonk_held);") && out.contains("let down: Val = next_of(mut bloonk_held);")
     // Without a name, a function costs what it did before.
     assert !dynamic("(defn f [k] (fn [n] k))")?.contains("named(")
 }

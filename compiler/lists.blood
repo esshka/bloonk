@@ -174,7 +174,7 @@ priv fn taken_apart(mut s: Scope, at: Pos, all: Form, params: Vec<Form>, xs: Vec
     while i < opened.params.len() {
         let name = if is_sym(opened.params[i], "_") { part_name(mut s, at) } else { opened.params[i].clone() }
         let ty = type_at(opened.params, i + 1)
-        let word = if is_sym(name, REST) { "bloonk.data/after" } else { "bloonk.data/item" }
+        let word = if is_sym(name, REST) { "bloonk.data/pull-rest" } else { "bloonk.data/pull" }
         for to_same in [false, true] {
             let part = [name.clone()].to_vec()
             for x in ty { part.push(x.clone()) }
@@ -193,6 +193,13 @@ priv fn taken_apart(mut s: Scope, at: Pos, all: Form, params: Vec<Form>, xs: Vec
         body = [list(at, [sym(at, "let"), Form { at, kind: .Vector(pair.to_vec()) }, out])]
     }
     joined_list(at, [sym(at, "let"), Form { at, kind: .Vector(lets) }], body)
+}
+
+/// `(bloonk.data/pull all 0)` takes the next argument out, so that it needs no copy.
+priv fn pulled(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Expr fails { Error } {
+    let all = node(mut s, items[1], false)?
+    let .Name(name) = all.expr else { fail problem(at, "`${head}` is only for the compiler") }
+    if head == "bloonk.data/pull" { .Call { target: "bloonk.data.next_item", args: [Node { at, expr: .Mut(name.clone()) }] } } else { .Call { target: "bloonk.data.left_items", args: [all] } }
 }
 
 /// True for code with a `recur` to the function around it.

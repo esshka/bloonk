@@ -79,7 +79,8 @@ priv fn can_be_data(a: Adapter, ty: str) -> bool {
 /// When this is not sure, the answer is no. `outer` has the names from outside of the code.
 priv fn is_pure(mut a: Adapter, n: Node, outer: Vec<str>) -> bool {
     match n.expr {
-        .Mut(_) | .Method { .. } | .Provide { .. } | .Tasks { .. } | .Go(_) | .Frame { .. } | .Sync(_) | .Store(_) | .Defer { .. } | .Concurrent { .. } | .Handled { .. }
+        .Mut(x) => if outer.contains(x) { return false },
+        .Method { .. } | .Provide { .. } | .Tasks { .. } | .Go(_) | .Frame { .. } | .Sync(_) | .Store(_) | .Defer { .. } | .Concurrent { .. } | .Handled { .. }
         | .Give(_) | .Code(_) | .Scoped { .. } | .Assert(_) | .Pass(_) => return false,
         .Core { name, .. } if is_atom_form(name) || name == "ref" => return false,
         .Fail(x) => if !(x.expr is .Call { target, .. } && target == "bloonk.data.ex_info") { return false },
@@ -89,7 +90,7 @@ priv fn is_pure(mut a: Adapter, n: Node, outer: Vec<str>) -> bool {
             let needs = std.mem.replace(mut a.needs, [])
             let failures = std.mem.replace(mut a.fails, [])
             note_effects(mut a, f)
-            let is_free = a.needs.is_empty() && without_all(a.fails, [BAD]).is_empty() && !f.modes.any({ m => m is .Change })
+            let is_free = a.needs.is_empty() && without_all(a.fails, [BAD]).is_empty()
             a.needs = move needs
             a.fails = move failures
             if !is_free { return false }

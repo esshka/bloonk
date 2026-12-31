@@ -5,13 +5,20 @@ namespace bloonk
 priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
     if concurrent(mut s, at, head, items)? is .Some(expr) { return .Some(expr) }
     let n = items.len() - 1
+    if n > most_values(head) || head == "transduce" && n < 3 { fail problem(at, "`${head}` cannot take ${n} values here") }
     // `run` has these for more lists, and for no start value.
     if head == "map" && n > 2 || head == "reduce" && n == 2 { return .None }
+    // These make a transducer, or start a `reduce`.
+    if n == 1 && (head == "map" || head == "filter" || head == "remove") || n < 2 && head == "conj" || n == 0 && head == "comp" { return .None }
     if n == 2 && (head == "mapv" || head == "filterv") {
         let same = collection(mut s, at, if head == "mapv" { "map" } else { "filter" }, items)?
         return if same is .Some(expr) { .Some(at_once(Node { at, expr: expr.clone() }).expr) } else { .None }
     }
+    if n == 3 && (head == "into" || head == "transduce") || n == 4 && head == "transduce" { return one_loop(mut s, at, head, items)? }
     if n >= 3 && head == "update" { return .Some(updated(mut s, at, items)?) }
+    if n == 1 && (head == "reduced" || head == "reduced?" || head == "unreduced" || head == "ensure-reduced") {
+        return .Some(.Call { target: "bloonk.data.${if head == "reduced?" { "is_reduced" } else { head.replace("-", "_") }}", args: arguments(mut s, items)? })
+    }
     if n == 2 && head == "into" && !(items[1].kind is .Vector(_) | .Map(_) | .Set(_)) {
         let (kept, names, bindings) = held(mut s, [items[1].clone(), items[2].clone()])?
         s.locals.truncate(kept)
@@ -69,7 +76,7 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
             let source = node(mut s, items[3], false)?
             let (names, body) = inline_fn(mut s, items[1], 2, head)?
             let acc = Binding { at: init.at, name: names[0].clone(), keys: [], labels: [], ty: literal_type(init), is_guess: true, init: move init }
-            .Fold { acc: move acc, item: names[1].clone(), source: move source, body: move body }
+            .Fold { acc: move acc, item: names[1].clone(), source: move source, body: move body, ends: .Loop }
         },
         "assoc" if has_field_names(items) => {
             let muts = s.muts
@@ -364,7 +371,7 @@ priv fn is_unknown(n: Node, ty: str) -> bool { ty.contains("?") && lacks_type(n)
 priv fn walked(mut a: Adapter, source: Node) -> Node {
     if is_late(mut a, source) { return at_once(source) }
     let ty = type_of(mut a, source)
-    if is_val(ty) || ty is .Some(t) && is_unknown(source, t) { call(source.at, "bloonk.data.items", [source.clone()]) } else { source.clone() }
+    if is_val(ty) || ty is .Some(t) && (t == UNIT || is_unknown(source, t)) { call(source.at, "bloonk.data.items", [source.clone()]) } else { source.clone() }
 }
 
 /// A loop can walk through a fixed array, so a plain `[1 2]` needs no type for the whole.
@@ -412,7 +419,7 @@ priv fn own_fold(mut a: Adapter, acc: Binding, item: str, source: Node, body: No
     a.locals.truncate(kept)
     let shown: Option<str> = if acc.ty is .Some(_) || needs_type(acc.init) { complete(ty) } else { .None }
     let new_acc = Binding { ty: move shown, init: move new_init, ..acc.clone() }
-    .Fold { acc: move new_acc, item: item.clone(), source: move new_source, body: move new_body }
+    .Fold { acc: move new_acc, item: item.clone(), source: move new_source, body: move new_body, ends: .Nothing }
 }
 
 priv fn own_loop(mut a: Adapter, bindings: Vec<Binding>, body: Node, ty: Option<str>, live: Vec<str>) -> Expr {

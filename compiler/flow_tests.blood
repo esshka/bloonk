@@ -1,0 +1,63 @@
+namespace bloonk
+
+test "steps in the call are one loop with types" {
+    let out = dynamic("(defn f [xs :- (Vec i64)] :- i64 (transduce (comp (map inc) (filter even?)) + 0 xs))")?
+    assert out.contains("for bloonk_part2 in xs {") && out.contains("let bloonk_part3 = (bloonk_part2 + 1);") && out.contains("(bloonk_part1 + bloonk_part3)")
+    assert !out.contains("Val") && !out.contains("transduce")
+    let names = dynamic("(defstruct User [name :- str])\n(defn f [users :- (Vec User)] :- (Vec str) (into [] (map :name) users))")?
+    assert names.contains("std.Vec.push(mut ") && !names.contains("Val")
+}
+
+test "steps in the call can use the outside world" {
+    let out = dynamic("(defn show [x] {:needs [a.B] :fails [c.D]} x)\n(defn f [xs] {:needs [a.B] :fails [c.D]} (into [] (comp (map show) (take 2)) xs))")?
+    assert out.contains("= show(") && !out.contains("bloonk_fn_")
+    assert refused("(defn show [x] {:needs [a.B] :fails [c.D]} x)\n(defn f [xs] {:needs [a.B] :fails [c.D]} (let [xf (map show)] (into [] xf xs)))").contains("a function value cannot use the outside world yet")
+}
+
+test "a transducer that is a value goes to the runtime" {
+    assert body_of("(into [] x [1])")?.contains("run(\"into\", [")
+    assert body_of("(into [] (comp (map inc) x) [1])")?.contains("run(\"into\", [")
+    assert body_of("(transduce x + [1])")?.contains("core_transduce(x, core(\"+\"), ")
+    assert body_of("(map inc)")? == "run(\"map\", [core(\"inc\")])?" && body_of("(distinct)")? == "run(\"distinct\", [])?"
+    // A name of the user is not the one of Clojure.
+    assert body_of("(let [take x] (into [] (take 2) [1]))")?.contains("run(\"into\", [")
+    assert dynamic("(defn take [n] n)\n(defn f [] (into [] (take 2) [1]))")?.contains("run(\"into\", [")
+}
+
+test "a name in a step hides the one around it, and only there" {
+    let out = body_of("(into [] (comp (map (fn [x] (+ x n))) (map (fn [y] (+ x y)))) [1])")?
+    assert out.contains("for bloonk_part") && out.contains("add(x, ") && !out.contains("add(x, val(n))")
+    assert body_of("(into [] (map (fn [y] (let [y (inc y)] (* y 2)))) [1])")?.contains("(y * 2)")
+}
+
+test "only a loop with a reduced looks for one" {
+    assert !dynamic("(defn f [xs] (reduce (fn [a x] (conj a x)) [] xs))")?.contains("is_reduced")
+    assert !dynamic("(defn f [xs] (into [] (comp (map inc) (filter even?)) xs))")?.contains("is_reduced")
+    assert !dynamic("(defn g [a :- i64 x :- i64] :- i64 a)\n(defn f [xs :- (Vec i64)] :- i64 (reduce g 0 xs))")?.contains("is_reduced")
+    assert dynamic("(defn f [xs] (reduce (fn [a x] (if (> x 3) (reduced a) (+ a x))) 0 xs))")?.contains("is_reduced")
+    assert dynamic("(defn g [a x] a)\n(defn f [xs] (reduce g 0 xs))")?.contains("is_reduced")
+    assert dynamic("(defn f [g xs] (reduce g 0 xs))")?.contains("is_reduced") && dynamic("(defn f [xs] (into [] (take 2) xs))")?.contains("is_reduced")
+    // Such a loop asks a lazy sequence only for the next items. A list with a type has no such ones.
+    assert dynamic("(defn f [xs] (into [] (take 2) xs))")?.contains("started(")
+    assert !dynamic("(defn f [xs :- (Vec i64)] (into [] (take 2) xs))")?.contains("started(")
+}
+
+test "what a transduce refuses" {
+    assert refused("(defn f [xs] (transduce (map inc) (fn [a x] a) 0 xs))").starts_with("2:35 `transduce` calls its function with 1 value at the end")
+    assert !refused("(defn f [xs] (transduce (map inc) (fn [& all] 1) 0 xs))").contains("at the end")
+    assert refused("(defn f [xs] (into [] (map (fn [a b] a)) xs))") == "2:28 `map` needs a function that takes 1 value here"
+    assert refused("(defn f [xs] (into [] (map-indexed (fn [a] a)) xs))") == "2:36 `map-indexed` needs a function that takes 2 values here"
+}
+
+test "a value too much is a mistake" {
+    assert refused("(defn f [g xs] (keep g xs xs))") == "2:16 `keep` cannot take 3 values here"
+    assert refused("(defn f [xs] (dedupe xs xs))") == "2:14 `dedupe` cannot take 2 values here"
+    assert refused("(defn f [xs] (transduce (map inc) +))") == "2:14 `transduce` cannot take 2 values here"
+    assert !dynamic("(defn keep [a b c] a)\n(defn f [x] (keep x x x))")?.contains("cannot take")
+}
+
+test "a reduced is not a part of a ref" {
+    let user = "(defn f [r :- Ref xs] (dosync (alter r (fn [m] (reduce step m xs)))))"
+    assert dynamic("(defn step [m x] (assoc m x 1))\n${user}")?.contains("= bloonk_shared_1_step(")
+    assert !dynamic("(defn step [m x] (if x (reduced m) (assoc m x 1)))\n${user}")?.contains("= bloonk_shared_1_step(")
+}

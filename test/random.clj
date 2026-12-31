@@ -21,7 +21,7 @@
   `(case (.nextInt random ~(count xs)) ~@(mapcat vector (range) xs)))
 (defn chance [n] (zero? (.nextInt random n)))
 
-(declare expr)
+(declare expr endless flow)
 
 (defn plain
   "Hides the type of `x` from Bloonk, so that the same work runs with types and without."
@@ -57,6 +57,9 @@
              (list 'count (list 'set (expr :vec env (dec d)))) (list 'reduce '+ 0 #{(n)}) (list 'count (list 'disj (list 'set (expr :vec env (dec d))) (n)))
              (list 'count (list 'str/split (expr :str env (dec d)) (pattern) (- (.nextInt random 5) 1)))
              (list 'get (list 'same {:a (n)}) :a 0)
+             (flow env d (fn [xf] (list 'transduce xf (pick '[+ max (completing +) (completing - inc)]) (n) (expr :vec env (dec d)))))
+             (flow env d (fn [xf] (list 'transduce xf (pick '[+ * (fn ([] 1) ([a] (- a)) ([a x] (if (> x 3) (reduced a) (+ a x))))]) (expr :vec env (dec d)))))
+             (list 'reduce (list 'fn '[a x] (list 'if (list '> 'x (.nextInt random 6)) '(reduced a) '(+ a x))) (n) (if (chance 2) (list 'concat (expr :vec env (dec d)) '(range)) (expr :vec env (dec d))))
              (let [go (gensym "go") i (gensym "i") acc (gensym "acc")]
                (list (list 'fn go [i acc] (list 'if (list '< i 1) acc (list go (list 'dec i) (expr :int (assoc env i :int acc :int) (dec d))))) (.nextInt random 4) (n)))
              (list 'get (expr :vec env (dec d)) (.nextInt random 4) (n))
@@ -107,6 +110,24 @@
          (list 'map '(fn [i x] (+ i x)) (endless env (max 0 (dec d))) (expr :vec env (max 0 (dec d))))
          (list 'lazy-seq (expr :vec env (max 0 (dec d))))))
 
+(defn steps
+  "A transducer whose items are numbers again."
+  [env d]
+  (let [x (gensym "x") inner (assoc env x :int) f (fn [kind] (list 'fn [x] (expr kind inner (max 0 (dec d))))) n #(- (.nextInt random 5) 1)]
+    (if (or (zero? d) (chance 3))
+      (one-of (list 'map (f :int)) (list 'filter (f :bool)) (list 'remove (f :bool)) (list 'map (pick '[inc - (partial * 2) {1 2, 2 3, 3 4}])) (list (pick '[take-while drop-while]) (f :bool))
+              (list 'take (n)) (list 'drop (n)) (list 'keep (pick '[#{1 2 3} (fn [x] (if (even? x) (- x) nil))])) (list 'mapcat (list 'fn [x] [x (expr :int inner (max 0 (dec d)))]))
+              (list 'map-indexed '(fn [i x] (- x i))) (list 'keep-indexed '(fn [i x] (if (odd? i) x nil))) '(distinct) '(dedupe) (list 'interpose (n)) (list 'take-nth (inc (.nextInt random 3)))
+              (list 'replace {1 5, 2 1}) (list 'comp (list 'partition-all (inc (.nextInt random 3))) (pick '[cat (map count) (map first) (mapcat reverse)]))
+              (list 'comp (list 'partition-by (pick '[even? pos? (fn [x] (quot x 2))])) (pick '[cat (map count) (map last)])))
+      (list* 'comp (repeatedly (inc (.nextInt random 3)) #(steps env (dec d)))))))
+
+(defn flow
+  "A call of a transducer for a vector of numbers. The steps stand in the call, or some of them are function values."
+  [env d call]
+  (let [xf (steps env (dec d)) name (gensym "xf")]
+    (one-of (call xf) (call xf) (list 'let [name xf] (call name)) (list 'let [name xf] (call (list 'comp name (steps env (dec d))))) (call (list 'comp 'twice xf)))))
+
 (defn numbers [env d]
   (if (zero? d)
     (plain (vec (repeatedly (inc (.nextInt random 3)) #(- (.nextInt random 9) 4))))
@@ -124,6 +145,11 @@
              (list 'vec (list 'take (.nextInt random 6) (endless env (dec d)))) (list 'vec (late env d)) (list 'let ['[a b & more] (endless env (dec d))] '[a b (first more)])
              (list 'vec (list (pick '[map filter keep]) (pick '[inc even? #{1 2 3}]) (late env d))) (list 'vec (list (pick '[rest reverse sort distinct]) (late env d)))
              (list 'assoc (list 'vec (list 'same (v))) 0 (expr :int env (dec d)))
+             (flow env d (fn [xf] (list 'into (v) xf (v)))) (flow env d (fn [xf] (list 'into [] xf (v)))) (flow env d (fn [xf] (list 'vec (list 'sequence xf (v)))))
+             ;; Without the first `take`, a `filter` could look for its next item for ever.
+             (flow env d (fn [xf] (list 'into [] (list 'comp '(take 9) xf (list 'take (inc (.nextInt random 4)))) (endless env (dec d)))))
+             (list 'vec (list 'take 3 (list 'sequence (list 'comp '(map inc) (pick '[(interpose 0) (partition-all 2) (mapcat (fn [x] [x x]))])) (endless env (dec d)))))
+             (flow env d (fn [xf] (list 'transduce xf (pick '[conj (completing conj) (completing conj pop) (fn ([a] (conj a 0)) ([a x] (if (= x 2) (reduced a) (conj a x))))]) (v) (v))))
              (vec (repeatedly (inc (.nextInt random 3)) #(expr :int env (dec d))))))))
 
 (defn table [env d]
@@ -189,6 +215,8 @@
             :map (table env d)
             :key (plain (pick [:a :b])))))
 
+(def twice "A transducer of the user." "(defn twice [rf] (fn ([] (rf)) ([a] (rf a)) ([a x] (let [b (rf a x)] (if (reduced? b) b (rf b x))))))")
+
 (def exprs (or file (vec (repeatedly total #(expr :any {} (inc (.nextInt random 5)))))))
 
 (defn in-clojure [x]
@@ -196,6 +224,7 @@
     (refer-clojure)
     (require '[clojure.string :as str])
     (eval '(defn same [x] x))
+    (eval (read-string twice))
     (try (let [out (eval x)] (if (seq? out) (vec out) out))
          (catch Exception _ :failed))))
 
@@ -206,19 +235,19 @@
         code (map-indexed (fn [i x] (str "(defn e" i " []\n  " (pr-str x) ")\n")) xs)
         lines (map (fn [i] (str "  (println (pr-str (try (e" i ") (catch Exception _ :failed))))\n")) (range (count xs)))]
     (spit (io/file folder "package.blood") "Package { name: \"random\" }")
-    (spit file (str "(ns random.main (:require [clojure.string :as str]))\n(defn same [x] x)\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
+    (spit file (str "(ns random.main (:require [clojure.string :as str]))\n(defn same [x] x)\n" twice "\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
     (sh bloonk "run" (.getPath file))))
 
 (defn on-the-page [xs]
   (let [line (fn [x] (pr-str (list 'try x '(catch Exception _ :failed))))]
-    (update (sh bloonk "repl" :in (str/join "\n" (list* "(require '[clojure.string :as str])" "(defn same [x] x)" (map line xs)))) :out str/replace-first "nil\n#'user/same\n" "")))
+    (update (sh bloonk "repl" :in (str/join "\n" (list* "(require '[clojure.string :as str])" "(defn same [x] x)" twice (map line xs)))) :out str/replace-first "nil\n#'user/same\n#'user/twice\n" "")))
 
 (def too-deep (atom #{}))
 
 (defn inside
   "Each expression is the text of a function in a Blood file, and Blood runs the compiler of Bloonk during its build."
   [xs]
-  (let [code (fn [i x] (str "/// (defn same [x] x)\n/// (if (= 0 1) (throw (ex-info \"never\" {})) " (pr-str x) ")\n@derive(bloonk.Code)\n"
+  (let [code (fn [i x] (str "/// (defn same [x] x)\n/// " twice "\n/// (if (= 0 1) (throw (ex-info \"never\" {})) " (pr-str x) ")\n@derive(bloonk.Code)\n"
                             "fn e" i "() -> bloonk.data.Val fails { bloonk.data.Bad } { e" i "_code()? }\n\n"))
         line (fn [i] (str "    shown(try e" i "())?\n"))]
     (.mkdirs (io/file folder "app"))

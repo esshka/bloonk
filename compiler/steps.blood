@@ -53,7 +53,8 @@ priv fn has_recur(n: Node) -> bool {
     }
 }
 
-priv fn has_mut(n: Node) -> bool { n.expr is .Mut(_) || inner_nodes(n).any({ x => has_mut(x) }) }
+/// True for code that changes one of the locals in `names`.
+priv fn has_mut(n: Node, names: Vec<str>) -> bool { n.expr is .Mut(x) && names.contains(x) || inner_nodes(n).any({ x => has_mut(x, names) }) }
 
 /// The function `d` as code for the machine.
 priv fn machine_code(mut a: Adapter, d: Defn) {
@@ -63,7 +64,6 @@ priv fn machine_code(mut a: Adapter, d: Defn) {
         w.maker.targets.push(new_place(mut w.maker, p.name))
         w.types.push(.Some(p.ty.clone()))
     }
-    if has_mut(d.body) { fault(mut a, d.at, "in WebAssembly, a function that waits cannot use `(mut ..)`: put this part in a function of its own") }
     if !d.pre.is_empty() || !d.post.is_empty() { fault(mut a, d.at, "in WebAssembly, a function that waits cannot have `:pre` or `:post`: put them on a function that it calls") }
     let is_unit = d.returns == UNIT
     walk(mut a, mut w, d.body, if is_unit { .None } else { .Some(d.returns.clone()) }, !is_unit)
@@ -83,6 +83,7 @@ priv fn add_step(mut w: Walk, move s: bloonk.data.Step) { put_step(mut w.maker, 
 /// The steps that put the value of `n` on the stack, as a value of the type `slot` when there is one.
 priv fn walk(mut a: Adapter, mut w: Walk, n: Node, slot: Option<str>, wants: bool) {
     if !waits(mut a, n) && !has_recur(n) { return walk_leaf(mut a, mut w, n, slot) }
+    if ended_fold(mut a, n) is .Some(new) { return walk(mut a, mut w, new, slot, wants) }
     let at = n.at
     match n.expr {
         .Frame { body, .. } => walk(mut a, mut w, body, slot, wants),
@@ -129,7 +130,7 @@ priv fn walk(mut a: Adapter, mut w: Walk, n: Node, slot: Option<str>, wants: boo
         },
         .Match { value, arms } => walk_match(mut a, mut w, at, value, arms, slot, wants),
         .Each { item, source, keep, body, .. } => walk_each(mut a, mut w, item, source, keep, body),
-        .Fold { acc, item, source, body } => walk_fold(mut a, mut w, acc, item, source, body, wants),
+        .Fold { acc, item, source, body, .. } => walk_fold(mut a, mut w, acc, item, source, body, wants),
         .Try { body, catches } => walk_try(mut a, mut w, body, catches, slot, wants),
         .Go(body) => walk_go(mut a, mut w, at, body, wants),
         .Call { target, args } => walk_call(mut a, mut w, n, target, args, slot),
@@ -454,6 +455,7 @@ priv fn walk_leaf(mut a: Adapter, mut w: Walk, n: Node, slot: Option<str>) {
     let params: Vec<Param> = []
     let opens: Vec<Binding> = []
     let from: Vec<u64> = []
+    if has_mut(n, [x.0.clone() for x in w.maker.names]) { fault(mut a, n.at, "in WebAssembly, a function that waits cannot use `(mut ..)`: put this part in a function of its own") }
     for x in free(n) {
         let .Some(place) = place_of_name(w.maker, x) else { continue }
         let .Some(l) = find_local_type(a, x) else { continue }

@@ -1,0 +1,77 @@
+namespace bloonk.data
+
+test "a reduced ends a reduce, and only the outer one opens it" {
+    let x = reduced(.Int(1))
+    assert is_reduced(x) && !is_reduced(.Int(1)) && !is_reduced(core("inc"))
+    assert unreduced(x.clone()) == .Int(1) && unreduced(.Int(2)) == .Int(2)
+    assert ensure_reduced(x.clone()) == x && ensure_reduced(.Int(1)) == x
+    assert unreduced(reduced(x.clone())) == x
+    assert run("fn?", lent([x.clone()]))? == .Bool(false)
+    assert ended(true, x.clone()) == x && ended(true, .Int(1)) == x && ended(false, .Int(1)) == .Int(1)
+    // No text of a program can make one.
+    assert (try read_edn(edn(x))) is .Err(_)
+}
+
+test "a step finds its own memory" {
+    let start = Val.Int(9)
+    let raw = Val.Vector([.Int(1)])
+    let same = raw.clone()
+    assert memory(mut same, start) == start && same == raw && passed(same.clone()) == raw
+    let inner = remember(.Key("in"), raw.clone())
+    let outer = remember(.Key("out"), inner.clone())
+    let left = outer.clone()
+    assert memory(mut left, start) == .Key("out") && passed(left.clone()) == inner
+    // The memory went out, so nobody copies it.
+    assert memory(mut left, start) == .Nil
+    assert below(mut outer) == raw
+    assert outer == remember(.Key("out"), remember(.Key("in"), .Vector([]))) && emptied(outer.clone()) == outer
+}
+
+test "a reduced stays outside of all memories" {
+    let end = remember(.Int(1), reduced(.Vector([])))
+    assert is_reduced(end) && unreduced(end.clone()) == remember(.Int(1), .Vector([]))
+    let again = end.clone()
+    assert memory(mut again, .Nil) == .Int(1) && passed(again.clone()) == reduced(.Vector([]))
+    let out = remember(.Int(1), reduced(.Vector([.Int(5)])))
+    assert below(mut out) == .Vector([.Int(5)])
+}
+
+test "the memories of a loop" {
+    let left = Val.Int(2)
+    assert [count_down(mut left)?, count_down(mut left)?, count_down(mut left)?] == [1, 0, -1]
+    let least = Val.Int(std.i64.MIN)
+    assert count_down(mut least)? == std.i64.MIN && (try whole(.Text("a"), 0, 1)) is .Err(_)
+    let next = Val.Int(0)
+    assert count_up(mut next) == 0 && count_up(mut next) == 1
+    let seen = set_from([])
+    assert is_new(mut seen, .Int(1))? && is_new(mut seen, .Nil)? && !is_new(mut seen, .Int(1))? && !is_new(mut seen, .Nil)?
+    let last = Val.Vector([])
+    assert is_other(mut last, .Nil) && !is_other(mut last, .Nil) && is_other(mut last, .Int(1)) && is_other(mut last, .Nil)
+    let is_later = Val.Bool(false)
+    assert with_between(mut is_later, .Int(0), .Int(1)) == [Val.Int(1)] && with_between(mut is_later, .Int(0), .Int(2)) == [Val.Int(0), Val.Int(2)]
+}
+
+test "a part goes on when it is ready" {
+    let part = Val.Vector([])
+    assert add_to_part(mut part, .Int(2), .Int(1))? == .Nil && add_to_part(mut part, .Int(2), .Nil)? == .Vector([.Int(1), .Nil])
+    assert rest_of_part(mut part) == .Nil && add_to_part(mut part, .Int(2), .Int(3))? == .Nil && rest_of_part(mut part) == .Vector([.Int(3)]) && rest_of_part(mut part) == .Nil
+    let key = Val.Vector([])
+    assert add_by_key(mut part, mut key, .Nil, .Int(1))? == .Nil && add_by_key(mut part, mut key, .Nil, .Int(2))? == .Nil
+    assert add_by_key(mut part, mut key, .Int(0), .Int(3))? == .Vector([.Int(1), .Int(2)])
+    assert after_part(mut part, .Int(7)) == .Int(7) && part == .Vector([.Int(3)])
+    assert after_part(mut part, reduced(.Int(7))) == reduced(.Int(7)) && rest_of_part(mut part) == .Nil
+}
+
+test "the items of a list come part by part" {
+    assert started(.Nil)? == .Nil && started(.Vector([]))? == .Nil && started(set_from([]))? == .Nil && (try started(.Int(1))) is .Err(_)
+    assert started(.Vector([.Int(1)]))? == .Vector([.Int(1)])
+    let xs = started(run("range", [])?)?
+    assert !ready(xs)?.is_empty() && started(after_ready(xs))? is .Lazy(_)
+}
+
+test "the arguments of a function go out one by one" {
+    let xs: Vec<Val> = [.Int(1), .Int(2), .Int(3)]
+    assert next_of(mut xs) == .Int(1) && left_of(mut xs) == .List([.Int(2), .Int(3)]) && left_of(mut xs) == .Nil && next_of(mut xs) == .Nil
+    let all = Val.List([.Int(1), .Int(2)])
+    assert next_item(mut all) == .Int(1) && left_items(all.clone()) == .List([.Int(2)]) && next_item(mut all) == .Int(2) && left_items(all) == .Nil
+}

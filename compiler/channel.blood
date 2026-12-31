@@ -41,7 +41,7 @@ priv fn check_async(at: Pos, name: str) fails { Error } {
 /// How a form of `clojure.core.async` with `n` parts is written, or nothing when it is right.
 priv fn async_shape(name: str, n: u64, items: Vec<Form>) -> str {
     match name {
-        "chan" => if n < 2 { "" } else { "`(chan)` or `(chan 10)`" },
+        "chan" => if n < 2 { "" } else { "`(chan)` or `(chan 10)`, and `(pipeline 1 to xf from)` for a transducer" },
         "timeout" => if n == 1 { "" } else { "`(timeout 100)`, with the time in milliseconds" },
         "<!" | "<!!" | "close!" | "poll!" => if n == 1 { "" } else { "`(${name} c)`" },
         ">!" | ">!!" | "offer!" | "put!" => if n == 2 { "" } else { "`(${name} c value)`" },
@@ -184,15 +184,14 @@ priv fn filled(mut s: Scope, mut made: Vec<Bound>, at: Pos, items: Vec<Form>, f:
     }
 }
 
-/// `(filter g (map f [x]))` for `(comp (map f) (filter g))`: what a step of `pipeline` makes from one value.
+/// `(filter g (map f [x]))` for `(comp (map f) (filter g))`: what a step of `pipeline` makes from one value. As in Clojure, a step
+/// that remembers something starts again for each value.
 priv fn step_of(f: Form, x: Form) -> Form fails { Error } {
     let steps: Vec<Form> = if head_name(f) == "comp" && f.kind is .List(xs) { [xs[i].clone() for i in 1..xs.len()] } else { [f.clone()] }
     let out = Form { at: f.at, kind: .Vector([x.clone()]) }
     for one in steps {
         let is_known = ["map", "filter", "remove", "keep", "mapcat"].any({ w => w == head_name(one) })
-        let .List(xs) = one.kind else { fail problem(one.at, "a step of `pipeline` is `(map f)`, `(filter f)`, `(remove f)`, `(keep f)` or `(mapcat f)`, or some of them in a `comp`") }
-        if !is_known || xs.len() != 2 { fail problem(one.at, "a step of `pipeline` is `(map f)`, `(filter f)`, `(remove f)`, `(keep f)` or `(mapcat f)`, or some of them in a `comp`") }
-        out = list(one.at, [xs[0].clone(), xs[1].clone(), out])
+        out = if is_known && one.kind is .List(xs) && xs.len() == 2 { list(one.at, [xs[0].clone(), xs[1].clone(), out]) } else { list(one.at, [sym(one.at, "into"), Form { at: one.at, kind: .Vector([]) }, one.clone(), out]) }
     }
     out
 }

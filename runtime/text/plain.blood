@@ -24,6 +24,11 @@ priv fn call_plain(name: str, args: Vec<Val>) -> Val fails { Bad } {
         "later" if n == 2 => if args[0] is .Fn(f) && code_of(f) is .Some(_) { later(args[0], is_true(args[1]))? } else { fail wrong("a function", args[0]) },
         "ready" if n == 1 => .Vector(ready(args[0])?),
         "after_ready" if n == 1 => after_ready(args[0]),
+        "remember" if n == 2 => remember(args[0].clone(), args[1].clone()),
+        "memory" if n == 2 => { let acc = args[0].clone(); memory(mut acc, args[1]) },
+        "passed" if n == 1 => passed(args[0].clone()),
+        "below" if n == 1 => { let acc = args[0].clone(); below(mut acc) },
+        "emptied" if n == 1 => emptied(args[0].clone()),
         "is_lazy" if n == 1 => .Bool(is_lazy(args[0])),
         "is_endless" if n == 1 => .Bool(is_endless(args[0])),
         "has_type" if n == 2 => .Bool(has_type(args[0], "${args[1]}")),
@@ -33,6 +38,9 @@ priv fn call_plain(name: str, args: Vec<Val>) -> Val fails { Bad } {
         "after-this" if n == 1 => add(args[0], .Int(1))?,
         "conj" if n == 2 => { let out = args[0].clone(); conj(mut out, args[1].clone())?; out },
         "item" if n == 2 => item(args[0], place_in(args[1]))?,
+        // For these, `analyze` has code that copies nothing.
+        "pull" if n == 2 => item(args[0], place_in(args[1]))?,
+        "pull-rest" if n == 2 => after(args[0], place_in(args[1]))?,
         "after" if n == 2 => after(args[0], place_in(args[1]))?,
         // What `println` prints, for a sandbox.
         "shown" => .Text(std.text.join([print(v) for v in args], " ")),

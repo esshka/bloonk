@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 out=${1:-text}
 mkdir -p "$out"
-for name in data record lazy derive edn function atom pattern string core format channel mult machine codes handler cost lazy_steps plain trace held heap trie table grow held_core refs; do
+for name in data record lazy flow derive edn function atom pattern string core format channel mult machine codes handler cost lazy_steps plain trace held heap trie table grow held_core refs; do
     {
         echo '/// Made by `runtime/embed.sh`: do not change it here.'
         echo 'namespace bloonk'
@@ -36,7 +36,7 @@ done
     echo '/// The line that defines `path` in the runtime. Empty when it has no such name.'
     echo 'priv fn runtime_signature(path: str) -> str {'
     echo '    match path["bloonk.data.".len()..] {'
-    for name in data record lazy derive edn function atom pattern string core format channel mult machine codes held heap trie table grow held_core refs; do cat $name.blood; done | cat - ../core/functions.blood | awk '
+    for name in data record lazy flow derive edn function atom pattern string core format channel mult machine codes held heap trie table grow held_core refs; do cat $name.blood; done | cat - ../core/functions.blood | awk '
         function give() { if (sig != "") printf "        \"%s\" => \"%s\",\n", name, sig; sig = "" }
         /^    fails \{ bloonk\.data\.Bad \}/ { if (sig != "" && open) sig = sig " fails { Bad }" }
         { give() }
@@ -75,7 +75,7 @@ done
     echo 'priv fn runtime_def(mut b: std.meta.Builder, path: str) -> Option<std.meta.Def> {'
     echo '    if !path.starts_with("bloonk.data.") { return .None }'
     echo '    .Some(match path["bloonk.data.".len()..] {'
-    for name in data record lazy edn function pattern string core format; do cat $name.blood; done | cat - ../core/functions.blood |
+    for name in data record lazy flow edn function pattern string core format; do cat $name.blood; done | cat - ../core/functions.blood |
         sed -n 's/^pub fn \([a-z_A-Z0-9]*\)[(<].*/        "\1" => quote { bloonk.data.\1 },/p'
     echo '        _ => return .None,'
     echo '    })'

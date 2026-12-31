@@ -178,7 +178,7 @@ priv fn run_all(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Va
 priv fn begin_main(codes: Vec<Code>, mut m: Machine, f: Val, args: Vec<Val>, limit: Option<u64>) fails { Bad } {
     m.hub.clock = .Some(0)
     let main = Thread { job: 1, ticket: 0, calls: [], stack: [], waits: .No, wait: 0, place: "", is_stopped: false, left: limit, unseen: LOOK_AFTER, why: NO_STEPS }
-    begin_whole(codes, mut main, f, args)?
+    begin_whole(codes, mut main, f, args.clone())?
     m.threads.push(move main)
 }
 
@@ -280,12 +280,12 @@ priv fn give(mut t: Thread, move v: Val) fails { Bad } {
 }
 
 /// A function of the runtime.
-priv fn give_call(mut t: Thread, name: str, f: Val, args: Vec<Val>) fails { Bad } {
+priv fn give_call(mut t: Thread, name: str, f: Val, move args: Vec<Val>) fails { Bad } {
     if t.left is .Some(_) {
         if made_by(name, args)? > MOST_DATA { stop(mut t, NO_ROOM)? }
         pay(mut t, cost_of(name, args)?)?
     }
-    give(mut t, call(f, args)?)?
+    give(mut t, call(f, move args)?)?
 }
 
 /// After a failure: the nearest guard, or false when there is none. A function with channels ends before the failure goes on.
@@ -316,10 +316,10 @@ pub fn failure_value(e: Bad) -> Val { table([.Key("message"), .Text(e.message.cl
 priv fn no_call(kind: Kind) -> Call { Call { code: 0, kind, at: 0, places: [], guards: [], frame: 0, f: .Nil, items: [], out: [], ends: [], born: 0 } }
 
 /// Puts the call of `f` on top. A function of the runtime runs at once.
-priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, args: Vec<Val>) fails { Bad } {
+priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>) fails { Bad } {
     if t.calls.len() >= DEEPEST { fail bad("the calls go too deep: use `loop`") }
     if t.left is .Some(_) { pay(mut t, 1 + weights(args, 0)?)? }
-    let .Fn(it) = f else { return give_call(mut t, "", f, args)? }
+    let .Fn(it) = f else { return give_call(mut t, "", f, move args)? }
     if it.name == REST_CODE && args.len() == 1 {
         if t.left is .Some(_) { pay(mut t, weights(it.held, 0)?)? }
         return go_on(codes, mut t, it.held, args[0])?
@@ -343,20 +343,20 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, args: Vec<Val>) fail
         if it.name == "partial" {
             let all = [it.held[i].clone() for i in 1..it.held.len()]
             for x in args { all.push(x.clone()) }
-            return begin_call(codes, mut t, it.held[0], all)?
+            return begin_call(codes, mut t, it.held[0], move all)?
         }
         if it.name == "comp" {
             let c = no_call(.Comp)
             c.items = [it.held[i].clone() for i in 0..it.held.len() - 1]
             if !c.items.is_empty() { t.calls.push(move c) }
-            return begin_call(codes, mut t, it.held[it.held.len() - 1], args)?
+            return begin_call(codes, mut t, it.held[it.held.len() - 1], move args)?
         }
     }
     let other = lazy_name(it.name, lent(args))
     if !other.is_empty() {
         let code = find_code(codes, other)
         // A compiled program has these functions as code of Blood.
-        return if code is .Fn(_) { begin_call(codes, mut t, code, args)? } else { give_call(mut t, it.name, f, args)? }
+        return if code is .Fn(_) { begin_call(codes, mut t, code, move args)? } else { give_call(mut t, it.name, f, move args)? }
     }
     if prepare(codes, mut t, it.name, f, args) { return }
     match it.name {
@@ -368,13 +368,13 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, args: Vec<Val>) fail
         "apply" if n > 1 => {
             let all = [args[i].clone() for i in 1..n - 1]
             for x in items(args[n - 1])? { all.push(x.clone()) }
-            begin_call(codes, mut t, args[0], all)?
+            begin_call(codes, mut t, args[0], move all)?
         },
         // These are code in `core/functions.bloonk`.
         "map" if n > 2 => begin_call(codes, mut t, find_code(codes, "map-many'"), [args[0].clone(), .List([args[i].clone() for i in 1..n])])?,
-        "reduce" if n == 2 => begin_call(codes, mut t, find_code(codes, "reduce-first'"), args)?,
-        "sort" if n == 2 => begin_call(codes, mut t, find_code(codes, "sort-with'"), args)?,
-        _ => give_call(mut t, it.name, f, args)?,
+        "reduce" if n == 2 => begin_call(codes, mut t, find_code(codes, "reduce-first'"), move args)?,
+        "sort" if n == 2 => begin_call(codes, mut t, find_code(codes, "sort-with'"), move args)?,
+        _ => give_call(mut t, it.name, f, move args)?,
     }
 }
 
@@ -407,6 +407,11 @@ priv fn step(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>)
 priv fn step_walk(codes: Vec<Code>, mut t: Thread, k: u64) fails { Bad } {
     let i = t.calls[k].at
     let is_reduce = t.calls[k].kind is .Reduce
+    if is_reduce && is_reduced(t.stack[t.stack.len() - 1]) && i > 0 {
+        let _ = try t.calls.pop()
+        t.stack.push(unreduced(t.stack.pop() ?? .Nil))
+        return
+    }
     if i > 0 && !is_reduce {
         let made = t.stack.pop() ?? .Nil
         if t.calls[k].kind is .Map { t.calls[k].out.push(move made) } else if is_true(made) {
@@ -423,7 +428,7 @@ priv fn step_walk(codes: Vec<Code>, mut t: Thread, k: u64) fails { Bad } {
     let f = t.calls[k].f.clone()
     t.calls[k].at = i + 1
     let args = if is_reduce { [t.stack.pop() ?? .Nil, x].to_vec() } else { [x].to_vec() }
-    begin_call(codes, mut t, f, args)?
+    begin_call(codes, mut t, f, move args)?
 }
 
 /// The end of a function with channels, in the same order as `leave` and `check`.
@@ -493,7 +498,7 @@ priv fn step_code(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<
         .Call(count) => {
             let args = pop_many(mut t, count)
             let f = t.stack.pop() ?? .Nil
-            begin_call(codes, mut t, f, args)?
+            begin_call(codes, mut t, f, move args)?
         },
         .Plain(name, count) => {
             let args = pop_many(mut t, count)

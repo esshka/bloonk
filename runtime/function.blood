@@ -1,19 +1,20 @@
 /// Functions as values.
 namespace bloonk.data
 
-/// `code` cannot hold values itself, so it gets the ones from the place where the function was made in `held`.
+/// `code` cannot hold values itself, so it gets the ones from the place where the function was made in `held`. It gets both lists
+/// for good, so that a value that goes through many calls, as in a `reduce`, is never copied.
 pub struct Function {
     pub name: str
     /// The number of arguments. With `has_rest`, there can be more.
     pub takes: u64
     pub has_rest: bool
-    pub code: fn(Vec<Val>, Vec<Val>) -> Result<Val, Bad>
+    pub code: fn(move Vec<Val>, move Vec<Val>) -> Result<Val, Bad>
     pub held: Vec<Val>
     /// For `(fn again [n] ..)`: the function gets its own value too, after the ones in `held`.
     pub knows_itself: bool = false
 }
 
-pub fn function(name: str, takes: u64, has_rest: bool, code: fn(Vec<Val>, Vec<Val>) -> Result<Val, Bad>, move held: Vec<Val>) -> Val {
+pub fn function(name: str, takes: u64, has_rest: bool, code: fn(move Vec<Val>, move Vec<Val>) -> Result<Val, Bad>, move held: Vec<Val>) -> Val {
     .Fn(Function { name: name.clone(), takes, has_rest, code, held: move held })
 }
 
@@ -23,23 +24,42 @@ pub fn named(f: Val) -> Val { if f is .Fn(it) { .Fn(Function { knows_itself: tru
 /// Item `i` of what a function holds or gets.
 pub fn at(xs: Vec<Val>, i: u64) -> Val { xs[i].clone() }
 
+/// Takes the next one of them out.
+pub fn next_of(mut xs: Vec<Val>) -> Val { xs.remove(0) ?? .Nil }
+
+/// What `& more` gets after that.
+pub fn left_of(mut xs: Vec<Val>) -> Val {
+    let left = move xs
+    xs = []
+    if left.is_empty() { .Nil } else { .List(move left) }
+}
+
+/// The same for the arguments of a function with more than one list of parameters.
+pub fn next_item(mut v: Val) -> Val {
+    let whole = move v
+    v = .Nil
+    let .List(xs) = move whole else { return .Nil }
+    let x = next_of(mut xs)
+    v = .List(move xs)
+    x
+}
+
+pub fn left_items(move v: Val) -> Val { if v is .List(xs) && xs.is_empty() { .Nil } else { move v } }
+
 /// What `& more` gets: the arguments from number `from` on, or `nil` when there are none.
 pub fn rest_from(xs: Vec<Val>, from: u64) -> Val {
     if from >= xs.len() { .Nil } else { .List([xs[i].clone() for i in from..xs.len()]) }
 }
 
 /// `(f a b)`. As in Clojure, a keyword, a map, a set and a vector look something up.
-pub fn call(f: Val, args: Vec<Val>) -> Val fails { Bad } {
+pub fn call(f: Val, move args: Vec<Val>) -> Val fails { Bad } {
     match f {
         .Fn(it) => {
             if args.len() < it.takes || (args.len() > it.takes && !it.has_rest) { fail wrong_count(it.name, args.len()) }
             let code = it.code
-            if it.knows_itself {
-                let held = it.held.clone()
-                held.push(f.clone())
-                return match code(held, args) { .Ok(v) => v.clone(), .Err(e) => fail e.clone() }
-            }
-            match code(it.held, args) { .Ok(v) => v.clone(), .Err(e) => fail e.clone() }
+            let held = it.held.clone()
+            if it.knows_itself { held.push(f.clone()) }
+            code(move held, move args)?
         },
         .Set(_) | .Vector(_) => {
             if args.len() != 1 { fail wrong_count(edn(f), args.len()) }
@@ -73,21 +93,23 @@ priv fn wrong_count(name: str, count: u64) -> Bad { bad("`${name}` cannot take $
 
 /// `(partial f a b)` from `[f a b]`.
 pub fn partial(move xs: Vec<Val>) -> Val {
-    .Fn(Function { name: "partial", takes: 0, has_rest: true, held: move xs, code: { held, args => try call_partial(held, args) } })
+    .Fn(Function { name: "partial", takes: 0, has_rest: true, held: move xs, code: { move held, move args => try call_partial(move held, move args) } })
 }
 
-priv fn call_partial(held: Vec<Val>, args: Vec<Val>) -> Val fails { Bad } {
-    call(held[0], [if i < held.len() { held[i].clone() } else { args[i - held.len()].clone() } for i in 1..held.len() + args.len()])?
+priv fn call_partial(move held: Vec<Val>, move args: Vec<Val>) -> Val fails { Bad } {
+    let f = next_of(mut held)
+    held.append_move(move args)
+    call(f, move held)?
 }
 
 /// `(comp f g h)` from `[f g h]`: the last one runs first.
 pub fn comp(move xs: Vec<Val>) -> Val {
-    .Fn(Function { name: "comp", takes: 0, has_rest: true, held: move xs, code: { held, args => try call_comp(held, args) } })
+    .Fn(Function { name: "comp", takes: 0, has_rest: true, held: move xs, code: { move held, move args => try call_comp(held, move args) } })
 }
 
-priv fn call_comp(held: Vec<Val>, args: Vec<Val>) -> Val fails { Bad } {
-    let out = call(held[held.len() - 1], args)?
-    for i in 1..held.len() { out = call(held[held.len() - 1 - i], [out.clone()])? }
+priv fn call_comp(held: Vec<Val>, move args: Vec<Val>) -> Val fails { Bad } {
+    let out = call(held[held.len() - 1], move args)?
+    for i in 1..held.len() { out = call(held[held.len() - 1 - i], [move out])? }
     out
 }
 
@@ -97,7 +119,7 @@ pub fn apply(xs: Vec<Val>) -> Val fails { Bad } {
     if !other.is_empty() { return run_later(other, .List(xs.clone()))? }
     let args = [xs[i].clone() for i in 1..xs.len() - 1]
     for x in items(xs[xs.len() - 1])? { args.push(x.clone()) }
-    call(xs[0], args)?
+    call(xs[0], move args)?
 }
 
 /// Item `i` of `v`, or `nil` when there is none.
@@ -124,7 +146,15 @@ pub const CORE: [str; 53] = [
 pub fn is_core(name: str) -> bool { CORE.any({ x => x == name }) || MORE.any({ x => x == name }) }
 
 pub fn core(name: str) -> Val {
-    .Fn(Function { name: name.clone(), takes: 0, has_rest: true, held: [Val.Text(name.clone())], code: { held, args => try run("${held[0]}", lent(args)) } })
+    .Fn(Function { name: name.clone(), takes: 0, has_rest: true, held: [Val.Text(name.clone())], code: { move held, move args => try run_moved("${held[0]}", move args) } })
+}
+
+/// `run`, which only borrows its values. But a `(reduce conj [] xs)` must not copy its vector for each item.
+priv fn run_moved(name: str, move args: Vec<Val>) -> Val fails { Bad } {
+    if name != "conj" || args.len() < 2 { return run(name, lent(args))? }
+    let out = next_of(mut args)
+    for x in args { conj(mut out, x.clone())? }
+    out
 }
 
 /// Calls one of the functions in `CORE` or `MORE`. It only borrows the values, so that `(nth xs i)` does not copy `xs`.
@@ -170,7 +200,8 @@ priv fn run_plain(name: str, args: [view Val]) -> Val fails { Bad } {
             for i in 1..n { dissoc(mut out, args[i])? }
             out
         },
-        "conj" if n > 0 => {
+        "conj" if n == 0 => .Vector([]),
+        "conj" => {
             let out = args[0].to_owned()
             for i in 1..n { conj(mut out, args[i].to_owned())? }
             out
@@ -180,9 +211,17 @@ priv fn run_plain(name: str, args: [view Val]) -> Val fails { Bad } {
         "sort" if n == 2 => core_sort_with_SINGLEQUOTE_(args[0], args[1])?,
         "map" if n == 2 => .Vector([call(args[0], [x.clone()])? for x in items(args[1])?]),
         "filter" if n == 2 => .Vector([x.clone() for x in items(args[1])? if is_true(call(args[0], [x.clone()])?)]),
-        "reduce" if n == 3 => fold(args[1], lent(items(args[2])?), { a, b => try call(args[0], [a.clone(), b.clone()]) })?,
+        "reduce" if n == 3 => {
+            let out = args[1].to_owned()
+            for x in items(args[2])? {
+                out = call(args[0], [move out, x.clone()])?
+                if is_reduced(out) { return unreduced(move out) }
+            }
+            out
+        },
         "partial" if n > 0 => partial(owned(args)),
         "comp" if n > 0 => comp(owned(args)),
+        "comp" => core("identity"),
         "apply" if n > 1 => apply(owned(args))?,
         "list" => .List(owned(args)),
         "first" if n == 1 => item(args[0], 0)?,

@@ -135,3 +135,10 @@ test "records on the page" {
     assert on_page(both(start.to_vec(), ["[(area c) c (instance? Circle c)]", "(extend-type String Shape (area [s] (count s)))", "(map area [c \"ab\"])", "(defrecord Circle [r] Shape (area [_] r))", "(area c)"].to_vec()))
         == "#'user/Shape\n#'user/Circle\n#'user/c\n[12 #user.Circle{:r 2} true]\nnil\n[12 2]\n#'user/Circle\n2\n"
 }
+
+test "transducers on the page" {
+    assert on_page(["(defn xf [] (comp (map inc) (take 2) (partition-all 1)))", "(into [] (xf) (range))", "(def odd (vec (sequence (filter odd?) [1 2 3])))", "(transduce (map inc) + odd)"]) == "#'user/xf\n[[1] [2]]\n#'user/odd\n6\n"
+    assert on_page(["(reduce (fn [a x] (if (> x 2) (reduced a) (+ a x))) 0 [1 2 3 4])", "(reduce (fn [a x] (if (> x 9) (reduced a) (+ a x))) (range))"]) == "3\n45\n"
+    // `filter` as a value makes a step too.
+    assert on_page(["(into [] (apply comp (map filter [odd? pos?])) [-1 1 2 3])"]) == "[1 3]\n"
+}

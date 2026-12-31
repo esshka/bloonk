@@ -7,6 +7,23 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Use transducers: `(into [] (comp (map inc) (take 3)) (range))`, `transduce`, `sequence`, `eduction`, `completing` and `cat`. All list functions that make one in Clojure do it here, but `random-sample` and `halt-when`. When the steps stand in the call of `into` or `transduce`, the compiler makes one loop from them, with no lists between them. Then the steps can also print, read files and use services. The [guide](GUIDE.md#transducers) has the rules.
+- End a `reduce` early with `reduced`, also on a list with no end.
+- Use `dedupe` and `take-nth`, and `+`, `*`, `conj` and `comp` with no values.
+- Give each transducer to `pipeline`, and not only `map`, `filter`, `remove`, `keep` and `mapcat`.
+
+### Changed
+
+- A call of a function value does not copy its arguments any more. So a `reduce` with a function value that adds to a vector or a map takes much less time: for 5,000 items 0.005 s in place of 0.34 s, and for 200,000 items 0.05 s.
+
+### Fixed
+
+- `(map (fn [n] (into [] (range n))) (range))` is lazy. Before, an `into` with a local in a `map` made all items at once, so a list with no end failed.
+- A `nil` that stands in the code as the list of a `map`, a `filter` or a `reduce` is an empty list. Before, Blood refused `(map inc nil)`.
+- In WebAssembly, a function that waits for a channel can use `(into to from)`.
+
 ## [0.30.0] - 2026-12-31
 
 ### Added

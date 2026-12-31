@@ -19,7 +19,7 @@ pub fn core_map_many_SINGLEQUOTE_(f: bloonk.data.Val, colls: bloonk.data.Val) ->
         bloonk_item0
     };
     bloonk.data.val([bloonk.data.apply([f.clone(), if bloonk.data.is_lazy(r#all) {
-        bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:10:27", 1, false, { held, args => try bloonk_fn_0(held, args) }, [i.clone()]), r#all)?
+        bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:10:27", 1, false, { move held, move args => try bloonk_fn_0(mut held, mut args) }, [i.clone()]), r#all)?
     } else {
         bloonk.data.val([bloonk.data.get(xs, i) for xs in bloonk.data.items(r#all)?])
     }])? for i in bloonk.data.items(bloonk.data.run("range", [bloonk.data.val(n)])?)?])
@@ -28,16 +28,61 @@ pub fn core_map_many_SINGLEQUOTE_(f: bloonk.data.Val, colls: bloonk.data.Val) ->
 pub fn core_reduce_first_SINGLEQUOTE_(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let r#all = bloonk.data.run("vec", [xs])?;
-    if bloonk.data.is_true(bloonk.data.run("empty?", [r#all])?) {
-        bloonk.data.call(f, [])?
+    if bloonk.data.is_lazy(xs) {
+        let left = bloonk.data.run("seq", [xs])?;
+        if bloonk.data.is_true(left) {
+            loop (bloonk_acc_0: bloonk.data.Val = bloonk.data.run("first", [left])?, bloonk_left_1: bloonk.data.Val = bloonk.data.run("rest", [left])?) {
+                if bloonk.data.is_reduced(bloonk_acc_0) {
+                    break bloonk.data.unreduced(move bloonk_acc_0)
+                } else {
+                    let bloonk_some_2: bloonk.data.Val = bloonk.data.started(move bloonk_left_1)?;
+                    if (bloonk_some_2 == bloonk.data.Val.Nil) {
+                        break move bloonk_acc_0
+                    } else {
+                        continue({
+                            let bloonk_item0: bloonk.data.Val = bloonk_acc_0;
+                            for bloonk_item1 in bloonk.data.ready(bloonk_some_2)? {
+                                bloonk_item0 = if bloonk.data.is_reduced(bloonk_item0) {
+                                    bloonk_item0
+                                } else {
+                                    bloonk.data.call(f, [bloonk_item0, bloonk_item1.clone()])?
+                                };
+                            };
+                            bloonk_item0
+                        }, bloonk.data.after_ready(bloonk_some_2))
+                    }
+                }
+            }
+        } else {
+            bloonk.data.call(f, [])?
+        }
     } else {
-        {
-            let bloonk_item0 = bloonk.data.get(r#all, bloonk.data.Val.Int(0));
-            for bloonk_item1 in bloonk.data.items(bloonk.data.run("subvec", [r#all, bloonk.data.Val.Int(1)])?)? {
-                bloonk_item0 = bloonk.data.call(f, [bloonk_item0, bloonk_item1.clone()])?;
-            };
-            bloonk_item0
+        let r#all = bloonk.data.run("vec", [xs])?;
+        if bloonk.data.is_true(bloonk.data.run("empty?", [r#all])?) {
+            bloonk.data.call(f, [])?
+        } else {
+            loop (bloonk_acc_3: bloonk.data.Val = bloonk.data.get(r#all, bloonk.data.Val.Int(0)), bloonk_left_4: bloonk.data.Val = bloonk.data.run("subvec", [r#all, bloonk.data.Val.Int(1)])?) {
+                if bloonk.data.is_reduced(bloonk_acc_3) {
+                    break bloonk.data.unreduced(move bloonk_acc_3)
+                } else {
+                    let bloonk_some_5: bloonk.data.Val = bloonk.data.started(move bloonk_left_4)?;
+                    if (bloonk_some_5 == bloonk.data.Val.Nil) {
+                        break move bloonk_acc_3
+                    } else {
+                        continue({
+                            let bloonk_item0: bloonk.data.Val = bloonk_acc_3;
+                            for bloonk_item1 in bloonk.data.ready(bloonk_some_5)? {
+                                bloonk_item0 = if bloonk.data.is_reduced(bloonk_item0) {
+                                    bloonk_item0
+                                } else {
+                                    bloonk.data.call(f, [bloonk_item0, bloonk_item1.clone()])?
+                                };
+                            };
+                            bloonk_item0
+                        }, bloonk.data.after_ready(bloonk_some_5))
+                    }
+                }
+            }
         }
     }
 }
@@ -59,20 +104,30 @@ pub fn core_filterv(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
     }
 }
 
-pub fn core_remove(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
+pub fn core_remove(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    if bloonk.data.is_lazy(xs) {
-        bloonk.data.filter_later(bloonk.data.function("bloonk.data/fn:19:21", 1, false, { held, args => try bloonk_fn_1(held, args) }, [f.clone()]), xs)?
+    let more = bloonk_rest.clone();
+    if bloonk.data.is_true(more) {
+        let bloonk_xs_6: bloonk.data.Val = bloonk.data.run("first", [more])?;
+        if bloonk.data.is_lazy(bloonk_xs_6) {
+            bloonk.data.filter_later(bloonk.data.function("bloonk.data/fn:21:34", 1, false, { move held, move args => try bloonk_fn_1(mut held, mut args) }, [f.clone()]), bloonk_xs_6)?
+        } else {
+            bloonk.data.val([x.clone() for x in bloonk.data.items(bloonk_xs_6)? if (!bloonk.data.is_true(bloonk.data.call(f, [x.clone()])?))])
+        }
     } else {
-        bloonk.data.val([x.clone() for x in bloonk.data.items(xs)? if (!bloonk.data.is_true(bloonk.data.call(f, [x.clone()])?))])
+        core_filter_step_SINGLEQUOTE_(bloonk.data.Val.List([bloonk.data.function("bloonk.data/fn:21:91", 1, false, { move held, move args => try bloonk_fn_2(mut held, mut args) }, [f.clone()])]))?
     }
 }
 
-pub fn core_map_indexed(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
+pub fn core_map_indexed(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    if bloonk.data.is_lazy(xs) {
+    let more = bloonk_rest.clone();
+    let xs = bloonk.data.run("first", [more])?;
+    if (more == bloonk.data.Val.Nil) {
+        core_map_indexed_step_SINGLEQUOTE_(f)
+    } else if bloonk.data.is_lazy(xs) {
         bloonk.data.run("map", [f, bloonk.data.run("range", [])?, xs])?
     } else {
         let r#all = bloonk.data.run("vec", [xs])?;
@@ -80,29 +135,42 @@ pub fn core_map_indexed(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.
     }
 }
 
-pub fn core_keep(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
+pub fn core_keep(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_xs_0: bloonk.data.Val = if bloonk.data.is_lazy(xs) {
-        bloonk.data.map_later(f, xs)?
+    let more = bloonk_rest.clone();
+    if bloonk.data.is_true(more) {
+        let bloonk_xs_7: bloonk.data.Val = {
+            let bloonk_xs_8: bloonk.data.Val = bloonk.data.run("first", [more])?;
+            if bloonk.data.is_lazy(bloonk_xs_8) {
+                bloonk.data.map_later(f, bloonk_xs_8)?
+            } else {
+                bloonk.data.val([bloonk.data.call(f, [bloonk_item0.clone()])? for bloonk_item0 in bloonk.data.items(bloonk_xs_8)?])
+            }
+        };
+        if bloonk.data.is_lazy(bloonk_xs_7) {
+            bloonk.data.filter_later(bloonk.data.core("some?"), bloonk_xs_7)?
+        } else {
+            bloonk.data.val([bloonk_item0.clone() for bloonk_item0 in bloonk.data.items(bloonk_xs_7)? if bloonk.data.is_true(bloonk.data.run("some?", [bloonk_item0])?)])
+        }
     } else {
-        bloonk.data.val([bloonk.data.call(f, [bloonk_item0.clone()])? for bloonk_item0 in bloonk.data.items(xs)?])
-    };
-    if bloonk.data.is_lazy(bloonk_xs_0) {
-        bloonk.data.filter_later(bloonk.data.core("some?"), bloonk_xs_0)?
-    } else {
-        bloonk.data.val([bloonk_item0.clone() for bloonk_item0 in bloonk.data.items(bloonk_xs_0)? if bloonk.data.is_true(bloonk.data.run("some?", [bloonk_item0])?)])
+        bloonk.data.comp([core_map_step_SINGLEQUOTE_(bloonk.data.Val.List([f.clone()]))?, core_filter_step_SINGLEQUOTE_(bloonk.data.Val.List([bloonk.data.core("some?")]))?])
     }
 }
 
-pub fn core_keep_indexed(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
+pub fn core_keep_indexed(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_xs_1: bloonk.data.Val = core_map_indexed(f, xs)?;
-    if bloonk.data.is_lazy(bloonk_xs_1) {
-        bloonk.data.filter_later(bloonk.data.core("some?"), bloonk_xs_1)?
+    let more = bloonk_rest.clone();
+    if bloonk.data.is_true(more) {
+        let bloonk_xs_9: bloonk.data.Val = core_map_indexed(f, bloonk.data.Val.List([bloonk.data.run("first", [more])?]))?;
+        if bloonk.data.is_lazy(bloonk_xs_9) {
+            bloonk.data.filter_later(bloonk.data.core("some?"), bloonk_xs_9)?
+        } else {
+            bloonk.data.val([bloonk_item0.clone() for bloonk_item0 in bloonk.data.items(bloonk_xs_9)? if bloonk.data.is_true(bloonk.data.run("some?", [bloonk_item0])?)])
+        }
     } else {
-        bloonk.data.val([bloonk_item0.clone() for bloonk_item0 in bloonk.data.items(bloonk_xs_1)? if bloonk.data.is_true(bloonk.data.run("some?", [bloonk_item0])?)])
+        bloonk.data.comp([core_map_indexed_step_SINGLEQUOTE_(f), core_filter_step_SINGLEQUOTE_(bloonk.data.Val.List([bloonk.data.core("some?")]))?])
     }
 }
 
@@ -110,11 +178,15 @@ pub fn core_mapcat(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.d
     fails { bloonk.data.Bad }
 {
     let colls = bloonk_rest.clone();
-    let parts = bloonk.data.apply([bloonk.data.core("map"), f.clone(), colls])?;
-    if bloonk.data.is_lazy(parts) {
-        core_flat_later_SINGLEQUOTE_(parts)?
+    if bloonk.data.is_true(colls) {
+        let parts = bloonk.data.apply([bloonk.data.core("map"), f.clone(), colls])?;
+        if bloonk.data.is_lazy(parts) {
+            core_flat_later_SINGLEQUOTE_(parts)?
+        } else {
+            bloonk.data.run("vec", [bloonk.data.apply([bloonk.data.core("concat"), parts])?])?
+        }
     } else {
-        bloonk.data.run("vec", [bloonk.data.apply([bloonk.data.core("concat"), parts])?])?
+        bloonk.data.comp([core_map_step_SINGLEQUOTE_(bloonk.data.Val.List([f.clone()]))?, bloonk.data.function("bloonk.data.core_cat", 1, false, { move held, move args => try bloonk_fn_3(mut held, mut args) }, [])])
     }
 }
 
@@ -155,7 +227,7 @@ pub fn core_some(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
 pub fn core_every_QMARK_(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    bloonk.data.val((!bloonk.data.is_true(core_some(bloonk.data.function("bloonk.data/fn:45:32", 1, false, { held, args => try bloonk_fn_2(held, args) }, [f.clone()]), xs)?)))
+    bloonk.data.val((!bloonk.data.is_true(core_some(bloonk.data.function("bloonk.data/fn:50:32", 1, false, { move held, move args => try bloonk_fn_4(mut held, mut args) }, [f.clone()]), xs)?)))
 }
 
 pub fn core_not_any_QMARK_(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
@@ -183,22 +255,30 @@ pub fn core_run_length_SINGLEQUOTE_(f: bloonk.data.Val, r#all: bloonk.data.Val) 
     }
 }
 
-pub fn core_take_while(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
+pub fn core_take_while(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    if bloonk.data.is_lazy(xs) {
-        bloonk.data.later(bloonk.data.function("bloonk.data/fn:58:5", 0, false, { held, args => try bloonk_fn_3(held, args) }, [f.clone(), xs.clone()]), false)?
+    let more = bloonk_rest.clone();
+    let xs = bloonk.data.run("first", [more])?;
+    if (more == bloonk.data.Val.Nil) {
+        core_take_while_step_SINGLEQUOTE_(f)
+    } else if bloonk.data.is_lazy(xs) {
+        bloonk.data.later(bloonk.data.function("bloonk.data/fn:65:11", 0, false, { move held, move args => try bloonk_fn_5(mut held, mut args) }, [f.clone(), xs]), false)?
     } else {
         let r#all = bloonk.data.run("vec", [xs])?;
         bloonk.data.run("take", [core_run_length_SINGLEQUOTE_(f, r#all)?, r#all])?
     }
 }
 
-pub fn core_drop_while(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
+pub fn core_drop_while(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    if bloonk.data.is_lazy(xs) {
-        bloonk.data.later(bloonk.data.function("bloonk.data/fn:65:24", 0, false, { held, args => try bloonk_fn_4(held, args) }, [f.clone(), xs.clone()]), bloonk.data.is_endless(xs))?
+    let more = bloonk_rest.clone();
+    let xs = bloonk.data.run("first", [more])?;
+    if (more == bloonk.data.Val.Nil) {
+        core_drop_while_step_SINGLEQUOTE_(f)
+    } else if bloonk.data.is_lazy(xs) {
+        bloonk.data.later(bloonk.data.function("bloonk.data/fn:73:55", 0, false, { move held, move args => try bloonk_fn_6(mut held, mut args) }, [f.clone(), xs.clone()]), bloonk.data.is_endless(xs))?
     } else {
         let r#all = bloonk.data.run("vec", [xs])?;
         bloonk.data.run("drop", [core_run_length_SINGLEQUOTE_(f, r#all)?, r#all])?
@@ -221,7 +301,7 @@ pub fn core_split_with(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.V
     fails { bloonk.data.Bad }
 {
     if bloonk.data.is_lazy(xs) {
-        bloonk.data.Val.Vector([core_take_while(f, xs)?, core_drop_while(f, xs)?])
+        bloonk.data.Val.Vector([core_take_while(f, bloonk.data.Val.List([xs.clone()]))?, core_drop_while(f, bloonk.data.Val.List([xs.clone()]))?])
     } else {
         let r#all = bloonk.data.run("vec", [xs])?;
         bloonk.data.run("split-at", [core_run_length_SINGLEQUOTE_(f, r#all)?, r#all])?
@@ -238,10 +318,14 @@ pub fn core_group_by(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
     }), xs])?
 }
 
-pub fn core_partition_by(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
+pub fn core_partition_by(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    if bloonk.data.is_lazy(xs) {
+    let more = bloonk_rest.clone();
+    let xs = bloonk.data.run("first", [more])?;
+    if (more == bloonk.data.Val.Nil) {
+        core_partition_by_step_SINGLEQUOTE_(f)
+    } else if bloonk.data.is_lazy(xs) {
         core_runs_later_SINGLEQUOTE_(f, xs)?
     } else {
         let r#all = bloonk.data.run("vec", [xs])?;
@@ -258,9 +342,9 @@ pub fn core_partition_by(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data
                 continue((i + 1), start, out)
             } else {
                 continue((i + 1), i, {
-                    let bloonk_v2 = out;
-                    std.Vec.push(mut bloonk_v2, bloonk.data.run("subvec", [r#all, bloonk.data.val(start), bloonk.data.val(i)])?);
-                    bloonk_v2
+                    let bloonk_v10 = out;
+                    std.Vec.push(mut bloonk_v10, bloonk.data.run("subvec", [r#all, bloonk.data.val(start), bloonk.data.val(i)])?);
+                    bloonk_v10
                 })
             }
         }
@@ -270,7 +354,7 @@ pub fn core_partition_by(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data
 pub fn core_runs_later_SINGLEQUOTE_(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    bloonk.data.later(bloonk.data.function("bloonk.data/fn:91:5", 0, false, { held, args => try bloonk_fn_5(held, args) }, [f.clone(), xs.clone()]), bloonk.data.is_endless(xs))?
+    bloonk.data.later(bloonk.data.function("bloonk.data/fn:101:5", 0, false, { move held, move args => try bloonk_fn_7(mut held, mut args) }, [f.clone(), xs.clone()]), bloonk.data.is_endless(xs))?
 }
 
 pub fn core_is_before_SINGLEQUOTE_(less: bloonk.data.Val, a: bloonk.data.Val, b: bloonk.data.Val) -> bloonk.data.Val
@@ -300,15 +384,15 @@ pub fn core_merged_SINGLEQUOTE_(less: bloonk.data.Val, a: bloonk.data.Val, b: bl
             break bloonk_part3
         } else if bloonk.data.is_true(core_is_before_SINGLEQUOTE_(less, bloonk.data.get(b, bloonk.data.val(j)), bloonk.data.get(a, bloonk.data.val(i)))?) {
             continue(i, (j + 1), {
-                let bloonk_v3 = out;
-                std.Vec.push(mut bloonk_v3, bloonk.data.get(b, bloonk.data.val(j)));
-                bloonk_v3
+                let bloonk_v11 = out;
+                std.Vec.push(mut bloonk_v11, bloonk.data.get(b, bloonk.data.val(j)));
+                bloonk_v11
             })
         } else {
             continue((i + 1), j, {
-                let bloonk_v4 = out;
-                std.Vec.push(mut bloonk_v4, bloonk.data.get(a, bloonk.data.val(i)));
-                bloonk_v4
+                let bloonk_v12 = out;
+                std.Vec.push(mut bloonk_v12, bloonk.data.get(a, bloonk.data.val(i)));
+                bloonk_v12
             })
         }
     }
@@ -332,11 +416,11 @@ pub fn core_sort_by(f: bloonk.data.Val, less_or_xs: bloonk.data.Val, bloonk_rest
 {
     let more = bloonk_rest.clone();
     if bloonk.data.is_true(more) {
-        core_sort_with_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:121:26", 2, false, { held, args => try bloonk_fn_6(held, args) }, [less_or_xs.clone(), f.clone()]), bloonk.data.run("first", [more])?)?
+        core_sort_with_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:131:26", 2, false, { move held, move args => try bloonk_fn_8(mut held, mut args) }, [less_or_xs.clone(), f.clone()]), bloonk.data.run("first", [more])?)?
     } else if (bloonk.data.count(less_or_xs)? < 2) {
         bloonk.data.run("vec", [less_or_xs])?
     } else {
-        bloonk.data.val([bloonk.data.run("peek", [bloonk_item0])? for bloonk_item0 in bloonk.data.items(bloonk.data.run("sort", [core_map_indexed(bloonk.data.function("bloonk.data/fn:123:44", 2, false, { held, args => try bloonk_fn_7(held, args) }, [f.clone()]), less_or_xs)?])?)?])
+        bloonk.data.val([bloonk.data.run("peek", [bloonk_item0])? for bloonk_item0 in bloonk.data.items(bloonk.data.run("sort", [core_map_indexed(bloonk.data.function("bloonk.data/fn:133:44", 2, false, { move held, move args => try bloonk_fn_9(mut held, mut args) }, [f.clone()]), bloonk.data.Val.List([less_or_xs.clone()]))?])?)?])
     }
 }
 
@@ -344,10 +428,10 @@ pub fn core_update(m: bloonk.data.Val, k: bloonk.data.Val, f: bloonk.data.Val, b
     fails { bloonk.data.Bad }
 {
     let more = bloonk_rest.clone();
-    let bloonk_v5 = bloonk.data.apply([f.clone(), bloonk.data.get(m, k), more])?;
-    let bloonk_v6: bloonk.data.Val = m.clone();
-    bloonk.data.assoc(mut bloonk_v6, k.clone(), move bloonk_v5)?;
-    bloonk_v6
+    let bloonk_v13 = bloonk.data.apply([f.clone(), bloonk.data.get(m, k), more])?;
+    let bloonk_v14: bloonk.data.Val = m.clone();
+    bloonk.data.assoc(mut bloonk_v14, k.clone(), move bloonk_v13)?;
+    bloonk_v14
 }
 
 pub fn core_update_in(m: bloonk.data.Val, ks: bloonk.data.Val, f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
@@ -362,17 +446,17 @@ pub fn core_update_vals(m: bloonk.data.Val, f: bloonk.data.Val) -> bloonk.data.V
 {
     bloonk.data.val({
         let r#all: Map<bloonk.data.Val, bloonk.data.Val> = {
-            let bloonk_v7: Map<bloonk.data.Val, bloonk.data.Val> = std.Map.new();
-            bloonk_v7
+            let bloonk_v15: Map<bloonk.data.Val, bloonk.data.Val> = std.Map.new();
+            bloonk_v15
         };
         for bloonk_part1 in bloonk.data.items(m)? {
             r#all = {
                 let bloonk_part2 = bloonk_part1.clone();
                 let k = bloonk.data.item(bloonk_part2, 0)?;
                 let v = bloonk.data.item(bloonk_part2, 1)?;
-                let bloonk_v8 = r#all;
-                std.Map.insert(mut bloonk_v8, move k, bloonk.data.call(f, [v])?);
-                bloonk_v8
+                let bloonk_v16 = r#all;
+                std.Map.insert(mut bloonk_v16, move k, bloonk.data.call(f, [v])?);
+                bloonk_v16
             };
         };
         r#all
@@ -384,17 +468,17 @@ pub fn core_update_keys(m: bloonk.data.Val, f: bloonk.data.Val) -> bloonk.data.V
 {
     bloonk.data.val({
         let r#all: Map<bloonk.data.Val, bloonk.data.Val> = {
-            let bloonk_v9: Map<bloonk.data.Val, bloonk.data.Val> = std.Map.new();
-            bloonk_v9
+            let bloonk_v17: Map<bloonk.data.Val, bloonk.data.Val> = std.Map.new();
+            bloonk_v17
         };
         for bloonk_part1 in bloonk.data.items(m)? {
             r#all = {
                 let bloonk_part2 = bloonk_part1.clone();
                 let k = bloonk.data.item(bloonk_part2, 0)?;
                 let v = bloonk.data.item(bloonk_part2, 1)?;
-                let bloonk_v10 = r#all;
-                std.Map.insert(mut bloonk_v10, bloonk.data.call(f, [k])?, move v);
-                bloonk_v10
+                let bloonk_v18 = r#all;
+                std.Map.insert(mut bloonk_v18, bloonk.data.call(f, [k])?, move v);
+                bloonk_v18
             };
         };
         r#all
@@ -404,21 +488,34 @@ pub fn core_update_keys(m: bloonk.data.Val, f: bloonk.data.Val) -> bloonk.data.V
 pub fn core_reduce_kv(f: bloonk.data.Val, start: bloonk.data.Val, m: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    {
-        let r#all = start.clone();
-        for bloonk_part1 in bloonk.data.items(if bloonk.data.is_true(bloonk.data.run("vector?", [m])?) {
-            core_map_indexed(bloonk.data.core("vector"), m)?
+    loop (bloonk_acc_19: bloonk.data.Val = start.clone(), bloonk_left_20: bloonk.data.Val = if bloonk.data.is_true(bloonk.data.run("vector?", [m])?) {
+        core_map_indexed(bloonk.data.core("vector"), bloonk.data.Val.List([m.clone()]))?
+    } else {
+        m.clone()
+    }) {
+        if bloonk.data.is_reduced(bloonk_acc_19) {
+            break bloonk.data.unreduced(move bloonk_acc_19)
         } else {
-            m.clone()
-        })? {
-            r#all = {
-                let bloonk_part2 = bloonk_part1.clone();
-                let k = bloonk.data.item(bloonk_part2, 0)?;
-                let v = bloonk.data.item(bloonk_part2, 1)?;
-                bloonk.data.call(f, [r#all, k, v])?
-            };
-        };
-        r#all
+            let bloonk_some_21: bloonk.data.Val = bloonk.data.started(move bloonk_left_20)?;
+            if (bloonk_some_21 == bloonk.data.Val.Nil) {
+                break move bloonk_acc_19
+            } else {
+                continue({
+                    let r#all: bloonk.data.Val = bloonk_acc_19;
+                    for bloonk_part1 in bloonk.data.ready(bloonk_some_21)? {
+                        r#all = if bloonk.data.is_reduced(r#all) {
+                            r#all
+                        } else {
+                            let bloonk_part2 = bloonk_part1.clone();
+                            let k = bloonk.data.item(bloonk_part2, 0)?;
+                            let v = bloonk.data.item(bloonk_part2, 1)?;
+                            bloonk.data.call(f, [r#all, k, v])?
+                        };
+                    };
+                    r#all
+                }, bloonk.data.after_ready(bloonk_some_21))
+            }
+        }
     }
 }
 
@@ -429,8 +526,8 @@ pub fn core_merge_with(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloo
     if bloonk.data.is_true(core_some(bloonk.data.core("identity"), maps)?) {
         bloonk.data.val({
             let r#all: Map<bloonk.data.Val, bloonk.data.Val> = {
-                let bloonk_v11: Map<bloonk.data.Val, bloonk.data.Val> = std.Map.new();
-                bloonk_v11
+                let bloonk_v22: Map<bloonk.data.Val, bloonk.data.Val> = std.Map.new();
+                bloonk_v22
             };
             for m in bloonk.data.items(maps)? {
                 r#all = {
@@ -440,14 +537,14 @@ pub fn core_merge_with(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloo
                             let bloonk_part2 = bloonk_part1.clone();
                             let k = bloonk.data.item(bloonk_part2, 0)?;
                             let v = bloonk.data.item(bloonk_part2, 1)?;
-                            let bloonk_v12 = if std.Map.contains(r#all, k) {
+                            let bloonk_v23 = if std.Map.contains(r#all, k) {
                                 bloonk.data.call(f, [bloonk.data.val(std.Map.lookup(r#all, k)), v])?
                             } else {
                                 v
                             };
-                            let bloonk_v13 = r#all;
-                            std.Map.insert(mut bloonk_v13, move k, move bloonk_v12);
-                            bloonk_v13
+                            let bloonk_v24 = r#all;
+                            std.Map.insert(mut bloonk_v24, move k, move bloonk_v23);
+                            bloonk_v24
                         };
                     };
                     r#all
@@ -461,31 +558,31 @@ pub fn core_merge_with(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloo
 }
 
 pub fn core_complement(f: bloonk.data.Val) -> bloonk.data.Val {
-    bloonk.data.function("bloonk.data/fn:140:22", 0, true, { held, args => try bloonk_fn_8(held, args) }, [f.clone()])
+    bloonk.data.function("bloonk.data/fn:150:22", 0, true, { move held, move args => try bloonk_fn_10(mut held, mut args) }, [f.clone()])
 }
 
 pub fn core_constantly(x: bloonk.data.Val) -> bloonk.data.Val {
-    bloonk.data.function("bloonk.data/fn:141:22", 0, true, { held, args => try bloonk_fn_9(held, args) }, [x.clone()])
+    bloonk.data.function("bloonk.data/fn:151:22", 0, true, { move held, move args => try bloonk_fn_11(mut held, mut args) }, [x.clone()])
 }
 
 pub fn core_juxt(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val {
     let more = bloonk_rest.clone();
-    bloonk.data.function("bloonk.data/fn:142:23", 0, true, { held, args => try bloonk_fn_10(held, args) }, [f.clone(), more])
+    bloonk.data.function("bloonk.data/fn:152:23", 0, true, { move held, move args => try bloonk_fn_12(mut held, mut args) }, [f.clone(), more])
 }
 
 pub fn core_fnil(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val {
     let others = bloonk_rest.clone();
-    bloonk.data.function("bloonk.data/fn:145:3", 0, true, { held, args => try bloonk_fn_11(held, args) }, [f.clone(), others])
+    bloonk.data.function("bloonk.data/fn:155:3", 0, true, { move held, move args => try bloonk_fn_13(mut held, mut args) }, [f.clone(), others])
 }
 
 pub fn core_every_pred(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val {
     let fs = bloonk_rest.clone();
-    bloonk.data.function("bloonk.data/fn:148:25", 0, true, { held, args => try bloonk_fn_12(held, args) }, [fs])
+    bloonk.data.function("bloonk.data/fn:158:25", 0, true, { move held, move args => try bloonk_fn_14(mut held, mut args) }, [fs])
 }
 
 pub fn core_some_fn(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val {
     let fs = bloonk_rest.clone();
-    bloonk.data.function("bloonk.data/fn:149:22", 0, true, { held, args => try bloonk_fn_13(held, args) }, [fs])
+    bloonk.data.function("bloonk.data/fn:159:22", 0, true, { move held, move args => try bloonk_fn_15(mut held, mut args) }, [fs])
 }
 
 pub fn core_max_key(f: bloonk.data.Val, x: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
@@ -530,7 +627,7 @@ pub fn core_repeatedly(n_or_f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) ->
         let f = bloonk.data.run("first", [more])?;
         bloonk.data.val([bloonk.data.call(f, [])? for bloonk_unused0 in bloonk.data.items(bloonk.data.run("range", [n_or_f])?)?])
     } else {
-        bloonk.data.later(bloonk.data.function("bloonk.data/fn:157:24", 0, false, { held, args => try bloonk_fn_14(held, args) }, [n_or_f.clone()]), true)?
+        bloonk.data.later(bloonk.data.function("bloonk.data/fn:167:24", 0, false, { move held, move args => try bloonk_fn_16(mut held, mut args) }, [n_or_f.clone()]), true)?
     }
 }
 
@@ -552,7 +649,7 @@ pub fn core_run_BANG_(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Va
 pub fn core_iterate(f: bloonk.data.Val, x: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    bloonk.data.run("cons", [x, bloonk.data.later(bloonk.data.function("bloonk.data/fn:162:48", 0, false, { held, args => try bloonk_fn_15(held, args) }, [f.clone(), x.clone()]), true)?])?
+    bloonk.data.run("cons", [x, bloonk.data.later(bloonk.data.function("bloonk.data/fn:172:48", 0, false, { move held, move args => try bloonk_fn_17(mut held, mut args) }, [f.clone(), x.clone()]), true)?])?
 }
 
 pub fn core_cycle(xs: bloonk.data.Val) -> bloonk.data.Val
@@ -562,7 +659,7 @@ pub fn core_cycle(xs: bloonk.data.Val) -> bloonk.data.Val
     if bloonk.data.is_true(bloonk.data.run("empty?", [r#all])?) {
         bloonk.data.Val.List([])
     } else {
-        bloonk.data.run("concat", [r#all, bloonk.data.later(bloonk.data.function("bloonk.data/fn:166:57", 0, false, { held, args => try bloonk_fn_16(held, args) }, [r#all.clone()]), true)?])?
+        bloonk.data.run("concat", [r#all, bloonk.data.later(bloonk.data.function("bloonk.data/fn:176:57", 0, false, { move held, move args => try bloonk_fn_18(mut held, mut args) }, [r#all.clone()]), true)?])?
     }
 }
 
@@ -595,7 +692,7 @@ pub fn core_repeat_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.da
 {
     let bloonk_part1 = bloonk_rest.clone();
     let x = bloonk.data.item(bloonk_part1, 0)?;
-    bloonk.data.run("cons", [x, bloonk.data.later(bloonk.data.function("bloonk.data/fn:172:56", 0, false, { held, args => try bloonk_fn_17(held, args) }, [x.clone()]), true)?])?
+    bloonk.data.run("cons", [x, bloonk.data.later(bloonk.data.function("bloonk.data/fn:182:56", 0, false, { move held, move args => try bloonk_fn_19(mut held, mut args) }, [x.clone()]), true)?])?
 }
 
 pub fn core_map_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
@@ -604,7 +701,7 @@ pub fn core_map_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.
     let bloonk_part1 = bloonk_rest.clone();
     let f = bloonk.data.item(bloonk_part1, 0)?;
     let xs = bloonk.data.item(bloonk_part1, 1)?;
-    bloonk.data.later(bloonk.data.function("bloonk.data/fn:177:5", 0, false, { held, args => try bloonk_fn_18(held, args) }, [f, xs.clone()]), bloonk.data.is_endless(xs))?
+    bloonk.data.later(bloonk.data.function("bloonk.data/fn:187:5", 0, false, { move held, move args => try bloonk_fn_20(mut held, mut args) }, [f, xs.clone()]), bloonk.data.is_endless(xs))?
 }
 
 pub fn core_filter_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
@@ -613,13 +710,13 @@ pub fn core_filter_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.da
     let bloonk_part1 = bloonk_rest.clone();
     let f = bloonk.data.item(bloonk_part1, 0)?;
     let xs = bloonk.data.item(bloonk_part1, 1)?;
-    bloonk.data.later(bloonk.data.function("bloonk.data/fn:184:5", 0, false, { held, args => try bloonk_fn_19(held, args) }, [f, xs.clone()]), bloonk.data.is_endless(xs))?
+    bloonk.data.later(bloonk.data.function("bloonk.data/fn:194:5", 0, false, { move held, move args => try bloonk_fn_21(mut held, mut args) }, [f, xs.clone()]), bloonk.data.is_endless(xs))?
 }
 
 pub fn core_shortest_SINGLEQUOTE_(colls: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let ready = core_remove(bloonk.data.function("bloonk.data/fn:191:23", 1, false, { held, args => try bloonk_fn_20(held, args) }, []), colls)?;
+    let ready = core_remove(bloonk.data.function("bloonk.data/fn:201:23", 1, false, { move held, move args => try bloonk_fn_22(mut held, mut args) }, []), bloonk.data.Val.List([colls.clone()]))?;
     if bloonk.data.is_true(bloonk.data.run("empty?", [ready])?) {
         bloonk.data.Val.Nil
     } else {
@@ -642,12 +739,12 @@ pub fn core_map_all_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.d
     let n = core_shortest_SINGLEQUOTE_(colls)?;
     if bloonk.data.is_true(n) {
         core_map_many_SINGLEQUOTE_(f, if bloonk.data.is_lazy(colls) {
-            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:197:20", 1, false, { held, args => try bloonk_fn_21(held, args) }, [n]), colls)?
+            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:207:20", 1, false, { move held, move args => try bloonk_fn_23(mut held, mut args) }, [n]), colls)?
         } else {
             bloonk.data.val([bloonk.data.run("vec", [bloonk.data.run("take", [n, xs])?])? for xs in bloonk.data.items(colls)?])
         })?
     } else {
-        bloonk.data.later(bloonk.data.function("bloonk.data/fn:199:9", 0, false, { held, args => try bloonk_fn_22(held, args) }, [f, colls.clone()]), bloonk.data.to<bool>(core_every_QMARK_(bloonk.data.function("bloonk.data/fn:202:17", 1, false, { held, args => try bloonk_fn_23(held, args) }, []), colls)?)?)?
+        bloonk.data.later(bloonk.data.function("bloonk.data/fn:209:9", 0, false, { move held, move args => try bloonk_fn_24(mut held, mut args) }, [f, colls.clone()]), bloonk.data.to<bool>(core_every_QMARK_(bloonk.data.function("bloonk.data/fn:212:17", 1, false, { move held, move args => try bloonk_fn_25(mut held, mut args) }, []), colls)?)?)?
     }
 }
 
@@ -660,16 +757,16 @@ pub fn core_concat_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.da
     if bloonk.data.is_true(bloonk.data.run("empty?", [more])?) {
         xs
     } else if bloonk.data.is_lazy(xs) {
-        bloonk.data.later(bloonk.data.function("bloonk.data/fn:208:11", 0, false, { held, args => try bloonk_fn_24(held, args) }, [more.clone(), xs.clone()]), bloonk.data.to<bool>(core_not_every_QMARK_(bloonk.data.function("bloonk.data/fn:211:23", 1, false, { held, args => try bloonk_fn_25(held, args) }, []), bloonk.data.run("cons", [xs, more])?)?)?)?
+        bloonk.data.later(bloonk.data.function("bloonk.data/fn:218:11", 0, false, { move held, move args => try bloonk_fn_26(mut held, mut args) }, [more.clone(), xs.clone()]), bloonk.data.to<bool>(core_not_every_QMARK_(bloonk.data.function("bloonk.data/fn:221:23", 1, false, { move held, move args => try bloonk_fn_27(mut held, mut args) }, []), bloonk.data.run("cons", [xs, more])?)?)?)?
     } else {
-        bloonk.data.run("concat", [xs, bloonk.data.apply([bloonk.data.function("bloonk.data.core_concat_later_SINGLEQUOTE_", 0, true, { held, args => try bloonk_fn_26(held, args) }, []), more])?])?
+        bloonk.data.run("concat", [xs, bloonk.data.apply([bloonk.data.function("bloonk.data.core_concat_later_SINGLEQUOTE_", 0, true, { move held, move args => try bloonk_fn_28(mut held, mut args) }, []), more])?])?
     }
 }
 
 pub fn core_flat_later_SINGLEQUOTE_(parts: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    bloonk.data.later(bloonk.data.function("bloonk.data/fn:216:5", 0, false, { held, args => try bloonk_fn_27(held, args) }, [parts.clone()]), bloonk.data.is_endless(parts))?
+    bloonk.data.later(bloonk.data.function("bloonk.data/fn:226:5", 0, false, { move held, move args => try bloonk_fn_29(mut held, mut args) }, [parts.clone()]), bloonk.data.is_endless(parts))?
 }
 
 pub fn core_concat_all_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
@@ -687,7 +784,7 @@ pub fn core_interleave_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloon
     let n = core_shortest_SINGLEQUOTE_(colls)?;
     if bloonk.data.is_true(n) {
         bloonk.data.apply([bloonk.data.core("interleave"), if bloonk.data.is_lazy(colls) {
-            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:226:25", 1, false, { held, args => try bloonk_fn_28(held, args) }, [n]), colls)?
+            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:236:25", 1, false, { move held, move args => try bloonk_fn_30(mut held, mut args) }, [n]), colls)?
         } else {
             bloonk.data.val([bloonk.data.run("vec", [bloonk.data.run("take", [n, xs])?])? for xs in bloonk.data.items(colls)?])
         }])?
@@ -703,11 +800,11 @@ pub fn core_interpose_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk
     let x = bloonk.data.item(bloonk_part1, 0)?;
     let xs = bloonk.data.item(bloonk_part1, 1)?;
     bloonk.data.run("drop", [bloonk.data.Val.Int(1), core_flat_later_SINGLEQUOTE_(if bloonk.data.is_lazy(xs) {
-        bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:229:56", 1, false, { held, args => try bloonk_fn_29(held, args) }, [x]), xs)?
+        bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:239:56", 1, false, { move held, move args => try bloonk_fn_31(mut held, mut args) }, [x]), xs)?
     } else {
         bloonk.data.val([{
-            let bloonk_v14: bloonk.data.Val = bloonk.data.Val.Vector([x.clone(), y.clone()]);
-            bloonk_v14
+            let bloonk_v25: bloonk.data.Val = bloonk.data.Val.Vector([x.clone(), y.clone()]);
+            bloonk_v25
         } for y in bloonk.data.items(xs)?])
     })?])?
 }
@@ -729,7 +826,7 @@ pub fn core_partition_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk
     } else {
         step_or_xs
     };
-    bloonk.data.later(bloonk.data.function("bloonk.data/fn:234:7", 0, false, { held, args => try bloonk_fn_30(held, args) }, [n, step, xs.clone()]), bloonk.data.is_endless(xs))?
+    bloonk.data.later(bloonk.data.function("bloonk.data/fn:244:7", 0, false, { move held, move args => try bloonk_fn_32(mut held, mut args) }, [n, step, xs.clone()]), bloonk.data.is_endless(xs))?
 }
 
 pub fn core_partition_all_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
@@ -749,7 +846,7 @@ pub fn core_partition_all_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bl
     } else {
         step_or_xs
     };
-    bloonk.data.later(bloonk.data.function("bloonk.data/fn:242:7", 0, false, { held, args => try bloonk_fn_31(held, args) }, [n, step, xs.clone()]), bloonk.data.is_endless(xs))?
+    bloonk.data.later(bloonk.data.function("bloonk.data/fn:252:7", 0, false, { move held, move args => try bloonk_fn_33(mut held, mut args) }, [n, step, xs.clone()]), bloonk.data.is_endless(xs))?
 }
 
 pub fn core_distinct_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
@@ -763,7 +860,7 @@ pub fn core_distinct_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.
 pub fn core_new_ones_SINGLEQUOTE_(seen: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    bloonk.data.later(bloonk.data.function("bloonk.data/fn:251:5", 0, false, { held, args => try bloonk_fn_32(held, args) }, [seen.clone(), xs.clone()]), bloonk.data.is_endless(xs))?
+    bloonk.data.later(bloonk.data.function("bloonk.data/fn:261:5", 0, false, { move held, move args => try bloonk_fn_34(mut held, mut args) }, [seen.clone(), xs.clone()]), bloonk.data.is_endless(xs))?
 }
 
 pub fn core_zipmap_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
@@ -790,16 +887,16 @@ pub fn core_whole_SINGLEQUOTE_(x: bloonk.data.Val) -> bloonk.data.Val
                     let bloonk_part2 = bloonk_part1.clone();
                     let k = bloonk.data.item(bloonk_part2, 0)?;
                     let v = bloonk.data.item(bloonk_part2, 1)?;
-                    let bloonk_v15: bloonk.data.Val = r#all;
-                    bloonk.data.assoc(mut bloonk_v15, move k, core_whole_SINGLEQUOTE_(v)?)?;
-                    bloonk_v15
+                    let bloonk_v26: bloonk.data.Val = r#all;
+                    bloonk.data.assoc(mut bloonk_v26, move k, core_whole_SINGLEQUOTE_(v)?)?;
+                    bloonk_v26
                 };
             };
             r#all
         }
     } else if bloonk.data.is_true(bloonk.data.run("set?", [x])?) {
         bloonk.data.run("set", [bloonk.data.made(if bloonk.data.is_lazy(x) {
-            bloonk.data.map_later(bloonk.data.function("bloonk.data.core_whole_SINGLEQUOTE_", 1, false, { held, args => try bloonk_fn_33(held, args) }, []), x)?
+            bloonk.data.map_later(bloonk.data.function("bloonk.data.core_whole_SINGLEQUOTE_", 1, false, { move held, move args => try bloonk_fn_35(mut held, mut args) }, []), x)?
         } else {
             bloonk.data.val([core_whole_SINGLEQUOTE_(bloonk_item0)? for bloonk_item0 in bloonk.data.items(x)?])
         })])?
@@ -807,7 +904,7 @@ pub fn core_whole_SINGLEQUOTE_(x: bloonk.data.Val) -> bloonk.data.Val
         bloonk.data.val([core_whole_SINGLEQUOTE_(bloonk_item0)? for bloonk_item0 in bloonk.data.items(bloonk.data.run("vec", [x])?)?])
     } else if bloonk.data.is_true(bloonk.data.run("seq?", [x])?) {
         bloonk.data.apply([bloonk.data.core("list"), if bloonk.data.is_lazy(x) {
-            bloonk.data.map_later(bloonk.data.function("bloonk.data.core_whole_SINGLEQUOTE_", 1, false, { held, args => try bloonk_fn_34(held, args) }, []), x)?
+            bloonk.data.map_later(bloonk.data.function("bloonk.data.core_whole_SINGLEQUOTE_", 1, false, { move held, move args => try bloonk_fn_36(mut held, mut args) }, []), x)?
         } else {
             bloonk.data.val([core_whole_SINGLEQUOTE_(bloonk_item0)? for bloonk_item0 in bloonk.data.items(x)?])
         }])?
@@ -816,184 +913,523 @@ pub fn core_whole_SINGLEQUOTE_(x: bloonk.data.Val) -> bloonk.data.Val
     }
 }
 
-pub fn core_functions() -> bloonk.data.Val {
-    bloonk.data.table([bloonk.data.Val.Text("mapv"), bloonk.data.function("bloonk.data.core_mapv", 1, true, { held, args => try bloonk_fn_35(held, args) }, []), bloonk.data.Val.Text("filterv"), bloonk.data.function("bloonk.data.core_filterv", 2, false, { held, args => try bloonk_fn_36(held, args) }, []), bloonk.data.Val.Text("remove"), bloonk.data.function("bloonk.data.core_remove", 2, false, { held, args => try bloonk_fn_37(held, args) }, []), bloonk.data.Val.Text("map-indexed"), bloonk.data.function("bloonk.data.core_map_indexed", 2, false, { held, args => try bloonk_fn_38(held, args) }, []), bloonk.data.Val.Text("keep"), bloonk.data.function("bloonk.data.core_keep", 2, false, { held, args => try bloonk_fn_39(held, args) }, []), bloonk.data.Val.Text("keep-indexed"), bloonk.data.function("bloonk.data.core_keep_indexed", 2, false, { held, args => try bloonk_fn_40(held, args) }, []), bloonk.data.Val.Text("mapcat"), bloonk.data.function("bloonk.data.core_mapcat", 1, true, { held, args => try bloonk_fn_41(held, args) }, []), bloonk.data.Val.Text("some"), bloonk.data.function("bloonk.data.core_some", 2, false, { held, args => try bloonk_fn_42(held, args) }, []), bloonk.data.Val.Text("every?"), bloonk.data.function("bloonk.data.core_every_QMARK_", 2, false, { held, args => try bloonk_fn_43(held, args) }, []), bloonk.data.Val.Text("not-any?"), bloonk.data.function("bloonk.data.core_not_any_QMARK_", 2, false, { held, args => try bloonk_fn_44(held, args) }, []), bloonk.data.Val.Text("not-every?"), bloonk.data.function("bloonk.data.core_not_every_QMARK_", 2, false, { held, args => try bloonk_fn_45(held, args) }, []), bloonk.data.Val.Text("take-while"), bloonk.data.function("bloonk.data.core_take_while", 2, false, { held, args => try bloonk_fn_46(held, args) }, []), bloonk.data.Val.Text("drop-while"), bloonk.data.function("bloonk.data.core_drop_while", 2, false, { held, args => try bloonk_fn_47(held, args) }, []), bloonk.data.Val.Text("split-with"), bloonk.data.function("bloonk.data.core_split_with", 2, false, { held, args => try bloonk_fn_48(held, args) }, []), bloonk.data.Val.Text("group-by"), bloonk.data.function("bloonk.data.core_group_by", 2, false, { held, args => try bloonk_fn_49(held, args) }, []), bloonk.data.Val.Text("partition-by"), bloonk.data.function("bloonk.data.core_partition_by", 2, false, { held, args => try bloonk_fn_50(held, args) }, []), bloonk.data.Val.Text("sort-by"), bloonk.data.function("bloonk.data.core_sort_by", 2, true, { held, args => try bloonk_fn_51(held, args) }, []), bloonk.data.Val.Text("update"), bloonk.data.function("bloonk.data.core_update", 3, true, { held, args => try bloonk_fn_52(held, args) }, []), bloonk.data.Val.Text("update-in"), bloonk.data.function("bloonk.data.core_update_in", 3, true, { held, args => try bloonk_fn_53(held, args) }, []), bloonk.data.Val.Text("update-vals"), bloonk.data.function("bloonk.data.core_update_vals", 2, false, { held, args => try bloonk_fn_54(held, args) }, []), bloonk.data.Val.Text("update-keys"), bloonk.data.function("bloonk.data.core_update_keys", 2, false, { held, args => try bloonk_fn_55(held, args) }, []), bloonk.data.Val.Text("reduce-kv"), bloonk.data.function("bloonk.data.core_reduce_kv", 3, false, { held, args => try bloonk_fn_56(held, args) }, []), bloonk.data.Val.Text("merge-with"), bloonk.data.function("bloonk.data.core_merge_with", 1, true, { held, args => try bloonk_fn_57(held, args) }, []), bloonk.data.Val.Text("complement"), bloonk.data.function("bloonk.data.core_complement", 1, false, { held, args => try bloonk_fn_58(held, args) }, []), bloonk.data.Val.Text("constantly"), bloonk.data.function("bloonk.data.core_constantly", 1, false, { held, args => try bloonk_fn_59(held, args) }, []), bloonk.data.Val.Text("juxt"), bloonk.data.function("bloonk.data.core_juxt", 1, true, { held, args => try bloonk_fn_60(held, args) }, []), bloonk.data.Val.Text("fnil"), bloonk.data.function("bloonk.data.core_fnil", 1, true, { held, args => try bloonk_fn_61(held, args) }, []), bloonk.data.Val.Text("every-pred"), bloonk.data.function("bloonk.data.core_every_pred", 0, true, { held, args => try bloonk_fn_62(held, args) }, []), bloonk.data.Val.Text("some-fn"), bloonk.data.function("bloonk.data.core_some_fn", 0, true, { held, args => try bloonk_fn_63(held, args) }, []), bloonk.data.Val.Text("max-key"), bloonk.data.function("bloonk.data.core_max_key", 2, true, { held, args => try bloonk_fn_64(held, args) }, []), bloonk.data.Val.Text("min-key"), bloonk.data.function("bloonk.data.core_min_key", 2, true, { held, args => try bloonk_fn_65(held, args) }, []), bloonk.data.Val.Text("repeatedly"), bloonk.data.function("bloonk.data.core_repeatedly", 1, true, { held, args => try bloonk_fn_66(held, args) }, []), bloonk.data.Val.Text("run!"), bloonk.data.function("bloonk.data.core_run_BANG_", 2, false, { held, args => try bloonk_fn_67(held, args) }, []), bloonk.data.Val.Text("iterate"), bloonk.data.function("bloonk.data.core_iterate", 2, false, { held, args => try bloonk_fn_68(held, args) }, []), bloonk.data.Val.Text("cycle"), bloonk.data.function("bloonk.data.core_cycle", 1, false, { held, args => try bloonk_fn_69(held, args) }, []), bloonk.data.Val.Text("doall"), bloonk.data.function("bloonk.data.core_doall", 1, false, { held, args => try bloonk_fn_70(held, args) }, []), bloonk.data.Val.Text("dorun"), bloonk.data.function("bloonk.data.core_dorun", 1, false, { held, args => try bloonk_fn_71(held, args) }, [])])
+pub fn core_step_SINGLEQUOTE_(f: bloonk.data.Val) -> bloonk.data.Val {
+    bloonk.data.function("bloonk.data/fn:283:3", 1, false, { move held, move args => try bloonk_fn_37(mut held, mut args) }, [f.clone()])
 }
 
-pub fn bloonk_fn_0(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn core_memory_step_SINGLEQUOTE_(start: bloonk.data.Val, f: bloonk.data.Val, end: bloonk.data.Val) -> bloonk.data.Val {
+    bloonk.data.function("bloonk.data/fn:291:3", 1, false, { move held, move args => try bloonk_fn_38(mut held, mut args) }, [f.clone(), start.clone(), end.clone()])
+}
+
+pub fn core_no_end_SINGLEQUOTE_(rf: bloonk.data.Val, memory: bloonk.data.Val, acc: bloonk.data.Val) -> bloonk.data.Val {
+    acc.clone()
+}
+
+pub fn core_part_end_SINGLEQUOTE_(rf: bloonk.data.Val, part: bloonk.data.Val, acc: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let i: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    if bloonk.data.is_true(bloonk.data.run("empty?", [part])?) {
+        acc.clone()
+    } else {
+        bloonk.data.unreduced(bloonk.data.call(rf, [acc.clone(), part.clone()])?)
+    }
+}
+
+pub fn core_map_step_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = bloonk_rest.clone();
+    let f = bloonk.data.item(bloonk_part1, 0)?;
+    bloonk.data.function("bloonk.data/fn:301:3", 1, false, { move held, move args => try bloonk_fn_39(mut held, mut args) }, [f])
+}
+
+pub fn core_filter_step_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = bloonk_rest.clone();
+    let f = bloonk.data.item(bloonk_part1, 0)?;
+    bloonk.data.function("bloonk.data/fn:302:28", 1, false, { move held, move args => try bloonk_fn_40(mut held, mut args) }, [f])
+}
+
+pub fn core_replace_step_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = bloonk_rest.clone();
+    let m = bloonk.data.item(bloonk_part1, 0)?;
+    core_map_step_SINGLEQUOTE_(bloonk.data.Val.List([bloonk.data.function("bloonk.data/fn:303:40", 1, false, { move held, move args => try bloonk_fn_41(mut held, mut args) }, [m])]))?
+}
+
+pub fn core_take_while_step_SINGLEQUOTE_(f: bloonk.data.Val) -> bloonk.data.Val {
+    core_step_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:304:35", 3, false, { move held, move args => try bloonk_fn_42(mut held, mut args) }, [f.clone()]))
+}
+
+pub fn core_cat(rf: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    bloonk.data.call(core_step_SINGLEQUOTE_(bloonk.data.function("bloonk.data.core_passing_reduce_SINGLEQUOTE_", 3, false, { move held, move args => try bloonk_fn_43(mut held, mut args) }, [])), [rf.clone()])?
+}
+
+pub fn core_take_step_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = bloonk_rest.clone();
+    let n = bloonk.data.item(bloonk_part1, 0)?;
+    core_memory_step_SINGLEQUOTE_(n, bloonk.data.function("bloonk.data/fn:309:5", 4, false, { move held, move args => try bloonk_fn_44(mut held, mut args) }, []), bloonk.data.function("bloonk.data.core_no_end_SINGLEQUOTE_", 3, false, { move held, move args => try bloonk_fn_45(mut held, mut args) }, []))
+}
+
+pub fn core_drop_step_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = bloonk_rest.clone();
+    let n = bloonk.data.item(bloonk_part1, 0)?;
+    core_memory_step_SINGLEQUOTE_(n, bloonk.data.function("bloonk.data/fn:316:5", 4, false, { move held, move args => try bloonk_fn_46(mut held, mut args) }, []), bloonk.data.function("bloonk.data.core_no_end_SINGLEQUOTE_", 3, false, { move held, move args => try bloonk_fn_47(mut held, mut args) }, []))
+}
+
+pub fn core_drop_while_step_SINGLEQUOTE_(f: bloonk.data.Val) -> bloonk.data.Val {
+    core_memory_step_SINGLEQUOTE_(bloonk.data.Val.Bool(true), bloonk.data.function("bloonk.data/fn:321:5", 4, false, { move held, move args => try bloonk_fn_48(mut held, mut args) }, [f.clone()]), bloonk.data.function("bloonk.data.core_no_end_SINGLEQUOTE_", 3, false, { move held, move args => try bloonk_fn_49(mut held, mut args) }, []))
+}
+
+pub fn core_map_indexed_step_SINGLEQUOTE_(f: bloonk.data.Val) -> bloonk.data.Val {
+    core_memory_step_SINGLEQUOTE_(bloonk.data.Val.Int(0), bloonk.data.function("bloonk.data/fn:325:19", 4, false, { move held, move args => try bloonk_fn_50(mut held, mut args) }, [f.clone()]), bloonk.data.function("bloonk.data.core_no_end_SINGLEQUOTE_", 3, false, { move held, move args => try bloonk_fn_51(mut held, mut args) }, []))
+}
+
+pub fn core_distinct_step_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val {
+    let _ = bloonk_rest.clone();
+    core_memory_step_SINGLEQUOTE_(bloonk.data.set_from([]), bloonk.data.function("bloonk.data/fn:329:5", 4, false, { move held, move args => try bloonk_fn_52(mut held, mut args) }, []), bloonk.data.function("bloonk.data.core_no_end_SINGLEQUOTE_", 3, false, { move held, move args => try bloonk_fn_53(mut held, mut args) }, []))
+}
+
+pub fn core_interpose_step_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = bloonk_rest.clone();
+    let by = bloonk.data.item(bloonk_part1, 0)?;
+    core_memory_step_SINGLEQUOTE_(bloonk.data.Val.Bool(false), bloonk.data.function("bloonk.data/fn:335:5", 4, false, { move held, move args => try bloonk_fn_54(mut held, mut args) }, [by]), bloonk.data.function("bloonk.data.core_no_end_SINGLEQUOTE_", 3, false, { move held, move args => try bloonk_fn_55(mut held, mut args) }, []))
+}
+
+pub fn core_partition_all_step_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = bloonk_rest.clone();
+    let n = bloonk.data.item(bloonk_part1, 0)?;
+    core_memory_step_SINGLEQUOTE_(bloonk.data.Val.Vector([]), bloonk.data.function("bloonk.data/fn:342:5", 4, false, { move held, move args => try bloonk_fn_56(mut held, mut args) }, [n]), bloonk.data.function("bloonk.data.core_part_end_SINGLEQUOTE_", 3, false, { move held, move args => try bloonk_fn_57(mut held, mut args) }, []))
+}
+
+pub fn core_partition_by_step_SINGLEQUOTE_(f: bloonk.data.Val) -> bloonk.data.Val {
+    core_memory_step_SINGLEQUOTE_(bloonk.data.Val.Vector([]), bloonk.data.function("bloonk.data/fn:350:5", 4, false, { move held, move args => try bloonk_fn_58(mut held, mut args) }, [f.clone()]), bloonk.data.function("bloonk.data/fn:355:5", 3, false, { move held, move args => try bloonk_fn_59(mut held, mut args) }, []))
+}
+
+pub fn core_dedupe(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let colls = bloonk_rest.clone();
+    if bloonk.data.is_true(colls) {
+        core_sequence(core_dedupe(bloonk.data.Val.Nil)?, bloonk.data.Val.List([bloonk.data.run("first", [colls])?]))?
+    } else {
+        core_memory_step_SINGLEQUOTE_(bloonk.data.Val.Vector([]), bloonk.data.function("bloonk.data/fn:362:7", 4, false, { move held, move args => try bloonk_fn_60(mut held, mut args) }, []), bloonk.data.function("bloonk.data.core_no_end_SINGLEQUOTE_", 3, false, { move held, move args => try bloonk_fn_61(mut held, mut args) }, []))
+    }
+}
+
+pub fn core_take_nth(n: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let colls = bloonk_rest.clone();
+    if bloonk.data.is_true(colls) {
+        core_sequence(core_take_nth(n, bloonk.data.Val.Nil)?, bloonk.data.Val.List([bloonk.data.run("first", [colls])?]))?
+    } else {
+        bloonk.data.comp([core_map_indexed_step_SINGLEQUOTE_(bloonk.data.core("vector")), core_filter_step_SINGLEQUOTE_(bloonk.data.Val.List([bloonk.data.function("bloonk.data/fn:368:52", 1, false, { move held, move args => try bloonk_fn_62(mut held, mut args) }, [n.clone()])]))?, core_map_step_SINGLEQUOTE_(bloonk.data.Val.List([bloonk.data.core("second")]))?])
+    }
+}
+
+pub fn core_completing(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let more = bloonk_rest.clone();
+    let end = if bloonk.data.is_true(more) {
+        bloonk.data.run("first", [more])?
+    } else {
+        bloonk.data.core("identity")
+    };
+    bloonk.data.function("bloonk.data/fn:372:5", 0, true, { move held, move args => try bloonk_fn_63(mut held, mut args) }, [f.clone(), end])
+}
+
+pub fn core_transduce(xf: bloonk.data.Val, f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let more = bloonk_rest.clone();
+    let start = if bloonk.data.is_true(bloonk.data.run("next", [more])?) {
+        bloonk.data.run("first", [more])?
+    } else {
+        bloonk.data.call(f, [])?
+    };
+    let xs = bloonk.data.run("last", [more])?;
+    if (f == bloonk.data.core("conj")) {
+        core_into_with_SINGLEQUOTE_(bloonk.data.Val.List([start, xf.clone(), xs]))?
+    } else {
+        let step = bloonk.data.call(xf, [f.clone()])?;
+        bloonk.data.call(step, [loop (bloonk_acc_27: bloonk.data.Val = start, bloonk_left_28: bloonk.data.Val = xs) {
+            if bloonk.data.is_reduced(bloonk_acc_27) {
+                break bloonk.data.unreduced(move bloonk_acc_27)
+            } else {
+                let bloonk_some_29: bloonk.data.Val = bloonk.data.started(move bloonk_left_28)?;
+                if (bloonk_some_29 == bloonk.data.Val.Nil) {
+                    break move bloonk_acc_27
+                } else {
+                    continue({
+                        let bloonk_item0: bloonk.data.Val = bloonk_acc_27;
+                        for bloonk_item1 in bloonk.data.ready(bloonk_some_29)? {
+                            bloonk_item0 = if bloonk.data.is_reduced(bloonk_item0) {
+                                bloonk_item0
+                            } else {
+                                bloonk.data.call(step, [bloonk_item0, bloonk_item1.clone()])?
+                            };
+                        };
+                        bloonk_item0
+                    }, bloonk.data.after_ready(bloonk_some_29))
+                }
+            }
+        }])?
+    }
+}
+
+pub fn core_end_of_SINGLEQUOTE_(step: bloonk.data.Val, memory: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let last = bloonk.data.call(step, [memory.clone()])?;
+    bloonk.data.below(mut last)
+}
+
+pub fn core_flow_SINGLEQUOTE_(step: bloonk.data.Val, memory: bloonk.data.Val, r#all: bloonk.data.Val, is_last: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let n = bloonk.data.count(r#all)?;
+    loop (i: i64 = 0, memory = memory.clone(), out = bloonk.data.Val.Vector([])) {
+        if (i < n) {
+            let next = bloonk.data.call(step, [memory, bloonk.data.get(r#all, bloonk.data.val(i))])?;
+            if bloonk.data.is_reduced(next) {
+                break bloonk.data.Val.Vector([{
+                    let bloonk_part1: bloonk.data.Val = out;
+                    let bloonk_part2 = core_end_of_SINGLEQUOTE_(step, bloonk.data.unreduced(move next))?;
+                    bloonk.data.pour(mut bloonk_part1, bloonk_part2)?;
+                    bloonk_part1
+                }, bloonk.data.Val.Nil])
+            } else {
+                let made = bloonk.data.below(mut next);
+                continue((i + 1), bloonk.data.emptied(move next), {
+                    let bloonk_part3: bloonk.data.Val = out;
+                    let bloonk_part4 = made;
+                    bloonk.data.pour(mut bloonk_part3, bloonk_part4)?;
+                    bloonk_part3
+                })
+            }
+        } else if bloonk.data.is_true(is_last) {
+            break bloonk.data.Val.Vector([{
+                let bloonk_part5: bloonk.data.Val = out;
+                let bloonk_part6 = core_end_of_SINGLEQUOTE_(step, memory)?;
+                bloonk.data.pour(mut bloonk_part5, bloonk_part6)?;
+                bloonk_part5
+            }, bloonk.data.Val.Nil])
+        } else {
+            break bloonk.data.Val.Vector([out, memory])
+        }
+    }
+}
+
+pub fn core_flow_later_SINGLEQUOTE_(step: bloonk.data.Val, memory: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    bloonk.data.later(bloonk.data.function("bloonk.data/fn:394:3", 0, false, { move held, move args => try bloonk_fn_64(mut held, mut args) }, [step.clone(), memory.clone(), xs.clone()]), false)?
+}
+
+pub fn core_into_with_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = bloonk_rest.clone();
+    let to = bloonk.data.item(bloonk_part1, 0)?;
+    let xf = bloonk.data.item(bloonk_part1, 1)?;
+    let xs = bloonk.data.item(bloonk_part1, 2)?;
+    let bloonk_part2: bloonk.data.Val = to;
+    let bloonk_part3 = if bloonk.data.is_lazy(xs) {
+        core_flow_later_SINGLEQUOTE_(bloonk.data.call(xf, [bloonk.data.core("conj")])?, bloonk.data.Val.Vector([]), xs)?
+    } else {
+        bloonk.data.run("first", [core_flow_SINGLEQUOTE_(bloonk.data.call(xf, [bloonk.data.core("conj")])?, bloonk.data.Val.Vector([]), bloonk.data.run("vec", [xs])?, bloonk.data.Val.Bool(true))?])?
+    };
+    bloonk.data.pour(mut bloonk_part2, bloonk_part3)?;
+    bloonk_part2
+}
+
+pub fn core_sequence(xf_or_xs: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let more = bloonk_rest.clone();
+    let xs = bloonk.data.run("first", [more])?;
+    if (more == bloonk.data.Val.Nil) {
+        if bloonk.data.is_lazy(xf_or_xs) {
+            xf_or_xs.clone()
+        } else {
+            bloonk.data.apply([bloonk.data.core("list"), xf_or_xs.clone()])?
+        }
+    } else if bloonk.data.is_true(bloonk.data.run("next", [more])?) {
+        core_sequence(bloonk.data.function("bloonk.data/fn:408:13", 1, false, { move held, move args => try bloonk_fn_65(mut held, mut args) }, [xf_or_xs.clone()]), bloonk.data.Val.List([bloonk.data.apply([bloonk.data.core("map"), bloonk.data.core("vector"), more])?]))?
+    } else if bloonk.data.is_lazy(xs) {
+        core_flow_later_SINGLEQUOTE_(bloonk.data.call(xf_or_xs, [bloonk.data.core("conj")])?, bloonk.data.Val.Vector([]), xs)?
+    } else {
+        bloonk.data.apply([bloonk.data.core("list"), core_into_with_SINGLEQUOTE_(bloonk.data.Val.List([bloonk.data.Val.Vector([]), xf_or_xs.clone(), xs]))?])?
+    }
+}
+
+pub fn core_eduction(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let more = bloonk_rest.clone();
+    core_sequence(bloonk.data.apply([bloonk.data.core("comp"), bloonk.data.run("butlast", [more])?])?, bloonk.data.Val.List([bloonk.data.run("last", [more])?]))?
+}
+
+pub fn core_reduce_later_SINGLEQUOTE_(bloonk_rest: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = bloonk_rest.clone();
+    let f = bloonk.data.item(bloonk_part1, 0)?;
+    let start = bloonk.data.item(bloonk_part1, 1)?;
+    let xs = bloonk.data.item(bloonk_part1, 2)?;
+    loop (acc = start, left = xs) {
+        if bloonk.data.is_reduced(acc) {
+            break bloonk.data.unreduced(move acc)
+        } else {
+            let core_some = bloonk.data.run("seq", [left])?;
+            if bloonk.data.is_true(core_some) {
+                continue(core_passing_reduce_SINGLEQUOTE_(f, acc, bloonk.data.val(bloonk.data.ready(core_some)?))?, bloonk.data.after_ready(core_some))
+            } else {
+                break move acc
+            }
+        }
+    }
+}
+
+pub fn core_passing_reduce_SINGLEQUOTE_(f: bloonk.data.Val, acc: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    loop (bloonk_acc_30: bloonk.data.Val = acc.clone(), bloonk_left_31: bloonk.data.Val = xs.clone()) {
+        if bloonk.data.is_reduced(bloonk_acc_30) {
+            break bloonk.data.unreduced(move bloonk_acc_30)
+        } else {
+            let bloonk_some_32: bloonk.data.Val = bloonk.data.started(move bloonk_left_31)?;
+            if (bloonk_some_32 == bloonk.data.Val.Nil) {
+                break move bloonk_acc_30
+            } else {
+                continue({
+                    let acc: bloonk.data.Val = bloonk_acc_30;
+                    for x in bloonk.data.ready(bloonk_some_32)? {
+                        acc = if bloonk.data.is_reduced(acc) {
+                            acc
+                        } else {
+                            let next = bloonk.data.call(f, [acc, x.clone()])?;
+                            if bloonk.data.is_reduced(next) {
+                                bloonk.data.reduced(move next)
+                            } else {
+                                next
+                            }
+                        };
+                    };
+                    acc
+                }, bloonk.data.after_ready(bloonk_some_32))
+            }
+        }
+    }
+}
+
+pub fn core_functions() -> bloonk.data.Val {
+    bloonk.data.table([bloonk.data.Val.Text("mapv"), bloonk.data.function("bloonk.data.core_mapv", 1, true, { move held, move args => try bloonk_fn_66(mut held, mut args) }, []), bloonk.data.Val.Text("filterv"), bloonk.data.function("bloonk.data.core_filterv", 2, false, { move held, move args => try bloonk_fn_67(mut held, mut args) }, []), bloonk.data.Val.Text("remove"), bloonk.data.function("bloonk.data.core_remove", 1, true, { move held, move args => try bloonk_fn_68(mut held, mut args) }, []), bloonk.data.Val.Text("map-indexed"), bloonk.data.function("bloonk.data.core_map_indexed", 1, true, { move held, move args => try bloonk_fn_69(mut held, mut args) }, []), bloonk.data.Val.Text("keep"), bloonk.data.function("bloonk.data.core_keep", 1, true, { move held, move args => try bloonk_fn_70(mut held, mut args) }, []), bloonk.data.Val.Text("keep-indexed"), bloonk.data.function("bloonk.data.core_keep_indexed", 1, true, { move held, move args => try bloonk_fn_71(mut held, mut args) }, []), bloonk.data.Val.Text("mapcat"), bloonk.data.function("bloonk.data.core_mapcat", 1, true, { move held, move args => try bloonk_fn_72(mut held, mut args) }, []), bloonk.data.Val.Text("some"), bloonk.data.function("bloonk.data.core_some", 2, false, { move held, move args => try bloonk_fn_73(mut held, mut args) }, []), bloonk.data.Val.Text("every?"), bloonk.data.function("bloonk.data.core_every_QMARK_", 2, false, { move held, move args => try bloonk_fn_74(mut held, mut args) }, []), bloonk.data.Val.Text("not-any?"), bloonk.data.function("bloonk.data.core_not_any_QMARK_", 2, false, { move held, move args => try bloonk_fn_75(mut held, mut args) }, []), bloonk.data.Val.Text("not-every?"), bloonk.data.function("bloonk.data.core_not_every_QMARK_", 2, false, { move held, move args => try bloonk_fn_76(mut held, mut args) }, []), bloonk.data.Val.Text("take-while"), bloonk.data.function("bloonk.data.core_take_while", 1, true, { move held, move args => try bloonk_fn_77(mut held, mut args) }, []), bloonk.data.Val.Text("drop-while"), bloonk.data.function("bloonk.data.core_drop_while", 1, true, { move held, move args => try bloonk_fn_78(mut held, mut args) }, []), bloonk.data.Val.Text("split-with"), bloonk.data.function("bloonk.data.core_split_with", 2, false, { move held, move args => try bloonk_fn_79(mut held, mut args) }, []), bloonk.data.Val.Text("group-by"), bloonk.data.function("bloonk.data.core_group_by", 2, false, { move held, move args => try bloonk_fn_80(mut held, mut args) }, []), bloonk.data.Val.Text("partition-by"), bloonk.data.function("bloonk.data.core_partition_by", 1, true, { move held, move args => try bloonk_fn_81(mut held, mut args) }, []), bloonk.data.Val.Text("sort-by"), bloonk.data.function("bloonk.data.core_sort_by", 2, true, { move held, move args => try bloonk_fn_82(mut held, mut args) }, []), bloonk.data.Val.Text("update"), bloonk.data.function("bloonk.data.core_update", 3, true, { move held, move args => try bloonk_fn_83(mut held, mut args) }, []), bloonk.data.Val.Text("update-in"), bloonk.data.function("bloonk.data.core_update_in", 3, true, { move held, move args => try bloonk_fn_84(mut held, mut args) }, []), bloonk.data.Val.Text("update-vals"), bloonk.data.function("bloonk.data.core_update_vals", 2, false, { move held, move args => try bloonk_fn_85(mut held, mut args) }, []), bloonk.data.Val.Text("update-keys"), bloonk.data.function("bloonk.data.core_update_keys", 2, false, { move held, move args => try bloonk_fn_86(mut held, mut args) }, []), bloonk.data.Val.Text("reduce-kv"), bloonk.data.function("bloonk.data.core_reduce_kv", 3, false, { move held, move args => try bloonk_fn_87(mut held, mut args) }, []), bloonk.data.Val.Text("merge-with"), bloonk.data.function("bloonk.data.core_merge_with", 1, true, { move held, move args => try bloonk_fn_88(mut held, mut args) }, []), bloonk.data.Val.Text("complement"), bloonk.data.function("bloonk.data.core_complement", 1, false, { move held, move args => try bloonk_fn_89(mut held, mut args) }, []), bloonk.data.Val.Text("constantly"), bloonk.data.function("bloonk.data.core_constantly", 1, false, { move held, move args => try bloonk_fn_90(mut held, mut args) }, []), bloonk.data.Val.Text("juxt"), bloonk.data.function("bloonk.data.core_juxt", 1, true, { move held, move args => try bloonk_fn_91(mut held, mut args) }, []), bloonk.data.Val.Text("fnil"), bloonk.data.function("bloonk.data.core_fnil", 1, true, { move held, move args => try bloonk_fn_92(mut held, mut args) }, []), bloonk.data.Val.Text("every-pred"), bloonk.data.function("bloonk.data.core_every_pred", 0, true, { move held, move args => try bloonk_fn_93(mut held, mut args) }, []), bloonk.data.Val.Text("some-fn"), bloonk.data.function("bloonk.data.core_some_fn", 0, true, { move held, move args => try bloonk_fn_94(mut held, mut args) }, []), bloonk.data.Val.Text("max-key"), bloonk.data.function("bloonk.data.core_max_key", 2, true, { move held, move args => try bloonk_fn_95(mut held, mut args) }, []), bloonk.data.Val.Text("min-key"), bloonk.data.function("bloonk.data.core_min_key", 2, true, { move held, move args => try bloonk_fn_96(mut held, mut args) }, []), bloonk.data.Val.Text("repeatedly"), bloonk.data.function("bloonk.data.core_repeatedly", 1, true, { move held, move args => try bloonk_fn_97(mut held, mut args) }, []), bloonk.data.Val.Text("run!"), bloonk.data.function("bloonk.data.core_run_BANG_", 2, false, { move held, move args => try bloonk_fn_98(mut held, mut args) }, []), bloonk.data.Val.Text("iterate"), bloonk.data.function("bloonk.data.core_iterate", 2, false, { move held, move args => try bloonk_fn_99(mut held, mut args) }, []), bloonk.data.Val.Text("cycle"), bloonk.data.function("bloonk.data.core_cycle", 1, false, { move held, move args => try bloonk_fn_100(mut held, mut args) }, []), bloonk.data.Val.Text("doall"), bloonk.data.function("bloonk.data.core_doall", 1, false, { move held, move args => try bloonk_fn_101(mut held, mut args) }, []), bloonk.data.Val.Text("dorun"), bloonk.data.function("bloonk.data.core_dorun", 1, false, { move held, move args => try bloonk_fn_102(mut held, mut args) }, []), bloonk.data.Val.Text("cat"), bloonk.data.function("bloonk.data.core_cat", 1, false, { move held, move args => try bloonk_fn_103(mut held, mut args) }, []), bloonk.data.Val.Text("dedupe"), bloonk.data.function("bloonk.data.core_dedupe", 0, true, { move held, move args => try bloonk_fn_104(mut held, mut args) }, []), bloonk.data.Val.Text("take-nth"), bloonk.data.function("bloonk.data.core_take_nth", 1, true, { move held, move args => try bloonk_fn_105(mut held, mut args) }, []), bloonk.data.Val.Text("completing"), bloonk.data.function("bloonk.data.core_completing", 1, true, { move held, move args => try bloonk_fn_106(mut held, mut args) }, []), bloonk.data.Val.Text("transduce"), bloonk.data.function("bloonk.data.core_transduce", 2, true, { move held, move args => try bloonk_fn_107(mut held, mut args) }, []), bloonk.data.Val.Text("sequence"), bloonk.data.function("bloonk.data.core_sequence", 1, true, { move held, move args => try bloonk_fn_108(mut held, mut args) }, []), bloonk.data.Val.Text("eduction"), bloonk.data.function("bloonk.data.core_eduction", 0, true, { move held, move args => try bloonk_fn_109(mut held, mut args) }, [])])
+}
+
+pub fn bloonk_fn_0(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let i: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.get(xs, i)
 }
 
-pub fn bloonk_fn_1(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_1(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let x: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.val((!bloonk.data.is_true(bloonk.data.call(f, [x])?)))
 }
 
-pub fn bloonk_fn_2(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_2(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let x: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.val((!bloonk.data.is_true(bloonk.data.call(f, [x])?)))
 }
 
-pub fn bloonk_fn_3(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_3(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_cat(bloonk_a0)?
+}
+
+pub fn bloonk_fn_4(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    bloonk.data.val((!bloonk.data.is_true(bloonk.data.call(f, [x])?)))
+}
+
+pub fn bloonk_fn_5(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let left = bloonk.data.run("seq", [xs])?;
     if (bloonk.data.is_true(left) && bloonk.data.is_true(bloonk.data.call(f, [bloonk.data.run("first", [left])?])?)) {
-        bloonk.data.run("cons", [bloonk.data.run("first", [left])?, core_take_while(f, bloonk.data.run("rest", [left])?)?])?
+        bloonk.data.run("cons", [bloonk.data.run("first", [left])?, core_take_while(f, bloonk.data.Val.List([bloonk.data.run("rest", [left])?]))?])?
     } else {
         bloonk.data.Val.Nil
     }
 }
 
-pub fn bloonk_fn_4(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_6(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     core_drop_run_SINGLEQUOTE_(f, xs)?
 }
 
-pub fn bloonk_fn_5(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_7(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let left = bloonk.data.run("seq", [xs])?;
     if bloonk.data.is_true(left) {
         let k = bloonk.data.call(f, [bloonk.data.run("first", [left])?])?;
-        let part = bloonk.data.run("vec", [core_take_while(bloonk.data.function("bloonk.data/fn:95:39", 1, false, { held, args => try bloonk_fn_72(held, args) }, [k, f.clone()]), left)?])?;
+        let part = bloonk.data.run("vec", [core_take_while(bloonk.data.function("bloonk.data/fn:105:39", 1, false, { move held, move args => try bloonk_fn_110(mut held, mut args) }, [k, f.clone()]), bloonk.data.Val.List([left.clone()]))?])?;
         bloonk.data.run("cons", [part, core_runs_later_SINGLEQUOTE_(f, bloonk.data.run("drop", [bloonk.data.val(bloonk.data.count(part)?), left])?)?])?
     } else {
         bloonk.data.Val.Nil
     }
 }
 
-pub fn bloonk_fn_6(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_8(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let less_or_xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
-    let a: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let b: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let less_or_xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let a: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let b: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.call(less_or_xs, [bloonk.data.call(f, [a])?, bloonk.data.call(f, [b])?])?
 }
 
-pub fn bloonk_fn_7(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_9(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let i: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let x: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let i: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.Val.Vector([bloonk.data.call(f, [x.clone()])?, i, x.clone()])
 }
 
-pub fn bloonk_fn_8(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_10(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let bloonk_rest: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     let xs = bloonk_rest;
     bloonk.data.val((!bloonk.data.is_true(bloonk.data.apply([f, xs])?)))
 }
 
-pub fn bloonk_fn_9(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_11(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let x: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let bloonk_rest: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     let _ = bloonk_rest;
     x
 }
 
-pub fn bloonk_fn_10(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_12(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let more: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
-    let bloonk_rest: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let more: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     let xs = bloonk_rest;
-    let bloonk_xs_16: bloonk.data.Val = bloonk.data.run("cons", [f, more])?;
-    if bloonk.data.is_lazy(bloonk_xs_16) {
-        bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:142:34", 1, false, { held, args => try bloonk_fn_73(held, args) }, [xs]), bloonk_xs_16)?
+    let bloonk_xs_33: bloonk.data.Val = bloonk.data.run("cons", [f, more])?;
+    if bloonk.data.is_lazy(bloonk_xs_33) {
+        bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:152:34", 1, false, { move held, move args => try bloonk_fn_111(mut held, mut args) }, [xs]), bloonk_xs_33)?
     } else {
-        bloonk.data.val([bloonk.data.apply([g.clone(), xs.clone()])? for g in bloonk.data.items(bloonk_xs_16)?])
+        bloonk.data.val([bloonk.data.apply([g.clone(), xs.clone()])? for g in bloonk.data.items(bloonk_xs_33)?])
     }
 }
 
-pub fn bloonk_fn_11(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_13(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let others: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
-    let bloonk_rest: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let others: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     let xs = bloonk_rest;
-    bloonk.data.apply([f, core_map_indexed(bloonk.data.function("bloonk.data/fn:146:27", 2, false, { held, args => try bloonk_fn_74(held, args) }, [others]), xs)?])?
+    bloonk.data.apply([f, core_map_indexed(bloonk.data.function("bloonk.data/fn:156:27", 2, false, { move held, move args => try bloonk_fn_112(mut held, mut args) }, [others]), bloonk.data.Val.List([xs]))?])?
 }
 
-pub fn bloonk_fn_12(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_14(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let fs: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let bloonk_rest: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let fs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     let xs = bloonk_rest;
-    core_every_QMARK_(bloonk.data.function("bloonk.data/fn:148:44", 1, false, { held, args => try bloonk_fn_75(held, args) }, [xs]), fs)?
+    core_every_QMARK_(bloonk.data.function("bloonk.data/fn:158:44", 1, false, { move held, move args => try bloonk_fn_113(mut held, mut args) }, [xs]), fs)?
 }
 
-pub fn bloonk_fn_13(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_15(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let fs: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let bloonk_rest: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let fs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     let xs = bloonk_rest;
-    core_some(bloonk.data.function("bloonk.data/fn:149:39", 1, false, { held, args => try bloonk_fn_76(held, args) }, [xs]), fs)?
+    core_some(bloonk.data.function("bloonk.data/fn:159:39", 1, false, { move held, move args => try bloonk_fn_114(mut held, mut args) }, [xs]), fs)?
 }
 
-pub fn bloonk_fn_14(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_16(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let n_or_f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
+    let n_or_f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     bloonk.data.run("cons", [bloonk.data.call(n_or_f, [])?, core_repeatedly(n_or_f, bloonk.data.Val.Nil)?])?
 }
 
-pub fn bloonk_fn_15(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_17(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let x: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     core_iterate(f, bloonk.data.call(f, [x])?)?
 }
 
-pub fn bloonk_fn_16(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_18(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let r#all: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
+    let r#all: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     core_cycle(r#all)?
 }
 
-pub fn bloonk_fn_17(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_19(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let x: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     core_repeat_later_SINGLEQUOTE_(bloonk.data.Val.List([x]))?
 }
 
-pub fn bloonk_fn_18(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_20(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let left = bloonk.data.run("seq", [xs])?;
     if bloonk.data.is_true(left) {
         bloonk.data.run("concat", [bloonk.data.val([bloonk.data.call(f, [bloonk_item0.clone()])? for bloonk_item0 in bloonk.data.ready(left)?]), core_map_later_SINGLEQUOTE_(bloonk.data.Val.List([f.clone(), bloonk.data.after_ready(left)]))?])?
@@ -1002,11 +1438,11 @@ pub fn bloonk_fn_18(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.d
     }
 }
 
-pub fn bloonk_fn_19(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_21(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let left = bloonk.data.run("seq", [xs])?;
     if bloonk.data.is_true(left) {
         bloonk.data.run("concat", [bloonk.data.val([bloonk_item0.clone() for bloonk_item0 in bloonk.data.ready(left)? if bloonk.data.is_true(bloonk.data.call(f, [bloonk_item0.clone()])?)]), core_filter_later_SINGLEQUOTE_(bloonk.data.Val.List([f.clone(), bloonk.data.after_ready(left)]))?])?
@@ -1015,26 +1451,26 @@ pub fn bloonk_fn_19(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.d
     }
 }
 
-pub fn bloonk_fn_20(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_22(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.val(bloonk.data.is_lazy(xs))
 }
 
-pub fn bloonk_fn_21(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_23(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let n: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let n: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.run("vec", [bloonk.data.run("take", [n, xs])?])?
 }
 
-pub fn bloonk_fn_22(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_24(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let colls: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let colls: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let r#all = if bloonk.data.is_lazy(colls) {
         bloonk.data.map_later(bloonk.data.core("seq"), colls)?
     } else {
@@ -1045,7 +1481,7 @@ pub fn bloonk_fn_22(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.d
             bloonk.data.map_later(bloonk.data.core("first"), r#all)?
         } else {
             bloonk.data.val([bloonk.data.run("first", [bloonk_item0])? for bloonk_item0 in bloonk.data.items(r#all)?])
-        }])?, bloonk.data.apply([bloonk.data.function("bloonk.data.core_map_all_later_SINGLEQUOTE_", 0, true, { held, args => try bloonk_fn_77(held, args) }, []), f.clone(), if bloonk.data.is_lazy(r#all) {
+        }])?, bloonk.data.apply([bloonk.data.function("bloonk.data.core_map_all_later_SINGLEQUOTE_", 0, true, { move held, move args => try bloonk_fn_115(mut held, mut args) }, []), f.clone(), if bloonk.data.is_lazy(r#all) {
             bloonk.data.map_later(bloonk.data.core("rest"), r#all)?
         } else {
             bloonk.data.val([bloonk.data.run("rest", [bloonk_item0])? for bloonk_item0 in bloonk.data.items(r#all)?])
@@ -1055,44 +1491,44 @@ pub fn bloonk_fn_22(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.d
     }
 }
 
-pub fn bloonk_fn_23(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_25(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.val(bloonk.data.is_endless(xs))
 }
 
-pub fn bloonk_fn_24(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_26(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let more: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
+    let more: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let left = bloonk.data.run("seq", [xs])?;
     if bloonk.data.is_true(left) {
-        bloonk.data.run("concat", [bloonk.data.val(bloonk.data.ready(left)?), bloonk.data.apply([bloonk.data.function("bloonk.data.core_concat_later_SINGLEQUOTE_", 0, true, { held, args => try bloonk_fn_78(held, args) }, []), bloonk.data.after_ready(left), more])?])?
+        bloonk.data.run("concat", [bloonk.data.val(bloonk.data.ready(left)?), bloonk.data.apply([bloonk.data.function("bloonk.data.core_concat_later_SINGLEQUOTE_", 0, true, { move held, move args => try bloonk_fn_116(mut held, mut args) }, []), bloonk.data.after_ready(left), more])?])?
     } else {
         bloonk.data.apply([bloonk.data.core("concat"), more])?
     }
 }
 
-pub fn bloonk_fn_25(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_27(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let x: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.val((!bloonk.data.is_endless(x)))
 }
 
-pub fn bloonk_fn_26(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_28(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_concat_later_SINGLEQUOTE_(bloonk_more)?
 }
 
-pub fn bloonk_fn_27(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_29(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let parts: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
+    let parts: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let left = bloonk.data.run("seq", [parts])?;
     if bloonk.data.is_true(left) {
         bloonk.data.run("concat", [bloonk.data.run("first", [left])?, core_flat_later_SINGLEQUOTE_(bloonk.data.run("rest", [left])?)?])?
@@ -1101,28 +1537,28 @@ pub fn bloonk_fn_27(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.d
     }
 }
 
-pub fn bloonk_fn_28(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_30(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let n: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let n: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.run("vec", [bloonk.data.run("take", [n, xs])?])?
 }
 
-pub fn bloonk_fn_29(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_31(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let x: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let y: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let y: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.Val.Vector([x, y])
 }
 
-pub fn bloonk_fn_30(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_32(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let n: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let step: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 2);
+    let n: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let step: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let part = bloonk.data.run("take", [n, xs])?;
     if (bloonk.data.val(bloonk.data.count(part)?) == n) {
         bloonk.data.run("cons", [part, core_partition_later_SINGLEQUOTE_(bloonk.data.Val.List([n, step.clone(), bloonk.data.run("drop", [step, xs])?]))?])?
@@ -1131,12 +1567,12 @@ pub fn bloonk_fn_30(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.d
     }
 }
 
-pub fn bloonk_fn_31(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_33(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let n: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let step: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 2);
+    let n: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let step: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let part = bloonk.data.run("take", [n, xs])?;
     if bloonk.data.is_true(bloonk.data.run("empty?", [part])?) {
         bloonk.data.Val.Nil
@@ -1145,357 +1581,780 @@ pub fn bloonk_fn_31(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.d
     }
 }
 
-pub fn bloonk_fn_32(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_34(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let seen: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
+    let seen: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let left = core_drop_run_SINGLEQUOTE_(seen, xs)?;
     if bloonk.data.is_true(left) {
         bloonk.data.run("cons", [bloonk.data.run("first", [left])?, core_new_ones_SINGLEQUOTE_({
-            let bloonk_v17: bloonk.data.Val = seen;
-            bloonk.data.conj(mut bloonk_v17, bloonk.data.run("first", [left])?)?;
-            bloonk_v17
+            let bloonk_v34: bloonk.data.Val = seen;
+            bloonk.data.conj(mut bloonk_v34, bloonk.data.run("first", [left])?)?;
+            bloonk_v34
         }, bloonk.data.run("rest", [left])?)?])?
     } else {
         bloonk.data.Val.Nil
     }
 }
 
-pub fn bloonk_fn_33(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_35(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_whole_SINGLEQUOTE_(bloonk_a0)?
 }
 
-pub fn bloonk_fn_34(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_36(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_whole_SINGLEQUOTE_(bloonk_a0)?
 }
 
-pub fn bloonk_fn_35(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_37(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 1);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    bloonk.data.function("bloonk.data/fn:284:5", 0, true, { move held, move args => try bloonk_fn_117(mut held, mut args) }, [f, rf])
+}
+
+pub fn bloonk_fn_38(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let start: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let end: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    bloonk.data.function("bloonk.data/fn:292:5", 0, true, { move held, move args => try bloonk_fn_118(mut held, mut args) }, [f, rf, start, end])
+}
+
+pub fn bloonk_fn_39(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    bloonk.data.function("bloonk.data/fn:301:12", 0, true, { move held, move args => try bloonk_fn_119(mut held, mut args) }, [rf, f])
+}
+
+pub fn bloonk_fn_40(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    bloonk.data.function("bloonk.data/fn:302:37", 0, true, { move held, move args => try bloonk_fn_120(mut held, mut args) }, [f, rf])
+}
+
+pub fn bloonk_fn_41(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let m: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    bloonk.data.get_or(m, x, x)
+}
+
+pub fn bloonk_fn_42(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    if bloonk.data.is_true(bloonk.data.call(f, [x.clone()])?) {
+        bloonk.data.call(rf, [acc, x])?
+    } else {
+        bloonk.data.reduced(move acc)
+    }
+}
+
+pub fn bloonk_fn_43(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_passing_reduce_SINGLEQUOTE_(bloonk_a0, bloonk_a1, bloonk_a2)?
+}
+
+pub fn bloonk_fn_44(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let left: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let next = if bloonk.data.is_true(bloonk.data.run("pos?", [left])?) {
+        bloonk.data.call(rf, [acc, x])?
+    } else {
+        acc
+    };
+    bloonk.data.remember(bloonk.data.sub(left, bloonk.data.Val.Int(1))?, if bloonk.data.more(left, bloonk.data.Val.Int(1))? {
+        move next
+    } else {
+        bloonk.data.ensure_reduced(move next)
+    })
+}
+
+pub fn bloonk_fn_45(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_no_end_SINGLEQUOTE_(bloonk_a0, bloonk_a1, bloonk_a2)
+}
+
+pub fn bloonk_fn_46(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let left: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    if bloonk.data.is_true(bloonk.data.run("pos?", [left])?) {
+        bloonk.data.remember(bloonk.data.sub(left, bloonk.data.Val.Int(1))?, move acc)
+    } else {
+        bloonk.data.remember(move left, bloonk.data.call(rf, [acc, x])?)
+    }
+}
+
+pub fn bloonk_fn_47(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_no_end_SINGLEQUOTE_(bloonk_a0, bloonk_a1, bloonk_a2)
+}
+
+pub fn bloonk_fn_48(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let drops: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    if (bloonk.data.is_true(drops) && bloonk.data.is_true(bloonk.data.call(f, [x.clone()])?)) {
+        bloonk.data.remember(bloonk.data.Val.Bool(true), move acc)
+    } else {
+        bloonk.data.remember(bloonk.data.Val.Bool(false), bloonk.data.call(rf, [acc, x])?)
+    }
+}
+
+pub fn bloonk_fn_49(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_no_end_SINGLEQUOTE_(bloonk_a0, bloonk_a1, bloonk_a2)
+}
+
+pub fn bloonk_fn_50(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let i: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    bloonk.data.remember(bloonk.data.add(i, bloonk.data.Val.Int(1))?, bloonk.data.call(rf, [acc, bloonk.data.call(f, [i.clone(), x])?])?)
+}
+
+pub fn bloonk_fn_51(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_no_end_SINGLEQUOTE_(bloonk_a0, bloonk_a1, bloonk_a2)
+}
+
+pub fn bloonk_fn_52(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let seen: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    if bloonk.data.contains(seen, x)? {
+        bloonk.data.remember(move seen, move acc)
+    } else {
+        bloonk.data.remember({
+            let bloonk_v35: bloonk.data.Val = seen;
+            bloonk.data.conj(mut bloonk_v35, x.clone())?;
+            move bloonk_v35
+        }, bloonk.data.call(rf, [acc, x.clone()])?)
+    }
+}
+
+pub fn bloonk_fn_53(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_no_end_SINGLEQUOTE_(bloonk_a0, bloonk_a1, bloonk_a2)
+}
+
+pub fn bloonk_fn_54(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let by: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let is_later: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let next = if bloonk.data.is_true(is_later) {
+        bloonk.data.call(rf, [acc, by])?
+    } else {
+        acc
+    };
+    bloonk.data.remember(bloonk.data.Val.Bool(true), if bloonk.data.is_reduced(next) {
+        move next
+    } else {
+        bloonk.data.call(rf, [next, x])?
+    })
+}
+
+pub fn bloonk_fn_55(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_no_end_SINGLEQUOTE_(bloonk_a0, bloonk_a1, bloonk_a2)
+}
+
+pub fn bloonk_fn_56(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let n: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let part: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let part = {
+        let bloonk_v36: bloonk.data.Val = part;
+        bloonk.data.conj(mut bloonk_v36, move x)?;
+        bloonk_v36
+    };
+    if (bloonk.data.val(bloonk.data.count(part)?) == n) {
+        bloonk.data.remember(bloonk.data.Val.Vector([]), bloonk.data.call(rf, [acc, part])?)
+    } else {
+        bloonk.data.remember(move part, move acc)
+    }
+}
+
+pub fn bloonk_fn_57(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_part_end_SINGLEQUOTE_(bloonk_a0, bloonk_a1, bloonk_a2)?
+}
+
+pub fn bloonk_fn_58(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let part: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let k = bloonk.data.call(f, [x.clone()])?;
+    if bloonk.data.is_true(bloonk.data.run("empty?", [part])?) {
+        bloonk.data.remember(bloonk.data.Val.Vector([k, x]), move acc)
+    } else if (bloonk.data.get(part, bloonk.data.Val.Int(0)) == k) {
+        bloonk.data.remember({
+            let bloonk_v37: bloonk.data.Val = part;
+            bloonk.data.conj(mut bloonk_v37, move x)?;
+            move bloonk_v37
+        }, move acc)
+    } else {
+        let next = bloonk.data.call(rf, [acc, bloonk.data.run("subvec", [part, bloonk.data.Val.Int(1)])?])?;
+        bloonk.data.remember(if bloonk.data.is_reduced(next) {
+            bloonk.data.Val.Vector([])
+        } else {
+            bloonk.data.Val.Vector([k, x])
+        }, next.clone())
+    }
+}
+
+pub fn bloonk_fn_59(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let part: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    if bloonk.data.is_true(bloonk.data.run("empty?", [part])?) {
+        acc
+    } else {
+        bloonk.data.unreduced(bloonk.data.call(rf, [acc, bloonk.data.run("subvec", [part, bloonk.data.Val.Int(1)])?])?)
+    }
+}
+
+pub fn bloonk_fn_60(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let last: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let acc: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    if (last == bloonk.data.Val.Vector([x.clone()])) {
+        bloonk.data.remember(move last, move acc)
+    } else {
+        bloonk.data.remember(bloonk.data.Val.Vector([x.clone()]), bloonk.data.call(rf, [acc, x.clone()])?)
+    }
+}
+
+pub fn bloonk_fn_61(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_no_end_SINGLEQUOTE_(bloonk_a0, bloonk_a1, bloonk_a2)
+}
+
+pub fn bloonk_fn_62(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let n: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_part1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_part2 = bloonk_part1;
+    let i = bloonk.data.item(bloonk_part2, 0)?;
+    bloonk.data.run("zero?", [bloonk.data.rem(i, n)?])?
+}
+
+pub fn bloonk_fn_63(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let end: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    let bloonk_part1 = bloonk_rest;
+    if bloonk.data.has_count(bloonk_part1, 2, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part1);
+        let x = bloonk.data.next_item(mut bloonk_part1);
+        bloonk.data.call(f, [acc, x])?
+    } else if bloonk.data.has_count(bloonk_part1, 1, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part1);
+        bloonk.data.call(end, [acc])?
+    } else if bloonk.data.has_count(bloonk_part1, 0, false) {
+        bloonk.data.call(f, [])?
+    } else {
+        fail bloonk.data.no_list("", bloonk_part1)
+    }
+}
+
+pub fn bloonk_fn_64(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let step: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let memory: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let left = bloonk.data.run("seq", [xs])?;
+    let bloonk_part1 = if bloonk.data.is_true(left) {
+        core_flow_SINGLEQUOTE_(step, memory, bloonk.data.val(bloonk.data.ready(left)?), bloonk.data.Val.Bool(false))?
+    } else {
+        bloonk.data.Val.Vector([core_end_of_SINGLEQUOTE_(step, memory)?, bloonk.data.Val.Nil])
+    };
+    let out = bloonk.data.item(bloonk_part1, 0)?;
+    let memory = bloonk.data.item(bloonk_part1, 1)?;
+    if (memory == bloonk.data.Val.Nil) {
+        out
+    } else {
+        bloonk.data.run("concat", [out, core_flow_later_SINGLEQUOTE_(step, memory, bloonk.data.after_ready(left))?])?
+    }
+}
+
+pub fn bloonk_fn_65(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let xf_or_xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let step = bloonk.data.call(xf_or_xs, [rf])?;
+    bloonk.data.function("bloonk.data/fn:408:48", 0, true, { move held, move args => try bloonk_fn_121(mut held, mut args) }, [step])
+}
+
+pub fn bloonk_fn_66(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_mapv(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_36(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_67(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_filterv(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_37(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_68(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    core_remove(bloonk_a0, bloonk_a1)?
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_remove(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_38(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_69(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    core_map_indexed(bloonk_a0, bloonk_a1)?
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_map_indexed(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_39(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_70(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    core_keep(bloonk_a0, bloonk_a1)?
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_keep(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_40(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_71(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    core_keep_indexed(bloonk_a0, bloonk_a1)?
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_keep_indexed(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_41(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_72(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_mapcat(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_42(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_73(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_some(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_43(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_74(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_every_QMARK_(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_44(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_75(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_not_any_QMARK_(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_45(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_76(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_not_every_QMARK_(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_46(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_77(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    core_take_while(bloonk_a0, bloonk_a1)?
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_take_while(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_47(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_78(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    core_drop_while(bloonk_a0, bloonk_a1)?
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_drop_while(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_48(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_79(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_split_with(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_49(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_80(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_group_by(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_50(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_81(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    core_partition_by(bloonk_a0, bloonk_a1)?
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_partition_by(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_51(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_82(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 2);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_sort_by(bloonk_a0, bloonk_a1, bloonk_more)?
 }
 
-pub fn bloonk_fn_52(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_83(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    let bloonk_a2: bloonk.data.Val = bloonk.data.at(bloonk_args, 2);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 3);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_update(bloonk_a0, bloonk_a1, bloonk_a2, bloonk_more)?
 }
 
-pub fn bloonk_fn_53(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_84(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    let bloonk_a2: bloonk.data.Val = bloonk.data.at(bloonk_args, 2);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 3);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_update_in(bloonk_a0, bloonk_a1, bloonk_a2, bloonk_more)?
 }
 
-pub fn bloonk_fn_54(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_85(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_update_vals(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_55(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_86(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_update_keys(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_56(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_87(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    let bloonk_a2: bloonk.data.Val = bloonk.data.at(bloonk_args, 2);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a2: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_reduce_kv(bloonk_a0, bloonk_a1, bloonk_a2)?
 }
 
-pub fn bloonk_fn_57(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_88(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_merge_with(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_58(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_89(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_complement(bloonk_a0)
 }
 
-pub fn bloonk_fn_59(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_90(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_constantly(bloonk_a0)
 }
 
-pub fn bloonk_fn_60(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_91(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_juxt(bloonk_a0, bloonk_more)
 }
 
-pub fn bloonk_fn_61(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_92(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_fnil(bloonk_a0, bloonk_more)
 }
 
-pub fn bloonk_fn_62(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_93(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_every_pred(bloonk_more)
 }
 
-pub fn bloonk_fn_63(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_94(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_some_fn(bloonk_more)
 }
 
-pub fn bloonk_fn_64(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_95(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 2);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_max_key(bloonk_a0, bloonk_a1, bloonk_more)?
 }
 
-pub fn bloonk_fn_65(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_96(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 2);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_min_key(bloonk_a0, bloonk_a1, bloonk_more)?
 }
 
-pub fn bloonk_fn_66(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_97(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_repeatedly(bloonk_a0, bloonk_more)?
 }
 
-pub fn bloonk_fn_67(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_98(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_run_BANG_(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_68(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_99(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let bloonk_a1: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_iterate(bloonk_a0, bloonk_a1)?
 }
 
-pub fn bloonk_fn_69(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_100(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_cycle(bloonk_a0)?
 }
 
-pub fn bloonk_fn_70(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_101(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_doall(bloonk_a0)?
 }
 
-pub fn bloonk_fn_71(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_102(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_a0: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_dorun(bloonk_a0)?
 }
 
-pub fn bloonk_fn_72(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_103(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let k: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_held, 1);
-    let x: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    core_cat(bloonk_a0)?
+}
+
+pub fn bloonk_fn_104(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_dedupe(bloonk_more)?
+}
+
+pub fn bloonk_fn_105(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_take_nth(bloonk_a0, bloonk_more)?
+}
+
+pub fn bloonk_fn_106(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_completing(bloonk_a0, bloonk_more)?
+}
+
+pub fn bloonk_fn_107(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_a1: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_transduce(bloonk_a0, bloonk_a1, bloonk_more)?
+}
+
+pub fn bloonk_fn_108(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_a0: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_sequence(bloonk_a0, bloonk_more)?
+}
+
+pub fn bloonk_fn_109(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    core_eduction(bloonk_more)?
+}
+
+pub fn bloonk_fn_110(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let k: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.val((k == bloonk.data.call(f, [x])?))
 }
 
-pub fn bloonk_fn_73(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_111(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let g: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let g: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     bloonk.data.apply([g, xs])?
 }
 
-pub fn bloonk_fn_74(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_112(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let others: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let i: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
-    let x: bloonk.data.Val = bloonk.data.at(bloonk_args, 1);
+    let others: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let i: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
+    let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     if ((x == bloonk.data.Val.Nil) && bloonk.data.less(i, bloonk.data.val(bloonk.data.count(others)?))?) {
         bloonk.data.run("nth", [others, i])?
     } else {
@@ -1503,34 +2362,152 @@ pub fn bloonk_fn_74(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.d
     }
 }
 
-pub fn bloonk_fn_75(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_113(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_every_QMARK_(f, xs)?
 }
 
-pub fn bloonk_fn_76(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_114(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let xs: bloonk.data.Val = bloonk.data.at(bloonk_held, 0);
-    let f: bloonk.data.Val = bloonk.data.at(bloonk_args, 0);
+    let xs: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     core_some(f, xs)?
 }
 
-pub fn bloonk_fn_77(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_115(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_map_all_later_SINGLEQUOTE_(bloonk_more)?
 }
 
-pub fn bloonk_fn_78(bloonk_held: Vec<bloonk.data.Val>, bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+pub fn bloonk_fn_116(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let bloonk_more: bloonk.data.Val = bloonk.data.rest_from(bloonk_args, 0);
+    let bloonk_more: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
     core_concat_later_SINGLEQUOTE_(bloonk_more)?
+}
+
+pub fn bloonk_fn_117(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    let bloonk_part1 = bloonk_rest;
+    if bloonk.data.has_count(bloonk_part1, 2, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part1);
+        let x = bloonk.data.next_item(mut bloonk_part1);
+        bloonk.data.call(f, [rf, acc, x])?
+    } else if bloonk.data.has_count(bloonk_part1, 1, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part1);
+        bloonk.data.call(rf, [acc])?
+    } else if bloonk.data.has_count(bloonk_part1, 0, false) {
+        bloonk.data.call(rf, [])?
+    } else {
+        fail bloonk.data.no_list("", bloonk_part1)
+    }
+}
+
+pub fn bloonk_fn_118(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let start: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let end: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    let bloonk_part1 = bloonk_rest;
+    if bloonk.data.has_count(bloonk_part1, 2, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part1);
+        let x = bloonk.data.next_item(mut bloonk_part1);
+        let memory = bloonk.data.memory(mut acc, start);
+        bloonk.data.call(f, [rf, memory, bloonk.data.passed(move acc), x])?
+    } else if bloonk.data.has_count(bloonk_part1, 1, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part1);
+        let memory = bloonk.data.memory(mut acc, start);
+        bloonk.data.call(rf, [bloonk.data.call(end, [rf.clone(), memory, bloonk.data.passed(move acc)])?])?
+    } else if bloonk.data.has_count(bloonk_part1, 0, false) {
+        bloonk.data.call(rf, [])?
+    } else {
+        fail bloonk.data.no_list("", bloonk_part1)
+    }
+}
+
+pub fn bloonk_fn_119(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    let bloonk_part2 = bloonk_rest;
+    if bloonk.data.has_count(bloonk_part2, 2, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part2);
+        let x = bloonk.data.next_item(mut bloonk_part2);
+        bloonk.data.call(rf, [acc, bloonk.data.call(f, [x])?])?
+    } else if bloonk.data.has_count(bloonk_part2, 1, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part2);
+        bloonk.data.call(rf, [acc])?
+    } else if bloonk.data.has_count(bloonk_part2, 0, false) {
+        bloonk.data.call(rf, [])?
+    } else if bloonk.data.has_count(bloonk_part2, 2, true) {
+        let acc = bloonk.data.next_item(mut bloonk_part2);
+        let x = bloonk.data.next_item(mut bloonk_part2);
+        let bloonk_rest = bloonk.data.left_items(move bloonk_part2);
+        let more = bloonk_rest;
+        bloonk.data.call(rf, [acc, bloonk.data.apply([f, x, more])?])?
+    } else {
+        fail bloonk.data.no_list("", bloonk_part2)
+    }
+}
+
+pub fn bloonk_fn_120(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let rf: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    let bloonk_part2 = bloonk_rest;
+    if bloonk.data.has_count(bloonk_part2, 2, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part2);
+        let x = bloonk.data.next_item(mut bloonk_part2);
+        if bloonk.data.is_true(bloonk.data.call(f, [x.clone()])?) {
+            bloonk.data.call(rf, [acc, x])?
+        } else {
+            acc
+        }
+    } else if bloonk.data.has_count(bloonk_part2, 1, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part2);
+        bloonk.data.call(rf, [acc])?
+    } else if bloonk.data.has_count(bloonk_part2, 0, false) {
+        bloonk.data.call(rf, [])?
+    } else {
+        fail bloonk.data.no_list("", bloonk_part2)
+    }
+}
+
+pub fn bloonk_fn_121(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let step: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let bloonk_rest: bloonk.data.Val = bloonk.data.left_of(mut bloonk_args);
+    let bloonk_part1 = bloonk_rest;
+    if bloonk.data.has_count(bloonk_part1, 2, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part1);
+        let r#all = bloonk.data.next_item(mut bloonk_part1);
+        bloonk.data.apply([step, acc, r#all])?
+    } else if bloonk.data.has_count(bloonk_part1, 1, false) {
+        let acc = bloonk.data.next_item(mut bloonk_part1);
+        bloonk.data.call(step, [acc])?
+    } else if bloonk.data.has_count(bloonk_part1, 0, false) {
+        bloonk.data.call(step, [])?
+    } else {
+        fail bloonk.data.no_list("", bloonk_part1)
+    }
 }
 "###;
 
@@ -1549,24 +2526,29 @@ pub const CORE_FUNCTIONS: str = r###"
 
 ; `(reduce f xs)`
 (defn reduce-first' [f xs]
-  (let [all (vec xs)]
-    (if (empty? all) (f) (reduce f (get all 0) (subvec all 1)))))
+  (if (bloonk.data/is_lazy xs)
+    (let [left (seq xs)] (if left (reduce f (first left) (rest left)) (f)))
+    (let [all (vec xs)]
+      (if (empty? all) (f) (reduce f (get all 0) (subvec all 1))))))
 
 (defn mapv [f & colls] (apply map f colls))
 (defn filterv [f xs] (filter f xs))
-(defn remove [f xs] (filter (fn [x] (not (f x))) xs))
+(defn remove [f & more] (if more (filter (fn [x] (not (f x))) (first more)) (filter-step' (fn [x] (not (f x))))))
 
-(defn map-indexed [f xs]
-  (if (bloonk.data/is_lazy xs)
-    (map f (range) xs)
-    (let [all (vec xs)]
-      (map (fn [i] (f i (get all i))) (range (count all))))))
+(defn map-indexed [f & more]
+  (let [xs (first more)]
+    (cond (nil? more) (map-indexed-step' f)
+          (bloonk.data/is_lazy xs) (map f (range) xs)
+          :else (let [all (vec xs)] (map (fn [i] (f i (get all i))) (range (count all)))))))
 
-(defn keep [f xs] (filter some? (map f xs)))
-(defn keep-indexed [f xs] (filter some? (map-indexed f xs)))
+(defn keep [f & more] (if more (filter some? (map f (first more))) (comp (map-step' f) (filter-step' some?))))
+(defn keep-indexed [f & more]
+  (if more (filter some? (map-indexed f (first more))) (comp (map-indexed-step' f) (filter-step' some?))))
 (defn mapcat [f & colls]
-  (let [parts (apply map f colls)]
-    (if (bloonk.data/is_lazy parts) (flat-later' parts) (vec (apply concat parts)))))
+  (if colls
+    (let [parts (apply map f colls)]
+      (if (bloonk.data/is_lazy parts) (flat-later' parts) (vec (apply concat parts))))
+    (comp (map-step' f) cat)))
 
 (defn some [f xs]
   (if (bloonk.data/is_lazy xs)
@@ -1591,17 +2573,20 @@ pub const CORE_FUNCTIONS: str = r###"
     (loop [i 0]
       (if (and (< i n) (f (get all i))) (recur (+ i 1)) i))))
 
-(defn take-while [f xs]
-  (if (bloonk.data/is_lazy xs)
-    (lazy-seq
-      (let [left (seq xs)]
-        (if (and left (f (first left))) (cons (first left) (take-while f (rest left))) nil)))
-    (let [all (vec xs)] (take (run-length' f all) all))))
+(defn take-while [f & more]
+  (let [xs (first more)]
+    (cond (nil? more) (take-while-step' f)
+          (bloonk.data/is_lazy xs)
+          (lazy-seq
+            (let [left (seq xs)]
+              (if (and left (f (first left))) (cons (first left) (take-while f (rest left))) nil)))
+          :else (let [all (vec xs)] (take (run-length' f all) all)))))
 
-(defn drop-while [f xs]
-  (if (bloonk.data/is_lazy xs)
-    (bloonk.data/later (fn [] (drop-run' f xs)) (bloonk.data/is_endless xs))
-    (let [all (vec xs)] (drop (run-length' f all) all))))
+(defn drop-while [f & more]
+  (let [xs (first more)]
+    (cond (nil? more) (drop-while-step' f)
+          (bloonk.data/is_lazy xs) (bloonk.data/later (fn [] (drop-run' f xs)) (bloonk.data/is_endless xs))
+          :else (let [all (vec xs)] (drop (run-length' f all) all)))))
 
 (defn drop-run' [f xs]
   (loop [left (seq xs)]
@@ -1615,14 +2600,16 @@ pub const CORE_FUNCTIONS: str = r###"
 (defn group-by [f xs] (grouped' (map f xs) xs))
 
 ; A part goes from `start` to the first item with another key.
-(defn partition-by [f xs]
-  (if (bloonk.data/is_lazy xs)
-    (runs-later' f xs)
-    (let [all (vec xs) ks (map f all) n (count all)]
-      (loop [i 1 start 0 out []]
-        (cond (> i n) out
-              (and (< i n) (= (get ks i) (get ks (- i 1)))) (recur (+ i 1) start out)
-              :else (recur (+ i 1) i (conj out (subvec all start i))))))))
+(defn partition-by [f & more]
+  (let [xs (first more)]
+    (cond (nil? more) (partition-by-step' f)
+          (bloonk.data/is_lazy xs) (runs-later' f xs)
+          :else
+          (let [all (vec xs) ks (map f all) n (count all)]
+            (loop [i 1 start 0 out []]
+              (cond (> i n) out
+                    (and (< i n) (= (get ks i) (get ks (- i 1)))) (recur (+ i 1) start out)
+                    :else (recur (+ i 1) i (conj out (subvec all start i)))))))))
 
 (defn runs-later' [f xs]
   (bloonk.data/later
@@ -1802,4 +2789,152 @@ pub const CORE_FUNCTIONS: str = r###"
         (vector? x) (map whole' (vec x))
         (seq? x) (apply list (map whole' x))
         :else x))
+
+; Transducers as values. When the steps stand in the call, such as in `(into [] (map f) xs)`, `compiler/flow.blood` makes one
+; loop from them. `lazy_name` calls the functions with one list of arguments, for `(map f)`, `(take n)` and others.
+
+; The function `f` of a step gets the next step, the value so far and an item.
+(defn step' [f]
+  (fn [rf]
+    (fn ([] (rf))
+        ([acc] (rf acc))
+        ([acc x] (f rf acc x)))))
+
+; A step that remembers something, `start` at first. `f` gets the memory too, and puts the new one next to the new value.
+; `end` gives the value after the last item. A `(mut acc)` moves the memory out: a copy for each item would be slow.
+(defn memory-step' [start f end]
+  (fn [rf]
+    (fn ([] (rf))
+        ([acc] (let [memory (bloonk.data/memory (mut acc) start)] (rf (end rf memory (bloonk.data/passed acc)))))
+        ([acc x] (let [memory (bloonk.data/memory (mut acc) start)] (f rf memory (bloonk.data/passed acc) x))))))
+
+(defn no-end' [rf memory acc] acc)
+(defn part-end' [rf part acc] (if (empty? part) acc (unreduced (rf acc part))))
+
+; These two are in most transducers, so they have one call less than with `step'`.
+(defn map-step' [& [f]]
+  (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (rf acc (f x))) ([acc x & more] (rf acc (apply f x more))))))
+(defn filter-step' [& [f]] (fn [rf] (fn ([] (rf)) ([acc] (rf acc)) ([acc x] (if (f x) (rf acc x) acc)))))
+(defn replace-step' [& [m]] (map-step' (fn [x] (get m x x))))
+(defn take-while-step' [f] (step' (fn [rf acc x] (if (f x) (rf acc x) (reduced acc)))))
+(defn cat [rf] ((step' passing-reduce') rf))
+
+(defn take-step' [& [n]]
+  (memory-step' n
+    (fn [rf left acc x]
+      (let [next (if (pos? left) (rf acc x) acc)]
+        (bloonk.data/remember (dec left) (if (> left 1) next (ensure-reduced next)))))
+    no-end'))
+
+(defn drop-step' [& [n]]
+  (memory-step' n
+    (fn [rf left acc x] (if (pos? left) (bloonk.data/remember (dec left) acc) (bloonk.data/remember left (rf acc x))))
+    no-end'))
+
+(defn drop-while-step' [f]
+  (memory-step' true
+    (fn [rf drops acc x] (if (and drops (f x)) (bloonk.data/remember true acc) (bloonk.data/remember false (rf acc x))))
+    no-end'))
+
+(defn map-indexed-step' [f]
+  (memory-step' 0 (fn [rf i acc x] (bloonk.data/remember (inc i) (rf acc (f i x)))) no-end'))
+
+(defn distinct-step' [& _]
+  (memory-step' #{}
+    (fn [rf seen acc x]
+      (if (contains? seen x) (bloonk.data/remember seen acc) (bloonk.data/remember (conj seen x) (rf acc x))))
+    no-end'))
+
+(defn interpose-step' [& [by]]
+  (memory-step' false
+    (fn [rf is-later acc x]
+      (let [next (if is-later (rf acc by) acc)]
+        (bloonk.data/remember true (if (reduced? next) next (rf next x)))))
+    no-end'))
+
+(defn partition-all-step' [& [n]]
+  (memory-step' []
+    (fn [rf part acc x]
+      (let [part (conj part x)]
+        (if (= (count part) n) (bloonk.data/remember [] (rf acc part)) (bloonk.data/remember part acc))))
+    part-end'))
+
+; The memory has the key of a part before its items. As in Clojure, a `reduced` ends all without a new part.
+(defn partition-by-step' [f]
+  (memory-step' []
+    (fn [rf part acc x]
+      (let [k (f x)]
+        (cond (empty? part) (bloonk.data/remember [k x] acc)
+              (= (get part 0) k) (bloonk.data/remember (conj part x) acc)
+              :else (let [next (rf acc (subvec part 1))] (bloonk.data/remember (if (reduced? next) [] [k x]) next)))))
+    (fn [rf part acc] (if (empty? part) acc (unreduced (rf acc (subvec part 1)))))))
+
+; `(dedupe)` is a transducer, and the others here with a list are too when it is missing.
+(defn dedupe [& colls]
+  (if colls
+    (sequence (dedupe) (first colls))
+    (memory-step' []
+      (fn [rf last acc x] (if (= last [x]) (bloonk.data/remember last acc) (bloonk.data/remember [x] (rf acc x))))
+      no-end')))
+
+(defn take-nth [n & colls]
+  (if colls
+    (sequence (take-nth n) (first colls))
+    (comp (map-indexed-step' vector) (filter-step' (fn [[i _]] (zero? (rem i n)))) (map-step' second))))
+
+(defn completing [f & more]
+  (let [end (if more (first more) identity)]
+    (fn ([] (f)) ([acc] (end acc)) ([acc x] (f acc x)))))
+
+(defn transduce [xf f & more]
+  (let [start (if (next more) (first more) (f)) xs (last more)]
+    (if (= f conj)
+      (into-with' start xf xs)
+      (let [step (xf f)] (step (reduce step start xs))))))
+
+(defn end-of' [step memory] (let [last (step memory)] (bloonk.data/below (mut last))))
+
+; What `step` gives for the items of `all`, and its memory after them. After the last item, there is no memory.
+(defn flow' [step memory all is-last]
+  (let [n (count all)]
+    (loop [i 0 memory memory out []]
+      (if (< i n)
+        (let [next (step memory (get all i))]
+          (if (reduced? next)
+            [(into out (end-of' step (unreduced next))) nil]
+            (let [made (bloonk.data/below (mut next))] (recur (inc i) (bloonk.data/emptied next) (into out made)))))
+        (if is-last [(into out (end-of' step memory)) nil] [out memory])))))
+
+(defn flow-later' [step memory xs]
+  (lazy-seq
+    (let [left (seq xs)
+          [out memory] (if left (flow' step memory (bloonk.data/ready left) false) [(end-of' step memory) nil])]
+      (if (nil? memory) out (concat out (flow-later' step memory (bloonk.data/after_ready left)))))))
+
+(defn into-with' [& [to xf xs]]
+  (into to (if (bloonk.data/is_lazy xs) (flow-later' (xf conj) [] xs) (first (flow' (xf conj) [] (vec xs) true)))))
+
+; With more than one list, the first step gets an item of each.
+(defn sequence [xf-or-xs & more]
+  (let [xs (first more)]
+    (cond (nil? more) (if (bloonk.data/is_lazy xf-or-xs) xf-or-xs (apply list xf-or-xs))
+          (next more)
+          (sequence
+            (fn [rf] (let [step (xf-or-xs rf)] (fn ([] (step)) ([acc] (step acc)) ([acc all] (apply step acc all)))))
+            (apply map vector more))
+          (bloonk.data/is_lazy xs) (flow-later' (xf-or-xs conj) [] xs)
+          :else (apply list (into-with' [] xf-or-xs xs)))))
+
+(defn eduction [& more] (sequence (apply comp (butlast more)) (last more)))
+
+(defn reduce-later' [& [f start xs]]
+  (loop [acc start left xs]
+    (if (reduced? acc)
+      (unreduced acc)
+      (let [some (seq left)]
+        (if some (recur (passing-reduce' f acc (bloonk.data/ready some)) (bloonk.data/after_ready some)) acc)))))
+
+; `reduce`, but a `reduced` stays one, so that the work around it ends too.
+(defn passing-reduce' [f acc xs]
+  (reduce (fn [acc x] (let [next (f acc x)] (if (reduced? next) (reduced next) next))) acc xs))
 "###;

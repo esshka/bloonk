@@ -2,20 +2,19 @@
 namespace bloonk.data
 
 /// The names for `run_more`. `CORE` has the ones for `run`.
-pub const MORE: [str; 79] = [
+pub const MORE: [str; 83] = [
     "range", "into", "sort", "compare", "take", "drop", "take-last", "drop-last", "last", "butlast", "nth", "reverse", "distinct", "frequencies",
     "partition", "partition-all", "interleave", "interpose", "zipmap", "flatten", "split-at", "get-in", "assoc-in", "merge", "select-keys", "find", "key", "val",
     "max", "min", "abs", "even?", "odd?", "zero?", "pos?", "neg?", "identity", "keyword", "int", "long", "double", "number?", "integer?", "int?", "float?",
     "fn?", "ifn?", "coll?", "sequential?", "some?", "true?", "false?", "boolean", "subs", "hash-map", "hash-set", "vector", "repeat", "peek", "pop", "subvec",
     "replace", "seq", "not-empty", "empty", "ffirst", "parse-long", "parse-double", "bit-and", "bit-or", "bit-xor", "bit-not", "bit-shift-left", "bit-shift-right",
-    "list*", "==", "grouped'", "format", "record?",
+    "list*", "==", "grouped'", "format", "record?", "reduced", "reduced?", "unreduced", "ensure-reduced",
 ]
 
 pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
     let n = args.len()
     match name {
-        "range" if n == 0 => run_later("count-up'", .List([]))?,
-        "range" => range(args)?,
+        "range" if n > 0 => range(args)?,
         "into" if n == 0 => .Vector([]),
         "into" if n == 1 => args[0].to_owned(),
         "into" if n == 2 => into(args[0], items(args[1])?)?,
@@ -131,8 +130,8 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
         "number?" if n == 1 => .Bool(is_number(args[0])),
         "integer?" | "int?" if n == 1 => .Bool(args[0] is .Int(_)),
         "float?" if n == 1 => .Bool(args[0] is .Float(_)),
-        "fn?" if n == 1 => .Bool(args[0] is .Fn(_)),
-        "ifn?" if n == 1 => .Bool(args[0] is .Fn(_) | .Key(_) | .Sym(_) | .Map(_) | .Set(_) | .Vector(_)),
+        "fn?" if n == 1 => .Bool(args[0] is .Fn(_) && !is_reduced(args[0])),
+        "ifn?" if n == 1 => .Bool(args[0] is .Fn(_) | .Key(_) | .Sym(_) | .Map(_) | .Set(_) | .Vector(_) && !is_reduced(args[0])),
         "coll?" if n == 1 => .Bool(args[0] is .List(_) | .Vector(_) | .Map(_) | .Set(_) | .Record(_) | .Lazy(_)),
         "sequential?" if n == 1 => .Bool(args[0] is .List(_) | .Vector(_) | .Lazy(_)),
         "record?" if n == 1 => .Bool(args[0] is .Record(_)),
@@ -152,7 +151,6 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
         },
         "hash-set" => set_from(owned(args)),
         "vector" => .Vector(owned(args)),
-        "repeat" if n == 1 => run_later("repeat-later'", .List(owned(args)))?,
         "repeat" if n == 2 => .Vector([args[1].to_owned() for _ in 0..std.num.max(whole(args[0], std.i64.MIN, 100_000_000)?, 0)]),
         "peek" if n == 1 => match args[0] {
             .Nil => .Nil,
@@ -210,7 +208,15 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
             list_of([.Vector([args[i].to_owned() for i in 0..n - 1]), .Vector(last)])?
         },
         "format" if n > 0 => format(args)?,
-        _ => fail wrong_count(name, args.len()),
+        "reduced" if n == 1 => reduced(args[0].to_owned()),
+        "reduced?" if n == 1 => .Bool(is_reduced(args[0])),
+        "unreduced" if n == 1 => unreduced(args[0].to_owned()),
+        "ensure-reduced" if n == 1 => ensure_reduced(args[0].to_owned()),
+        _ => {
+            let other = lazy_name(name, args)
+            if other.is_empty() { fail wrong_count(name, n) }
+            run_later(other, .List(owned(args)))?
+        },
     }
 }
 

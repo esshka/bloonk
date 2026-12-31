@@ -58,8 +58,8 @@ pub enum Expr {
     /// `map` and `filter`: a new vector of `body` for each `item` of `source` that passes `keep`. Without `is_whole`, it is a lazy
     /// sequence when `source` is one, see `lazy.blood`.
     Each { item: str, source: Node, keep: Node, body: Node, is_whole: bool },
-    /// `reduce`: `body` gives the next `acc`.
-    Fold { acc: Binding, item: str, source: Node, body: Node },
+    /// `reduce`: `body` gives the next `acc`. A `reduced` can end it, see `flow.blood`.
+    Fold { acc: Binding, item: str, source: Node, body: Node, ends: Ends },
     /// `(fn [x] ..)` as a value. `name` says where it is, for messages.
     /// `rest` is the name after `&`, or empty. `own` is the name that the function has for itself, or empty.
     Lambda { name: str, own: str, params: Vec<Param>, rest: str, returns: str, body: Node },
@@ -278,7 +278,7 @@ priv fn free(n: Node) -> Vec<str> {
         .Match { value, arms } => join_names(free(value), free_arms(arms)),
         .Each { item, source, keep, body, .. } =>
             join_names(free(source), without_all(join_names(free(keep), free(body)), [item.clone()])),
-        .Fold { acc, item, source, body } =>
+        .Fold { acc, item, source, body, .. } =>
             join_names(free(acc.init), join_names(free(source), without_all(free(body), [acc.name.clone(), item.clone()]))),
     }
 }

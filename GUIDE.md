@@ -371,7 +371,7 @@ A parameter or a result with no type is a `Val`: its kind is known only when the
 ```
 
 - Keywords, `nil`, `{:a 1}` and mixed vectors such as `[1 "a" :b]` are plain data. `[1 2]` and `{"a" 1}` have types, until they meet plain data.
-- `(:a m default)` works too. There are about 160 [functions of Clojure](#functions-and-macros-of-clojure) for plain data. In a test, only `nil` and `false` are false. `or` and `and` give a value.
+- `(:a m default)` works too. There are about 170 [functions of Clojure](#functions-and-macros-of-clojure) for plain data. In a test, only `nil` and `false` are false. `or` and `and` give a value.
 - Sets: `#{1 2}`, `(set xs)`, `(disj s 1)`, `(set? x)`, `conj`, `contains?`, and `(filter #{:a :b} xs)`. A set keeps the order in which its items came.
 - `(pr-str x)` writes EDN. `clojure.edn/read-string` reads it.
 - `match` works too: `nil`, `:red`, `1`, `"a"`, `(or 1 2)`, `(Val/Int n)`, `(Val/Text s)`, `(Val/Vector xs)`, and `:else` at the end.
@@ -415,14 +415,15 @@ These work as in Clojure, on plain data and on typed values:
 
 | For | Functions |
 |---|---|
-| each item | `map`, `mapv`, `map-indexed`, `mapcat`, `keep`, `keep-indexed`, `filter`, `filterv`, `remove`, `reduce`, `run!` |
-| a part of a list | `first`, `second`, `last`, `rest`, `next`, `butlast`, `ffirst`, `nth`, `take`, `drop`, `take-last`, `drop-last`, `take-while`, `drop-while`, `split-at`, `split-with`, `subvec`, `peek`, `pop` |
+| each item | `map`, `mapv`, `map-indexed`, `mapcat`, `keep`, `keep-indexed`, `filter`, `filterv`, `remove`, `reduce`, `reduced`, `run!` |
+| a part of a list | `first`, `second`, `last`, `rest`, `next`, `butlast`, `ffirst`, `nth`, `take`, `drop`, `take-last`, `drop-last`, `take-while`, `drop-while`, `take-nth`, `split-at`, `split-with`, `subvec`, `peek`, `pop` |
 | a new list | `range`, `repeat`, `repeatedly`, `iterate`, `cycle`, `doall`, `dorun`, `list`, `list*`, `vector`, `vec`, `cons`, `conj`, `concat`, `into`, `interleave`, `interpose`, `flatten`, `replace` |
-| order and groups | `sort`, `sort-by`, `reverse`, `distinct`, `group-by`, `partition`, `partition-all`, `partition-by`, `frequencies`, `max-key`, `min-key` |
+| order and groups | `sort`, `sort-by`, `reverse`, `distinct`, `dedupe`, `group-by`, `partition`, `partition-all`, `partition-by`, `frequencies`, `max-key`, `min-key` |
 | maps and sets | `get`, `get-in`, `assoc`, `assoc-in`, `update`, `update-in`, `update-vals`, `update-keys`, `dissoc`, `merge`, `merge-with`, `select-keys`, `zipmap`, `reduce-kv`, `find`, `key`, `val`, `keys`, `vals`, `hash-map`, `hash-set`, `set`, `disj` |
 | questions | `some`, `every?`, `not-any?`, `not-every?`, `contains?`, `empty?`, `seq`, `not-empty`, `empty`, `count`, `nil?`, `some?`, `true?`, `false?`, `number?`, `int?`, `integer?`, `float?`, `string?`, `keyword?`, `symbol?`, `map?`, `vector?`, `set?`, `seq?`, `coll?`, `record?`, `sequential?`, `fn?`, `ifn?` |
 | numbers | `max`, `min`, `abs`, `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `==`, `compare`, `int`, `long`, `double`, `parse-long`, `parse-double`, `bit-and`, `bit-or`, `bit-xor`, `bit-not`, `bit-shift-left`, `bit-shift-right` |
 | functions | `apply`, `partial`, `comp`, `complement`, `constantly`, `identity`, `juxt`, `fnil`, `every-pred`, `some-fn` |
+| [transducers](#transducers) | `transduce`, `sequence`, `eduction`, `completing`, `cat`, `reduced?`, `unreduced`, `ensure-reduced` |
 | names and text | `str`, `pr-str`, `subs`, `format`, `name`, `keyword`, `symbol`, `boolean` |
 
 The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `cond`, `condp`, `case`, `for`, `doseq`, `dotimes`, `->`, `->>`, `as->`, `some->`, `some->>`, `cond->`, `cond->>`, `doto`, `letfn`, `lazy-seq`, `lazy-cat`, `comment`.
@@ -441,7 +442,7 @@ The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `c
 - `(format "%5.2f %s" x name)` does what Java does, with `%s`, `%d`, `%f`, `%e`, `%x`, `%o`, `%b`, `%n`, `%%`, the flags `-`, `0`, `+`, `,` and a blank, and places such as `%2$s`.
 - `doto` is for steps that do something with a value, such as `println`. Values never change, so `(doto {} (assoc :a 1))` gives `{}`.
 - Text is not a list of characters: `(first "abc")` is a failure. Use `subs`, or `clojure.string`.
-- Not here yet: transducers such as `(map inc)`, `:while` in `for`, `rand`, `printf` and `prn`.
+- Not here yet: `:while` in `for`, `rand`, `printf` and `prn`.
 
 ## Lazy sequences
 
@@ -460,7 +461,7 @@ A list whose items are made only when somebody needs them. So it can have no end
 
 - These make one: `(range)`, `(iterate f x)`, `(cycle xs)`, `(repeat x)`, `(repeatedly f)`, `lazy-seq` and `lazy-cat`.
 - These give a lazy sequence when they get one: `map`, `mapcat`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `take-while`, `drop`, `drop-while`, `rest`, `next`, `cons`, `conj`, `concat`, `interleave`, `interpose`, `partition`, `partition-all`, `partition-by`, `distinct`, `split-at` and `split-with`.
-- These stop early: `first`, `second`, `nth`, `take`, `some`, `every?`, `empty?` and `zipmap`. All others need each item, such as `count`, `reduce`, `sort`, `vec`, `doseq` and `for`.
+- These stop early: `first`, `second`, `nth`, `take`, `some`, `every?`, `empty?`, `zipmap`, and a `reduce` that gets a [`reduced`](#transducers). All others need each item, such as `count`, `sort`, `vec`, `doseq` and `for`.
 - **`(count (range))` does not hang.** It is a failure: ``this sequence has no end: use `take` to get a part of it``. `println` shows the first 10 items: `(0 1 2 3 4 5 6 7 8 9 ...)`. For a sequence of your own, Bloonk cannot know this, so the failure comes after 10,000,000 items. A `filter` that finds nothing more in `(range)` runs for ever, as in Clojure.
 - **A sequence does not keep its items.** Code that walks through it twice makes them twice. The result is the same, because a function value cannot use the outside world. When the work is slow, keep the part that you need: `(let [xs (vec (take 100 (primes)))] ..)`.
 - The code in it is a function value, with the same [rules](#plain-data-with-no-types). A `map` whose function prints or needs a service works at once, so its list must have an end.
@@ -469,6 +470,34 @@ A list whose items are made only when somebody needs them. So it can have no end
 - There is no `realized?`, and `for` is not lazy.
 
 The full example is `examples/lazy.bloonk`.
+
+## Transducers
+
+Steps for the items of a list, without the list. You can use the same steps for each kind of result:
+
+```clojure
+(into [] (comp (map inc) (filter even?)) [1 2 3])         ; [2 4]
+(transduce (map :n) + 0 [{:n 1} {:n 2}])                  ; 3
+(into {} (map (fn [w] [w (count w)])) ["a" "bcd"])        ; {"a" 1, "bcd" 3}
+(into [] (comp (map inc) (take 3)) (range))               ; [1 2 3]
+(sequence (partition-all 2) [1 2 3])                      ; ([1 2] [3])
+
+(defn long-words [n]                                      ; a transducer is a value
+  (comp (remove nil?) (filter (fn [w] (> (count w) n)))))
+(into #{} (long-words 2) ["a" nil "bcd"])                 ; #{"bcd"}
+```
+
+- These make a step when you leave out the list: `map`, `filter`, `remove`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `drop-while`, `take-nth`, `map-indexed`, `keep-indexed`, `partition-all`, `partition-by`, `distinct`, `dedupe`, `interpose` and `replace`. `cat` is a step too. `comp` puts them in order: the first one gets each item first.
+- These use them: `(into to xf xs)`, `(transduce xf f start xs)`, `(sequence xf xs)`, `(eduction xf xs)`, and [`pipeline`](#more-functions-for-channels) for channels. `sequence` and `eduction` are lazy when `xs` is.
+- **Put the steps in the call when you can.** Then the compiler makes one loop from `into` and `transduce`, with no lists between the steps. The loop keeps the types, and its functions can print, read files and use services: `(into {} (map (fn [f] [f (std.sys.Fs/read_text f)])) files)`.
+- A transducer that is a value, such as `(long-words 2)`, has the [rules](#plain-data-with-no-types) of all function values: it cannot use the outside world. It is slower too, because each step is a call.
+- At the end, `transduce` calls `f` with one value. So `f` needs two lists of parameters: `(fn ([all] all) ([all x] ..))`. Or write `(completing (fn [all x] ..))`.
+- **`(reduced x)` ends a `reduce` at once**, with the value `x`. So a `reduce` can work on a list with no end: `(reduce (fn [sum x] (if (> sum 20) (reduced sum) (+ sum x))) 0 (range))`. `reduced?`, `unreduced` and `ensure-reduced` are there too.
+- You can write a transducer of your own, as in Clojure. But a function value cannot change, so there is no `volatile!`: make a step that remembers something from the ones above.
+- `(((take 2) conj) [] 1)` gives a value that only `transduce`, `into` and `sequence` can use, because the count is in it. In Clojure, the function has the count.
+- Not here yet: `halt-when`, `random-sample`, and a transducer in a `chan`.
+
+The full example is `examples/transducers.bloonk`.
 
 ## Text
 
@@ -654,7 +683,7 @@ Tasks that send values to each other, as in `clojure.core.async`:
 - A task stops only where it waits: at a channel, a timer or `Thread/sleep`. A pure calculation runs to its end.
 - The values go in as copies, and a function cannot be one of them. `nil` cannot either.
 - Each task that waits needs a thread. On most computers about 240 can wait at the same time, and a new `go` waits for a free place.
-- Not here yet: `take!`, `mix`, `split`, `pipeline-async`, `promise-chan` and transducers.
+- Not here yet: `take!`, `mix`, `split`, `pipeline-async`, `promise-chan`, and a transducer in a `chan`: use a second channel and `(a/pipeline 1 to xf from)`.
 - In [WebAssembly](#webassembly), all tasks share one thread.
 - The rules for waiting are [proved in a model](verify/channels.bloonk), and so are the ones for [`mult` and `pub`](verify/mult.bloonk).
 
@@ -686,7 +715,7 @@ Tasks that send values to each other, as in `clojure.core.async`:
   (a/unsub p :order x))
 ```
 
-- A step of `pipeline` is `(map f)`, `(filter f)`, `(remove f)`, `(keep f)`, `(mapcat f)`, or some of them in a `comp`. `pipeline-blocking` does the same as `pipeline`.
+- `pipeline` takes a [transducer](#transducers). As in Clojure, each value goes through it alone, so `(take 2)` or `(distinct)` starts again for each one. `pipeline-blocking` does the same as `pipeline`.
 - A `mult` takes the next value when all taps have the last one, so a slow reader stops the others. In a `pub`, it stops only its own topic. A buffer helps: `(a/tap m (chan 10))`.
 - With no tap for a value, it goes away. At the end of `c`, all taps close. `(a/tap m x false)` keeps `x` open.
 - A `mult` and a `pub` have the type `Chan`, so they go into a function as `[m :- Chan]`. The second value of `pub` is code that runs in its task, such as `:kind` or `(fn [x] ..)`.

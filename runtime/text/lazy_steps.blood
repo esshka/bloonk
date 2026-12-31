@@ -79,7 +79,7 @@ priv fn step_grow(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64) fails
     if i >= t.calls[k].items.len() {
         let c = t.calls.pop() ?? no_call(.Grow)
         if c.f is .Sym(plain) { return step_plain(mut m, mut t, plain, c.items)? }
-        return if looks_inside(name) { give_call(mut t, name, c.f, c.items)? } else { begin_call(codes, mut t, c.f, c.items)? }
+        return if looks_inside(name) { give_call(mut t, name, c.f, c.items.clone())? } else { begin_call(codes, mut t, c.f, c.items.clone())? }
     }
     if looks_inside(name) {
         if !has_lazy_part(t.calls[k].items[i]) {
@@ -116,13 +116,13 @@ priv fn step_grow(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64) fails
 priv fn grown_name(f: Val) -> str { match f { .Fn(it) => it.name.clone(), .Sym(name) => name.clone(), _ => "" } }
 
 /// Calls `f` for a value that leaves the machine, so each sequence in it must be whole.
-priv fn begin_whole(codes: Vec<Code>, mut t: Thread, f: Val, args: Vec<Val>) fails { Bad } {
+priv fn begin_whole(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>) fails { Bad } {
     let whole = find_code(codes, WHOLE)
     if whole is .Fn(_) {
         let c = no_call(.Comp)
         c.items = [move whole]
         t.calls.push(move c)
     }
-    begin_call(codes, mut t, f, args)?
+    begin_call(codes, mut t, f, move args)?
 }
 "###;

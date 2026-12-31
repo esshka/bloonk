@@ -116,6 +116,14 @@
     (let [out (chan) more 10]
       (a/pipeline 2 out (comp (map (fn [x] (+ x more))) (filter odd?)) (a/to-chan! (range 8)))
       (println (<! (a/into [] out))))
+    (let [out (chan 9)]
+      (a/pipeline 2 out (comp (mapcat (fn [x] [x x x])) (take 2) (partition-all 2)) (a/to-chan! [1 2]))
+      ; The list comes from a channel, and then the loop does not wait.
+      (println (into [0] (comp cat (map inc) (partition-all 3)) (<! (a/into [] out)))))
+    (send-all c [5 50 6])
+    (println (reduce (fn [sum _] (let [x (<! c)] (if (> x 9) (reduced [sum x]) (+ sum x)))) 0 (range)) (<! c))
+    (send-all c [1 2 3])
+    (println (into [] (comp (map (fn [_] (<! c))) (filter odd?)) [:a :b :c]))
     (let [[x from] (alts! [c (timeout 50)])] (println x (= from c)))
     (go (Thread/sleep 5) (println "the last word"))
     (println "main ends")))

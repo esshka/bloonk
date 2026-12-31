@@ -66,7 +66,7 @@ priv fn grow(move l: Lazy, n: u64) -> Val fails { Bad } {
 
 priv fn rest_of_code(f: Function) -> Val fails { Bad } {
     let code = f.code
-    match code(f.held, []) { .Ok(v) => v.clone(), .Err(e) => fail e.clone() }
+    code(f.held.clone(), [])?
 }
 
 priv const NO_END: str = "this sequence has no end: use `take` to get a part of it"
@@ -87,21 +87,23 @@ priv fn wants(name: str, args: [view Val], i: u64) -> u64 {
         "second" | "next" => 2,
         "rest" => 1,
         "take" | "drop" | "split-at" => if i == 1 { n } else { ALL_ITEMS },
-        "apply" | "reduce" => if i + 1 == args.len() { ALL_ITEMS } else { 0 },
+        "apply" => if i + 1 == args.len() { ALL_ITEMS } else { 0 },
         "nth" => if i == 0 && args.len() > 1 && args[1] is .Int(x) && x >= 0 { x.to_u64() + 1 } else { 0 },
         "cons" | "concat" | "list*" | "conj" | "identity" | "list" | "vector" | "assoc-in"
-        | "=" | "not=" | "str" | "pr-str" | "partial" | "comp" | "not" | "boolean" | "repeat" | "merge" => 0,
+        | "=" | "not=" | "str" | "pr-str" | "partial" | "comp" | "not" | "boolean" | "repeat" | "merge" | "reduce" => 0,
         // A key is always whole, because a map must compare it.
         "get" | "contains?" | "find" | "dissoc" | "disj" => if i == 0 { 0 } else { ALL_ITEMS },
         "assoc" => if i % 2 == 0 { 0 } else { ALL_ITEMS },
         "hash-map" => if i % 2 == 1 { 0 } else { ALL_ITEMS },
-        "later" | "ready" | "after_ready" | "is_lazy" | "is_endless" | "has_type" | "no_type" | "record_from" | "ex-info" => 0,
+        "reduced" | "unreduced" | "ensure-reduced" | "remember" | "memory" | "passed" | "below" | "emptied"
+        | "later" | "ready" | "after_ready" | "is_lazy" | "is_endless" | "has_type" | "no_type" | "record_from" | "ex-info" => 0,
         "even?" | "odd?" => ALL_ITEMS,
         _ => if name.ends_with("?") { 0 } else { ALL_ITEMS },
     }
 }
 
-/// The function of `core/functions.bloonk` that does the work of `name` for a lazy sequence. Empty when there is none.
+/// The function of `core/functions.bloonk` that does the work of `name` for a lazy sequence, or that makes a transducer. Empty when
+/// there is none.
 priv fn lazy_name(name: str, args: [view Val]) -> str {
     let n = args.len()
     let is_last = n > 0 && args[n - 1] is .Lazy(_)
@@ -110,6 +112,16 @@ priv fn lazy_name(name: str, args: [view Val]) -> str {
     match name {
         "range" if n == 0 => "count-up'",
         "repeat" if n == 1 => "repeat-later'",
+        "map" if n == 1 => "map-step'",
+        "filter" if n == 1 => "filter-step'",
+        "take" if n == 1 => "take-step'",
+        "drop" if n == 1 => "drop-step'",
+        "distinct" if n == 0 => "distinct-step'",
+        "interpose" if n == 1 => "interpose-step'",
+        "partition-all" if n == 1 => "partition-all-step'",
+        "replace" if n == 1 => "replace-step'",
+        "into" if n == 3 => "into-with'",
+        "reduce" if n == 3 && is_last => "reduce-later'",
         "map" if n == 2 && is_last => "map-later'",
         "map" if n > 2 && is_any => "map-all-later'",
         "filter" if n == 2 && is_last => "filter-later'",
@@ -132,6 +144,16 @@ priv fn run_later(name: str, args: Val) -> Val fails { Bad } {
     match name {
         "count-up'" => core_count_up_SINGLEQUOTE_(args)?,
         "repeat-later'" => core_repeat_later_SINGLEQUOTE_(args)?,
+        "map-step'" => core_map_step_SINGLEQUOTE_(args)?,
+        "filter-step'" => core_filter_step_SINGLEQUOTE_(args)?,
+        "take-step'" => core_take_step_SINGLEQUOTE_(args)?,
+        "drop-step'" => core_drop_step_SINGLEQUOTE_(args)?,
+        "distinct-step'" => core_distinct_step_SINGLEQUOTE_(args),
+        "interpose-step'" => core_interpose_step_SINGLEQUOTE_(args)?,
+        "partition-all-step'" => core_partition_all_step_SINGLEQUOTE_(args)?,
+        "replace-step'" => core_replace_step_SINGLEQUOTE_(args)?,
+        "into-with'" => core_into_with_SINGLEQUOTE_(args)?,
+        "reduce-later'" => core_reduce_later_SINGLEQUOTE_(args)?,
         "map-later'" => core_map_later_SINGLEQUOTE_(args)?,
         "map-all-later'" => core_map_all_later_SINGLEQUOTE_(args)?,
         "filter-later'" => core_filter_later_SINGLEQUOTE_(args)?,

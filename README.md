@@ -148,7 +148,8 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | [lazy sequences](GUIDE.md#lazy-sequences): `lazy-seq`, `iterate`, `cycle`, `(range)` | a lazy `for` |
 | [protocols and records](GUIDE.md#protocols-and-records): `defprotocol`, `defrecord`, `extend-type` | `reify` |
 | [methods](GUIDE.md#methods): `defmulti`, `defmethod` | `derive`, methods in other files |
-| about 160 [functions of Clojure](GUIDE.md#functions-and-macros-of-clojure): `range`, `sort-by`, `group-by`, `update`, `format` .. | transducers |
+| about 170 [functions of Clojure](GUIDE.md#functions-and-macros-of-clojure): `range`, `sort-by`, `group-by`, `update`, `format` .. | |
+| [transducers](GUIDE.md#transducers): `transduce`, `(into [] (map f) xs)`, `reduced`. The compiler makes one loop from the steps | a transducer in a `chan` |
 | `clojure.string`, and patterns such as `#"\s+"` | other libraries |
 | a REPL: `bloonk repl FILE.bloonk` | names and documentation in the editor |
 | a server for editors: `bloonk nrepl` | |
@@ -181,6 +182,7 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [numbers](examples/numbers.bloonk) | loops, `cond` and text |
 | [collections](examples/collections.bloonk) | vectors and maps |
 | [lazy](examples/lazy.bloonk) | lists with no end |
+| [transducers](examples/transducers.bloonk) | the same steps for many results |
 | [records](examples/records.bloonk) | records and protocols |
 | [shapes](examples/shapes.bloonk) | structs, enums, types with rules, JSON |
 | [functions](examples/functions.bloonk) | functions that you store, pass and return |
