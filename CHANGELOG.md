@@ -7,6 +7,15 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Ask at a failure, and go on. After a failure in the REPL or with `bloonk eval`, your program waits: `(at price CODE)` runs code inside of the call of `price`, with its names. After you repair the code, `(go-on)` starts only this call again, and the rest goes on from there. `(go-on VALUE)` puts a value in the place of the call that failed. The [guide](GUIDE.md#ask-at-the-failure-and-go-on) shows it.
+- See the place and the values of a failure in a `go`, and not only the line that started it.
+
+### Fixed
+
+- A function with a parameter such as `[xs :- (Vec i64)]` has a story after a failure too. Before, the story ended at its call with `needs more than plain data`.
+
 ## [0.28.0] - 2026-12-31
 
 ### Added

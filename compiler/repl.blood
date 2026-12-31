@@ -15,6 +15,8 @@ priv const UNFINISHED: u8 = 11
 priv const NO_PART: u8 = 12
 /// The line says only what the session knows already.
 priv const SAME: u8 = 14
+/// The same, and the text in the file `after` runs next, see `stop.blood`.
+priv const AFTER: u8 = 15
 
 /// The parts of a session that do not change, in the file `about`.
 priv struct Session {
@@ -144,6 +146,8 @@ priv fn repl(args: Vec<str>) -> u8
 
 /// `bloonk repl --why WORK [crash]`: tells about the line that failed last. It is a process of its own, so nothing can go wrong here.
 priv fn tell_why(work: str, is_crash: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Error, Shown, std.Malformed, std.sys.IoError } {
+    let stopped = std.path.join(work, "stopped")
+    remove_quiet(stopped)
     let failed_path = std.path.join(work, "failed")
     let failed: str = if is_crash { "" } else { std.sys.Fs.read_text(failed_path)? }
     if !is_crash { std.sys.Fs.remove(failed_path)? }
@@ -152,23 +156,18 @@ priv fn tell_why(work: str, is_crash: bool) needs { std.sys.Fs, std.sys.Stdio } 
     let space = running.find(" ") ?? 0
     let input = running[end + 1..].clone()
     let text = std.sys.Fs.read_text(std.path.join(work, "session"))?
-    let s = read_session(work)?
-    let values: Map<str, bloonk.data.Val> = Map.new()
-    let saved = std.path.join(work, "saved.edn")
-    if std.sys.Fs.exists(saved)? && (try bloonk.data.read_edn(std.sys.Fs.read_text(saved)?)).ok() is .Some(.Map(all)) {
-        for (k, v) in all.entries() { if k is .Text(name) { values.insert(name.clone(), v.clone()) } }
-    }
-    let files: Vec<str> = []
-    let seen: Vec<str> = []
-    let others: Vec<Source> = []
-    let forms = with_new(read(text)?, [], "")?
-    add_source(Source { shown: "repl", folder: work.clone(), stem: s.stem.clone(), text: text.clone(), head: read_head(forms)?, forms: move forms }, s.root, mut files, mut seen, mut others)?
-    others.truncate(others.len() - 1)
-    let reason = why(Asking {
-        part: std.num.parse_u64(running[..space]) ?? 0, values, others, place: running[space + 1..end].clone(), below: below(s, input), failed, most: MOST_TOLD,
-        input, session: text,
-    })?
-    if !reason.is_empty() { std.sys.Stdio.eprintln(reason) }
+    let s = Session { place: running[space + 1..end].clone(), ..read_session(work)? }
+    let a = asking_of(work, s, text, input, std.num.parse_u64(running[..space]) ?? 0)?
+    let (told, name) = why(mut a, failed, MOST_TOLD)?
+    if !told.is_empty() { std.sys.Stdio.eprintln(told) }
+    if a.stop is .None { return }
+    let all: Vec<Asking> = [move a]
+    std.sys.Fs.write_atomic(stopped, std.json.encode(all))?
+    // Once is enough to learn it.
+    let hinted = std.path.join(work, "hinted")
+    if name == LINE_LEVEL || std.sys.Fs.exists(hinted)? { return }
+    std.sys.Fs.write_atomic(hinted, "")?
+    std.sys.Stdio.eprintln("  The program waits there: `(at ${name} CODE)` sees these names, and after a change `(go-on)` goes on.")
 }
 
 /// The text that a server sends before all else: its length, a new line, and the text.

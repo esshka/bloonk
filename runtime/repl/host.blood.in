@@ -168,6 +168,10 @@ priv fn compile(mut r: Repl, input: str, verb: str, place: str) -> End needs { s
             11 => return .Unfinished,
             12 => return .Well,
             14 => (),
+            15 => {
+                if !(run(mut r, std.sys.Fs.read_text("${r.work}/after")?, "last", "repl")? is .Well) { return .Badly }
+                std.sys.Fs.write_atomic("${r.work}/input", input)?
+            },
             10 | 13 | 20 | 23 => {
                 // The code itself can change a file.
                 r.seen = stamp(r.root, 0)?

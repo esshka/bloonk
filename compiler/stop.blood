@@ -1,0 +1,259 @@
+/// A program that failed waits for you: `(at price CODE)` asks inside of one of its calls, and `(go-on)` goes on after a change.
+///
+/// Nothing runs while it waits. The machine does the same steps each time, so the file `stopped` in the folder of the session has
+/// only the line that failed and each `(go-on)` after it, with the code and the values of that moment. A question does all these steps again.
+namespace bloonk
+
+/// What the steps of a program did.
+priv struct Ran {
+    told: Told
+    /// `.None` when it stopped.
+    result: Option<Result<bloonk.data.Val, bloonk.data.Bad>>
+    stopped: bloonk.data.Stopped
+    failed_step: u64
+    /// What the code printed after the last failure.
+    out: str
+    /// Which call started again.
+    note: str
+}
+
+/// Runs the line of `all[0]`, whose code is `first`, and goes on as each of the others says. Each part ends at its `stop`.
+priv fn replay(first: Told, all: Vec<Asking>, most: u64) -> Ran fails { Error } {
+    let t = first.clone()
+    let m = try { bloonk.data.begin_steps(t.g.ready, bloonk.data.code_value(t.g.ready, t.start, []), [], most)? } catch { bloonk.data.Bad { message, .. } => fail problem(Pos { line: 1, col: 1 }, message) }
+    defer bloonk.data.end_machine(move m)
+    let result = bloonk.data.steps_to(t.g.ready, t.g.values, mut m, all[0].stop ?? std.u64.MAX)
+    let note = ""
+    for i in 1..all.len() {
+        let at = asked_form(all[i])?.at
+        let (now, said) = try { go_on(t, mut m, all[i], most)? } catch { bloonk.data.Bad { message, .. } => fail problem(at, "${message}: ask your line again"), _ => ? }
+        t = move now
+        note = move said
+        result = bloonk.data.steps_to(t.g.ready, t.g.values, mut m, all[i].stop ?? std.u64.MAX)
+    }
+    Ran { told: move t, result, stopped: bloonk.data.stopped(t.g.ready, m), failed_step: bloonk.data.failed_step(m), out: m.out.clone(), note: move note }
+}
+
+/// Puts the code of `a` into a machine that waits. With `(go-on VALUE)`, the call that fails gives this value. If not, the call
+/// that has to run the changed code starts again. Also gives a note about that.
+priv fn go_on(before: Told, mut m: bloonk.data.Machine, a: Asking, most: u64) -> (Told, str) fails { Error, bloonk.data.Bad } {
+    let form = asked_form(a)?
+    let .List(xs) = form.kind else { fail problem(form.at, GO_ON_SHAPE) }
+    if xs.len() > 2 { fail problem(form.at, GO_ON_SHAPE) }
+    let s = bloonk.data.stopped(before.g.ready, m)
+    if xs.len() == 2 {
+        let .Some(l) = own_levels(before, s).get_cloned(0) else { fail bloonk.data.bad("the failure is in a task that Clojure started") }
+        let (t, _, v) = value_inside(before, l, a, [xs[1].clone()], most)?
+        for l in s.levels { if l.code is .Some(n) && t.old.contains(n) { fail problem(form.at, "`${level_name(t, l)}` changed, so its call must start again: write `(go-on)` with no value") } }
+        bloonk.data.give_value(before.g.ready, before.g.values, mut m, v)
+        bloonk.data.take_codes(t.g.ready, mut m, t.moved, t.old, most)?
+        return (move t, "")
+    }
+    let t = told_code(before, a, 0, [], [])?
+    let .Some(l) = changed_level(before, t, s)? else {
+        fail problem(form.at, "nothing that the program needs has changed, so it fails again: change the code, or write `(go-on VALUE)` with a value for the call that fails")
+    }
+    let gone = [n for n in t.old if t.g.ready[n].newer is .None && !t.g.codes[n].is_inner]
+    let needs_gone = bloonk.data.users_of(t.g.ready, gone, [])
+    for x in s.levels { if x.call <= l.call && x.code is .Some(n) && needs_gone[n] { fail bloonk.data.bad("the program needs a function that is not there any more") } }
+    bloonk.data.start_again(t.g.ready, mut m, l.call)?
+    bloonk.data.take_codes(t.g.ready, mut m, t.moved, t.old, most)?
+    let name = level_name(t, l)
+    (move t, if name == LINE_LEVEL { "the line starts again" } else { "`${name}` starts again" })
+}
+
+/// The `(go-on ..)` of `a`.
+priv fn asked_form(a: Asking) -> Form fails { Error } { line_parts(read(a.input)?)[a.part][0].clone() }
+
+priv const GO_ON_SHAPE: str = "write this as `(go-on)` or `(go-on VALUE)`"
+
+/// The call that must start again. No old code can stay, so it is the outermost one that changed. When none of them did, it is
+/// the innermost one that needs something new.
+priv fn changed_level(before: Told, t: Told, s: bloonk.data.Stopped) -> Option<bloonk.data.Level> fails { bloonk.data.Bad } {
+    let names: Vec<str> = []
+    for (name, v) in t.g.values.entries() { if !(before.g.values.lookup(name) is .Some(old) && old == v) { names.push(name.clone()) } }
+    let needs_new = bloonk.data.users_of(t.g.ready, both(t.old, t.fresh), names)
+    let from: Option<u64> = .None
+    for i in 0..s.levels.len() { if s.levels[i].code is .Some(n) && t.old.contains(n) { from = .Some(i) } }
+    for i in 0..s.levels.len() { if from is .None && s.levels[i].code is .Some(n) && needs_new[n] { from = .Some(i) } }
+    // A `fn` needs what is around it, so the function that made it starts again.
+    for i in (from ?? return .None)..s.levels.len() { if s.levels[i].code is .Some(n) && t.owners.contains(n) && !t.g.codes[n].is_inner { return .Some(s.levels[i].clone()) } }
+    fail bloonk.data.bad("a `go` cannot start again")
+}
+
+/// The value of `code` with the names that the call `l` sees, and with the newest functions. Also gives the program, and what the code printed.
+priv fn value_inside(before: Told, l: bloonk.data.Level, a: Asking, code: Vec<Form>, most: u64) -> (Told, str, bloonk.data.Val) fails { Error, bloonk.data.Bad } {
+    let names: Vec<str> = []
+    let values: Vec<bloonk.data.Val> = []
+    for (name, v) in level_locals(before, l) {
+        names.push(name.clone())
+        values.push(v.clone())
+    }
+    let home: u64 = 0
+    if l.code is .Some(n) && before.owners.lookup(n) is .Some(owner) && before.pages[owner.page].head.name != read_head(read(a.session)?)?.name {
+        for i in 0..a.others.len() { if read_head(read(a.others[i].text)?)?.name == before.pages[owner.page].head.name { home = i + 1 } }
+    }
+    let t = told_code(before, a, home, [joined_list(code[0].at, [sym(code[0].at, "do")], code.clone())], names)?
+    let m = bloonk.data.begin_steps(t.g.ready, bloonk.data.code_value(t.g.ready, t.start, []), values, most)?
+    defer bloonk.data.end_machine(move m)
+    let result = bloonk.data.steps_to(t.g.ready, t.g.values, mut m, std.u64.MAX)
+    let v = match result {
+        .Some(.Ok(v)) => v.clone(),
+        .Some(.Err(e)) => if e.message == bloonk.data.OUTSIDE { fail bloonk.data.bad("this needs more than plain data, and code in a call that waits cannot do that") } else { fail e.clone() },
+        .None => bloonk.data.Val.Nil,
+    }
+    (move t, m.out.clone(), v)
+}
+
+/// The calls with code of the user, and the line, but no function that only ends the steps. The innermost one is the first.
+priv fn own_levels(t: Told, s: bloonk.data.Stopped) -> Vec<bloonk.data.Level> { s.levels.filter({ l => l.code is .Some(n) && t.owners.contains(n) && head_name(t.g.codes[n].body) != PERFORM }) }
+
+/// The line in the REPL, for `at`.
+priv const LINE_LEVEL: str = "repl"
+
+/// How `at` calls it.
+priv fn level_name(t: Told, l: bloonk.data.Level) -> str {
+    let .Some(n) = l.code else { return "" }
+    let .Some(owner) = t.owners.lookup(n) else { return "" }
+    if t.g.codes[n].is_inner { t.g.codes[n].name.clone() } else if owner.name.is_empty() { LINE_LEVEL.clone() } else { owner.name.clone() }
+}
+
+priv fn level_locals(t: Told, l: bloonk.data.Level) -> Vec<(str, bloonk.data.Val)> {
+    let .Some(n) = l.code else { return [] }
+    let .Some(notes) = t.g.notes.lookup(n) else { return [] }
+    let .Some((_, seen)) = notes.spots.get_cloned(l.at) else { return [] }
+    locals_of(notes, l, seen)
+}
+
+/// `(at price CODE)`: the value of the code. `(at price)` gives all names there with their values.
+priv fn ask_inside(ran: Ran, a: Asking, form: Form, most: u64) -> (str, bloonk.data.Val) fails { Error } {
+    let .List(xs) = form.kind else { fail problem(form.at, AT_SHAPE) }
+    if xs.len() < 2 { fail problem(form.at, AT_SHAPE) }
+    let .Sym(name) = xs[1].kind else { fail problem(xs[1].at, AT_SHAPE) }
+    let levels = own_levels(ran.told, ran.stopped)
+    let path = full_path(name, ran.told.pages[0])
+    let found: Option<bloonk.data.Level> = .None
+    for l in levels {
+        let own = level_name(ran.told, l)
+        if found is .None && (own == name || own.ends_with("/${name}") || own != "fn" && own != "go" && path_of(ran.told, l) == path) { found = .Some(l.clone()) }
+    }
+    // The function itself can be over, and a `fn` that it made still runs.
+    for l in levels { if found is .None && path_of(ran.told, l) == path { found = .Some(l.clone()) } }
+    let .Some(l) = found else {
+        let names: Vec<str> = []
+        for l in levels { if !names.contains(level_name(ran.told, l)) { names.push(level_name(ran.told, l)) } }
+        fail problem(xs[1].at, "no call of `${name}` waits${if names.is_empty() { "" } else { ": there is ${std.text.join(["`${n}`" for n in names], ", ")}" }}")
+    }
+    if xs.len() == 2 {
+        let all: Vec<bloonk.data.Val> = []
+        for (local, v) in level_locals(ran.told, l) {
+            if v is .Fn(_) { continue }
+            all.push(.Key(local.clone()))
+            all.push(v.clone())
+        }
+        return ("", bloonk.data.table(all))
+    }
+    let (_, out, v) = try { value_inside(ran.told, l, a, [xs[i].clone() for i in 2..xs.len()], most)? } catch { bloonk.data.Bad { message, data } => fail problem(xs[2].at, shown_failure(bloonk.data.Bad { message, data })), _ => ? }
+    (out, v)
+}
+
+priv fn path_of(t: Told, l: bloonk.data.Level) -> str { if l.code is .Some(n) && t.owners.lookup(n) is .Some(owner) { owner.path.clone() } else { "" } }
+
+priv const AT_SHAPE: str = "write this as `(at NAME CODE)`, with a name from the lines that start with `at`, or `repl` for the line itself"
+
+/// True for `(at ..)` and `(go-on ..)`, when `forms` do not have a function of their own with this name.
+priv fn is_for_stopped(group: Vec<Form>, forms: Vec<Form>) -> bool fails { Error } {
+    let word = head_name(group[0])
+    group.len() == 1 && (word == "at" || word == "go-on") && is_free_word(forms, word)?
+}
+
+/// The line `part` of `input`, with all that it can see now.
+priv fn asking_of(work: str, s: Session, text: str, input: str, part: u64) -> Asking needs { std.sys.Fs, std.sys.Stdio } fails { Error, Shown, std.Malformed, std.sys.IoError } {
+    let saved = std.path.join(work, "saved.edn")
+    let files: Vec<str> = []
+    let seen: Vec<str> = []
+    let others: Vec<Source> = []
+    let forms = with_new(read(text)?, [], "")?
+    add_source(Source { shown: "repl", folder: work.clone(), stem: s.stem.clone(), text: text.clone(), head: read_head(forms)?, forms: move forms }, s.root, mut files, mut seen, mut others)?
+    others.truncate(others.len() - 1)
+    Asking {
+        input: input.clone(), session: text.clone(), part, values: if std.sys.Fs.exists(saved)? { std.sys.Fs.read_text(saved)? } else { "{}" },
+        others: [Paper { shown: o.shown.clone(), text: o.text.clone() } for o in others], place: s.place.clone(), below: below(s, input), stop: .None,
+    }
+}
+
+/// What a program that waits says.
+priv struct Reply {
+    note: str
+    out: str
+    /// Empty after a failure, and for the value of a `def`.
+    value: str
+    /// The story of the next failure.
+    failed: str
+    /// The code that runs after this.
+    next: str
+}
+
+/// Answers `form`, a line with `at` or `go-on`. `a` is this line, and `all` are the ones before. When the program waits no more, `all` is empty after this.
+priv fn reply_waiting(mut all: Vec<Asking>, a: Asking, form: Form, most: u64) -> Reply fails { Error } {
+    if all.is_empty() { fail problem(form.at, "no program waits here: the last failure is solved, or its code needs more than plain data from the start") }
+    let first = line_code(all[0])?
+    if head_name(form) == "at" {
+        let (out, v) = ask_inside(replay(first, all, most)?, a, form, most)?
+        return Reply { note: "", out, value: bloonk.data.edn(v), failed: "", next: "" }
+    }
+    let more = all.clone()
+    more.push(a.clone())
+    let ran = replay(first, more, most)?
+    let failed = ""
+    let value = ""
+    let next = ""
+    match ran.result ?? .Ok(.Nil) {
+        .Ok(v) => {
+            let (code, is_def) = after_line(all[0], v, form.at)?
+            next = code.clone()
+            if !is_def { value = bloonk.data.edn(v) }
+            all.clear()
+        },
+        .Err(e) => {
+            if bloonk.data.is_too_long(e) { fail problem(form.at, "the rest needs too many steps here: ask your line again") }
+            more[more.len() - 1].stop = .Some(ran.failed_step - 1)
+            all = more.clone()
+            failed = told_failure(replay(first, all, most)?, e, true, "and the program waits there: get its value with a line of its own, and write `(go-on VALUE)`")
+        },
+    }
+    Reply { note: ran.note.clone(), out: ran.out.clone(), value, failed, next }
+}
+
+/// What still has to run when the line of `a` has the value `v`: its `def`, and the forms after it. True for a `def`.
+priv fn after_line(a: Asking, v: bloonk.data.Val, at: Pos) -> (str, bool) fails { Error } {
+    let parts = line_parts(read(a.input)?)
+    let f = parts[a.part][0]
+    let out = ""
+    let is_def = false
+    if head_name(f) == "def" && f.kind is .List(xs) && xs[1].kind is .Sym(name) {
+        if (try bloonk.data.keep(v)) is .Err(_) { fail problem(at, bloonk.data.not_kept(name, v).message) }
+        is_def = true
+        // As code, some values are not readable, such as a record.
+        out = "(def ${std.text.join([form_text(xs[i]) for i in 1..xs.len() - 1], " ")} (clojure.edn/read-string ${form_text(text_form(at, bloonk.data.edn(v)))}))\n"
+    }
+    if a.part + 1 < parts.len() { out.push(cut(a.input, parts[a.part + 1][0].at, .None)) }
+    (out, is_def)
+}
+
+priv fn answer_stopped(work: str, s: Session, a: Asking, form: Form) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Error, std.Malformed, std.sys.IoError } {
+    let path = std.path.join(work, "stopped")
+    let all: Vec<Asking> = if std.sys.Fs.exists(path)? { (try std.json.decode<Vec<Asking>>(std.sys.Fs.read_text(path)?)).ok() ?? [] } else { [] }
+    let r = reply_waiting(mut all, a, form, MOST_TOLD)?
+    if !r.note.is_empty() { std.sys.Stdio.eprintln(r.note) }
+    std.sys.Stdio.write_out(r.out)?
+    if !r.value.is_empty() { tell(s, r.value)? }
+    if all.is_empty() { std.sys.Fs.remove(path)? } else if head_name(form) != "at" { std.sys.Fs.write_atomic(path, std.json.encode(all))? }
+    if !r.failed.is_empty() {
+        std.sys.Stdio.eprintln(r.failed)
+        return 1
+    }
+    if r.next.is_empty() { return SAME }
+    std.sys.Fs.write_atomic(std.path.join(work, "after"), r.next)?
+    AFTER
+}

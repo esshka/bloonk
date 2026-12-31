@@ -15,6 +15,8 @@ pub struct Code {
     /// Code in a `map` or a loop of another function: its channels and tasks belong to that one.
     pub is_part: bool
     pub steps: Vec<Step>
+    /// The number of the code that came in place of this one while the program waited, see `trace.blood`.
+    pub newer: Option<u64> = .None
 }
 
 @derive(Copy)
@@ -95,6 +97,8 @@ priv struct Call {
     places: Vec<Val>
     /// Where a failure goes on, and how much is on the stack there.
     guards: Vec<(u64, u64)>
+    /// How much was on the stack before this call.
+    base: u64
     /// The number in the hub, or 0 when this function has no channels.
     frame: u64
     /// For the other kinds: the function, what it works on, and what it made.
@@ -132,42 +136,6 @@ priv fn new_machine(codes: Vec<Code>, stop_at: u64 = std.u64.MAX) -> Machine {
     Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), out: "", steps: 0, stop_at, failure: .None, failed_at: 0 }
 }
 
-/// For each code, if it prints or calls code that does.
-priv fn who_prints(codes: Vec<Code>) -> Vec<bool> {
-    let out = [c.steps.any({ s => s is .Plain(name, _) && name == "println" || s is .Leaf(_, _, _, true) }) for c in codes]
-    let is_new = true
-    while is_new {
-        is_new = false
-        for i in 0..codes.len() {
-            if out[i] || !codes[i].steps.any({ s => code_in(codes, s) is .Some(n) && out[n] }) { continue }
-            out[i] = true
-            is_new = true
-        }
-    }
-    out
-}
-
-priv fn code_in(codes: Vec<Code>, s: Step) -> Option<u64> {
-    match s {
-        .Close(n, _) | .Traffic(.Go(n, _, _), _) => .Some(n),
-        .Named(name) | .TrafficNamed(name, _, _, _) => number_of(codes, name),
-        .Push(.Fn(f)) => code_of(f),
-        _ => .None,
-    }
-}
-
-priv fn code_of(f: Function) -> Option<u64> {
-    if f.held.len() > 1 && f.held[0] is .Sym(mark) && mark == HELD_CODE && f.held[1] is .Int(n) && n >= 0 { .Some(n.to_u64()) } else { .None }
-}
-
-priv fn number_of(codes: Vec<Code>, name: str) -> Option<u64> {
-    for i in 0..codes.len() { if codes[i].name == name { return .Some(i) } }
-    .None
-}
-
-/// The name of the code in a function value.
-pub fn code_name(codes: Vec<Code>, v: Val) -> Option<str> { if v is .Fn(f) && code_of(f) is .Some(n) { .Some(codes[n].name.clone()) } else { .None } }
-
 /// The failure in the data of a `catch`.
 pub fn failure_in(v: Val) -> Bad { ex_info(get(v, .Key("message")), get(v, .Key("data"))) }
 
@@ -183,14 +151,6 @@ pub fn play_main(files: Vec<Vec<Code>>, main: str, leaf: (str, u64, Vec<Val>) ->
     let _ = play(codes, Map.new(), leaf, find_code(codes, main), [], mut out)?
 }
 
-/// A function value for the code number `n`.
-pub fn code_value(codes: Vec<Code>, n: u64, held: Vec<Val>) -> Val {
-    let all: Vec<Val> = [.Sym(HELD_CODE), .Int(n.to_i64())]
-    for x in held { all.push(x.clone()) }
-    // Only a machine can run it.
-    .Fn(Function { name: codes[n].name.clone(), takes: codes[n].takes, has_rest: codes[n].has_rest, held: move all, code: { _, _ => .Err(bad("this function cannot run here")) } })
-}
-
 /// Calls `f`, and runs all tasks that it starts. What they print goes to `out`. `leaf` also answers each effect that the code
 /// does not handle: then it gets the name and the number of the values.
 pub fn play(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, f: Val, args: Vec<Val>, mut out: str, limit: Option<u64> = .None) -> Val fails { Bad } {
@@ -201,16 +161,27 @@ pub fn play(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) 
     result?
 }
 
-priv fn end_machine(move m: Machine) {
+pub fn end_machine(move m: Machine) {
     let Machine { hub: h, .. } = move m
     drop_hub(move h)
 }
 
 priv fn run_all(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, mut m: Machine, f: Val, args: Vec<Val>, limit: Option<u64>) -> Result<Val, Bad> {
+    if (try begin_main(codes, mut m, f, args, limit)) is .Err(e) { return .Err(e.clone()) }
+    go_steps(codes, values, leaf, mut m) ?? .Ok(.Nil)
+}
+
+/// The first task, with the call of `f`.
+priv fn begin_main(codes: Vec<Code>, mut m: Machine, f: Val, args: Vec<Val>, limit: Option<u64>) fails { Bad } {
     m.hub.clock = .Some(0)
     let main = Thread { job: 1, ticket: 0, calls: [], stack: [], waits: .No, wait: 0, place: "", is_stopped: false, left: limit, unseen: LOOK_AFTER, why: NO_STEPS }
-    let result: Option<Result<Val, Bad>> = match try begin_whole(codes, mut main, f, args) { .Ok(_) => .None, .Err(e) => .Some(.Err(e.clone())) }
+    begin_whole(codes, mut main, f, args)?
     m.threads.push(move main)
+}
+
+/// Goes on with a machine. `.None` when it stopped before its step `stop_at`.
+priv fn go_steps(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, mut m: Machine) -> Option<Result<Val, Bad>> {
+    let result: Option<Result<Val, Bad>> = .None
     while result is .None {
         let is_idle = true
         let i: u64 = 0
@@ -223,7 +194,7 @@ priv fn run_all(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Va
             }
             if m.steps == m.stop_at {
                 m.threads.push(move t)
-                return .Ok(.Nil)
+                return .None
             }
             if ended is .Some(r) {
                 if t.ticket == 0 { result = .Some(r.clone()) } else { end_task(mut m.hub, t.ticket, kept_result(r)) }
@@ -234,7 +205,7 @@ priv fn run_all(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Va
         }
         if is_idle && result is .None { wait_for_timer(mut m.hub) }
     }
-    result ?? .Ok(.Nil)
+    result
 }
 
 priv fn kept_result(r: Result<Val, Bad>) -> Result<Kept, Bad> { match r { .Ok(v) => try keep(v), .Err(e) => .Err(e.clone()) } }
@@ -280,12 +251,14 @@ priv fn run_some(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<V
         if t.calls.is_empty() { return .Some(.Ok(t.stack.pop() ?? .Nil)) }
         let k = t.calls.len() - 1
         let failed: Option<Bad> = .None
-        if !(t.calls[k].kind is .End) && !t.calls[k].ends.is_empty() {
+        // Another task failed, or a function with channels ends.
+        let comes_on = t.calls[k].kind is .End || !t.calls[k].ends.is_empty()
+        if comes_on && !(t.calls[k].kind is .End) {
             if (try t.calls[k].ends.pop()) is .Ok(.Err(e)) { failed = .Some(e.clone()) }
         } else if (try step(codes, values, leaf, mut m, mut t)) is .Err(e) { failed = .Some(e.clone()) }
         // No `catch` of the code can stop the end of its steps.
         if t.left is .Some(0) { return .Some(.Err(bad(t.why))) }
-        if failed is .Some(e) && (note_failure(codes, mut m, t, e) || !go_to_guard(mut t, e)) { return .Some(.Err(e.clone())) }
+        if failed is .Some(e) && (note_failure(codes, mut m, t, e, comes_on) || !go_to_guard(mut t, e)) { return .Some(.Err(e.clone())) }
         if !(t.waits is .No) { return .None }
     }
     // Work needs time too, so that a loop can wait for the end of a timer.
@@ -333,7 +306,7 @@ priv fn go_to_guard(mut t: Thread, e: Bad) -> bool {
 /// A failure is data in a machine, because each name has plain data.
 pub fn failure_value(e: Bad) -> Val { table([.Key("message"), .Text(e.message.clone()), .Key("data"), kept(e.data)]) }
 
-priv fn no_call(kind: Kind) -> Call { Call { code: 0, kind, at: 0, places: [], guards: [], frame: 0, f: .Nil, items: [], out: [], ends: [] } }
+priv fn no_call(kind: Kind) -> Call { Call { code: 0, kind, at: 0, places: [], guards: [], base: 0, frame: 0, f: .Nil, items: [], out: [], ends: [] } }
 
 /// Puts the call of `f` on top. A function of the runtime runs at once.
 priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, args: Vec<Val>) fails { Bad } {
@@ -344,15 +317,17 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, args: Vec<Val>) fail
         if t.left is .Some(_) { pay(mut t, weights(it.held, 0)?)? }
         return go_on(codes, mut t, it.held, args[0])?
     }
-    if code_of(it) is .Some(n) && n < codes.len() {
-        if args.len() < it.takes || args.len() > it.takes && !it.has_rest { fail wrong_count(it.name, args.len()) }
+    if code_of(it) is .Some(known) && known < codes.len() {
+        let n = codes[known].newer ?? known
+        if args.len() < codes[n].takes || args.len() > codes[n].takes && !codes[n].has_rest { fail wrong_count(it.name, args.len()) }
         pay(mut t, codes[n].places)?
         let c = no_call(.Code)
         c.code = n
+        c.base = t.stack.len()
         for i in 2..it.held.len() { c.places.push(it.held[i].clone()) }
         if codes[n].knows_itself { c.places.push(f.clone()) }
-        for i in 0..it.takes { c.places.push(args[i].clone()) }
-        if it.has_rest { c.places.push(rest_from(args, it.takes)) }
+        for i in 0..codes[n].takes { c.places.push(args[i].clone()) }
+        if codes[n].has_rest { c.places.push(rest_from(args, codes[n].takes)) }
         while c.places.len() < codes[n].places { c.places.push(.Nil) }
         return t.calls.push(move c)
     }
@@ -395,11 +370,6 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, args: Vec<Val>) fail
         "sort" if n == 2 => begin_call(codes, mut t, find_code(codes, "sort-with'"), args)?,
         _ => give_call(mut t, it.name, f, args)?,
     }
-}
-
-priv fn find_code(codes: Vec<Code>, name: str) -> Val {
-    for i in 0..codes.len() { if codes[i].name == name { return code_value(codes, i, []) } }
-    .Nil
 }
 
 /// `at` is the number of the next item. For `reduce`, the value so far is on the stack.

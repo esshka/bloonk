@@ -14,13 +14,16 @@ priv struct Page {
 priv fn look_of(group: Vec<Form>, forms: Vec<Form>) -> Option<(str, str)> fails { Error } {
     if group.len() != 1 { return .None }
     let word = head_name(group[0])
-    if !["source", "doc", "callers"].any({ w => w == word }) || top_names(forms).contains(word) || referred(read_head(forms)?.aliases, word) is .Some(_) { return .None }
+    if !["source", "doc", "callers"].any({ w => w == word }) || !is_free_word(forms, word)? { return .None }
     if group[0].kind is .List(xs) && xs.len() == 2 {
         let name = if is_quoted(xs[1]) && xs[1].kind is .List(ys) && ys.len() == 2 { ys[1].clone() } else { xs[1].clone() }
         if name.kind is .Sym(n) { return .Some((word, n.clone())) }
     }
     fail problem(group[0].at, "write this as `(${word} name)`")
 }
+
+/// True when the code in `forms` has no function with this name.
+priv fn is_free_word(forms: Vec<Form>, word: str) -> bool fails { Error } { !top_names(forms).contains(word) && referred(read_head(forms)?.aliases, word) is .None }
 
 /// The answer. `pages[0]` is the session, and its names need no namespace.
 priv fn look(at: Pos, word: str, name: str, pages: Vec<Page>) -> str fails { Error } {

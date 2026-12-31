@@ -415,8 +415,34 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "the story of another failure", file: "compiler/why.blood", check: .Laws("compiler/why_tests.blood"),
-        right: r#"&& !shown_failure(s.failure).starts_with(a.failed)"#,
-        broken: r#"&& !shown_failure(s.failure).starts_with("failed")"#,
+        right: r#"&& !shown_failure(e).starts_with(failed)"#,
+        broken: r#"&& !shown_failure(e).starts_with("failed")"#,
+    },
+    Break {
+        what: "a call that waits goes on with old code", file: "compiler/stop.blood", check: .Laws("compiler/stop_tests.blood"),
+        right: r#"t.old.contains(n) { from = .Some(i) } }"#,
+        broken: r#"t.old.contains(n) && from is .None { from = .Some(i) } }"#,
+    },
+    Break {
+        what: "a program that waits calls the old function", file: "runtime/machine.blood", check: .Laws("compiler/stop_tests.blood"),
+        right: r#"let n = codes[known].newer ?? known"#,
+        broken: r#"let n = known"#,
+    },
+    Break {
+        what: "a call starts again with values of the one before", file: "runtime/trace.blood", check: .Laws("compiler/stop_tests.blood"),
+        right: r#"    t.stack.truncate(c.base)
+"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "a value comes on top of the lazy one that failed", file: "runtime/trace.blood", check: .Laws("compiler/stop_tests.blood"),
+        right: r#"t.calls[t.calls.len() - 1].kind is .Grow { let _ = try t.calls.pop() }"#,
+        broken: r#"t.calls[t.calls.len() - 1].kind is .Grow && t.calls.is_empty() { let _ = try t.calls.pop() }"#,
+    },
+    Break {
+        what: "a failure in a task has the place of another one", file: "runtime/trace.blood", check: .Laws("compiler/why_tests.blood"),
+        right: r#"is_same && (comes_on || "#,
+        broken: r#"is_same && ("#,
     },
     Break {
         what: "the story ends where a failure was thrown again", file: "runtime/trace.blood", check: .Laws("compiler/why_tests.blood"),

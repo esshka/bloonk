@@ -1,10 +1,12 @@
-/// Finds out where code fails. A machine does the same steps each time. So the first run finds the step of the failure, and the
-/// second one stops before it, when the stack still has all calls and their values.
+/// Finds out where code fails, and goes on from there. A machine does the same steps each time. So the first run finds the step
+/// of the failure, and the second one stops before it, when the stack still has all calls and their values.
 namespace bloonk.data
 
 /// A call that did not end. `code` is `.None` for a function of Clojure, such as `map`.
 pub struct Level {
     pub code: Option<u64>
+    /// Its number in the calls of its task, for `start_again`.
+    pub call: u64
     /// The step that runs now.
     pub at: u64
     pub places: Vec<Val>
@@ -16,7 +18,6 @@ pub struct Level {
 
 /// The program right before a failure.
 pub struct Stopped {
-    pub failure: Bad
     /// The first one is the call in which the failure comes.
     pub levels: Vec<Level>
     /// The call that fails: a function and its values, or an empty name when the step is no call.
@@ -27,11 +28,11 @@ pub struct Stopped {
 /// `leaf` fails with this for work that a machine cannot do. No `catch` of the code gets it.
 pub const OUTSIDE: str = "bloonk: outside of the machine"
 
-/// Keeps the step of a failure. True for a failure that ends all.
-priv fn note_failure(codes: Vec<Code>, mut m: Machine, t: Thread, e: Bad) -> bool {
+/// Keeps the step of a failure. True for a failure that ends all. With `comes_on`, it can be the one of another task.
+priv fn note_failure(codes: Vec<Code>, mut m: Machine, t: Thread, e: Bad, comes_on: bool) -> bool {
     // A `finally`, or a `catch` that throws the same failure again.
     let is_same = m.failure is .Some(old) && old.message == e.message && old.data == e.data
-    if !(is_same && !t.calls.is_empty() && step_now(codes, t.calls[t.calls.len() - 1], 1) is .Some(.Fail)) { m.failed_at = m.steps }
+    if !(is_same && (comes_on || !t.calls.is_empty() && step_now(codes, t.calls[t.calls.len() - 1], 1) is .Some(.Fail))) { m.failed_at = m.steps }
     m.failure = .Some(e.clone())
     e.message == OUTSIDE
 }
@@ -42,37 +43,94 @@ priv fn step_now(codes: Vec<Code>, c: Call, back: u64) -> Option<Step> {
     codes[c.code].steps.get_cloned(c.at - back)
 }
 
-/// Runs `f`, and gives what the program was right before it failed. `.None` when that costs more than `most`, see `cost.blood`.
-pub fn stop_at_failure(codes: Vec<Code>, values: Map<str, Val>, f: Val, most: u64) -> Option<Stopped> {
-    let first = new_machine(codes)
-    let result = run_all(codes, values, no_outside, mut first, f, [], .Some(most))
-    let step = first.failed_at
-    end_machine(move first)
-    let .Err(failure) = result else { return .None }
-    if failure.message == NO_STEPS || failure.message == NO_ROOM { return .None }
-    let m = new_machine(codes, step - 1)
-    let _ = run_all(codes, values, no_outside, mut m, f, [], .Some(most))
-    let t: Option<Thread> = try m.threads.pop()
-    end_machine(move m)
-    if t is .Some(x) { .Some(stopped(codes, x, failure)) } else { .None }
+/// A machine that can run `f`, with steps that cost `most` at most, see `cost.blood`.
+pub fn begin_steps(codes: Vec<Code>, f: Val, args: Vec<Val>, most: u64) -> Machine fails { Bad } {
+    let m = new_machine(codes)
+    let begun = try begin_main(codes, mut m, f, args, .Some(most))
+    if begun is .Err(e) {
+        end_machine(move m)
+        fail e.clone()
+    }
+    m
 }
+
+/// Runs the steps before number `end`, or all of them. `.None` when it stopped there.
+pub fn steps_to(codes: Vec<Code>, values: Map<str, Val>, mut m: Machine, end: u64) -> Option<Result<Val, Bad>> {
+    m.stop_at = end
+    go_steps(codes, values, no_outside, mut m)
+}
+
+/// The number of the step that failed last.
+pub fn failed_step(m: Machine) -> u64 { m.failed_at }
+
+/// True when the steps cost too much, so this is no failure of the code.
+pub fn is_too_long(e: Bad) -> bool { e.message == NO_STEPS || e.message == NO_ROOM }
 
 priv fn no_outside(name: str, count: u64, args: Vec<Val>) -> Result<Val, Bad> { .Err(bad(OUTSIDE)) }
 
-priv fn stopped(codes: Vec<Code>, t: Thread, failure: Bad) -> Stopped {
+/// The step that fails gives `v` in place of its failure.
+pub fn give_value(codes: Vec<Code>, values: Map<str, Val>, mut m: Machine, v: Val) {
+    let t = (try m.threads.pop()).ok() ?? return
+    let k = t.calls.len() - 1
+    if t.calls[k].kind is .End || t.calls[k].ends.is_empty() { let _ = try step(codes, values, no_outside, mut m, mut t) } else { let _ = try t.calls[k].ends.pop() }
+    // It made a lazy value longer for the call that fails.
+    if !t.calls.is_empty() && t.calls[t.calls.len() - 1].kind is .Grow { let _ = try t.calls.pop() }
+    t.stack.push(v.clone())
+    m.threads.push(move t)
+}
+
+/// Call number `call` starts again, with the newest code of its function. The calls that it made are gone.
+pub fn start_again(codes: Vec<Code>, mut m: Machine, call: u64) fails { Bad } {
+    let t = (try m.threads.pop()).ok() ?? return
+    let has_channels = for i in call..t.calls.len() { if t.calls[i].frame != 0 { break true } } else { false }
+    t.calls.truncate(call + 1)
+    let c = t.calls.pop() ?? no_call(.Code)
+    t.stack.truncate(c.base)
+    let old = codes[c.code]
+    let args = [c.places[i].clone() for i in 0..old.takes]
+    if old.has_rest { args.append_move(items(c.places[old.takes])?) }
+    if has_channels { fail bad("a function with channels cannot start again") }
+    begin_call(codes, mut t, code_value(codes, c.code, []), args)?
+    m.threads.push(move t)
+}
+
+/// The program goes on with new code. `moved` has the new numbers of codes that are the same as before, and `old` the ones that are not.
+pub fn take_codes(codes: Vec<Code>, mut m: Machine, moved: Map<u64, u64>, old: Vec<u64>, most: u64) fails { Bad } {
+    for i in 0..m.threads.len() {
+        for k in 0..m.threads[i].calls.len() {
+            if !(m.threads[i].calls[k].kind is .Code) { continue }
+            let n = m.threads[i].calls[k].code
+            if old.contains(n) { fail bad("another task runs code that changed") }
+            m.threads[i].calls[k].code = moved.lookup(n) ?? n
+        }
+        m.threads[i].left = .Some(most)
+    }
+    m.prints = who_prints(codes)
+    m.out = ""
+}
+
+/// For each code, if it needs one of `some`, or a value from `names`.
+pub fn users_of(codes: Vec<Code>, some: Vec<u64>, names: Vec<str>) -> Vec<bool> {
+    with_users(codes, [some.contains(i) || codes[i].steps.any({ s => s is .Value(name) && names.contains(name) }) for i in 0..codes.len()])
+}
+
+/// What the program is now. `m` stopped before a step that fails.
+pub fn stopped(codes: Vec<Code>, m: Machine) -> Stopped {
     let levels: Vec<Level> = []
+    if m.threads.is_empty() { return Stopped { levels, name: "", args: [] } }
+    let t = m.threads[m.threads.len() - 1]
     for i in 0..t.calls.len() {
         let c = t.calls[t.calls.len() - 1 - i]
         // The top call did not begin its step yet.
         let at = if i == 0 || c.at == 0 { c.at } else { c.at - 1 }
         levels.push(match c.kind {
-            .Code => Level { code: .Some(c.code), at, places: c.places.clone(), name: codes[c.code].name.clone(), item: 0, count: 0 },
-            .Map | .Filter | .Reduce => Level { code: .None, at: 0, places: [], name: match c.kind { .Map => "map", .Filter => "filter", _ => "reduce" }, item: at + 1, count: c.items.len() },
+            .Code => Level { code: .Some(c.code), call: t.calls.len() - 1 - i, at, places: c.places.clone(), name: codes[c.code].name.clone(), item: 0, count: 0 },
+            .Map | .Filter | .Reduce => Level { code: .None, call: 0, at: 0, places: [], name: match c.kind { .Map => "map", .Filter => "filter", _ => "reduce" }, item: at + 1, count: c.items.len() },
             _ => continue,
         })
     }
     let (name, args) = next_call(codes, t)
-    Stopped { failure: failure.clone(), levels: move levels, name, args }
+    Stopped { levels: move levels, name, args }
 }
 
 /// The function and the values of the next step.

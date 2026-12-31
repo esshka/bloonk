@@ -91,6 +91,40 @@ How it works: your code runs as fast as before, and only a failure costs more. T
 - When the second run ends in another way than your program did, you see only the message. A wrong story is worse than none. This happens with numbers of types such as `u8`, which have limits that the machine does not know.
 - A long calculation, or one with much data, has no story.
 
+### Ask at the failure, and go on
+
+After a failure with such a story, your program waits at the call that failed. You can ask there, repair the code, and go on from the same place:
+
+```text
+app.main=> (at price (keys item))
+[:total :count]
+app.main=> (at report (count items))
+2
+```
+
+`(at price CODE)` runs the code inside of the call of `price`, and sees its parameters and locals. Take any name after `at` in the story, `fn` for a function with no name, or `repl` for the line itself. `(at price)` gives all names there with their full values. The code calls the newest functions, so you can try a repaired one with the data of the failure.
+
+There are two ways to go on:
+
+- **`(go-on)` after a change of the code.** The call of the function that you changed starts again with the same parameters, and all other calls go on where they are, with the values that they have:
+
+  ```text
+  app.main=> (go-on)
+  `price` starts again
+  [5 0]
+  ```
+
+- **`(go-on VALUE)` with no change.** The value stands for the call that failed: `(go-on 0)` goes on as if `(/ 5 0)` was 0. So you see what comes after a failure before you repair it. The value can use the names there: `(go-on (:total item))`.
+
+After the next failure, the program waits there. When the line comes to its end, you get its value. A `(def x ..)` gets the value too, and then the forms after it run.
+
+- When you change more than one function on the way, the outermost one starts again. When you change a function that was over before the failure, the call that needs it starts again. `(go-on)` always says which call that is.
+- **What ran before the failure keeps its old values.** When you want to know what the new code does with all of the data, ask your line again.
+- A program that needs more than plain data waits before the call that it cannot do. Get the value with a line of its own, `(def text (std.sys.Fs/read_text "orders.edn"))`, and write `(go-on text)`. Code after `at` and `go-on` has only plain data too.
+- The program waits until the next failure, also when you ask other lines or save a file. It needs no memory: Bloonk keeps the line and its data, and does the same steps again for each question.
+- A function with channels, or a `go`, cannot start again. It can go on with a value.
+- When your code has a function `at` or `go-on` of its own, that one wins.
+
 ## A live program
 
 `bloonk dev` keeps your program alive while you change its files, and `bloonk eval` asks it from another terminal:
@@ -110,6 +144,7 @@ main.bloonk is loaded
 - It is the same server as `bloonk nrepl`, so your [editor](#editors) can connect to it at the same time. All [rules of the REPL](#the-repl) count here.
 - **Your tests run by themselves.** After you save a file, the server runs the tests that need the changed code, in all files. The next answer says when a test fails, and when it passes again. `bloonk eval main.bloonk '(run-tests)'` shows the result of a file: `{:pass 3, :fail 0}`, or each failed test with its reason and the exit code 1.
 - A question does not wait for these tests: it stops them, and they start again after the answer. So a test should not change real files. Give it a fake layer, such as `std.sys.MemFs`.
+- After a failure, the program waits: [ask there, repair the code, and go on](#ask-at-the-failure-and-go-on).
 - Only the file that you name is ready before you ask. Another one, `bloonk eval lib/tools.bloonk '(f 1)'`, starts with its first question.
 
 This is also how a coding agent can work with Bloonk. The [plugin](README.md#for-coding-agents) for Claude Code and Codex teaches it.

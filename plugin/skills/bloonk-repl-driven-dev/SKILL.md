@@ -126,7 +126,24 @@ failed: a number cannot be divided by zero
   at repl:1
 ```
 
-So here the code of `price` is right, and the second item is not: go up until you see who made this value. `needs more than plain data` means that the steps end at this call, because it uses files, atoms or code of Blood. Then ask this function by itself.
+So here the code of `price` is right, and the second item is not: go up until you see who made this value.
+
+**Now the program waits there, so ask it.** `(at NAME CODE)` runs code inside of a call from the story, with its names. Do not copy the data into a new question:
+
+```sh
+bloonk eval main.bloonk '(total {:items [{:cents "300" :n 2}]})'         # failed: wanted a number, found `"300"`
+bloonk eval main.bloonk '(at fn i)'                                      # {:cents "300", :n 2}
+bloonk eval main.bloonk '(at total (count (:items order)))'              # 1
+bloonk eval main.bloonk '(go-on 600)'                                    # 600
+```
+
+1. `(at price)` gives all names there with their full values, and the story cuts long ones. `fn` is a function with no name, and `repl` is the line itself.
+2. Repair the function in the file. Try it on the data of the failure, before anything else: `(at report (price (second items)))` calls the new `price`.
+3. `(go-on)` starts the changed call again, and the rest goes on from there. The next failure waits in the same way. This is not faster than your line, but it keeps values that a new run cannot give you, such as the ones from `(go-on text)`.
+4. `(go-on 0)` uses a value in place of the call that failed. Take it to see **all** problems of the data before you repair the first one.
+5. Then ask your line again. What ran before the failure has its values from the old code, so only a new run shows what your code does now.
+
+`needs more than plain data` means that the steps end at this call, because it uses files, atoms or code of Blood. The program waits before it. Get the value yourself, and go on to the real failure: `(def text (std.sys.Fs/read_text "orders.edn"))`, and then `(go-on text)`.
 
 **Before you change a function, ask who uses it**: `(callers price)` gives each use in all files, with its line. `(source t/price)` and `(doc price)` show the code and the parameters.
 

@@ -1,0 +1,56 @@
+/// What the codes of a program for `machine.blood` know about each other.
+namespace bloonk.data
+
+/// For each code, if it prints or calls code that does.
+priv fn who_prints(codes: Vec<Code>) -> Vec<bool> {
+    with_users(codes, [c.steps.any({ s => s is .Plain(name, _) && name == "println" || s is .Leaf(_, _, _, true) }) for c in codes])
+}
+
+/// `some` with all codes that need one of them.
+priv fn with_users(codes: Vec<Code>, some: Vec<bool>) -> Vec<bool> {
+    let out = some.clone()
+    let is_new = true
+    while is_new {
+        is_new = false
+        for i in 0..codes.len() {
+            if out[i] || !codes[i].steps.any({ s => code_in(codes, s) is .Some(n) && out[n] }) { continue }
+            out[i] = true
+            is_new = true
+        }
+    }
+    out
+}
+
+priv fn code_in(codes: Vec<Code>, s: Step) -> Option<u64> {
+    match s {
+        .Close(n, _) | .Traffic(.Go(n, _, _), _) => .Some(n),
+        .Named(name) | .TrafficNamed(name, _, _, _) => number_of(codes, name),
+        .Push(.Fn(f)) => if code_of(f) is .Some(n) && n < codes.len() { .Some(codes[n].newer ?? n) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn code_of(f: Function) -> Option<u64> {
+    if f.held.len() > 1 && f.held[0] is .Sym(mark) && mark == HELD_CODE && f.held[1] is .Int(n) && n >= 0 { .Some(n.to_u64()) } else { .None }
+}
+
+priv fn number_of(codes: Vec<Code>, name: str) -> Option<u64> {
+    for i in 0..codes.len() { if codes[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The name of the code in a function value.
+pub fn code_name(codes: Vec<Code>, v: Val) -> Option<str> { if v is .Fn(f) && code_of(f) is .Some(n) { .Some(codes[n].name.clone()) } else { .None } }
+
+/// A function value for the code number `n`.
+pub fn code_value(codes: Vec<Code>, n: u64, held: Vec<Val>) -> Val {
+    let all: Vec<Val> = [.Sym(HELD_CODE), .Int(n.to_i64())]
+    for x in held { all.push(x.clone()) }
+    // Only a machine can run it.
+    .Fn(Function { name: codes[n].name.clone(), takes: codes[n].takes, has_rest: codes[n].has_rest, held: move all, code: { _, _ => .Err(bad("this function cannot run here")) } })
+}
+
+priv fn find_code(codes: Vec<Code>, name: str) -> Val {
+    for i in 0..codes.len() { if codes[i].name == name { return code_value(codes, i, []) } }
+    .Nil
+}

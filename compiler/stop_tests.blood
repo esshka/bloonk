@@ -1,0 +1,197 @@
+/// Tests for a program that waits at its failure. `test/dev.sh` has the same in a live program.
+namespace bloonk
+
+priv const STAND: str = """
+    (ns shop.main (:require [shop.tools :as t :refer [half]] [clojure.core.async :refer [chan go <! >!]]))
+    (defn price [item]
+      (/ (:total item) (:count item)))
+    (defn report [items]
+      (map price items))
+    (defn bill [order]
+      (let [who (:who order) sum (reduce + 0 (report (:items order)))]
+        {:who who :sum (t/less sum who)}))
+    (defn shares [xs by] (mapv (fn [x] (/ x by)) xs))
+    (defn load-sum [path :- str] {:needs [std.sys.Fs] :fails [std.sys.IoError]}
+      (let [text (std.sys.Fs/read_text path)]
+        (/ 100 (count text))))
+    (defn down [n acc] (if (= n 0) (nth acc 9) (recur (- n 1) (conj acc n))))
+    (defn all-of [& xs] (reduce + 0 (map (fn [x] (* x 2)) xs)))
+    (defn worker [x] {:needs [std.tasks.Tasks]} (let [c (chan)] (go (>! c (/ 10 x))) (<! c)))
+    (defn two-workers [a b] {:needs [std.tasks.Tasks]} (let [c (chan) d (chan)] (go (>! c (/ 10 a))) (go (>! d (<! c))) [(<! d) (/ 10 b)]))
+    """
+
+priv const SMALL: str = """
+    (ns shop.tools)
+    (defn rate [who] (get {"Ann" 2} who))
+    (defn less [cents who]
+      (quot cents (rate who)))
+    (defn half [x] (quot x 2))
+    """
+
+/// A change of the code: a text of `STAND` or `SMALL`, and what comes in its place.
+priv struct Change { from: str, to: str }
+
+/// The answers to all lines after the first one, which fails. Each line sees the changes before it.
+priv fn talk(first: str, rest: Vec<(Vec<Change>, str)>, values: str = "{}", later: str = "{}") -> str {
+    let main = STAND.clone()
+    let tools = SMALL.clone()
+    let all: Vec<Asking> = []
+    let out: Vec<str> = []
+    try {
+        let a = asked(first, main, tools, values)?
+        let _ = why(mut a, "", 50_000)?
+        if a.stop is .None { return "nothing waits" }
+        all.push(move a)
+        for (changes, line) in rest {
+            for c in changes {
+                if !main.contains(c.from) && !tools.contains(c.from) { return "no such text: ${c.from}" }
+                main = main.replace(c.from, c.to)
+                tools = tools.replace(c.from, c.to)
+            }
+            let r = reply_waiting(mut all, asked(line, main, tools, later)?, read(line)?[0], 50_000)?
+            for x in [r.note, r.out, r.value, r.failed, r.next] { if !x.is_empty() { out.push(x.clone()) } }
+            if all.is_empty() { out.push("over") }
+        }
+    } catch { Error { message, .. } => { out.push("refused: ${message}") } }
+    std.text.join(out, "\n")
+}
+
+priv fn asked(line: str, main: str, tools: str, values: str) -> Asking fails { Error } {
+    Asking {
+        input: "${line}\n", session: main.clone(), part: 0, values: values.clone(), others: [Paper { shown: "lib/tools.bloonk", text: tools.clone() }], place: "repl",
+        below: [Below { shown: "main.bloonk", above: 1 }], stop: .None,
+    }
+}
+
+priv fn ask_all(first: str, lines: Vec<str>) -> str { talk(first, [([], l.clone()) for l in lines]) }
+
+priv fn change(from: str, to: str) -> Vec<Change> { [Change { from: from.clone(), to: to.clone() }] }
+
+priv const BO: str = "(bill {:who \"Bo\" :items [{:total 10 :count 2} {:total 6 :count 0} {:total 9 :count 3}]})"
+priv const SAFE: str = "(if (= 0 (:count item)) 100 (/ (:total item) (:count item)))"
+
+test "a question inside of a call" {
+    assert ask_all(BO, ["(at price (keys item))", "(at price)", "(at report [(count items) (price {:total 4 :count 1})])", "(at bill who)", "(at repl (+ 1 2))"])
+        == "[:total :count]\n{:item {:total 6, :count 0}}\n[3 4]\n\"Bo\"\n3"
+}
+
+test "a question inside of a `fn` sees what it holds" {
+    assert ask_all("(shares [1 2] 0)", ["(at fn [x by])", "(at shares xs)", "(at fn (println x) (let [x 5] x))"]) == "[1 0]\n[1 2]\n1\n\n5"
+}
+
+test "a question that cannot run" {
+    assert ask_all(BO, ["(at nope 1)"]) == "refused: no call of `nope` waits: there is `price`, `report`, `bill`, `repl`"
+    assert ask_all(BO, ["(at price (nth [1] 4))"]) == "refused: failed: there is no place 4 in a collection of 1"
+    assert ask_all(BO, ["(at price (std.sys.Fs/read_text \"a\"))"]).contains("needs more than plain data")
+    assert ask_all(BO, ["(at)"]).contains("write this as `(at NAME CODE)`") && ask_all(BO, ["(at price (atom 1))"]).contains("code in a call that waits has none")
+}
+
+test "a question in another file sees the names there" {
+    let said = ask_all("(t/less 9 \"Bo\")", ["(at t/less (rate \"Ann\"))", "(at less [cents who])", "(at shop.tools/less (less 8 \"Ann\"))", "(at repl (half 9))"])
+    assert said == "2\n[9 \"Bo\"]\n4\n4"
+}
+
+test "a question gets the new code" {
+    assert talk(BO, [(change("(/ (:total item) (:count item))", SAFE), "(at price (price item))"), ([], "(at report (map price items))")]) == "100\n[5 100 3]"
+}
+
+test "the changed call starts again, and the rest goes on" {
+    // The two other items have their old and their new price.
+    let said = talk(BO, [(change("(/ (:total item) (:count item))", "(* 100 (:total item))"), "(go-on)"), (change("who))\n", "who 1))\n"), "(go-on)")])
+    assert said.starts_with("`price` starts again\nfailed: wanted a number, found `nil`\n  (quot cents (rate who)) is (quot 1505 nil)\n  at shop.tools/less, lib/tools.bloonk:4")
+    assert said.ends_with("  at repl:1\n`shop.tools/less` starts again\n{:who \"Bo\", :sum 1505}\nover")
+}
+
+test "a value in place of the call that fails" {
+    assert ask_all("(vec (report [{:total 1 :count 0} {:total 4 :count 2}]))", ["(go-on (* 10 (:total item)))"]) == "[10 2]\nover"
+    assert ask_all("(+ 1 (throw (ex-info \"no\" {})))", ["(go-on 5)"]) == "6\nover"
+}
+
+test "a value in place of an item" {
+    assert ask_all("(map inc [1 \"a\" 3])", ["(go-on 0)"]) == "[2 0 4]\nover"
+    assert ask_all("(reduce + [1 \"a\" 3])", ["(go-on 10)"]) == "13\nover"
+    assert ask_all("(str (map (fn [x] (/ 6 x)) [1 0]))", ["(go-on 9)"]) == "\"[6 9]\"\nover"
+    assert ask_all("(first (drop 2 (map (fn [x] (/ 6 (- 2 x))) (iterate inc 0))))", ["(go-on 9)"]) == "9\nover"
+}
+
+test "a value in place of an item that comes later" {
+    // `count` fails while it makes the items.
+    assert ask_all("(+ 1 (count (iterate inc 0)))", ["(go-on 5)"]) == "6\nover"
+}
+
+test "each failure needs a value of its own" {
+    assert ask_all("(try (/ 1 0) (catch Exception _ 7) (finally (nth [] 1)))", ["(go-on 1)"]) == "7\nover"
+    assert ask_all("(shares [1 2] 0)", ["(go-on 5)", "(at fn x)", "(go-on 6)"]).ends_with("\n2\n[5 6]\nover")
+    assert talk(BO, [(change("(/ (:total item) (:count item))", SAFE), "(go-on 1)")]) == "refused: `price` changed, so its call must start again: write `(go-on)` with no value"
+}
+
+test "the call that needs the change starts again" {
+    // `rate` is over, and the call around it has its old value.
+    assert talk("(t/less 9 \"Bo\")", [(change("{\"Ann\" 2}", "{\"Bo\" 3}"), "(go-on)")]) == "`shop.tools/less` starts again\n3\nover"
+}
+
+test "when two functions changed, the outer one starts again" {
+    let two = [Change { from: "(/ (:total item) (:count item))", to: SAFE }, Change { from: "(map price items)", to: "(map price (rest items))" }].to_vec()
+    two.push(Change { from: "{\"Ann\" 2}", to: "{\"Bo\" 1}" })
+    assert talk(BO, [(two, "(go-on)")]) == "`report` starts again\n{:who \"Bo\", :sum 103}\nover"
+}
+
+test "when a `fn` changed, the function that made it starts again" {
+    assert talk("(shares [4 2] 0)", [(change("(/ x by)", "(+ x by)"), "(go-on)")]) == "`shares` starts again\n[4 2]\nover"
+    assert talk("(all-of 1 \"a\")", [(change("(* x 2)", "(count (str x))"), "(go-on)")]) == "`all-of` starts again\n2\nover"
+}
+
+test "nothing changed" {
+    let same = "refused: nothing that the program needs has changed"
+    assert ask_all(BO, ["(go-on)"]).starts_with(same)
+    assert talk(BO, [(change("(quot x 2)", "(quot x 3)"), "(go-on)")]).starts_with(same)
+    // More lines, and nothing else.
+    assert talk(BO, [(change("(defn price", "; a note\n\n(defn price"), "(go-on)")]).starts_with(same)
+}
+
+test "a new value for a name" {
+    assert talk("(+ 1 (price item))", [([], "(go-on)")], "{\"item\" {:total 6 :count 0}}", "{\"item\" {:total 6 :count 3}}") == "the line starts again\n3\nover"
+    assert talk("(+ 1 (price item))", [([], "(at repl item)")], "{\"item\" 1}", "{\"item\" 2}") == "2"
+}
+
+test "the lines of the story are the new ones" {
+    let said = talk(BO, [(change("(defn price [item]\n  (/ (:total item) (:count item))", "; more\n; lines\n(defn price [item]\n  1"), "(go-on)")])
+    assert said.contains("\n  at bill, main.bloonk:10\n")
+}
+
+test "a function can have other parameters, or be gone" {
+    assert talk(BO, [([Change { from: "(defn price [item]", to: "(defn price [item by]" }, Change { from: "(map price items)", to: "(map (fn [i] (price i 1)) items)" }, Change { from: "(:count item)", to: "by" }], "(go-on)")]).starts_with("`report` starts again\nfailed: wanted a number")
+    assert talk("(price {:total 1 :count 0})", [(change("(defn price [item]", "(defn price [item by]"), "(go-on)")]).starts_with("refused: `price` cannot take 1 values: ask your line again")
+    assert talk("(price {:total 1 :count 0})", [([Change { from: "(defn price ", to: "(defn cost " }, Change { from: "(map price ", to: "(map cost " }], "(go-on)")]).starts_with("refused: the program needs a function that is not there any more")
+}
+
+test "work outside gets its value from you" {
+    let said = ask_all("(load-sum \"a.txt\")", ["(at load-sum path)", "(go-on \"\")", "(at load-sum (count text))", "(go-on 1)"])
+    assert said == "\"a.txt\"\nfailed: a number cannot be divided by zero\n  (/ 100 (count text)) is (/ 100 0)\n  at load-sum, main.bloonk:12\n      path = \"a.txt\"\n      text = \"\"\n  at repl:1\n0\n1\nover"
+    assert ask_all("(+ (price {:total 1 :count 0}) (load-sum \"b\"))", ["(go-on 1)"]) == "  (std.sys.Fs/read_text \"b\") needs more than plain data, and the program waits there: get its value with a line of its own, and write `(go-on VALUE)`\n  at load-sum, main.bloonk:11\n      path = \"b\"\n  at repl:1"
+}
+
+test "a `recur` keeps its last values" { assert talk("(down 3 [])", [(change("(nth acc 9)", "acc"), "(go-on)")]) == "`down` starts again\n[3 2 1]\nover" }
+
+test "a `def`, and the forms after it" {
+    assert ask_all("(def x (price {:total 1 :count 0})) (+ x 1)", ["(go-on 4)"]) == "(def x (clojure.edn/read-string \"4\"))\n(+ x 1)\n\n\nover"
+    assert ask_all("(def x :- (Vec i64) [(/ 1 0)])", ["(go-on 4)"]) == "(def x :- (Vec i64) (clojure.edn/read-string \"[4]\"))\n\nover"
+    assert ask_all("(/ 1 0) (def y 2)", ["(go-on 4)"]) == "4\n(def y 2)\n\n\nover"
+    assert ask_all("(def f [(fn [x] x) (/ 1 0)])", ["(go-on 4)"]).starts_with("refused: ")
+}
+
+test "what the code prints comes once" {
+    assert ask_all("(do (println \"a\") (/ 1 0) (println \"b\") 3)", ["(go-on 1)"]) == "b\n\n3\nover"
+}
+
+test "a rest that never ends" { assert ask_all("(do (/ 1 0) (loop [i 0] (recur (inc i))))", ["(go-on 1)"]) == "refused: the rest needs too many steps here: ask your line again" }
+
+test "tasks" {
+    assert ask_all("(worker 0)", ["(at go x)", "(at worker x)", "(go-on 3)"]) == "0\n0\n3\nover"
+    assert talk("(worker 0)", [(change("(/ 10 x)", "(+ 10 x)"), "(go-on)")]) == "refused: a `go` cannot start again: ask your line again"
+}
+
+test "the other tasks go on too" {
+    assert ask_all("(two-workers 5 0)", ["(at two-workers a)", "(go-on 3)"]) == "5\n[2 3]\nover"
+    assert talk("(two-workers 5 0)", [(change("(/ 10 b)", "(+ 10 b)"), "(go-on)")]) == "refused: a function with channels cannot start again: ask your line again"
+}

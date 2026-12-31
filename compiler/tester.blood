@@ -15,9 +15,8 @@ priv fn with_reasons(text: str, file: Source, others: Vec<Source>) -> str {
             let failed = std.text.join([message[i].clone() for i in 1..message.len()], "\n")
             if is_crash || !failed.is_empty() {
                 let told: Option<str> = try why_test(Asking {
-                    input: "", session: file.text.clone(), part: 0, values: Map.new(), others: others.clone(), place: file.shown.clone(), below: [],
-                    failed: if is_crash { "" } else { "failed: ${failed}" }, most: MOST_TOLD,
-                }, name)
+                    input: "", session: file.text.clone(), part: 0, values: "{}", others: [Paper { shown: o.shown.clone(), text: o.text.clone() } for o in others], place: file.shown.clone(), below: [], stop: .None,
+                }, name, if is_crash { "" } else { "failed: ${failed}" })
                 if told is .Some(t) && !t.is_empty() { out.push(t.clone()) }
             }
         }

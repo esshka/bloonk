@@ -2,7 +2,7 @@
 namespace bloonk
 
 priv const SHOP: str = """
-    (ns shop.main (:require [shop.tools :as t :refer [half]]))
+    (ns shop.main (:require [shop.tools :as t :refer [half]] [clojure.core.async :refer [chan go <! >!]]))
     (defn price [item]
       (/ (:total item) (:count item)))
     (defn report [items]
@@ -21,6 +21,8 @@ priv const SHOP: str = """
     (defn lay [x] (let [a (atom 0)] (swap! a inc) (/ x @a)))
     (defn deep [n] (if (= n 0) (+ 1 "a") (+ 1 (deep (- n 1)))))
     (defmacro twice [x] `(let [v# ~x] (+ v# v#)))
+    (defn worker [x] {:needs [std.tasks.Tasks]} (let [c (chan)] (go (>! c (/ 10 x))) (<! c)))
+    (defn first-years [us :- (Vec User)] :- (Vec i64) (mapv (fn [u :- User] (.-age u)) (nth us 1)))
     (deftest prices (is (= 1 1)))
     """
 
@@ -34,16 +36,12 @@ priv const TOOLS: str = """
 
 /// The story of the last part of `line`.
 priv fn reason_of(line: str, failed: str = "", values: str = "{}") -> str {
-    let kept: Map<str, bloonk.data.Val> = Map.new()
-    if (try bloonk.data.read_edn(values)).ok() is .Some(.Map(all)) { for (k, v) in all.entries() { if k is .Key(name) { kept.insert(name.clone(), v.clone()) } } }
     try {
-        let tools = read(TOOLS)?
-        let other = Source { shown: "lib/tools.bloonk", folder: "", stem: "tools", text: TOOLS, head: read_head(tools)?, forms: move tools }
-        let above = (line.split("\n").len()).to_u32()
-        why(Asking {
-            input: "${line}\n", session: SHOP, part: line_parts(read(line)?).len() - 1, values: kept, others: [other], place: "repl",
-            below: [Below { shown: "main.bloonk", above }], failed: failed.clone(), most: 20_000,
-        })?
+        let a = Asking {
+            input: "${line}\n", session: SHOP, part: line_parts(read(line)?).len() - 1, values: values.clone(), others: [Paper { shown: "lib/tools.bloonk", text: TOOLS }], place: "repl",
+            below: [Below { shown: "main.bloonk", above: (line.split("\n").len()).to_u32() }], stop: .None,
+        }
+        why(mut a, failed, 20_000)?.0
     } catch { Error { message, .. } => "refused: ${message}" }
 }
 
@@ -61,8 +59,8 @@ test "the call that fails, with the values around it" {
 }
 
 test "a value from the session, and locals" {
-    assert reason_of("(counted basket)", "", "{:basket {:n 3}}").contains("at counted, main.bloonk:14\n      all = {:n 3}\n      n = 3\n      twice = 7\n")
-    assert reason_of("1\n(def x (counted basket))", "", "{:basket {:n 3}}").ends_with("  at repl:2")
+    assert reason_of("(counted basket)", "", "{\"basket\" {:n 3}}").contains("at counted, main.bloonk:14\n      all = {:n 3}\n      n = 3\n      twice = 7\n")
+    assert reason_of("1\n(def x (counted basket))", "", "{\"basket\" {:n 3}}").ends_with("  at repl:2")
 }
 
 test "a local of another `let` is not in the story" {
@@ -98,6 +96,8 @@ test "the place of a failure that code gives on" {
     assert reason_of("(do (try (price {:total 1 :count 0}) (catch Exception _ 1)) (+ 1 \"a\"))") == "failed: wanted a number, found `\"a\"`\n  (+ 1 \"a\")\n  at repl:1"
 }
 
+test "a parameter with a long type" { assert reason_of("(first-years [{:age 4}])").contains("(nth us 1) is (nth [{:age 4}] 1)") }
+
 test "many calls and long values are short" {
     let said = reason_of("(deep 100)")
     assert said.contains(".. and 95 more calls") && said.split("\n").len() < 20
@@ -116,4 +116,8 @@ test "no story is better than a wrong one" {
     assert reason_of("(throw (ex-info \"no\" {:a 1}))", "failed: no {:a 1}") == ""
     assert reason_of("(+ 1 2)") == ""
     assert reason_of("(loop [i 0] (recur (inc i)))") == ""
+}
+
+test "a failure in a task" {
+    assert reason_of("(worker 0)") == "failed: a number cannot be divided by zero\n  (/ 10 x) is (/ 10 0)\n  at go in worker, main.bloonk:20\n      x = 0\n      c = chan-2"
 }

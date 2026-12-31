@@ -94,7 +94,7 @@ user=> (map older years)
 
 `./bloonk nrepl` does the same for your editor. It is an nREPL server, so tools for Clojure can connect to it. The [guide](GUIDE.md#editors) shows how, for VS Code with Calva.
 
-`./bloonk dev FILE.bloonk` keeps your program alive, and takes each change of your files. From another terminal, `./bloonk eval FILE.bloonk '(older years)'` asks it, and a call answers in 0.02 seconds. A failure shows its place and its values, and your tests run by themselves after each save. The [guide](GUIDE.md#a-live-program) has the rest.
+`./bloonk dev FILE.bloonk` keeps your program alive, and takes each change of your files. From another terminal, `./bloonk eval FILE.bloonk '(older years)'` asks it, and a call answers in 0.02 seconds. A failure shows its place and its values, and the program waits there: you can ask inside of the call, repair the code, and go on. Your tests run by themselves after each save. The [guide](GUIDE.md#a-live-program) has the rest.
 
 ## For coding agents
 

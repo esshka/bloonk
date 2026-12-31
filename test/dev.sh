@@ -11,11 +11,12 @@ echo '(ns dev.main (:require [dev.lib.tools :as t])) (defn f [x] (t/g (* x 2)))'
 echo '(ns dev.lib.tools) (defn g [x] (+ x 1))' >lib/tools.bloonk
 wrong=0
 
-# expect CODE EXIT WORDS [OPTION..]: `bloonk eval` ends with EXIT, and WORDS are in what it says.
+# expect CODE EXIT WORDS [OPTION..]: `bloonk eval` for `$file` ends with EXIT, and WORDS are in what it says.
+file=main.bloonk
 expect() {
     code=$1 exit=$2 words=$3
     shift 3
-    got=$("$bloonk" eval main.bloonk "$code" "$@" 2>&1)
+    got=$("$bloonk" eval "$file" "$code" "$@" 2>&1)
     is=$?
     case $got in *"$words"*) ;; *) is="$is, and other words" ;; esac
     [ "$is" = "$exit" ] || { wrong=1; echo "WRONG: $code"; echo "  want: exit $exit, $words"; echo "  got: exit $is, $got"; }
@@ -92,6 +93,35 @@ expect '(source share)' 0 '; main.bloonk:2
   (/ x n))'
 expect '(callers t/g)' 0 'main.bloonk:6  halves  (t/g 1)'
 expect '(doc half)' 0 '([n :- i64]) :- i64 {:pre [(> n 0)]}'
+
+# The program waits at a failure, also while the files change. Then the `def` and the form after it get their values.
+file=wait.bloonk
+cat >$file <<'END'
+(ns dev.wait (:require [clojure.string :as str]))
+(defn share [x n]
+  (/ x n))
+(defn shares [xs] (map (fn [n] (share 10 n)) xs))
+(defn size [path :- str] {:needs [std.sys.Fs] :fails [std.sys.IoError std.Malformed]}
+  (let [text (? (std.sys.Fs/read_text path))]
+    (quot 100 (count (str/trim text)))))
+END
+expect '(at share x)' 1 'no program waits here'
+expect '(def got (vec (shares [5 0 2]))) (count got)' 1 'The program waits there: `(at share CODE)` sees these names'
+expect '(at share [x n])' 0 '[10 0]'
+expect '(+ 1 2)' 0 3
+sed 's/^  (\/ x n))/  (if (= n 0) 99 (\/ x n)))/' $file >new && mv new $file
+expect '(at shares (map (fn [n] (share 10 n)) xs))' 0 '[2 99 5]'
+expect '(go-on)' 0 "\`share\` starts again
+#'dev.wait/got
+3"
+expect 'got' 0 '[2 99 5]'
+expect '(at share x)' 1 'no program waits here'
+echo >empty.txt
+expect '(size "empty.txt")' 1 'needs more than plain data'
+expect '(def text (std.sys.Fs/read_text "empty.txt"))' 0 "#'dev.wait/text"
+expect '(go-on text)' 1 '(quot 100 (count (str/trim text))) is (quot 100 0)'
+expect '(go-on 1)' 0 1
+file=main.bloonk
 
 # The tests run after a change of the code that they need. The next answer has the news, once.
 expect '(run-tests)' 0 '{:pass 1, :fail 0}'
