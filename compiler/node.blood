@@ -1,0 +1,362 @@
+/// The tree between the source forms and the Blood text.
+namespace bloonk
+
+@derive(Eq)
+pub struct Node {
+    pub at: Pos
+    pub expr: Expr
+}
+
+@derive(Eq)
+pub enum Expr {
+    Unit,
+    Bool(bool),
+    Int(str),
+    Float(str),
+    Text(str),
+    /// `:name` as a value.
+    Key(str),
+    /// A local, a function or a full path, as Blood spells it.
+    Name(str),
+    Call { target: str, args: Vec<Node> },
+    /// `args` joined by one Blood operator.
+    Infix { op: str, args: Vec<Node> },
+    Prefix { op: str, arg: Node },
+    /// `(str ..)`
+    Join(Vec<Node>),
+    /// `no` is `Unit` when the form has no else part.
+    If { cond: Node, yes: Node, no: Node },
+    Do(Vec<Node>),
+    /// `(if-let [name value] yes no)`. `adapt` turns it into a `Match` or an `If`.
+    IfSome { name: str, value: Node, yes: Node, no: Node },
+    /// The last argument of a call that already has all of its `& more` in one list.
+    Spread(Node),
+    Let { bindings: Vec<Binding>, body: Node },
+    Loop { bindings: Vec<Binding>, body: Node },
+    Recur(Vec<Node>),
+    /// `(? ..)`
+    Pass(Node),
+    /// `(is ..)`
+    Assert(Node),
+    /// `(.-name x)` and `(:name x)`. `key` is the name as the user wrote it, for a map; `(.-name x)` has none.
+    Field { base: Node, name: str, key: str },
+    /// `(.name x ..)`; `args` starts with `x`. `adapt` turns it into a `Call`.
+    Method { name: str, args: Vec<Node> },
+    /// `(mut x)`: the callee may change the local `x`.
+    Mut(str),
+    /// `[a b]`
+    Vector(Vec<Node>),
+    /// `{k v}`: keys and values in turn. `adapt` turns it into calls.
+    Table(Vec<Node>),
+    /// `(User {:name n})`, and `(assoc user :name n)` with `user` as the only item of `base`.
+    Build { path: str, fields: Vec<FieldInit>, base: Vec<Node> },
+    Match { value: Node, arms: Vec<Arm> },
+    /// A value as `println` shows it.
+    Shown(Node),
+    /// `conj`, `assoc`, `get`, `count` and others: what they mean depends on a type. `adapt` turns them into calls.
+    Core { name: str, args: Vec<Node> },
+    /// `map` and `filter`: a new vector of `body` for each `item` of `source` that passes `keep`. Without `is_whole`, it is a lazy
+    /// sequence when `source` is one, see `lazy.blood`.
+    Each { item: str, source: Node, keep: Node, body: Node, is_whole: bool },
+    /// `reduce`: `body` gives the next `acc`. A `reduced` can end it, see `flow.blood`.
+    Fold { acc: Binding, item: str, source: Node, body: Node, ends: Ends },
+    /// `(fn [x] ..)` as a value. `name` says where it is, for messages.
+    /// `rest` is the name after `&`, or empty. `own` is the name that the function has for itself, or empty.
+    Lambda { name: str, own: str, params: Vec<Param>, rest: str, returns: str, body: Node },
+    /// `(provide [Layer ..] ..)`
+    Provide { layers: Vec<Provided>, body: Node },
+    /// `(throw ..)`
+    Fail(Node),
+    Try { body: Node, catches: Vec<Catch> },
+    /// `(pmap f xs)`, `(pvalues a b)`, `(race a b)`, `(with-timeout ms ..)` and `(sandbox code ..)`, by `word`. `from` is the
+    /// list or the time, and `item` is the name for one item of the list. `sandbox.blood` says what they are there.
+    Tasks { word: str, item: str, from: Vec<Node>, arms: Vec<Node> },
+    /// `(go ..)`
+    Go(Node),
+    /// The body of a function that makes channels, or tasks with `has_go`.
+    Frame { has_go: bool, body: Node },
+    /// `(dosync ..)`
+    Sync(Node),
+    /// The body of a function that makes refs.
+    Store(Node),
+    /// `(defer ..)` and `(errdefer ..)`, by `word`: a step for the end of the block. It is never the last step.
+    /// With `is_safe`, it drops its own failure.
+    Defer { word: str, step: Node, is_safe: bool },
+    // Only `adapt` makes the last nine.
+    /// `all { a(), b() }`, and `with_timeout(limit) { a() }`
+    Concurrent { head: str, limit: Vec<Node>, calls: Vec<Node> },
+    /// A `Try` with patterns. With `passes_on`, all other failures go up.
+    Handled { body: Node, arms: Vec<Arm>, passes_on: bool },
+    /// The function `code` of this file as a value, with the values that it holds.
+    Function { name: str, takes: u64, has_rest: bool, code: str, held: Vec<Node> },
+    /// A `Val` as a value of type `ty`, which can fail.
+    As { ty: str, value: Node },
+    /// The callee gets the local for good.
+    Give(str),
+    Clone(Node),
+    /// Lines in Blood's own words.
+    Code(str),
+    /// The body of a function that starts tasks. `starter` is a call.
+    Scoped { starter: str, body: Node },
+    /// A view made into a value of its own.
+    Owned(Node),
+}
+
+@derive(Eq)
+pub struct FieldInit {
+    pub at: Pos
+    pub name: str
+    /// The name as the user wrote it, for a map.
+    pub key: str
+    pub value: Node
+}
+
+/// `pattern` is Blood text already, because a pattern is never adapted.
+@derive(Eq)
+pub struct Arm {
+    pub at: Pos
+    pub pattern: str
+    /// The pattern for a `Val`, where a number or a string is spelled in another way. Empty when there is none.
+    pub val_pattern: str
+    pub names: Vec<PatternName>
+    pub body: Node
+}
+
+/// `name` stands for `field` of `path`; `field` is empty for a value that is there by position.
+@derive(Eq)
+pub struct PatternName {
+    pub name: str
+    pub path: str
+    pub field: str
+}
+
+/// `ty` is `.None` when Blood must find the type, and only a guess from a number with `is_guess`.
+/// With `keys`, the binding takes these fields out of a value of type `ty`, and `name` is empty.
+/// `labels` are the same names as the user wrote them.
+@derive(Eq)
+pub struct Binding {
+    pub at: Pos
+    pub name: str
+    pub keys: Vec<str>
+    pub labels: Vec<str>
+    pub ty: Option<str>
+    pub is_guess: bool
+    pub init: Node
+}
+
+@derive(Eq)
+pub struct Param {
+    pub at: Pos
+    pub name: str
+    pub ty: str
+    pub mode: Mode
+}
+
+/// `T` in `:types [T]`, or `(T std.Ord)` with a rule for the type.
+@derive(Eq)
+pub struct TypeParam {
+    pub name: str
+    pub bounds: Vec<str>
+}
+
+pub struct Field {
+    pub at: Pos
+    pub name: str
+    pub ty: str
+}
+
+pub struct Variant {
+    pub at: Pos
+    pub name: str
+    pub fields: Vec<Field>
+}
+
+pub enum Shape {
+    Struct(Vec<Field>),
+    Enum(Vec<Variant>),
+    /// A type with a rule, such as a number up to 100.
+    Rule { base: str, rule: Node },
+}
+
+pub struct TypeDef {
+    pub at: Pos
+    pub name: str
+    pub doc: str
+    pub types: Vec<TypeParam>
+    pub derive: Vec<str>
+    pub is_linear: bool
+    pub shape: Shape
+}
+
+@derive(Eq)
+pub struct Defn {
+    pub at: Pos
+    pub name: str
+    pub doc: str
+    pub types: Vec<TypeParam>
+    pub params: Vec<Param>
+    pub returns: str
+    pub needs: Vec<str>
+    pub fails: Vec<str>
+    pub pre: Vec<Node>
+    pub post: Vec<Node>
+    pub body: Node
+}
+
+pub enum Item {
+    Fn(Defn),
+    Type(TypeDef),
+    Model(Model),
+    Property(Property),
+    Service(Service),
+    Layer(Layer),
+    /// Only `adapt` makes it.
+    Split(Split),
+    /// `fails` comes from `adapt`.
+    Test { at: Pos, title: str, fails: Vec<str>, body: Node },
+}
+
+/// One `.bloonk` file.
+pub struct Module {
+    pub at: Pos
+    pub name: str
+    pub items: Vec<Item>
+}
+
+/// The Blood type of a form that gives no value.
+pub const UNIT: str = "()"
+
+/// The names that `n` takes from outside.
+// ponytail: collected again at each level, one shared pass if big functions get slow
+priv fn free(n: Node) -> Vec<str> {
+    match n.expr {
+        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) | .Code(_) => [],
+        .Name(x) | .Mut(x) | .Give(x) => [x.clone()],
+        .Call { target, args } => join_names([target.clone()], free_all(args)),
+        .Infix { args, .. } | .Method { args, .. } | .Core { args, .. } => free_all(args),
+        .Prefix { arg, .. } => free(arg),
+        .Join(xs) | .Do(xs) | .Recur(xs) | .Vector(xs) | .Table(xs) => free_all(xs),
+        .If { cond, yes, no } => join_names(free(cond), join_names(free(yes), free(no))),
+        .Let { bindings, body } => {
+            let out = free(body)
+            for i in 0..bindings.len() {
+                let b = bindings[bindings.len() - 1 - i]
+                out = join_names(without_all(out, bound_names(b)), free(b.init))
+            }
+            out
+        },
+        .Loop { bindings, body } => {
+            let out = free(body)
+            for b in bindings { out = without_all(out, bound_names(b)) }
+            for b in bindings { out = join_names(out, free(b.init)) }
+            out
+        },
+        .Tasks { item, from, arms, .. } => join_names(free_all(from), without_all(free_all(arms), [item.clone()])),
+        .Concurrent { limit, calls, .. } => join_names(free_all(limit), free_all(calls)),
+        .Try { body, catches } => {
+            let out = free(body)
+            for c in catches { out = join_names(out, free_catch(c)) }
+            out
+        },
+        .Handled { body, arms, .. } => join_names(free(body), free_arms(arms)),
+        .Fail(x) | .Pass(x) | .Assert(x) | .Shown(x) | .Clone(x) | .Owned(x) | .Go(x) | .Sync(x) | .Store(x) | .Frame { body: x, .. } | .Scoped { body: x, .. } => free(x),
+        .As { value, .. } | .Spread(value) | .Defer { step: value, .. } => free(value),
+        .Provide { layers, body } => {
+            let out = free(body)
+            for l in layers { out = join_names(out, free_all(l.args)) }
+            out
+        },
+        .IfSome { name, value, yes, no } => join_names(free(value), join_names(without_all(free(yes), [name.clone()]), free(no))),
+        .Lambda { own, params, rest, body, .. } => without_all(without_all(free(body), [p.name.clone() for p in params]), [rest.clone(), own.clone()]),
+        .Function { held, .. } => free_all(held),
+        .Field { base, .. } => free(base),
+        .Build { fields, base, .. } => {
+            let out = free_all(base)
+            for f in fields { out = join_names(out, free(f.value)) }
+            out
+        },
+        .Match { value, arms } => join_names(free(value), free_arms(arms)),
+        .Each { item, source, keep, body, .. } =>
+            join_names(free(source), without_all(join_names(free(keep), free(body)), [item.clone()])),
+        .Fold { acc, item, source, body, .. } =>
+            join_names(free(acc.init), join_names(free(source), without_all(free(body), [acc.name.clone(), item.clone()]))),
+    }
+}
+
+priv fn free_all(xs: Vec<Node>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs { out = join_names(out, free(x)) }
+    out
+}
+
+priv fn join_names(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out = a.clone()
+    for x in b {
+        if !out.contains(x) { out.push(x.clone()) }
+    }
+    out
+}
+
+priv fn free_arms(arms: Vec<Arm>) -> Vec<str> {
+    let out: Vec<str> = []
+    for arm in arms { out = join_names(out, without_all(free(arm.body), [n.name.clone() for n in arm.names])) }
+    out
+}
+
+/// The names that a binding makes.
+priv fn bound_names(b: Binding) -> Vec<str> { if b.keys.is_empty() { [b.name.clone()] } else { b.keys.clone() } }
+
+priv fn without_all(names: Vec<str>, gone: Vec<str>) -> Vec<str> { [x.clone() for x in names if !gone.contains(x)] }
+
+priv fn is_number_operator(op: str) -> bool { op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "|" }
+
+/// Clojure's default for a number that has no other type: `i64` or `f64`.
+priv fn literal_type(n: Node) -> Option<str> {
+    match n.expr {
+        .Int(_) => .Some("i64"),
+        .Float(_) => .Some("f64"),
+        .Infix { op, args } => {
+            if !is_number_operator(op) { return .None }
+            let first = literal_type(args[0])
+            for a in args {
+                if literal_type(a) != first { return .None }
+            }
+            first
+        },
+        .Prefix { op, arg } => if op == "-" { literal_type(arg) } else { .None },
+        .If { yes, no, .. } => {
+            let first = literal_type(yes)
+            if literal_type(no) == first { first } else { .None }
+        },
+        .Do(xs) => literal_type(xs[xs.len() - 1]),
+        _ => .None,
+    }
+}
+
+/// All parts of `n`.
+priv fn inner_nodes(n: Node) -> Vec<Node> {
+    match n.expr {
+        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) | .Name(_) | .Mut(_) | .Give(_) | .Code(_) => [],
+        .Call { args, .. } | .Infix { args, .. } | .Method { args, .. } | .Core { args, .. } => args.clone(),
+        .Join(xs) | .Do(xs) | .Recur(xs) | .Vector(xs) | .Table(xs) => xs.clone(),
+        .Prefix { arg: x, .. } | .Pass(x) | .Assert(x) | .Shown(x) | .Fail(x) | .Clone(x) | .Owned(x) | .Go(x) | .Spread(x) | .Sync(x) | .Store(x)
+        | .Frame { body: x, .. } | .Scoped { body: x, .. } | .As { value: x, .. } | .Defer { step: x, .. } | .Lambda { body: x, .. } | .Field { base: x, .. } => [x.clone()],
+        .If { cond, yes, no } => [cond.clone(), yes.clone(), no.clone()],
+        .IfSome { value, yes, no, .. } => [value.clone(), yes.clone(), no.clone()],
+        .Let { bindings, body } | .Loop { bindings, body } => both([b.init.clone() for b in bindings], [body.clone()]),
+        .Build { fields, base, .. } => both(base, [f.value.clone() for f in fields]),
+        .Match { value, arms } => both([value.clone()], [arm.body.clone() for arm in arms]),
+        .Each { source, keep, body, .. } => [source.clone(), keep.clone(), body.clone()],
+        .Fold { acc, source, body, .. } => [acc.init.clone(), source.clone(), body.clone()],
+        .Provide { layers, body } => {
+            let out = [body.clone()].to_vec()
+            for l in layers { for x in l.args { out.push(x.clone()) } }
+            out
+        },
+        .Try { body, catches } => both([body.clone()], [c.body.clone() for c in catches]),
+        .Tasks { from, arms, .. } => both(from, arms),
+        .Concurrent { limit, calls, .. } => both(limit, calls),
+        .Handled { body, arms, .. } => both([body.clone()], [arm.body.clone() for arm in arms]),
+        .Function { held, .. } => held.clone(),
+    }
+}

@@ -1,0 +1,331 @@
+/// Functions as values.
+namespace bloonk.data
+
+/// `code` cannot hold values itself, so it gets the ones from the place where the function was made in `held`. It gets both lists
+/// for good, so that a value that goes through many calls, as in a `reduce`, is never copied.
+pub struct Function {
+    pub name: str
+    /// The number of arguments. With `has_rest`, there can be more.
+    pub takes: u64
+    pub has_rest: bool
+    pub code: fn(move Vec<Val>, move Vec<Val>) -> Result<Val, Bad>
+    pub held: Vec<Val>
+    /// For `(fn again [n] ..)`: the function gets its own value too, after the ones in `held`.
+    pub knows_itself: bool = false
+}
+
+pub fn function(name: str, takes: u64, has_rest: bool, code: fn(move Vec<Val>, move Vec<Val>) -> Result<Val, Bad>, move held: Vec<Val>) -> Val {
+    .Fn(Function { name: name.clone(), takes, has_rest, code, held: move held })
+}
+
+/// `f` with a name for itself in its code.
+pub fn named(f: Val) -> Val { if f is .Fn(it) { .Fn(Function { knows_itself: true, ..it.clone() }) } else { f.clone() } }
+
+/// Item `i` of what a function holds or gets.
+pub fn at(xs: Vec<Val>, i: u64) -> Val { xs[i].clone() }
+
+/// Takes the next one of them out.
+pub fn next_of(mut xs: Vec<Val>) -> Val { xs.remove(0) ?? .Nil }
+
+/// What `& more` gets after that.
+pub fn left_of(mut xs: Vec<Val>) -> Val {
+    let left = move xs
+    xs = []
+    if left.is_empty() { .Nil } else { .List(move left) }
+}
+
+/// The same for the arguments of a function with more than one list of parameters, and for the turns of `chan_flow.blood`.
+pub fn next_item(mut v: Val) -> Val {
+    let whole = move v
+    v = .Nil
+    let xs: Vec<Val> = match move whole { .List(xs) | .Vector(xs) => move xs, _ => return .Nil }
+    let x = next_of(mut xs)
+    v = .List(move xs)
+    x
+}
+
+pub fn left_items(move v: Val) -> Val { if v is .List(xs) && xs.is_empty() { .Nil } else { move v } }
+
+/// What `& more` gets: the arguments from number `from` on, or `nil` when there are none.
+pub fn rest_from(xs: Vec<Val>, from: u64) -> Val {
+    if from >= xs.len() { .Nil } else { .List([xs[i].clone() for i in from..xs.len()]) }
+}
+
+/// `(f a b)`. As in Clojure, a keyword, a map, a set and a vector look something up.
+pub fn call(f: Val, move args: Vec<Val>) -> Val fails { Bad } {
+    match f {
+        .Fn(it) => {
+            if args.len() < it.takes || (args.len() > it.takes && !it.has_rest) { fail wrong_count(it.name, args.len()) }
+            let code = it.code
+            let held = it.held.clone()
+            if it.knows_itself { held.push(f.clone()) }
+            code(move held, move args)?
+        },
+        .Set(_) | .Vector(_) => {
+            if args.len() != 1 { fail wrong_count(edn(f), args.len()) }
+            if f is .Vector(_) && !contains(f, args[0])? { fail bad("this vector has no place ${edn(args[0])}") }
+            get(f, args[0])
+        },
+        .Key(_) | .Map(_) => {
+            if args.len() != 1 && args.len() != 2 { fail wrong_count(edn(f), args.len()) }
+            let other: Val = if args.len() == 2 { args[1].clone() } else { .Nil }
+            if f is .Key(_) { get_or(args[0], f, other) } else { get_or(f, args[0], other) }
+        },
+        _ => fail wrong("a function", f),
+    }
+}
+
+/// True when `args`, from a `& more`, has `n` values, or with `or_more` at least so many.
+pub fn has_count(args: Val, n: i64, or_more: bool) -> bool {
+    let size: i64 = if args is .List(xs) { xs.len().to_i64() } else { 0 }
+    size == n || or_more && size > n
+}
+
+/// The failure of a function with more than one list of parameters, when none of them fits.
+pub fn no_list(name: str, args: Val) -> Bad { wrong_count(if name.is_empty() { "fn" } else { name }, if args is .List(xs) { xs.len() } else { 0 }) }
+
+/// The failure of a `defmulti` with no method for `kind`.
+pub fn no_method(name: str, kind: Val) -> Bad { bad("`${name}` has no method for `${edn(kind)}`") }
+
+pub fn same(a: Val, b: Val) -> bool { a == b }
+
+priv fn wrong_count(name: str, count: u64) -> Bad { bad("`${name}` cannot take ${count} values") }
+
+/// `(partial f a b)` from `[f a b]`.
+pub fn partial(move xs: Vec<Val>) -> Val {
+    .Fn(Function { name: "partial", takes: 0, has_rest: true, held: move xs, code: { move held, move args => try call_partial(move held, move args) } })
+}
+
+priv fn call_partial(move held: Vec<Val>, move args: Vec<Val>) -> Val fails { Bad } {
+    let f = next_of(mut held)
+    held.append_move(move args)
+    call(f, move held)?
+}
+
+/// `(comp f g h)` from `[f g h]`: the last one runs first.
+pub fn comp(move xs: Vec<Val>) -> Val {
+    .Fn(Function { name: "comp", takes: 0, has_rest: true, held: move xs, code: { move held, move args => try call_comp(held, move args) } })
+}
+
+priv fn call_comp(held: Vec<Val>, move args: Vec<Val>) -> Val fails { Bad } {
+    let out = call(held[held.len() - 1], move args)?
+    for i in 1..held.len() { out = call(held[held.len() - 1 - i], [move out])? }
+    out
+}
+
+/// `(apply f a b xs)` from `[f a b xs]`.
+pub fn apply(xs: Vec<Val>) -> Val fails { Bad } {
+    let other = lazy_name("apply", lent(xs))
+    if !other.is_empty() { return run_later(other, .List(xs.clone()))? }
+    let args = [xs[i].clone() for i in 1..xs.len() - 1]
+    for x in items(xs[xs.len() - 1])? { args.push(x.clone()) }
+    call(xs[0], move args)?
+}
+
+/// Item `i` of `v`, or `nil` when there is none.
+pub fn item(v: Val, i: u64) -> Val fails { Bad } {
+    match v { .List(xs) | .Vector(xs) => xs.get_cloned(i) ?? .Nil, .Lazy(l) => item(.List(ready(grow(l.clone(), i + 1)?)?), i)?, _ => items(v)?.get_cloned(i) ?? .Nil }
+}
+
+/// What is in `v` from item `i` on, or `nil` when there is nothing.
+pub fn after(v: Val, i: u64) -> Val fails { Bad } {
+    let .Lazy(l) = v else { return rest_from(items(v)?, i) }
+    let grown = grow(l.clone(), i + 1)?
+    if grown is .Lazy(_) { without_first(grown, i) } else { rest_from(items(grown)?, i) }
+}
+
+/// Clojure's functions that can be a value, such as `+` in `(partial + 1)`.
+pub const CORE: [str; 53] = [
+    "+", "-", "*", "/", "quot", "rem", "mod", "inc", "dec", "=", "not=", "<", ">", "<=", ">=", "not", "str", "pr-str",
+    "count", "get", "contains?", "assoc", "dissoc", "conj", "keys", "vals", "nil?", "map", "filter", "reduce",
+    "partial", "comp", "apply", "list", "first", "second", "rest", "next", "cons", "concat", "empty?", "vec", "symbol", "name",
+    "seq?", "vector?", "map?", "symbol?", "keyword?", "string?",
+    "set", "disj", "set?",
+]
+
+pub fn is_core(name: str) -> bool { CORE.any({ x => x == name }) || MORE.any({ x => x == name }) }
+
+pub fn core(name: str) -> Val {
+    .Fn(Function { name: name.clone(), takes: 0, has_rest: true, held: [Val.Text(name.clone())], code: { move held, move args => try run_moved("${held[0]}", move args) } })
+}
+
+/// `run`, which only borrows its values. But a `(reduce conj [] xs)` must not copy its vector for each item.
+priv fn run_moved(name: str, move args: Vec<Val>) -> Val fails { Bad } {
+    if name != "conj" || args.len() < 2 { return run(name, lent(args))? }
+    let out = next_of(mut args)
+    for x in args { conj(mut out, x.clone())? }
+    out
+}
+
+/// Calls one of the functions in `CORE` or `MORE`. It only borrows the values, so that `(nth xs i)` does not copy `xs`.
+pub fn run(name: str, args: [view Val]) -> Val fails { Bad } { if has_lazy(args) { run_lazy(name, args)? } else { run_plain(name, args)? } }
+
+priv fn run_plain(name: str, args: [view Val]) -> Val fails { Bad } {
+    let n = args.len()
+    match name {
+        "+" => fold(.Int(0), args, { a, b => try add(a, b) })?,
+        "*" => fold(.Int(1), args, { a, b => try mul(a, b) })?,
+        "-" if n == 1 => neg(args[0])?,
+        "/" if n == 1 => div(.Int(1), args[0])?,
+        "-" if n > 1 => fold(args[0], args[1..], { a, b => try sub(a, b) })?,
+        "/" if n > 1 => fold(args[0], args[1..], { a, b => try div(a, b) })?,
+        "quot" if n == 2 => quot(args[0], args[1])?,
+        "rem" if n == 2 => rem(args[0], args[1])?,
+        "mod" if n == 2 => mod(args[0], args[1])?,
+        "inc" if n == 1 => add(args[0], .Int(1))?,
+        "dec" if n == 1 => sub(args[0], .Int(1))?,
+        "=" if n > 0 => .Bool(in_order(args, { a, b => .Ok(a == b) })?),
+        "not=" if n > 0 => .Bool(!in_order(args, { a, b => .Ok(a == b) })?),
+        "<" if n > 0 => .Bool(in_order(args, { a, b => try less(a, b) })?),
+        ">" if n > 0 => .Bool(in_order(args, { a, b => try more(a, b) })?),
+        "<=" if n > 0 => .Bool(in_order(args, { a, b => try at_most(a, b) })?),
+        ">=" if n > 0 => .Bool(in_order(args, { a, b => try at_least(a, b) })?),
+        "not" if n == 1 => .Bool(!is_true(args[0])),
+        "str" => .Text(std.text.join(["${x}" for x in args], "")),
+        "pr-str" => .Text(std.text.join([edn(x) for x in args], " ")),
+        "count" if n == 1 => .Int(count(args[0])?),
+        "keys" if n == 1 => .Vector(keys(args[0])?),
+        "vals" if n == 1 => .Vector(vals(args[0])?),
+        "nil?" if n == 1 => .Bool(args[0] is .Nil),
+        "get" if n == 2 => get(args[0], args[1]),
+        "get" if n == 3 => get_or(args[0], args[1], args[2]),
+        "contains?" if n == 2 => .Bool(contains(args[0], args[1])?),
+        "assoc" if n > 2 && n % 2 == 1 => {
+            let out = args[0].to_owned()
+            for i in 0..n / 2 { assoc(mut out, args[i * 2 + 1].to_owned(), args[i * 2 + 2].to_owned())? }
+            out
+        },
+        "dissoc" if n > 0 => {
+            let out = args[0].to_owned()
+            for i in 1..n { dissoc(mut out, args[i])? }
+            out
+        },
+        "conj" if n == 0 => .Vector([]),
+        "conj" => {
+            let out = args[0].to_owned()
+            for i in 1..n { conj(mut out, args[i].to_owned())? }
+            out
+        },
+        "map" if n > 2 => core_map_many_SINGLEQUOTE_(args[0], .List(owned(args[1..])))?,
+        "reduce" if n == 2 => core_reduce_first_SINGLEQUOTE_(args[0], args[1])?,
+        "sort" if n == 2 => core_sort_with_SINGLEQUOTE_(args[0], args[1])?,
+        "map" if n == 2 => .Vector([call(args[0], [x.clone()])? for x in items(args[1])?]),
+        "filter" if n == 2 => .Vector([x.clone() for x in items(args[1])? if is_true(call(args[0], [x.clone()])?)]),
+        "reduce" if n == 3 => {
+            let out = args[1].to_owned()
+            for x in items(args[2])? {
+                out = call(args[0], [move out, x.clone()])?
+                if is_reduced(out) { return unreduced(move out) }
+            }
+            out
+        },
+        "partial" if n > 0 => partial(owned(args)),
+        "comp" if n > 0 => comp(owned(args)),
+        "comp" => core("identity"),
+        "apply" if n > 1 => apply(owned(args))?,
+        "list" => .List(owned(args)),
+        "first" if n == 1 => item(args[0], 0)?,
+        "second" if n == 1 => item(args[0], 1)?,
+        "rest" if n == 1 => if rest_from(items(args[0])?, 1) is .List(xs) { .List(xs.clone()) } else { .List([]) },
+        "next" if n == 1 => after(args[0], 1)?,
+        "cons" if n == 2 => list_of([.Vector([args[0].to_owned()]), args[1].to_owned()])?,
+        "concat" => list_of(owned(args))?,
+        "empty?" if n == 1 => .Bool(count(args[0])? == 0),
+        "vec" if n == 1 => .Vector(items(args[0])?),
+        "symbol" if n == 1 => .Sym(name_of(args[0])?),
+        "name" if n == 1 => .Text(name_of(args[0])?),
+        "seq?" if n == 1 => .Bool(args[0] is .List(_) | .Lazy(_)),
+        "vector?" if n == 1 => .Bool(args[0] is .Vector(_)),
+        "map?" if n == 1 => .Bool(args[0] is .Map(_) | .Record(_)),
+        "symbol?" if n == 1 => .Bool(args[0] is .Sym(_)),
+        "keyword?" if n == 1 => .Bool(args[0] is .Key(_)),
+        "string?" if n == 1 => .Bool(args[0] is .Text(_)),
+        "set" if n == 1 => set_from(items(args[0])?),
+        "disj" if n > 0 => disj(args[0], owned(args[1..]))?,
+        "set?" if n == 1 => .Bool(args[0] is .Set(_)),
+        _ => run_more(name, args)?,
+    }
+}
+
+priv fn name_of(v: Val) -> str fails { Bad } {
+    match v { .Text(x) | .Key(x) | .Sym(x) => x.clone(), _ => fail wrong("a name", v) }
+}
+
+/// One list from the items of all `parts`. A `` ` `` in the code becomes this call, or one of the next three.
+pub fn list_of(parts: Vec<Val>) -> Val fails { Bad } { .List(joined(parts)?) }
+
+pub fn vector_of(parts: Vec<Val>) -> Val fails { Bad } { .Vector(joined(parts)?) }
+
+pub fn set_of(parts: Vec<Val>) -> Val fails { Bad } { set_from(joined(parts)?) }
+
+pub fn map_of(parts: Vec<Val>) -> Val fails { Bad } {
+    let xs = joined(parts)?
+    if xs.len() % 2 != 0 { fail bad("this map has a key with no value") }
+    table(move xs)
+}
+
+priv fn joined(parts: Vec<Val>) -> Vec<Val> fails { Bad } {
+    let out: Vec<Val> = []
+    for p in parts {
+        for x in items(p)? { out.push(x.clone()) }
+    }
+    out
+}
+
+/// `(ex-info "text" {:a 1})`
+pub fn ex_info(message: Val, data: Val) -> Bad {
+    // A function in the data becomes text: a failure must be able to leave its task.
+    Bad { message: "${message}", data: (try keep(data)).ok() ?? Kept.Text(edn(data)) }
+}
+
+pub fn ex_message(e: Bad) -> str { e.message.clone() }
+
+pub fn ex_data(e: Bad) -> Val { kept(e.data) }
+
+/// Runs a macro for each of `calls`. The answer for a call is `[true form]`, or `[false "what is wrong"]`.
+pub fn expand_calls(macros: Val, calls: Val) -> Val fails { Bad } {
+    let out: Vec<Val> = []
+    for c in items(calls)? {
+        out.push(match try expand_call(macros, items(c)?) {
+            .Ok(form) => .Vector([.Bool(true), form.clone()]),
+            .Err(e) => .Vector([.Bool(false), .Text(e.message.clone())]),
+        })
+    }
+    .Vector(move out)
+}
+
+priv fn expand_call(macros: Val, parts: Vec<Val>) -> Val fails { Bad } {
+    let name = "${parts[0]}"
+    let .Fn(it) = get(macros, .Text(name.clone())) else { fail wrong("a macro", parts[0]) }
+    call(.Fn(Function { name: name.clone(), ..it.clone() }), rest_of(parts))?
+}
+
+/// The value of a block, for the list of `run`.
+pub fn made(move x: Val) -> Val { move x }
+
+priv fn owned(xs: [view Val]) -> Vec<Val> { [x.to_owned() for x in xs] }
+
+priv fn lent(xs: Vec<Val>) -> Vec<view Val> {
+    let out: Vec<view Val> = []
+    for i in 0..xs.len() {
+        let x: view Val = xs[i]
+        out.push(x)
+    }
+    out
+}
+
+priv fn rest_of(xs: Vec<Val>) -> Vec<Val> { [xs[i].clone() for i in 1..xs.len()] }
+
+priv fn fold(start: Val, xs: [view Val], step: (Val, Val) -> Result<Val, Bad>) -> Val fails { Bad } {
+    let out = start.clone()
+    for x in xs { out = step(out, x)? }
+    out
+}
+
+/// True when `test` holds for each value and the next one.
+priv fn in_order(xs: [view Val], holds: (Val, Val) -> Result<bool, Bad>) -> bool fails { Bad } {
+    for i in 1..xs.len() {
+        if !holds(xs[i - 1], xs[i])? { return false }
+    }
+    true
+}
