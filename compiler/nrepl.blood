@@ -3,6 +3,8 @@
 /// Each file has a REPL of its own, `bloonk repl --serve`, which starts with the first line for that file.
 /// So a crash of the program ends only this line, and the editor stays connected.
 /// One task runs all lines, one after another. Each editor has a task that reads its messages, so it can stop a line.
+///
+/// `bloonk dev FILE` is the same server, but it also looks at the files: after a change, it loads the file before anybody asks.
 namespace bloonk
 
 /// Who gets the answers to a message.
@@ -33,7 +35,21 @@ priv struct Desk {
 }
 
 /// The REPL of one file. The path is empty for the one with no file.
-priv struct Running { path: str, ns: str, mark: str, pid: u64, child: std.sys.IoChild, bytes: std.bytes.Bytes }
+priv struct Running {
+    path: str
+    ns: str
+    mark: str
+    pid: u64
+    child: std.sys.IoChild
+    bytes: std.bytes.Bytes
+    /// The text of the file on the disk when the REPL took it, or when an editor sent its own text.
+    disk: str
+    /// The last text was refused, so the REPL still has the code from before.
+    is_broken: bool
+}
+
+/// The client that `watch` is. What it hears goes to the terminal.
+priv const WATCHER: u64 = 0
 
 /// How a line ended.
 @derive(Copy)
@@ -45,7 +61,8 @@ priv enum Over {
     Gone,
 }
 
-priv fn nrepl() -> u8
+/// `live` is the file of `bloonk dev`, or empty.
+priv fn nrepl(live: str) -> u8
     needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
@@ -62,21 +79,64 @@ priv fn nrepl() -> u8
     let desk = std.sync.Mutex.new(Desk { clients: Map.new(), sessions: Map.new(), turns: [], count: 0 })
     let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
     scope {
-        let runner = fork { run_jobs(desk, jobs) }
+        let runner = fork { run_jobs(desk, jobs, !live.is_empty()) }
         let door = fork { accept_all(desk, jobs, listener) }
+        let eye = fork { watch(desk, jobs, live) }
         let _: Option<Option<std.sys.Signal>> = try std.sys.Signals.wait(watcher, .None)
         std.tasks.scope_token().cancel()
         std.tasks.Task.join_ok(move runner)
         std.tasks.Task.join_ok(move door)
+        std.tasks.Task.join_ok(move eye)
     }
     std.sync.Channel.release(move jobs)
     let _ = std.sync.Mutex.into_inner(move desk)
     0
 }
 
+/// Asks for a `nil` in `file` at the start, and after each change of the code in the package. So the file is loaded and
+/// compiled before the next line comes.
+priv fn watch(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, file: str) needs { std.sys.Fs, std.tasks.Tasks } {
+    if file.is_empty() { return }
+    let to = To { client: WATCHER, session: "", id: .Int(0) }
+    let _: Option<()> = try {
+        let root = package_root(std.path.parent(std.path.resolve(file)?) ?? "/")?
+        loop (seen: u64 = 0) {
+            // A file can go away between two looks.
+            let now = (try stamp(root)).ok() ?? seen
+            if now != seen { wait_in_line(desk, jobs, Job { to: to.clone(), is_load: false, code: "nil", ns: "", file: file.clone(), line: 0, column: 0 }) }
+            std.tasks.sleep(std.time.millis(200))?
+            continue(now)
+        }
+    }
+}
+
+/// Another number after each change of the code that people wrote. The files that Bloonk makes do not count.
+// ponytail: this looks at each file five times a second. For a package with many thousands of files, ask the system for changes.
+priv fn stamp(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<str> = []
+    list_files(root, ".bloonk", mut files)?
+    let own = files.clone()
+    list_files(root, ".blood", mut files)?
+    let out: u64 = 1
+    for path in files {
+        if path.ends_with(".blood") && (own.contains(path.replace(".blood", ".bloonk")) || path.ends_with("/bloonk_data.blood")) { continue }
+        let s = std.sys.Fs.stat(path)?
+        out = std.hash.xxh64(std.bytes.of_str("${path} ${s.len} ${s.modified.ns}"), out)
+    }
+    out
+}
+
+/// Both lists must have the same order, or a stop hits another line: `verify/stop-line.bloonk` proves this.
+priv fn wait_in_line(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, job: Job) {
+    desk.with { mut d => {
+        d.turns.push(Turn { to: job.to.clone(), is_stopped: false })
+        let _ = jobs.send(job.clone())
+    } }
+}
+
 /// Gives each editor a task of its own.
 priv fn accept_all(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, listener: std.os.Fd)
-    needs { std.sys.Net, std.sys.Random, std.tasks.Tasks }
+    needs { std.sys.Net, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
     scope {
         let editors = std.Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -91,7 +151,7 @@ priv fn accept_all(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, list
 }
 
 /// Reads the messages of one editor until it goes away.
-priv fn serve_client(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, raw: i32) needs { std.sys.Net, std.sys.Random } {
+priv fn serve_client(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, raw: i32) needs { std.sys.Net, std.sys.Random, std.sys.Stdio } {
     let fd = std.os.from_raw(raw)
     let client = desk.with { mut d => {
         d.count += 1
@@ -114,7 +174,11 @@ priv fn serve_client(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, ra
 }
 
 // ponytail: one lock for all editors, so an editor that never reads stops the others. A lock for each connection solves that.
-priv fn reply(desk: std.sync.Mutex<Desk>, to: To, entries: Vec<Entry>) needs { std.sys.Net } {
+priv fn reply(desk: std.sync.Mutex<Desk>, to: To, entries: Vec<Entry>) needs { std.sys.Net, std.sys.Stdio } {
+    if to.client == WATCHER {
+        for e in entries { if (e.key == "err" || e.key == "out") && e.value is .Text(text) { let _ = try std.sys.Stdio.write_out(text) } }
+        return
+    }
     let all = entries.clone()
     all.push(Entry { key: "id", value: to.id.clone() })
     if !to.session.is_empty() { all.push(entry("session", to.session)) }
@@ -145,7 +209,7 @@ priv fn new_session() -> str needs { std.sys.Random } {
 priv const OPS: Vec<str> = ["clone", "close", "describe", "eval", "interrupt", "load-file", "ls-sessions"]
 
 /// Answers a message. A line and a file go to the task that runs them.
-priv fn receive(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, client: u64, m: Ben) needs { std.sys.Net, std.sys.Random } {
+priv fn receive(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, client: u64, m: Ben) needs { std.sys.Net, std.sys.Random, std.sys.Stdio } {
     let to = To { client, session: text_at(m, "session"), id: value_at(m, "id") ?? .Text("unknown") }
     let session = to.session
     let op = text_at(m, "op")
@@ -186,14 +250,10 @@ priv fn receive(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, client:
             // A message with no session gets one that ends with it.
             let own = To { session: if session.is_empty() { new_session() } else { session.clone() }, ..to }
             let job = Job {
-                to: own.clone(), is_load, code: text_at(m, if is_load { "file" } else { "code" }), ns: text_at(m, "ns"),
+                to: move own, is_load, code: text_at(m, if is_load { "file" } else { "code" }), ns: text_at(m, "ns"),
                 file: text_at(m, if is_load { "file-path" } else { "file" }), line: number_at(m, "line"), column: number_at(m, "column"),
             }
-            // Both lists must have the same order, or a stop hits another line: `verify/stop-line.bloonk` proves this.
-            desk.with { mut d => {
-                d.turns.push(Turn { to: own.clone(), is_stopped: false })
-                let _ = jobs.send(job.clone())
-            } }
+            wait_in_line(desk, jobs, job)
         },
         _ => reply(desk, to, [status(["error", "unknown-op", "done"]), entry("op", op)]),
     }
@@ -223,16 +283,17 @@ priv fn go_to(desk: std.sync.Mutex<Desk>, session: str, ns: str) {
 }
 
 /// Runs the lines of all editors, one after another.
-priv fn run_jobs(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random }
+priv fn run_jobs(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, is_live: bool)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio }
 {
     let all: Vec<Running> = []
     loop {
         let .Some(job) = (try jobs.recv()).ok() else { break }
-        let is_ok = !is_stopped(desk) && run_job(desk, mut all, job)
+        let is_ok = !is_stopped(desk) && run_job(desk, mut all, job, is_live)
         let was_stopped = !is_ok && is_stopped(desk)
         if !is_ok && !was_stopped { reply(desk, job.to, [status(["eval-error"]), entry("ex", "bloonk"), entry("root-ex", "bloonk")]) }
         desk.with { mut d => { let _ = try d.turns.remove(0) } }
+        if is_ok && job.to.client == WATCHER { reply(desk, job.to, [entry("out", "${job.file} is loaded\n")]) }
         reply(desk, job.to, [status(if was_stopped { ["done", "interrupted"] } else { ["done"] })])
         continue
     }
@@ -240,8 +301,8 @@ priv fn run_jobs(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>)
 }
 
 /// Runs one line in the REPL of its file. True when it went well.
-priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job) -> bool
-    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random }
+priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job, is_live: bool) -> bool
+    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio }
 {
     let ns = if job.ns.is_empty() { desk.with { d => d.sessions.lookup(job.to.session) ?? "user" } } else { job.ns.clone() }
     // Editors send these two when they connect. Bloonk has no `doc` and `source` for the second one.
@@ -272,9 +333,9 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job) -> 
         let is_new = i == all.len()
         if is_new {
             // The editor can have changes that are not saved yet.
-            let text = if job.is_load { job.code.clone() } else if path.is_empty() { "" } else { std.sys.Fs.read_text(path)? }
-            all.push(start_repl(path, shown, text)?)
-            if !(hear(desk, mut all[i], job) is .Again) {
+            let disk = disk_text(path)?
+            all.push(start_repl(path, shown, if job.is_load { job.code } else { disk }, disk)?)
+            if !(hear(desk, mut all[i], job, false) is .Again) {
                 drop_repl(mut all, i) ?? ()
                 return false
             }
@@ -286,8 +347,18 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job) -> 
             // With as many lines above it as in the file, each message has the right place.
             let code = if is_placed { "${std.text.repeat("\n", job.line - 1)}${std.text.repeat(" ", if job.column > 0 { job.column - 1 } else { 0 })}${job.code}" } else { job.code.clone() }
             let place = if is_placed || job.is_load { shown } else { "repl" }
-            let request = "${if job.is_load { "load" } else { "eval" }} ${code.len()} ${place}\n${code}"
-            let over: Over = match (try std.sys.IoChild.write_all(mut all[i].child, std.bytes.of_str(request))) { .Ok(_) => hear(desk, mut all[i], job), .Err(_) => .Gone }
+            let old = all[i].disk.clone()
+            if job.is_load || is_live { all[i].disk = disk_text(path)? }
+            let is_fresh = job.is_load || !is_live || all[i].disk == old && !all[i].is_broken
+            let over: Over = if is_fresh { .Done(true) } else {
+                let text = all[i].disk.clone()
+                load(desk, mut all[i], job, text, shown)
+            }
+            if over is .Done(true) {
+                over = if job.is_load { load(desk, mut all[i], job, code, place) } else { send(desk, mut all[i], job, "eval", code, place, job.to.client == WATCHER) }
+            } else if over is .Done(false) && job.to.client != WATCHER {
+                reply(desk, job.to, [entry("err", "bloonk: the code did not run, because `${shown}` has a mistake\n")])
+            }
             if over is .Gone {
                 drop_repl(mut all, i) ?? ()
                 reply(desk, job.to, [entry("err", "bloonk: the REPL of this file ended, and the next line starts a new one\n")])
@@ -295,7 +366,6 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job) -> 
             }
             is_ok = over is .Done(true)
         }
-        if is_ok && job.is_load { all[i].ns = ns_in(job.code) }
         go_to(desk, job.to.session, all[i].ns)
         is_ok
     } catch {
@@ -308,6 +378,25 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job) -> 
             false
         },
     }
+}
+
+/// The text of a file, or nothing for the REPL with no file.
+priv fn disk_text(path: str) -> str needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } { if path.is_empty() { "" } else { std.sys.Fs.read_text(path)? } }
+
+/// Gives the REPL a new text of its file. After a mistake, the REPL keeps the code from before.
+priv fn load(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, text: str, place: str) -> Over needs { std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let over = send(desk, mut r, job, "load", text, place, !job.is_load)
+    r.is_broken = !(over is .Done(true))
+    if !r.is_broken { r.ns = ns_in(text) }
+    over
+}
+
+/// Sends `code` to a REPL that waits, and its answers to the editor.
+priv fn send(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, verb: str, code: str, place: str, is_quiet: bool) -> Over
+    needs { std.sys.Net, std.sys.Process, std.sys.Stdio }
+{
+    let request = "${verb} ${code.len()} ${place}\n${code}"
+    match (try std.sys.IoChild.write_all(mut r.child, std.bytes.of_str(request))) { .Ok(_) => hear(desk, mut r, job, is_quiet), .Err(_) => .Gone }
 }
 
 priv fn drop_repl(mut all: Vec<Running>, i: u64) needs { std.sys.Process } fails { std.NotFound } {
@@ -351,7 +440,7 @@ priv fn shown_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoErro
 }
 
 /// Starts a REPL. Its first word is `Ready`, after a few seconds.
-priv fn start_repl(path: str, shown: str, text: str) -> Running needs { std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+priv fn start_repl(path: str, shown: str, text: str, disk: str) -> Running needs { std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
     // The output of a program cannot have this by chance.
     let mark = "\u{1}${new_session()}:"
     let c = std.sys.command(std.sys.Process.self_path()?)
@@ -360,11 +449,11 @@ priv fn start_repl(path: str, shown: str, text: str) -> Running needs { std.sys.
     let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
     // When it is gone already, the next step sees it.
     if !path.is_empty() { let _ = try std.sys.IoChild.write_all(mut child, std.bytes.of_str("${text.len()}\n${text}")) }
-    Running { path: path.clone(), ns: if path.is_empty() { "user" } else { ns_in(text) }, mark, pid: 0, child: move child, bytes: std.bytes.Bytes.new() }
+    Running { path: path.clone(), ns: if path.is_empty() { "user" } else { ns_in(text) }, mark, pid: 0, child: move child, bytes: std.bytes.Bytes.new(), disk: disk.clone(), is_broken: false }
 }
 
-/// Sends all that the REPL says to the editor, until the line is over.
-priv fn hear(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job) -> Over needs { std.sys.Net, std.sys.Process } {
+/// Sends all that the REPL says to the editor, until the line is over. With `is_quiet`, it leaves out the values.
+priv fn hear(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, is_quiet: bool) -> Over needs { std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let errors = std.bytes.Bytes.new()
     loop (round: u64 = 0) {
         let is_open = try { std.sys.IoChild.read_stdout_within(mut r.child, mut r.bytes, 10_000_000)? > 0 } catch {
@@ -382,7 +471,7 @@ priv fn hear(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job) -> Over needs
         for s in take_said(mut r.bytes, r.mark) {
             match s {
                 .Out(text) => reply(desk, job.to, [entry("out", text)]),
-                .Value(text) => reply(desk, job.to, [entry("value", text), entry("ns", r.ns)]),
+                .Value(text) => { if !is_quiet { reply(desk, job.to, [entry("value", text), entry("ns", r.ns)]) } },
                 .Done(is_ok) => over = .Some(.Done(is_ok)),
                 .Ready(pid) => {
                     r.pid = pid

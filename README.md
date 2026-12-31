@@ -94,6 +94,30 @@ user=> (map older years)
 
 `./bloonk nrepl` does the same for your editor. It is an nREPL server, so tools for Clojure can connect to it. The [guide](GUIDE.md#editors) shows how, for VS Code with Calva.
 
+`./bloonk dev FILE.bloonk` keeps your program alive, and takes each change of your files. From another terminal, `./bloonk eval FILE.bloonk '(older years)'` asks it, and a call answers in 0.02 seconds. The [guide](GUIDE.md#a-live-program) has the rest.
+
+## For coding agents
+
+A plugin teaches your agent to write Bloonk with a live program: ask a small question, look at the value, then write the code.
+
+```sh
+# Claude Code
+claude plugin marketplace add esshka/bloonk
+claude plugin install bloonk@bloonk
+
+# Codex
+codex plugin marketplace add esshka/bloonk
+codex plugin add bloonk@bloonk
+```
+
+| Skill | Teaches |
+|---|---|
+| [bloonk-repl-driven-dev](plugin/skills/bloonk-repl-driven-dev/SKILL.md) | the loop with `bloonk dev` and `bloonk eval`, and how to find a mistake with it |
+| [bloonk-language](plugin/skills/bloonk-language/SKILL.md) | the forms, and what to write in place of habits from Clojure that fail |
+| [bloonk-verify](plugin/skills/bloonk-verify/SKILL.md) | the messages, failures, tests with no real files, contracts, properties and models |
+
+The agent needs `bloonk` on your `PATH`. For another agent, copy the folders in `plugin/skills` to the place where it looks for skills.
+
 ## What you get
 
 - **Types when you want them.** `(defn older [user years] ..)` works on plain maps, keywords and EDN, as in Clojure. Add `:- User`, and Blood checks it before the program runs.
@@ -128,6 +152,8 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | `clojure.string`, and patterns such as `#"\s+"` | other libraries |
 | a REPL: `bloonk repl FILE.bloonk` | names and documentation in the editor |
 | a server for editors: `bloonk nrepl` | |
+| a live program that takes each change of the files: `bloonk dev`, `bloonk eval` | |
+| [a plugin](#for-coding-agents) for Claude Code and Codex | |
 | WebAssembly: `bloonk build FILE.bloonk --target wasm` | |
 | functions as values, `partial`, `comp`, `apply` | |
 | your own macros, also from another file | |
@@ -190,11 +216,13 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | A REPL session gives the same answers as in Clojure, also after a crash | [random sessions](test/repl.clj) run in both | tested |
 | The REPL of the website gives the same answers as Clojure | [random sessions](test/repl.clj) and [expressions](test/random.clj) run in both | tested |
 | Code in the text of a Blood function gives the same as in Clojure | the same [fixed forms](test/forms.clj) and random [expressions](test/random.clj) run in both | tested |
+| A live program never answers with old code | [files that change](test/dev.sh), also with mistakes in them | tested |
+| The skills for agents say what is true | [each example in them](test/skills.mjs) runs | tested |
 | An editor gets the same answers as from the nREPL server of Clojure | [the same messages](test/nrepl.clj) go to both | tested |
 | A program means the same in Bloonk and in Clojure | more than 700 [fixed forms](test/forms.clj), and random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [sixty-seven breaks on purpose](verify/mutants.blood), and all are found | tested |
+| These checks can find mistakes | [sixty-eight breaks on purpose](verify/mutants.blood), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 
@@ -206,6 +234,7 @@ Bloonk is written in Blood.
 - `core/`: the macros, and the functions that call a function of the user, written in Bloonk. After a change there, run `./bloonk macros core/macros.bloonk` or `./bloonk macros core/functions.bloonk`, and then `runtime/embed.sh`.
 - `runtime/`: the code behind plain data. After a change there, run `runtime/embed.sh`.
 - `verify/`: the proofs, and the breaks on purpose. After a change in the core, run `blood run verify/mutants.blood`.
+- `plugin/`: the skills for coding agents. Give `plugin/.claude-plugin/plugin.json` the version of `package.blood` at each release.
 - `package.sh` makes the Blood package for [code inside a Blood file](GUIDE.md#bloonk-inside-a-blood-file). At a release, it becomes the tag `lib-vX.Y.Z`.
 - `examples/`, `test/`, and `docs/` for the website. Its REPL is `docs/play.wasm`: after a change in `compiler/` or `runtime/`, run `docs/build.sh`.
 

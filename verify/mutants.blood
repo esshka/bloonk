@@ -23,6 +23,8 @@ enum Check {
     Wasm(u64),
     /// The editor server against the real one of Clojure.
     Editor,
+    /// `bloonk dev` with files that change.
+    Dev,
 }
 
 struct Break {
@@ -99,11 +101,12 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
         .Channels(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "25"],
         .Wasm(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "25", "wasm"],
         .Session(seed) => ["clojure", "-M", "test/repl.clj", "./bloonk", "${seed}", "25"],
+        .Dev => ["test/dev.sh", "./bloonk"],
         _ => ["clojure", "-J-Djdk.attach.allowAttachSelf", "-Sdeps", "{:deps {nrepl/nrepl {:mvn/version \"1.3.1\"}}}", "-M", "test/nrepl.clj", "./bloonk"],
     }
     let (is_ok, said) = run(copy, words, 0)?
     // Here a break can also make code that Blood refuses.
-    if b.check is .Refs(_) { return if is_ok { "NOT FOUND" } else { "found" } }
+    if b.check is .Refs(_) | .Dev { return if is_ok { "NOT FOUND" } else { "found" } }
     if said.contains("DIFFERENT") || b.check is .Forms | .Inside(_) && said.contains(" are different") && !said.contains(", 0 are different") { "found" } else { "NOT FOUND" }
 }
 
@@ -394,6 +397,11 @@ fn breaks() -> Vec<Break> { [
         what: "a mistake is one line too low in the editor", file: "compiler/nrepl.blood", check: .Editor,
         right: r#"std.text.repeat("\n", job.line - 1)"#,
         broken: r#"std.text.repeat("\n", job.line)"#,
+    },
+    Break {
+        what: "a question gets the answer of the old code", file: "compiler/nrepl.blood", check: .Dev,
+        right: r#"all[i].disk == old && !all[i].is_broken"#,
+        broken: r#"!all[i].is_broken"#,
     },
     Break {
         what: "an editor stops the wrong line", file: "compiler/nrepl.blood", check: .Editor,

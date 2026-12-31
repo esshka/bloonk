@@ -7,6 +7,15 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Keep your program alive while you write it: `bloonk dev FILE.bloonk` compiles each change of your files before you ask, and `bloonk eval FILE.bloonk '(f 1)'` answers from another terminal. A call takes about 0.02 seconds. An answer never comes from old code. The [guide](GUIDE.md#a-live-program) shows it.
+- Install a plugin for Claude Code or Codex that teaches your agent to write, debug and check Bloonk code. The [README](README.md#for-coding-agents) shows how.
+
+### Fixed
+
+- `bloonk repl` and `bloonk check` accept a file that has only its `ns`. Before, they said `no matching definitions`.
+
 ## [0.26.0] - 2026-12-31
 
 ### Added

@@ -365,6 +365,8 @@ job channels-too channels
 job channels example channels '4950 [1 4 9]
 :answer :too-late'
 job editor editor
+job dev test/dev.sh ./bloonk
+job skills node test/skills.mjs ./bloonk
 job repl repl_session
 job page-program page_program
 job forms clojure -M test/random.clj ./bloonk test/forms.clj

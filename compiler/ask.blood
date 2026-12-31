@@ -1,0 +1,76 @@
+/// `bloonk eval`: sends code to the server that `bloonk dev` or `bloonk nrepl` keeps, and shows the answer.
+///
+/// It is for programs that run one command after another, such as an agent: the values stay in the server.
+namespace bloonk
+
+/// What `bloonk eval` ends with, next to 0 and 1.
+priv const NO_SERVER: u8 = 2
+priv const TOO_SLOW: u8 = 3
+
+/// The seconds that code can run without a `--timeout`.
+priv const LIMIT: i64 = 60
+
+/// `eval FILE.bloonk [CODE] [--timeout SECONDS]`
+priv fn is_ask_ok(args: Vec<str>) -> bool {
+    let rest = if args.len() > 2 && args[2] != "--timeout" { 3 } else { 2 }
+    args.len() == rest || args.len() == rest + 2 && args[rest] == "--timeout" && (std.num.parse_i64(args[rest + 1]) ?? 0) > 0
+}
+
+priv fn ask(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let file = std.path.resolve(args[1])?
+    let limit = if args[args.len() - 1] != args[1] && args[args.len() - 2] == "--timeout" { std.num.parse_i64(args[args.len() - 1]) ?? LIMIT } else { LIMIT }
+    let code: str = if args.len() == 3 || args.len() == 5 { args[2].clone() } else { std.sys.Stdio.read_all_bytes(1 << 26)?.to_str()? }
+    let how = "start `bloonk dev ${args[1]}`, and keep it running"
+    let .Some(port) = server_port(std.path.parent(file) ?? "/") else {
+        std.sys.Stdio.eprintln("bloonk: no server runs here: ${how}")
+        return NO_SERVER
+    }
+    let connected = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
+    let .Ok(fd) = move connected else {
+        std.sys.Stdio.eprintln("bloonk: the server is gone: ${how}")
+        return NO_SERVER
+    }
+    // When this connection ends, the server stops the code. So a `Ctrl-C` here stops it too.
+    defer std.sys.Net.close_quiet(move fd)
+    let out = std.bytes.Bytes.new()
+    write_ben(mut out, .Dict([entry("op", "eval"), entry("id", "1"), entry("file", file), entry("code", code)]))
+    std.sys.Net.send(fd, out.view_of())?
+    try { with_timeout(std.time.seconds(limit)) { hear_answer(fd)? } } catch {
+        std.tasks.Timeout { .. } => {
+            std.sys.Stdio.eprintln("bloonk: stopped after ${limit} seconds")
+            TOO_SLOW
+        },
+        _ => ?,
+    }
+}
+
+/// The port of the nearest server: an editor or `bloonk dev` can run in the folder of the file, or above it.
+priv fn server_port(folder: str) -> Option<u16> needs { std.sys.Fs } {
+    let home = folder.clone()
+    loop {
+        let text = (try std.sys.Fs.read_text(std.path.join(home, ".nrepl-port"))).ok() ?? ""
+        let port = std.num.parse_u64(text.trim()) ?? 0
+        if port > 0 && port < 65536 { return .Some(port.to_u16()) }
+        let .Some(parent) = (try std.path.parent(home)).ok() else { return .None }
+        home = move parent
+        continue
+    }
+}
+
+/// Shows all that the server says, until the code is over: 0 when it went well.
+priv fn hear_answer(fd: std.os.Fd) -> u8 needs { std.sys.Net, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let code: u8 = 0
+    while std.sys.Net.recv_upto(fd, mut bytes, 65536)? > 0 {
+        while take_message(mut bytes)? is .Some(m) {
+            if value_at(m, "value") is .Some(.Text(text)) { std.sys.Stdio.write_out("${text}\n")? }
+            std.sys.Stdio.write_out(text_at(m, "out"))?
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str(text_at(m, "err")))?
+            let .Some(.List(words)) = value_at(m, "status") else { continue }
+            if words.contains(.Text("eval-error")) { code = 1 }
+            if words.contains(.Text("done")) { return code }
+        }
+    }
+    std.sys.Stdio.eprintln("bloonk: the server ended")
+    NO_SERVER
+}

@@ -8,6 +8,8 @@ const USAGE: str = """
            bloonk build FILE.bloonk [--target wasm] [-o OUT]
            bloonk repl  [FILE.bloonk]
            bloonk nrepl
+           bloonk dev   FILE.bloonk
+           bloonk eval  FILE.bloonk [CODE] [--timeout SECONDS]
 
     """
 
@@ -30,7 +32,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Proces
         std.sys.Stdio.eprintln("bloonk: cannot read `${file}` as text")
         return 1
     }
-    try { if args[0] == "nrepl" { provide { std.tasks.PoolTasks } { nrepl()? } } else if !is_repl { run(args)? } else if args.len() == 7 { repl_line(args)? } else { repl(args)? } } catch {
+    try { if args[0] == "nrepl" || args[0] == "dev" { provide { std.tasks.PoolTasks } { nrepl(if args[0] == "dev" { file } else { "" })? } } else if args[0] == "eval" { provide { std.tasks.PoolTasks } { ask(args)? } } else if !is_repl { run(args)? } else if args.len() == 7 { repl_line(args)? } else { repl(args)? } } catch {
         NoPackage {} => {
             std.sys.Stdio.eprintln("bloonk: there is no `package.blood` next to `${file}` or above it: make one with the line `Package { name: \"app\" }`")
             1
@@ -60,7 +62,8 @@ priv fn is_usage_ok(args: Vec<str>) -> bool {
     if args.len() < 2 || !args[1].ends_with(".bloonk") { return false }
     match args[0] {
         // `macros` is only for work on Bloonk itself, see `core/macros.bloonk`.
-        "check" | "test" | "macros" | "repl" => args.len() == 2,
+        "check" | "test" | "macros" | "repl" | "dev" => args.len() == 2,
+        "eval" => is_ask_ok(args),
         "run" => args.len() == 2 || args[2] == "--",
         "build" => {
             let options = [args[i].clone() for i in 2..args.len() if i % 2 == 0]
@@ -166,9 +169,7 @@ priv fn work(args: Vec<str>, source: str, program: str) -> u8
     let module = all[all.len() - 1].module.clone()
     let origins = [origin_of(t) for t in all]
     // `blood test` and `blood build` leave out the place of some errors, `blood check` gives them all.
-    let files: Vec<str> = ["check"]
-    for t in all { files.push(t.made.clone()) }
-    let code = blood(origins, folder, move files, if verb == "check" && is_complete { .All } else { .Errors })?
+    let code = check_made(all, folder, if verb == "check" && is_complete { .All } else { .Errors })?
     if code == 0 && !is_complete { fail problem(this.forms[0].at, "Blood did not give the signatures that this file needs") }
     if code != 0 || verb == "check" { return code }
     let entry = "${module.name}.main"
@@ -188,6 +189,17 @@ priv fn work(args: Vec<str>, source: str, program: str) -> u8
         },
         _ => blood(origins, folder, ["build", entry, "--dev", "-o", program.clone()], .Errors)?,
     }
+}
+
+/// Runs `blood check` on the files that have code. Blood refuses a file with nothing in it, but each new file starts like that.
+priv fn check_made(all: Vec<Translated>, folder: str, shows: Shows) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let files: Vec<str> = ["check"]
+    for t in all { if !t.module.items.is_empty() { files.push(t.made.clone()) } }
+    if files.len() == 1 { return 0 }
+    blood([origin_of(t) for t in all], folder, move files, shows)?
 }
 
 /// Blood's name for WebAssembly with text in and out.

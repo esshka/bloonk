@@ -13,6 +13,8 @@ To install it, see the [README](README.md).
 | `bloonk build FILE.bloonk [-o OUT]` | makes a program |
 | `bloonk repl [FILE.bloonk]` | runs code line by line |
 | `bloonk nrepl` | runs code from your [editor](#editors) |
+| `bloonk dev FILE.bloonk` | keeps your program alive, and takes each change of the files, see [A live program](#a-live-program) |
+| `bloonk eval FILE.bloonk [CODE]` | runs code in the live program |
 | `bloonk build FILE.bloonk --target wasm` | makes a program for [WebAssembly](#webassembly) |
 
 Each command writes `FILE.blood` next to your file, then runs `blood` on it.
@@ -56,6 +58,27 @@ Limits:
 - Blood checks all code together. If a new `defn` takes other parameters, give the functions that call it in the same line: `(defn f [a b] ..) (defn g [] (f 1 2))`.
 - There is no `*1`, no `run-tests`, and no atom outside a layer yet.
 - Code in C of your own package cannot run in a REPL yet.
+
+## A live program
+
+`bloonk dev` keeps your program alive while you change its files, and `bloonk eval` asks it from another terminal:
+
+```text
+$ bloonk dev main.bloonk                       $ bloonk eval main.bloonk '(older ann)'
+nREPL server started on port 50123 ..          {:name "Ann", :age 42}
+main.bloonk is loaded
+```
+
+- After you save a file, the server compiles it before you ask. So the answer to a call takes about 0.02 seconds, and to all other code about half a second.
+- **An answer never comes from old code.** Each question first looks at the files. When your file has a mistake, you get the mistake, and the code does not run.
+- Your `def` values stay after a change, and after a crash. A `defn` that you send hides the one of the file, until you save the file again.
+- `bloonk eval main.bloonk` with no code takes it from the input, so a script or `<<'END'` can send many lines.
+- The values go to the output, and the mistakes to the error output. The exit code is 0, or 1 when the code failed, 2 when no server runs, and 3 when the code took too long.
+- Code can run for 60 seconds, or `--timeout 5`. `Ctrl-C` stops it too.
+- It is the same server as `bloonk nrepl`, so your [editor](#editors) can connect to it at the same time. All [rules of the REPL](#the-repl) count here.
+- Only the file that you name is ready before you ask. Another one, `bloonk eval lib/tools.bloonk '(f 1)'`, starts with its first question.
+
+This is also how a coding agent can work with Bloonk. The [plugin](README.md#for-coding-agents) for Claude Code and Codex teaches it.
 
 ## Editors
 

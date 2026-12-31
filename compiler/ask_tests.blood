@@ -1,0 +1,11 @@
+/// Tests for the words of `bloonk eval`. `test/dev.sh` tests all of it.
+namespace bloonk
+
+test "the words of `bloonk eval`" {
+    for (words, want) in [
+        ("eval a.bloonk", true), ("eval a.bloonk 1", true), ("eval a.bloonk --timeout 5", true), ("eval a.bloonk 1 --timeout 5", true),
+        ("eval a.bloonk 1 2", false), ("eval a.bloonk --timeout", false), ("eval a.bloonk --timeout 0", false), ("eval a.bloonk --timeout x", false),
+        ("eval a.bloonk 1 --timeout", false), ("eval a.bloonk --timeout 5 1", false), ("eval a.clj 1", false), ("eval", false),
+        ("dev a.bloonk", true), ("dev", false), ("dev a.bloonk b.bloonk", false),
+    ] { assert is_usage_ok(words.split(" ")) == want }
+}

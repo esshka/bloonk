@@ -286,9 +286,7 @@ priv fn needed_files(work: str, s: Session, source: Source, is_start: bool) -> V
     let is_same = !is_start && std.sys.Fs.exists(key_path)? && std.sys.Fs.read_text(key_path)? == key
     if is_same || all.is_empty() { return out }
     let (done, is_complete) = translate(all)?
-    let files: Vec<str> = ["check"]
-    for t in done { files.push(t.made.clone()) }
-    if blood([origin_of(t) for t in done], s.root, move files, .Errors)? != 0 || !is_complete { fail Shown {} }
+    if check_made(done, s.root, .Errors)? != 0 || !is_complete { fail Shown {} }
     std.sys.Fs.write_atomic(key_path, key)?
     out
 }
