@@ -1,0 +1,195 @@
+/// `(format "%5.2f %s" x y)`, as Java does it.
+namespace bloonk.data
+
+/// `%-8.2f`: `kind` is the `f`.
+priv struct Hole { flags: str, width: u64, digits: Option<u64>, kind: str, text: str }
+
+priv fn format(args: [view Val]) -> Val fails { Bad } {
+    let .Text(s) = args[0] else { fail wrong("a string", args[0]) }
+    let out = ""
+    let next: u64 = 1
+    let i: u64 = 0
+    while i < s.len() {
+        let start = i + (s[i..].find("%") ?? s.len() - i)
+        out.push(s[i..start])
+        if start == s.len() { break }
+        i = start + 1
+        // `%2$s` is the second value.
+        let place: Option<u64> = .None
+        let end = digits_end(s, i)
+        if end > i && end < s.len() && s.byte(end) == '$' {
+            place = .Some(number_at(s, i, end)?)
+            i = end + 1
+        }
+        let from = i
+        while i < s.len() && "-+ 0,".contains(s[i..i + 1]) { i += 1 }
+        let hole = Hole { flags: s[from..i].clone(), width: 0, digits: .None, kind: "", text: "" }
+        let width_end = digits_end(s, i)
+        if width_end > i { hole.width = number_at(s, i, width_end)? }
+        i = width_end
+        if i < s.len() && s.byte(i) == '.' {
+            let to = digits_end(s, i + 1)
+            if to == i + 1 { fail bad("`format` has a `.` with no number after it in `${s[start..to]}`") }
+            hole.digits = .Some(number_at(s, i + 1, to)?)
+            i = to
+        }
+        let kind_end = i
+        while kind_end < s.len() && !s.is_char_boundary(kind_end + 1) { kind_end += 1 }
+        if i == s.len() { fail bad("`format` has a `%` with nothing after it") }
+        hole.kind = s[i..kind_end + 1].clone()
+        hole.text = s[start..kind_end + 1].clone()
+        i = kind_end + 1
+        check_hole(hole)?
+        if hole.kind == "n" { out.push("\n"); continue }
+        if hole.kind == "%" { out.push(padded(hole, "%")); continue }
+        let at = place ?? next
+        if place is .None { next += 1 }
+        if at == 0 || at >= args.len() { fail bad("`format` has no value for `${hole.text}`") }
+        let made = filled_hole(hole, args[at])?
+        out.push(if hole.kind == "S" || hole.kind == "X" || hole.kind == "E" || hole.kind == "B" { std.text.upper(made) } else { made })
+    }
+    .Text(out)
+}
+
+priv fn digits_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1 }
+    i
+}
+
+priv fn number_at(s: str, from: u64, to: u64) -> u64 fails { Bad } {
+    let n = (try std.num.parse_u64(s[from..to])).ok() ?? 1_000_000_000
+    if n > 1_000_000 { fail bad("`format` has a number that is too big: `${s[from..to]}`") }
+    n
+}
+
+/// What Java refuses, and what is not here.
+priv fn check_hole(h: Hole) fails { Bad } {
+    let allowed: str = match h.kind {
+        "s" | "S" | "b" | "B" | "%" => "-",
+        "d" => "-+ 0,",
+        // Java refuses these two only when there is a number, see `filled_hole`.
+        "x" | "X" | "o" => "-+ 0",
+        "f" => "-+ 0,",
+        "e" | "E" => "-+ 0",
+        "n" => "",
+        _ => fail bad("`format` does not know `${h.text}`: it has `%s`, `%d`, `%f`, `%e`, `%x`, `%o`, `%b`, `%n` and `%%`"),
+    }
+    let is_wrong = h.kind == "n" && (h.width > 0 || h.digits is .Some(_)) || h.digits is .Some(_) && "dxXo%".contains(h.kind) || h.width == 0 && (has_flag(h, "-") || has_flag(h, "0"))
+        || has_flag(h, "-") && has_flag(h, "0") || has_flag(h, "+") && has_flag(h, " ")
+    for i in 0..h.flags.len() { is_wrong = is_wrong || !allowed.contains(h.flags[i..i + 1]) || h.flags[i + 1..].contains(h.flags[i..i + 1]) }
+    if is_wrong { fail bad("`format` cannot use `${h.text}`") }
+}
+
+priv fn has_flag(h: Hole, flag: str) -> bool { h.flags.contains(flag) }
+
+priv fn filled_hole(h: Hole, v: Val) -> str fails { Bad } {
+    match h.kind {
+        "b" | "B" => return padded(h, cut_text(h, if is_true(v) { "true" } else { "false" })),
+        "s" | "S" => return padded(h, cut_text(h, if v is .Nil { "null" } else { "${v}" })),
+        _ => (),
+    }
+    if v is .Nil { return padded(h, cut_text(h, "null")) }
+    match h.kind {
+        "f" | "e" | "E" => {
+            let .Float(x) = v else { fail wrong("a number with a point for `${h.text}`", v) }
+            if std.f64.is_nan(x) { return padded(h, "NaN") }
+            if std.f64.is_infinite(x) { return padded(h, if x < 0.0 { "-Infinity" } else if has_flag(h, "+") { "+Infinity" } else if has_flag(h, " ") { " Infinity" } else { "Infinity" }) }
+            let shown = "${std.f64.abs(x)}"
+            let is_below = x < 0.0 || "${x}".starts_with("-")
+            with_sign(h, is_below, if h.kind == "f" { fixed_text(h, shown) } else { scientific_text(h, shown) })
+        },
+        _ => {
+            let .Int(n) = v else { fail wrong("a whole number for `${h.text}`", v) }
+            if h.kind == "d" { return with_sign(h, n < 0, grouped_text(h, "${n}".replace("-", ""))) }
+            if has_flag(h, "+") || has_flag(h, " ") { fail bad("`format` cannot use `${h.text}`") }
+            // As in Java, a number below 0 shows its 64 bits.
+            let bits: u64 = std.i64.cast_unsigned(n)
+            let by: u64 = if h.kind == "o" { 8 } else { 16 }
+            let out = ""
+            loop {
+                let d = bits % by
+                out = "${"0123456789abcdef"[d..d + 1]}${out}"
+                bits = bits / by
+                if bits == 0 { break }
+            }
+            with_sign(h, false, out)
+        },
+    }
+}
+
+priv fn cut_text(h: Hole, s: str) -> str {
+    let .Some(n) = h.digits else { return s.clone() }
+    let cs = chars_of(s)
+    text_of(cs, 0, std.num.min(n, cs.len()))
+}
+
+priv fn padded(h: Hole, s: str) -> str {
+    let gap = std.text.repeat(" ", std.u64.saturating_sub(h.width, chars_of(s).len()))
+    if has_flag(h, "-") { "${s}${gap}" } else { "${gap}${s}" }
+}
+
+/// The `0` of `%05d` stands between the sign and the number.
+priv fn with_sign(h: Hole, is_below: bool, digits: str) -> str {
+    let sign: str = if is_below { "-" } else if has_flag(h, "+") { "+" } else if has_flag(h, " ") { " " } else { "" }
+    if !has_flag(h, "0") { return padded(h, "${sign}${digits}") }
+    "${sign}${std.text.repeat("0", std.u64.saturating_sub(h.width, sign.len() + digits.len()))}${digits}"
+}
+
+/// `1,234,567` for the flag `,`.
+priv fn grouped_text(h: Hole, digits: str) -> str {
+    if !has_flag(h, ",") { return digits.clone() }
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// The digits of a number that is not below 0, and how many of them stand before the point: `(125, -1)` for `0.0125`.
+priv fn digits_of(shown: str) -> (str, i64) {
+    let e = shown.find("e") ?? shown.len()
+    let power = if e < shown.len() { (try std.num.parse_i64(shown[e + 1..].clone().replace("+", ""))).ok() ?? 0 } else { 0 }
+    let point = shown[..e].find(".") ?? e
+    let digits = shown[..e].clone().replace(".", "")
+    let zeros: u64 = 0
+    while zeros < digits.len() && digits.byte(zeros) == '0' { zeros += 1 }
+    if zeros == digits.len() { return ("0", 1) }
+    (digits[zeros..].clone(), point.to_i64() + power - zeros.to_i64())
+}
+
+/// The first `n` digits, with a `5` rounded up as in Java. With `true`, a digit came before them: `10` for `99`.
+priv fn rounded(digits: str, n: i64) -> (str, bool) {
+    if n < 0 { return ("", false) }
+    if n >= digits.len().to_i64() { return ("${digits}${std.text.repeat("0", n.to_u64() - digits.len())}", false) }
+    let keep = n.to_u64()
+    let out = digits[..keep].clone()
+    if digits.byte(keep) < '5' { return (out, false) }
+    let i = keep
+    while i > 0 && out.byte(i - 1) == '9' { i -= 1 }
+    let zeros = std.text.repeat("0", keep - i)
+    if i == 0 { return ("1${zeros}", true) }
+    ("${out[..i - 1]}${(out.byte(i - 1) - '0' + 1)}${zeros}", false)
+}
+
+priv fn fixed_text(h: Hole, shown: str) -> str {
+    let places = h.digits ?? 6
+    let (digits, before) = digits_of(shown)
+    let (all, is_longer) = rounded(digits, before + places.to_i64())
+    let whole_len = std.num.max(before + if is_longer { 1 } else { 0 }, 0).to_u64()
+    // Zeros after the point, such as in `0.0125`.
+    let text = "${std.text.repeat("0", std.u64.saturating_sub(whole_len + places, all.len()))}${all}"
+    let front: str = if whole_len == 0 { "0" } else { grouped_text(h, text[..whole_len].clone()) }
+    if places == 0 { front } else { "${front}.${text[whole_len..]}" }
+}
+
+priv fn scientific_text(h: Hole, shown: str) -> str {
+    let places = h.digits ?? 6
+    let (digits, before) = digits_of(shown)
+    let (all, is_longer) = rounded(digits, places.to_i64() + 1)
+    let power = if digits == "0" { 0 } else { before - 1 + if is_longer { 1 } else { 0 } }
+    let size = std.num.max(power, -power)
+    let end = "e${if power < 0 { "-" } else { "+" }}${if size < 10 { "0" } else { "" }}${size}"
+    if places == 0 { "${all[..1]}${end}" } else { "${all[..1]}.${all[1..places + 1]}${end}" }
+}

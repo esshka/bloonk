@@ -1,0 +1,360 @@
+/// Text to forms. Each form keeps the place where it starts.
+namespace bloonk
+
+/// Line and column, both from 1. A column counts characters, as Blood does.
+@derive(Copy, Eq, Show)
+pub struct Pos {
+    pub line: u32
+    pub col: u32
+}
+
+/// A problem in a `.bloonk` file.
+@derive(Eq, Show)
+pub struct Error {
+    pub at: Pos
+    pub message: str
+}
+
+/// True when more text can still make this right: a REPL then reads the next line.
+pub fn is_unfinished(e: Error) -> bool { e.message.ends_with("is never closed") || e.message.ends_with("has no form after it") }
+
+pub struct Form {
+    pub at: Pos
+    pub kind: Kind
+}
+
+/// `Map` holds its keys and values in turn, in source order.
+pub enum Kind {
+    Nil,
+    Bool(bool),
+    Int(str),
+    Float(str),
+    Text(str),
+    Sym(str),
+    Key(str),
+    List(Vec<Form>),
+    Vector(Vec<Form>),
+    Map(Vec<Form>),
+    Set(Vec<Form>),
+}
+
+// Deeper input could overflow the stack, and Blood's own parser stops near this depth.
+priv const MAX_DEPTH: u64 = 120
+
+@derive(Copy)
+priv struct Cursor {
+    i: u64
+    at: Pos
+}
+
+/// Reads every form in `text`.
+pub fn read(text: str) -> Vec<Form> fails { Error } {
+    let c = Cursor { i: 0, at: Pos { line: 1, col: 1 } }
+    if text.starts_with("#!") { skip_line(text, mut c) }
+    let forms: Vec<Form> = []
+    loop {
+        skip_blank(text, mut c, 0)?
+        if c.i >= text.len() { return forms }
+        forms.push(read_form(text, mut c, 0)?)
+    }
+}
+
+priv fn step(text: str, mut c: Cursor) {
+    let b = text.byte(c.i)
+    c.i += 1
+    if b == '\n' {
+        c.at = Pos { line: c.at.line + 1, col: 1 }
+    } else if c.i >= text.len() || (text.byte(c.i) & 0xC0) != 0x80 {
+        c.at.col += 1
+    }
+}
+
+priv fn skip_line(text: str, mut c: Cursor) {
+    while c.i < text.len() && text.byte(c.i) != '\n' { step(text, mut c) }
+}
+
+priv fn is_blank(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == ',' }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn ends_token(b: u8) -> bool {
+    is_blank(b) || b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '"' || b == ';'
+}
+
+/// Skips blanks, `;` comments and `#_` forms.
+priv fn skip_blank(text: str, mut c: Cursor, depth: u64) fails { Error } {
+    while c.i < text.len() {
+        let b = text.byte(c.i)
+        if is_blank(b) {
+            step(text, mut c)
+        } else if b == ';' {
+            skip_line(text, mut c)
+        } else if b == '#' && c.i + 1 < text.len() && text.byte(c.i + 1) == '_' {
+            let at = c.at
+            check_depth(at, depth)?
+            step(text, mut c)
+            step(text, mut c)
+            skip_blank(text, mut c, depth + 1)?
+            if c.i >= text.len() { fail Error { at, message: "`#_` has no form after it" } }
+            let _ = read_form(text, mut c, depth + 1)?
+        } else {
+            return
+        }
+    }
+}
+
+priv fn check_depth(at: Pos, depth: u64) fails { Error } {
+    if depth > MAX_DEPTH { fail Error { at, message: "the forms are nested too deep" } }
+}
+
+priv fn read_form(text: str, mut c: Cursor, depth: u64) -> Form fails { Error } {
+    let at = c.at
+    check_depth(at, depth)?
+    let b = text.byte(c.i)
+    let next: u8 = if c.i + 1 < text.len() { text.byte(c.i + 1) } else { ' ' }
+    let kind: Kind = match b {
+        '(' => .List(read_items(text, mut c, ')', depth)?),
+        '[' => .Vector(read_items(text, mut c, ']', depth)?),
+        '{' => {
+            let items = read_items(text, mut c, '}', depth)?
+            if items.len() % 2 != 0 { fail Error { at, message: "this map has a key with no value" } }
+            .Map(move items)
+        },
+        ')' | ']' | '}' => fail Error { at, message: "this closing bracket has no opening bracket" },
+        '"' => .Text(read_text(text, mut c)?),
+        '#' if next == '"' => {
+            step(text, mut c)
+            let source = read_raw(text, mut c)?
+            let checked = try bloonk.data.read_pattern(source)
+            if checked is .Err(e) { fail Error { at, message: e.message.clone() } }
+            .List([sym(at, "bloonk.data/pattern_of"), Form { at, kind: .Text(source) }])
+        },
+        '#' if next == '{' => {
+            step(text, mut c)
+            .Set(read_items(text, mut c, '}', depth)?)
+        },
+        '#' if next == '(' => {
+            step(text, mut c)
+            short_fn(at, read_items(text, mut c, ')', depth)?)?
+        },
+        '\'' => {
+            step(text, mut c)
+            quote_form(at, read_after(text, mut c, at, depth)?, "quote").kind
+        },
+        '`' => {
+            step(text, mut c)
+            template(read_after(text, mut c, at, depth)?, at)?.kind
+        },
+        '~' => {
+            step(text, mut c)
+            let name: str = if next == '@' { "unquote-splicing" } else { "unquote" }
+            if next == '@' { step(text, mut c) }
+            .List([sym(at, name), read_after(text, mut c, at, depth)?])
+        },
+        '@' => {
+            step(text, mut c)
+            .List([sym(at, "deref"), read_after(text, mut c, at, depth)?])
+        },
+        '^' | '#' | '\\' =>
+            fail Error { at, message: "`${text[c.i..c.i + 1]}` is not supported yet" },
+        ':' => {
+            step(text, mut c)
+            let name = read_token(text, mut c)
+            if name.is_empty() || name.starts_with(":") { fail Error { at, message: "this is not a keyword" } }
+            .Key(name)
+        },
+        _ if is_digit(b) || ((b == '-' || b == '+') && is_digit(next)) => read_number(read_token(text, mut c), at)?,
+        _ => {
+            let name = read_token(text, mut c)
+            match name {
+                "nil" => .Nil,
+                "true" => .Bool(true),
+                "false" => .Bool(false),
+                _ => .Sym(name.clone()),
+            }
+        },
+    }
+    Form { at, kind: move kind }
+}
+
+/// The form after a sign such as `'`.
+priv fn read_after(text: str, mut c: Cursor, at: Pos, depth: u64) -> Form fails { Error } {
+    skip_blank(text, mut c, depth)?
+    if c.i >= text.len() { fail Error { at, message: "this sign has no form after it" } }
+    read_form(text, mut c, depth + 1)?
+}
+
+/// `#(+ % 1)` is `(fn [%1] (+ %1 1))`.
+priv fn short_fn(at: Pos, items: Vec<Form>) -> Kind fails { Error } {
+    let count: u32 = 0
+    let body: Vec<Form> = []
+    for x in items { body.push(name_holes(x, mut count)?) }
+    let params = [Form { at, kind: .Sym("%${i + 1}") } for i in 0..count]
+    .List([Form { at, kind: .Sym("fn") }, Form { at, kind: .Vector(move params) }, Form { at, kind: .List(move body) }])
+}
+
+/// Gives `%` its full name `%1`, and finds the highest number.
+priv fn name_holes(f: Form, mut count: u32) -> Form fails { Error } {
+    match f.kind {
+        .Sym(name) => {
+            if !name.starts_with("%") { return f.clone() }
+            let n = if name == "%" { 1 } else { hex_value(if name.len() == 2 { name.byte(1) } else { ' ' }) ?? 0 }
+            if n < 1 || n > 9 { fail Error { at: f.at, message: "`${name}` is not a value of `#( )`: use `%`, `%1` or `%2`" } }
+            count = std.num.max(count, n)
+            Form { at: f.at, kind: .Sym("%${n}") }
+        },
+        .List(xs) => {
+            if xs.len() > 1 && xs[1].kind is .Vector(ps) && !ps.is_empty() && ps[0].kind is .Sym(p) && p == "%1" {
+                fail Error { at: f.at, message: "`#( )` cannot be inside another `#( )`: use `fn`" }
+            }
+            Form { at: f.at, kind: .List(all_holes(xs, mut count)?) }
+        },
+        .Vector(xs) => Form { at: f.at, kind: .Vector(all_holes(xs, mut count)?) },
+        .Map(xs) => Form { at: f.at, kind: .Map(all_holes(xs, mut count)?) },
+        .Set(xs) => Form { at: f.at, kind: .Set(all_holes(xs, mut count)?) },
+        _ => f.clone(),
+    }
+}
+
+priv fn all_holes(xs: Vec<Form>, mut count: u32) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    for x in xs { out.push(name_holes(x, mut count)?) }
+    out
+}
+
+priv fn read_items(text: str, mut c: Cursor, close: u8, depth: u64) -> Vec<Form> fails { Error } {
+    let at = c.at
+    step(text, mut c)
+    let items: Vec<Form> = []
+    loop {
+        skip_blank(text, mut c, depth)?
+        if c.i >= text.len() { fail Error { at, message: "this bracket is never closed" } }
+        if text.byte(c.i) == close {
+            step(text, mut c)
+            return items
+        }
+        items.push(read_form(text, mut c, depth + 1)?)
+    }
+}
+
+priv fn read_token(text: str, mut c: Cursor) -> str {
+    let from = c.i
+    while c.i < text.len() && !ends_token(text.byte(c.i)) { step(text, mut c) }
+    let token: view str = text[from..c.i]
+    token.to_owned()
+}
+
+/// The text of a pattern: each `\` belongs to the pattern.
+priv fn read_raw(text: str, mut c: Cursor) -> str fails { Error } {
+    let at = c.at
+    step(text, mut c)
+    let from = c.i
+    while c.i < text.len() && text.byte(c.i) != '"' {
+        if text.byte(c.i) == '\\' && c.i + 1 < text.len() { step(text, mut c) }
+        step(text, mut c)
+    }
+    if c.i >= text.len() { fail Error { at, message: "this pattern is never closed" } }
+    let source = text[from..c.i].clone()
+    step(text, mut c)
+    source
+}
+
+priv fn read_text(text: str, mut c: Cursor) -> str fails { Error } {
+    let at = c.at
+    step(text, mut c)
+    let out = std.bytes.Bytes.new()
+    while c.i < text.len() {
+        let b = text.byte(c.i)
+        if b == '"' {
+            step(text, mut c)
+            return out.to_str() ?? ""
+        }
+        if b != '\\' {
+            out.push_byte(b)
+            step(text, mut c)
+            continue
+        }
+        let escape = c.at
+        step(text, mut c)
+        if c.i >= text.len() { break }
+        let e = text.byte(c.i)
+        step(text, mut c)
+        match e {
+            'n' => out.push_byte('\n'),
+            't' => out.push_byte('\t'),
+            'r' => out.push_byte('\r'),
+            'b' => out.push_byte(8),
+            'f' => out.push_byte(12),
+            '"' | '\\' => out.push_byte(e),
+            'u' => out.push_str(read_unicode(text, mut c, escape)?),
+            _ => fail Error { at: escape, message: "this string escape is not supported" },
+        }
+    }
+    fail Error { at, message: "this string is never closed" }
+}
+
+priv fn read_unicode(text: str, mut c: Cursor, at: Pos) -> str fails { Error } {
+    let code: u32 = 0
+    for _ in 0..4 {
+        let digit: Option<u32> = if c.i < text.len() { hex_value(text.byte(c.i)) } else { .None }
+        let .Some(d) = digit else { fail Error { at, message: "`\\u` needs 4 hex digits" } }
+        code = code * 16 + d
+        step(text, mut c)
+    }
+    if code >= 0xD800 && code <= 0xDFFF {
+        fail Error { at, message: "write this character itself: a `\\u` pair is not supported" }
+    }
+    std.text.from_scalar(code)
+}
+
+priv fn hex_value(b: u8) -> Option<u32> {
+    if is_digit(b) { return .Some((b - '0').to_u32()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a').to_u32() + 10) }
+    if b >= 'A' && b <= 'F' { return .Some((b - 'A').to_u32() + 10) }
+    .None
+}
+
+/// Checks the number and gives it a spelling that Blood reads the same way.
+priv fn read_number(token: str, at: Pos) -> Kind fails { Error } {
+    let sign: str = if token.starts_with("-") { "-" } else { "" }
+    let body: str = if token.starts_with("-") || token.starts_with("+") { token[1..].clone() } else { token.clone() }
+    if (body.starts_with("0x") || body.starts_with("0X")) && body.len() > 2 {
+        let digits: view str = body[2..]
+        for i in 0..digits.len() {
+            if hex_value(digits.byte(i)) is .None { fail bad_number(token, at) }
+        }
+        return .Int("${sign}0x${digits}")
+    }
+    let whole = count_digits(body, 0)
+    if whole > 1 && body.byte(0) == '0' { fail bad_number(token, at) }
+    if whole == body.len() { return .Int("${sign}${body}") }
+
+    let i = whole
+    let fraction: str = "0"
+    if body.byte(i) == '.' {
+        let n = count_digits(body, i + 1)
+        if n > 0 { fraction = body[i + 1..i + 1 + n] }
+        i += 1 + n
+    }
+    let exponent: str = ""
+    if i < body.len() && (body.byte(i) == 'e' || body.byte(i) == 'E') {
+        let from = i + 1
+        let digits_at = if from < body.len() && (body.byte(from) == '-' || body.byte(from) == '+') { from + 1 } else { from }
+        let n = count_digits(body, digits_at)
+        if n == 0 { fail bad_number(token, at) }
+        exponent = "e${if body.byte(from) == '-' { "-" } else { "" }}${body[digits_at..digits_at + n]}"
+        i = digits_at + n
+    }
+    if i != body.len() { fail bad_number(token, at) }
+    .Float("${sign}${body[..whole]}.${fraction}${exponent}")
+}
+
+priv fn count_digits(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && is_digit(s.byte(i)) { i += 1 }
+    i - from
+}
+
+priv fn bad_number(token: str, at: Pos) -> Error {
+    Error { at, message: "`${token}` is not a number that Bloonk can read" }
+}
