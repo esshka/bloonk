@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-31
+
 ### Added
 
 - See the real failure of a program that reads files or uses services. In the REPL and with `bloonk eval`, your program now writes down each answer that it gets from outside. So the story after a failure goes past these calls, `(at NAME CODE)` works after them, and `(go-on)` starts a call again without a second look at the file. Before, the story ended at the first such call with `needs more than plain data`. The [guide](GUIDE.md#why-did-it-fail) says how it works.
@@ -408,7 +410,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/esshka/bloonk/compare/v0.29.0...v0.30.0
 [0.29.0]: https://github.com/esshka/bloonk/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/esshka/bloonk/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/esshka/bloonk/compare/v0.26.0...v0.27.0
