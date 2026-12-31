@@ -84,6 +84,7 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
         if !held.contains(x) { held.push(x.clone()) }
     }
     let code = "bloonk_fn_${a.lifted.len()}"
+    let all = "Vec<${VAL}>"
     // See `inner_function` in `inside.blood`.
     let first: u64 = if a.is_inside { 2 } else { 0 }
     let bindings: Vec<Binding> = []
@@ -105,14 +106,13 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
         result = Node { at, expr: .Let { bindings: [move whole], body: name_node(at, "bloonk_r") } }
     }
     if bindings.len() > 0 { result = Node { at, expr: .Let { bindings: move bindings, body: move result } } }
-    let all = "Vec<${VAL}>"
-    a.lifted.push(Lifted {
-        held: held.clone(),
-        item: Defn {
-            at, name: code.clone(), doc: "", types: [], needs: [], fails: [BAD.clone()], pre: [], post: [], returns: VAL, body: move result,
-            params: [Param { at, name: "bloonk_held", ty: all.clone(), mode: .Borrow }, Param { at, name: "bloonk_args", ty: all.clone(), mode: .Borrow }],
-        },
-    })
+    let item = Defn {
+        at, name: code.clone(), doc: "", types: [], needs: [], fails: [BAD.clone()], pre: [], post: [], returns: VAL, body: move result,
+        params: [Param { at, name: "bloonk_held", ty: all.clone(), mode: .Borrow }, Param { at, name: "bloonk_args", ty: all.clone(), mode: .Borrow }],
+    }
+    // `late_form` writes the body of a `map` twice, and then a function in it comes twice too.
+    let old = [l.item.name.clone() for l in a.lifted if l.item.at == at && l.item.body == item.body]
+    if old.is_empty() { a.lifted.push(Lifted { held: held.clone(), item: move item }) } else { code = old[0].clone() }
     let slots: Vec<Option<str>> = [.Some(VAL) for _ in held]
     let values = own_parts(mut a, [name_node(at, x) for x in held], [Want.Keep for _ in held], slots, live)
     let shown: str = if name.starts_with("fn:") { "${a.ns}/${name}" } else { name.clone() }

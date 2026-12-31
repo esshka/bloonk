@@ -1,0 +1,49 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_RECORD: str = r###"
+
+pub struct Record { pub name: str, pub fields: Map<Val, Val> }
+
+/// `m` as a record of the type `name`, such as `demo.core.Circle`.
+pub fn record_from(name: str, m: Val) -> Val fails { Bad } {
+    if !(m is .Map(_)) { fail wrong("a map", m) }
+    record_of_table(name, m)
+}
+
+priv fn record_of_table(name: str, m: Val) -> Val { if m is .Map(fields) { .Record(Box.new(Record { name: name.clone(), fields: fields.clone() })) } else { m.clone() } }
+
+/// The kinds of plain data that a protocol can have methods for, with the names from Java. A kind that is a part of another one
+/// comes first.
+pub const KINDS: [str; 16] = [
+    "nil", "String", "Boolean", "Long", "Double", "Number", "Keyword", "Symbol", "Fn", "IRecord", "IPersistentMap", "IPersistentVector", "IPersistentSet", "ISeq", "Sequential", "Object",
+]
+
+/// True when `v` has one of the types in `names`, with blanks between them.
+pub fn has_type(v: Val, names: str) -> bool { names.split(" ").any({ name => is_kind(v, name) }) }
+
+priv fn is_kind(v: Val, name: str) -> bool {
+    match name {
+        "nil" => v is .Nil,
+        "Object" => !(v is .Nil),
+        "String" => v is .Text(_),
+        "Boolean" => v is .Bool(_),
+        "Long" => v is .Int(_),
+        "Double" => v is .Float(_),
+        "Number" => v is .Int(_) | .Float(_),
+        "Keyword" => v is .Key(_),
+        "Symbol" => v is .Sym(_),
+        "Fn" => v is .Fn(_),
+        "IRecord" => v is .Record(_),
+        "IPersistentMap" => v is .Map(_) | .Record(_),
+        "IPersistentVector" => v is .Vector(_),
+        "IPersistentSet" => v is .Set(_),
+        "ISeq" => v is .List(_) | .Lazy(_),
+        "Sequential" => v is .List(_) | .Vector(_) | .Lazy(_),
+        _ => v is .Record(r) && r.view().name == name,
+    }
+}
+
+/// The failure of the method `name` for a value whose type has none.
+pub fn no_type(name: str, protocol: str, v: Val) -> Bad { bad("`${name}` of `${protocol}` has no method for `${short_edn(v)}`") }
+"###;

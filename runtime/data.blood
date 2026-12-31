@@ -16,6 +16,8 @@ pub enum Val {
     Set(Set<Val>),
     Map(Map<Val, Val>),
     Fn(Function),
+    Record(Box<Record>),
+    Lazy(Lazy),
 }
 
 /// The data does not fit what the program does with it.
@@ -25,10 +27,11 @@ pub struct Bad { pub message: str, pub data: Kept }
 /// A failure with only a text.
 pub fn bad(message: str) -> Bad { Bad { message: message.clone(), data: .Nil } }
 
-pub fn wrong(wanted: str, v: Val) -> Bad {
+pub fn wrong(wanted: str, v: Val) -> Bad { bad("wanted ${wanted}, found `${short_edn(v)}`") }
+
+priv fn short_edn(v: Val) -> str {
     let text = edn(v)
-    let found: str = if text.char_count() > 60 { "${std.text.from_utf8_lossy(std.bytes.of_str(text)[..60])}.." } else { text }
-    bad("wanted ${wanted}, found `${found}`")
+    if text.char_count() > 60 { "${std.text.from_utf8_lossy(std.bytes.of_str(text)[..60])}.." } else { text }
 }
 
 /// As in Clojure, a list and a vector with the same items are equal, and `1` is not `1.0`.
@@ -45,18 +48,22 @@ impl std.Eq for Val {
             (.List(x) | .Vector(x), .List(y) | .Vector(y)) => x == y,
             (.Fn(x), .Fn(y)) => x.name == y.name && x.held == y.held,
             (.Set(x), .Set(y)) => x.len() == y.len() && x.is_subset(y),
-            (.Map(x), .Map(y)) => {
-                let ks = x.keys_view()
-                let vs = x.values_view()
-                if ks.len() != y.len() { return false }
-                for i in 0..ks.len() {
-                    if !(y.get_view(ks[i]) is .Some(other) && other == vs[i]) { return false }
-                }
-                true
-            },
+            (.Map(x), .Map(y)) => same_entries(x, y),
+            (.Record(x), .Record(y)) => x.view().name == y.view().name && same_entries(x.view().fields, y.view().fields),
+            (.Lazy(_), _) | (_, .Lazy(_)) => same_lazy(a, b),
             _ => false,
         }
     }
+}
+
+priv fn same_entries(x: Map<Val, Val>, y: Map<Val, Val>) -> bool {
+    let ks = x.keys_view()
+    let vs = x.values_view()
+    if ks.len() != y.len() { return false }
+    for i in 0..ks.len() {
+        if !(y.get_view(ks[i]) is .Some(other) && other == vs[i]) { return false }
+    }
+    true
 }
 
 impl std.Hash for Val {
@@ -81,15 +88,19 @@ impl std.Hash for Val {
                 for x in xs.items_view() { h = std.u64.wrapping_add(h, mix(9, std.Hash.hash(x))) }
                 h
             },
-            .Map(entries) => {
-                let h: u64 = 10
-                let ks = entries.keys_view()
-                let xs = entries.values_view()
-                for i in 0..ks.len() { h = std.u64.wrapping_add(h, mix(std.Hash.hash(ks[i]), std.Hash.hash(xs[i]))) }
-                h
-            },
+            .Map(entries) => entries_hash(entries),
+            .Record(r) => mix(r.view().name.hash(), entries_hash(r.view().fields)),
+            .Lazy(l) => lazy_hash(l),
         }
     }
+}
+
+priv fn entries_hash(entries: Map<Val, Val>) -> u64 {
+    let h: u64 = 10
+    let ks = entries.keys_view()
+    let xs = entries.values_view()
+    for i in 0..ks.len() { h = std.u64.wrapping_add(h, mix(std.Hash.hash(ks[i]), std.Hash.hash(xs[i]))) }
+    h
 }
 
 priv fn mix(a: u64, b: u64) -> u64 { std.hash.mix64(a ^ std.hash.mix64(b)) }
@@ -194,6 +205,7 @@ impl<T: Data> Data for Vec<T> {
     fn from_val(v: Val) -> Vec<T> fails { Bad } {
         match v {
             .List(xs) | .Vector(xs) => [Data.from_val<T>(x)? for x in xs],
+            .Lazy(l) => [Data.from_val<T>(x)? for x in whole_list(l)?],
             _ => fail wrong("a vector", v),
         }
     }
@@ -208,13 +220,16 @@ impl<K: Data + std.Eq + std.Hash, V: Data> Data for Map<K, V> {
         .Map(move out)
     }
     fn from_val(v: Val) -> Map<K, V> fails { Bad } {
-        let .Map(entries) = v else { fail wrong("a map", v) }
-        let out: Map<K, V> = Map.new()
-        let ks = entries.keys_view()
-        let xs = entries.values_view()
-        for i in 0..ks.len() { out.insert(Data.from_val<K>(ks[i])?, Data.from_val<V>(xs[i])?) }
-        out
+        match v { .Map(entries) => typed_map<K, V>(entries)?, .Record(r) => typed_map<K, V>(r.view().fields)?, _ => fail wrong("a map", v) }
     }
+}
+
+priv fn typed_map<K: Data + std.Eq + std.Hash, V: Data>(entries: Map<Val, Val>) -> Map<K, V> fails { Bad } {
+    let out: Map<K, V> = Map.new()
+    let ks = entries.keys_view()
+    let xs = entries.values_view()
+    for i in 0..ks.len() { out.insert(Data.from_val<K>(ks[i])?, Data.from_val<V>(xs[i])?) }
+    out
 }
 
 // Collections
@@ -249,6 +264,7 @@ pub fn get_or(m: Val, k: Val, other: Val) -> Val { find(m, k) ?? other.clone() }
 priv fn find(m: Val, k: Val) -> Option<Val> {
     match m {
         .Map(entries) => entries.get_cloned(k),
+        .Record(r) => r.view().fields.get_cloned(k),
         .Set(xs) => if xs.contains(k) { .Some(k.clone()) } else { .None },
         .Vector(xs) => if k is .Int(i) && i >= 0 { xs.get_cloned(i.to_u64()) } else { .None },
         _ => .None,
@@ -258,7 +274,7 @@ priv fn find(m: Val, k: Val) -> Option<Val> {
 pub fn contains(m: Val, k: Val) -> bool fails { Bad } {
     match m {
         .Nil => false,
-        .Map(_) | .Set(_) | .Vector(_) => find(m, k) is .Some(_),
+        .Map(_) | .Record(_) | .Set(_) | .Vector(_) => find(m, k) is .Some(_),
         _ => fail wrong("a map, a set or a vector", m),
     }
 }
@@ -270,6 +286,8 @@ pub fn count(v: Val) -> i64 fails { Bad } {
         .List(xs) | .Vector(xs) => xs.len().to_i64(),
         .Set(xs) => xs.len().to_i64(),
         .Map(entries) => entries.len().to_i64(),
+        .Record(r) => r.view().fields.len().to_i64(),
+        .Lazy(l) => whole_list(l)?.len().to_i64(),
         _ => fail wrong("a collection", v),
     }
 }
@@ -281,16 +299,18 @@ pub fn items(v: Val) -> Vec<Val> fails { Bad } {
         .List(xs) | .Vector(xs) => xs.clone(),
         .Set(xs) => xs.items(),
         .Map(entries) => [Val.Vector([k.clone(), x.clone()]) for (k, x) in entries.entries()],
+        .Record(r) => [Val.Vector([k.clone(), x.clone()]) for (k, x) in r.view().fields.entries()],
+        .Lazy(l) => whole_list(l)?,
         _ => fail wrong("a collection", v),
     }
 }
 
 pub fn keys(m: Val) -> Vec<Val> fails { Bad } {
-    match m { .Nil => [], .Map(entries) => entries.keys(), _ => fail wrong("a map", m) }
+    match m { .Nil => [], .Map(entries) => entries.keys(), .Record(r) => r.view().fields.keys(), _ => fail wrong("a map", m) }
 }
 
 pub fn vals(m: Val) -> Vec<Val> fails { Bad } {
-    match m { .Nil => [], .Map(entries) => entries.values(), _ => fail wrong("a map", m) }
+    match m { .Nil => [], .Map(entries) => entries.values(), .Record(r) => r.view().fields.values(), _ => fail wrong("a map", m) }
 }
 
 pub fn assoc(mut m: Val, move k: Val, move x: Val) fails { Bad } {
@@ -299,6 +319,11 @@ pub fn assoc(mut m: Val, move k: Val, move x: Val) fails { Bad } {
         .Map(entries) => {
             entries.insert(move k, move x)
             m = .Map(move entries)
+        },
+        .Record(r) => {
+            let inner = Box.into_inner(move r)
+            inner.fields.insert(move k, move x)
+            m = .Record(Box.new(move inner))
         },
         .Vector(xs) => {
             // A failure must not leave an empty place behind.
@@ -320,6 +345,11 @@ pub fn dissoc(mut m: Val, k: Val) fails { Bad } {
         .Map(entries) => {
             let _ = entries.shift_remove(k)
             m = .Map(move entries)
+        },
+        .Record(r) => {
+            // Without one of its fields, it is no record any more.
+            let inner = Box.into_inner(move r)
+            m = if inner.fields.shift_remove(k) is .Some(_) { .Map(move inner.fields) } else { .Record(Box.new(move inner)) }
         },
         other => {
             m = .Nil
@@ -345,18 +375,33 @@ pub fn conj(mut m: Val, move x: Val) fails { Bad } {
         },
         .Map(entries) => {
             m = .Nil
-            match x {
-                .Nil => (),
-                .Vector(pair) if pair.len() == 2 => { entries.insert(pair[0].clone(), pair[1].clone()) },
-                .Map(more) => { for (k, item) in more.entries() { entries.insert(k.clone(), item.clone()) } },
-                _ => fail wrong("an entry `[key value]` or a map", x),
-            }
+            add_entries(mut entries, x)?
             m = .Map(move entries)
+        },
+        .Record(r) => {
+            m = .Nil
+            let inner = Box.into_inner(move r)
+            add_entries(mut inner.fields, x)?
+            m = .Record(Box.new(move inner))
+        },
+        .Lazy(l) => {
+            m = .Nil
+            m = run_lazy("conj", lent([Val.Lazy(move l), move x]))?
         },
         other => {
             m = .Nil
             fail wrong("a collection", other)
         },
+    }
+}
+
+priv fn add_entries(mut entries: Map<Val, Val>, x: Val) fails { Bad } {
+    match x {
+        .Nil => (),
+        .Vector(pair) if pair.len() == 2 => { entries.insert(pair[0].clone(), pair[1].clone()) },
+        .Map(more) => { for (k, item) in more.entries() { entries.insert(k.clone(), item.clone()) } },
+        .Record(r) => { for (k, item) in r.view().fields.entries() { entries.insert(k.clone(), item.clone()) } },
+        _ => fail wrong("an entry `[key value]` or a map", x),
     }
 }
 

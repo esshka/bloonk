@@ -37,7 +37,7 @@ priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.c
 /// `others` are the functions with more than one list of parameters in the other files.
 pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = []) -> Module fails { Error } {
     let head = read_head(whole)?
-    let (forms, lists) = split_lists(head.path, open_multis(whole)?)?
+    let (forms, lists) = split_lists(head.path, open_multis(open_records(whole)?)?)?
     let top: Vec<Bound> = []
     for i in 1..forms.len() {
         let bound = top_name(forms[i])?
@@ -153,7 +153,7 @@ priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
 
 /// The name that a top-level form defines. A Blood test keeps its name as plain text.
 priv fn top_name(f: Form) -> Bound fails { Error } {
-    let only = "only `defn`, `defmulti`, `defmethod`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `defproperty` and `defmodel` can be at the top level for now"
+    let only = "only `defn`, `defmulti`, `defmethod`, `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `defproperty` and `defmodel` can be at the top level for now"
     let .List(parts) = f.kind else { fail problem(f.at, only) }
     if parts.is_empty() { fail problem(f.at, only) }
     let .Sym(kind) = parts[0].kind else { fail problem(f.at, only) }
@@ -506,7 +506,8 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
             return quoted_node(items[1]).expr
         },
         "unquote" | "unquote-splicing" => fail problem(at, "`~` works only inside a `` ` ``"),
-        "ns" | "defn" | "defmulti" | "defmethod" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" => fail problem(at, "`${head}` can only be at the top level"),
+        "ns" | "defn" | "defmulti" | "defmethod" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" => fail problem(at, "`${head}` can only be at the top level"),
+        "instance?" | "satisfies?" => fail problem(at, "`${head}` takes the name of a type and a value"),
         "&" => fail problem(at, "`&` is not a function"),
         _ if is_core_macro(head) || s.macros.contains(head) => fail problem(at, "`${head}` is a macro, not a value"),
         _ => (),

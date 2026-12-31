@@ -15,10 +15,13 @@ priv fn line_parts(forms: Vec<Form>) -> Vec<Vec<Form>> {
 
 priv fn is_definition(f: Form) -> bool {
     match head_name(f) {
-        "defn" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" => true,
+        "defn" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" => true,
         name => name == VALUE,
     }
 }
+
+/// `extend-type` and `extend-protocol`: they change a protocol, and have no name of their own.
+priv fn is_extension(f: Form) -> bool { head_name(f).starts_with("extend-") }
 
 /// An editor sends the `ns` of a file again, and it can have a new `:require`.
 priv fn is_require(f: Form) -> bool { head_name(f) == "require" || head_name(f) == "ns" }
@@ -98,7 +101,8 @@ priv fn with_requires(ns: Form, forms: Vec<Form>) -> Form fails { Error } {
 
 /// The last definition of each name. An earlier one is history.
 priv fn latest(forms: Vec<Form>) -> Vec<Form> {
-    let names = [if is_definition(f) && f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(n) { n.clone() } else { "" } for f in forms]
+    // A later extension for the same type wins anyway.
+    let names = [if is_definition(f) && !is_extension(f) && f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(n) { n.clone() } else { "" } for f in forms]
     // Each value of a `defmethod` has its own method, and all of them stay as long as the name is a `defmulti`.
     let keys = [if head_name(forms[i]) == "defmethod" && forms[i].kind is .List(xs) && xs.len() > 2 { "${names[i]} ${form_text(xs[2])}" } else { names[i].clone() } for i in 0..forms.len()]
     let out: Vec<Form> = []
@@ -110,6 +114,13 @@ priv fn latest(forms: Vec<Form>) -> Vec<Form> {
         if !is_old { out.push(forms[i].clone()) }
     }
     out
+}
+
+/// `top` and `steps` with functions for records, protocols and methods.
+priv fn opened_types(top: Vec<Form>, steps: Vec<Form>) -> (Vec<Form>, Vec<Form>) fails { Error } {
+    let out = open_multis(open_records(both(top, [joined_list(top[0].at, [sym(top[0].at, "do")], steps.clone())]))?)?
+    let last = out.pop() ?? list(top[0].at, [])
+    (out, if last.kind is .List(xs) { [xs[i].clone() for i in 1..xs.len()] } else { [] })
 }
 
 /// The body of `main` in place of `(main "a" "b")`: in Blood, only the start of a program can call `main`.
@@ -267,10 +278,12 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
         let f = expanded[i]
         if f.kind is .Nil && !is_after { is_after = true } else if is_definition(f) {
             top.push(f.clone())
-            if is_after && head_name(f) != VALUE && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
+            if is_after && head_name(f) != VALUE && !is_extension(f) && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
         } else if is_after { steps.push(f.clone()) }
     }
-    top = open_multis(latest(top))?
+    let (opened, ready) = opened_types(latest(top), steps)?
+    top = opened
+    steps = ready
     let has_names = with_names && !steps.is_empty()
     let names_form = names_function(top[0].at, ns, top)?
     if !steps.is_empty() { top.push(line_function(steps[0].at, [inline_main(f, top) for f in steps])) }
@@ -302,7 +315,8 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
             return 1
         }
     }
-    let stays = !names.is_empty() || group.any({ f => head_name(f) == "def" || is_require(f) })
+    let is_extended = group.any({ f => is_extension(f) })
+    let stays = !names.is_empty() || is_extended || group.any({ f => head_name(f) == "def" || is_require(f) })
     let next = if stays { "${text.trim_end()}\n${group_text(input, mine, group)}" } else { text.clone() }
     std.sys.Fs.write_atomic(std.path.join(work, if steps.is_empty() { "session" } else { "next" }), next)?
     if !steps.is_empty() {
@@ -311,7 +325,7 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     }
     for name in names { tell(s, "#'${ns}/${name}")? }
     // A `require` shows nothing to a person, but an editor waits for a value.
-    if names.is_empty() && !s.mark.is_empty() { tell(s, "nil")? }
+    if names.is_empty() && (is_extended || !s.mark.is_empty()) { tell(s, "nil")? }
     DONE
 }
 

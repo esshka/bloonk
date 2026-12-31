@@ -1,0 +1,26 @@
+namespace bloonk
+
+test "a loop on plain data has two ways" {
+    let out = dynamic("(defn f [xs n] (map (fn [x] (+ x n)) xs))")?
+    assert out.contains("if is_lazy(xs) {\n        map_later(function(\"t.a/fn:2:16\", 1, false, { held, args => try bloonk_fn_0(held, args) }, [n.clone()]), xs)?\n    } else {\n        val([add(x, n)? for x in items(xs)?])")
+    // A function that is there already needs no new one.
+    assert dynamic("(defn f [xs] (filter even? xs))")?.contains("filter_later(core(\"even?\"), xs)?")
+    assert dynamic("(defn f [xs] (map :a xs))")?.contains("map_later(Val.Key(\"a\"), xs)?")
+    assert dynamic("(defn f [g xs] (map g xs))")?.contains("map_later(g, xs)?")
+}
+
+test "a loop has one way where all items are needed" {
+    for code in ["(reduce + 0 (map inc xs))", "(mapv inc xs)", "(map inc (range 3))", "(map inc [1 2])", "(let [ys :- (Vec i64) (map inc xs)] (count ys))"] {
+        assert !dynamic("(defn f [xs] ${code})")?.contains("_later(")
+    }
+}
+
+test "code that a function value cannot have runs at once" {
+    let out = dynamic("(defn f [xs] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (map (fn [x] (do (println x) x)) xs) nil)\n(defstruct P [n :- i64])\n(defn g [p :- P xs] (map (fn [x] (+ x (:n p))) xs))")?
+    assert !out.contains("_later(")
+}
+
+test "a function in a loop comes only once" {
+    let out = dynamic("(defn f [xs] (map (fn [x] (map (fn [y] (partial + y)) x)) xs))")?
+    assert out.split("pub fn bloonk_fn_").len() == 3
+}

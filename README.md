@@ -119,8 +119,10 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 
 | Today | Not yet |
 |---|---|
-| functions, more than one list of parameters, `& more`, `{:keys [a] :or {a 1}}`, `[a b :as all]` | lazy sequences |
-| `loop`, `cond`, `case`, `if-let`, `for`, `doseq`, `->`, `some->`, `letfn` | protocols, records |
+| functions, more than one list of parameters, `& more`, `{:keys [a] :or {a 1}}`, `[a b :as all]` | |
+| `loop`, `cond`, `case`, `if-let`, `for`, `doseq`, `->`, `some->`, `letfn` | `:while` in `for` |
+| [lazy sequences](GUIDE.md#lazy-sequences): `lazy-seq`, `iterate`, `cycle`, `(range)` | a lazy `for` |
+| [protocols and records](GUIDE.md#protocols-and-records): `defprotocol`, `defrecord`, `extend-type` | `reify` |
 | [methods](GUIDE.md#methods): `defmulti`, `defmethod` | `derive`, methods in other files |
 | about 160 [functions of Clojure](GUIDE.md#functions-and-macros-of-clojure): `range`, `sort-by`, `group-by`, `update`, `format` .. | transducers |
 | `clojure.string`, and patterns such as `#"\s+"` | other libraries |
@@ -151,6 +153,8 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [sum](examples/sum.bloonk) | contracts with `:pre` and `:post` |
 | [numbers](examples/numbers.bloonk) | loops, `cond` and text |
 | [collections](examples/collections.bloonk) | vectors and maps |
+| [lazy](examples/lazy.bloonk) | lists with no end |
+| [records](examples/records.bloonk) | records and protocols |
 | [shapes](examples/shapes.bloonk) | structs, enums, types with rules, JSON |
 | [functions](examples/functions.bloonk) | functions that you store, pass and return |
 | [daily](examples/daily.bloonk) | `{:keys [a]}`, `& more`, `if-let`, `case`, `doseq` |
@@ -187,10 +191,10 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | The REPL of the website gives the same answers as Clojure | [random sessions](test/repl.clj) and [expressions](test/random.clj) run in both | tested |
 | Code in the text of a Blood function gives the same as in Clojure | the same [fixed forms](test/forms.clj) and random [expressions](test/random.clj) run in both | tested |
 | An editor gets the same answers as from the nREPL server of Clojure | [the same messages](test/nrepl.clj) go to both | tested |
-| A program means the same in Bloonk and in Clojure | more than 500 [fixed forms](test/forms.clj), and random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
+| A program means the same in Bloonk and in Clojure | more than 700 [fixed forms](test/forms.clj), and random [expressions](test/random.clj) and [whole programs](test/programs.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
-| These checks can find mistakes | [sixty-one breaks on purpose](verify/mutants.blood), and all are found | tested |
+| These checks can find mistakes | [sixty-seven breaks on purpose](verify/mutants.blood), and all are found | tested |
 
 A proof is about the model. The other checks find mistakes, but they cannot show that there are none.
 
@@ -205,7 +209,7 @@ Bloonk is written in Blood.
 - `package.sh` makes the Blood package for [code inside a Blood file](GUIDE.md#bloonk-inside-a-blood-file). At a release, it becomes the tag `lib-vX.Y.Z`.
 - `examples/`, `test/`, and `docs/` for the website. Its REPL is `docs/play.wasm`: after a change in `compiler/` or `runtime/`, run `docs/build.sh`.
 
-`test/all.sh` runs every check. It also runs thirteen of the examples on real Clojure, which must agree, so it needs `clojure`. For the website and WebAssembly it needs `node` and `wasm-ld`.
+`test/all.sh` runs every check. It also runs fifteen of the examples on real Clojure, which must agree, so it needs `clojure`. For the website and WebAssembly it needs `node` and `wasm-ld`.
 
 ## License
 

@@ -89,6 +89,24 @@
            (list 'str/join "|" (list 'str/split (expr :str env (dec d)) (pattern)))
            (list (pick '[str/replace str/replace-first]) (expr :str env (dec d)) (if (chance 3) (pick ["a" "" "b c"]) (pattern)) (pick ["" "x" "-é"])))))
 
+(defn endless
+  "A sequence of numbers with no end. Its functions never fail, because Clojure can run them for some more items than it gives."
+  [env d]
+  (if (zero? d)
+    (one-of '(range) (list 'iterate (pick '[inc dec (fn [x] (rem (* x 3) 7))]) (- (.nextInt random 9) 4)) (list 'cycle [1 (.nextInt random 9)]) (list 'repeat (.nextInt random 9)))
+    (let [e #(endless env (dec d))]
+      (one-of (list 'map (pick '[inc - (partial * 2) (fn [x] (- x 3))]) (e)) (list 'map '+ (e) (e)) (list 'concat (expr :vec env (dec d)) (e)) (list 'cons (.nextInt random 9) (e))
+             (list 'rest (e)) (list 'drop (.nextInt random 4) (e)) (list 'map-indexed '- (e)) (list 'interpose 0 (e)) (list 'interleave (e) (e)) (list 'mapcat '(fn [x] [x (- x)]) (e))
+             (list 'lazy-cat (expr :vec env (dec d)) (e)) (list 'map 'first (list 'partition 2 (e))) (list 'filter (pick '[int? (complement nil?)]) (e))
+             (list (list 'fn 'walk ['xs] '(lazy-seq (cons (first xs) (walk (rest (rest xs)))))) (e))))))
+
+(defn late
+  "A lazy sequence of numbers that ends."
+  [env d]
+  (one-of (list 'take-while (list 'fn ['x] (list '< 'x (.nextInt random 6))) '(range)) (list 'remove (pick '[even? #{1 2}]) (list 'take-while (list 'fn ['x] (list '< 'x (.nextInt random 9))) '(iterate inc -2)))
+         (list 'map '(fn [i x] (+ i x)) (endless env (max 0 (dec d))) (expr :vec env (max 0 (dec d))))
+         (list 'lazy-seq (expr :vec env (max 0 (dec d))))))
+
 (defn numbers [env d]
   (if (zero? d)
     (plain (vec (repeatedly (inc (.nextInt random 3)) #(- (.nextInt random 9) 4))))
@@ -103,6 +121,8 @@
              (list 'vec (list 'range (- (.nextInt random 9) 2) (.nextInt random 9) (inc (.nextInt random 3)))) (list 'vec (list 'interleave (v) (v)))
              (list 'vec (list 'for [x (v) :when (expr :bool inner (dec d)) :let [(gensym "y") x]] (expr :int inner (dec d)))) (list 'vec (list 'map-indexed '(fn [i x] (- x i)) (v)))
              (list 'vec (list 'apply 'concat (list 'partition-by (pick '[even? pos?]) (v)))) (list 'vec (list 'keep '#{1 2 3} (v))) (list 'vec (list 'sort-by '(juxt even? -) (v)))
+             (list 'vec (list 'take (.nextInt random 6) (endless env (dec d)))) (list 'vec (late env d)) (list 'let ['[a b & more] (endless env (dec d))] '[a b (first more)])
+             (list 'vec (list (pick '[map filter keep]) (pick '[inc even? #{1 2 3}]) (late env d))) (list 'vec (list (pick '[rest reverse sort distinct]) (late env d)))
              (list 'assoc (list 'vec (list 'same (v))) 0 (expr :int env (dec d)))
              (vec (repeatedly (inc (.nextInt random 3)) #(expr :int env (dec d))))))))
 

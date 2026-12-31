@@ -1,0 +1,65 @@
+(ns demo.records)
+
+; Records and protocols. The tests also run on real Clojure.
+
+(defprotocol Shape
+  "Things with a size."
+  (area [this] "How big it is.")
+  (scale [this n] [this w h] "A bigger one."))
+
+; The code of a method sees the fields.
+(defrecord Rect [w h]
+  Shape
+  (area [_] (* w h))
+  (scale [this n] (scale this n n))
+  (scale [this x y] (assoc this :w (* w x) :h (* h y))))
+
+(defrecord Circle [r]
+  Shape
+  (area [_] (* 3 r r))
+  (scale [_ n] (->Circle (* r n))))
+
+; Data that is there already can have methods too.
+(extend-protocol Shape
+  nil (area [_] 0)
+  String (area [s] (count s))
+  clojure.lang.IPersistentVector (area [xs] (reduce + (map area xs))))
+
+(defprotocol Named
+  (label [x]))
+
+(extend-type Object Named (label [x] (str "a thing: " x)))
+(extend-type Circle Named (label [c] (str "a circle of " (:r c))))
+
+; A field can have a type.
+(defrecord User [name :- str age :- i64])
+
+(defn birthday [user] (update user :age inc))
+
+(deftest methods-by-type
+  (is (= (area (->Rect 2 3)) 6))
+  (is (= (area [(->Rect 2 3) (->Circle 1) "four" nil]) 13))
+  (is (= (scale (->Rect 2 3) 2) (->Rect 4 6)))
+  (is (= (scale (->Rect 2 3) 1 5) (->Rect 2 15)))
+  (is (= (map label [(->Circle 2) 5]) ["a circle of 2" "a thing: 5"]))
+  (is (thrown? Exception (area :no-shape))))
+
+(deftest a-record-is-a-map
+  (let [ann (->User "Ann" 41)]
+    (is (= (:name ann) "Ann"))
+    (is (= (birthday ann) (map->User {:name "Ann" :age 42})))
+    (is (= (let [{:keys [name age]} ann] [name age]) ["Ann" 41]))
+    (is (= (keys ann) [:name :age]))
+    (is (= (into {} ann) {:name "Ann" :age 41}))
+    (is (map? ann))))
+
+(deftest a-record-has-a-type
+  (is (not= (->Circle 1) {:r 1}))
+  (is (instance? Circle (->Circle 1)))
+  (is (not (instance? Circle (->Rect 1 1))))
+  (is (satisfies? Shape "text"))
+  (is (= (filter (fn [x] (instance? Circle x)) [(->Circle 1) (->Rect 1 1)]) [(->Circle 1)])))
+
+(defn main []
+  (println (area (->Circle 2)) (label (->Circle 2)))
+  (println (birthday (->User "Ann" 41))))

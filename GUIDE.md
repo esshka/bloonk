@@ -188,6 +188,45 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 
 The full example is `examples/methods.bloonk`.
 
+## Protocols and records
+
+A record is a map with a type. A protocol names functions, and the type of the first value picks the code:
+
+```clojure
+(defprotocol Shape
+  (area [this])
+  (scale [this n]))
+
+(defrecord Circle [r]
+  Shape
+  (area [_] (* 3 r r))                         ; the code sees the fields
+  (scale [this n] (assoc this :r (* r n))))
+
+(extend-protocol Shape                         ; for data that is there already
+  nil (area [_] 0)
+  String (area [s] (count s))
+  Object (area [_] 1))                         ; for all but nil
+
+(area (->Circle 2))                            ; 12
+(map area ["four" nil :x])                     ; [4 0 1]
+(map->Circle {:r 5})                           ; #app.main.Circle{:r 5}
+(:r (->Circle 2))                              ; 2
+```
+
+- `(extend-type Circle Shape (area [c] ..))` adds methods to one type. A later one for the same type and protocol takes the place of the one before.
+- The other types are `String`, `Long`, `Double`, `Number`, `Boolean`, `Object`, `nil`, and with `clojure.lang.` before them `Keyword`, `Symbol`, `Fn`, `IPersistentMap`, `IPersistentVector`, `IPersistentSet`, `ISeq`, `Sequential` and `IRecord`.
+- `(instance? Circle x)`, `(satisfies? Shape x)` and `(record? x)` ask for the type. `(Circle. 2)` is the same as `(->Circle 2)`.
+- All functions for maps work on a record. It is equal only to a record of the same type. Without one of its keys, such as after `(dissoc c :r)`, it is a plain map.
+- A field can have a type: `(defrecord User [name :- str age :- i64])`. Then `->User` and `map->User` check it.
+- With no method for a type, the call is a failure: `` `area` of `Shape` has no method for `:x` ``.
+- All methods must be in the file of their protocol. The records can be in other files: `(extend-type s/Circle Named ..)`. In a REPL, you can add and change all of them at any time.
+- A method says its own `:needs` and `:fails`, as with `defmulti`.
+- A record is plain data, so it works in atoms, refs, tasks, channels and a [sandbox](#a-sandbox-for-code-that-you-do-not-trust). When Blood must check all fields before the program runs, use a [`defstruct`](#data-and-types).
+- There is no `reify`, `extend`, `definterface`, `:extend-via-metadata`, and no methods of `Object` such as `toString`. `deftype` makes a [type with a rule](#data-and-types).
+- In Blood, the method of `Circle` is the function `area_for_Circle`.
+
+The full example is `examples/records.bloonk`.
+
 ## More than one file
 
 ```clojure
@@ -283,15 +322,15 @@ These work as in Clojure, on plain data and on typed values:
 |---|---|
 | each item | `map`, `mapv`, `map-indexed`, `mapcat`, `keep`, `keep-indexed`, `filter`, `filterv`, `remove`, `reduce`, `run!` |
 | a part of a list | `first`, `second`, `last`, `rest`, `next`, `butlast`, `ffirst`, `nth`, `take`, `drop`, `take-last`, `drop-last`, `take-while`, `drop-while`, `split-at`, `split-with`, `subvec`, `peek`, `pop` |
-| a new list | `range`, `repeat`, `repeatedly`, `list`, `list*`, `vector`, `vec`, `cons`, `conj`, `concat`, `into`, `interleave`, `interpose`, `flatten`, `replace` |
+| a new list | `range`, `repeat`, `repeatedly`, `iterate`, `cycle`, `doall`, `dorun`, `list`, `list*`, `vector`, `vec`, `cons`, `conj`, `concat`, `into`, `interleave`, `interpose`, `flatten`, `replace` |
 | order and groups | `sort`, `sort-by`, `reverse`, `distinct`, `group-by`, `partition`, `partition-all`, `partition-by`, `frequencies`, `max-key`, `min-key` |
 | maps and sets | `get`, `get-in`, `assoc`, `assoc-in`, `update`, `update-in`, `update-vals`, `update-keys`, `dissoc`, `merge`, `merge-with`, `select-keys`, `zipmap`, `reduce-kv`, `find`, `key`, `val`, `keys`, `vals`, `hash-map`, `hash-set`, `set`, `disj` |
-| questions | `some`, `every?`, `not-any?`, `not-every?`, `contains?`, `empty?`, `seq`, `not-empty`, `empty`, `count`, `nil?`, `some?`, `true?`, `false?`, `number?`, `int?`, `integer?`, `float?`, `string?`, `keyword?`, `symbol?`, `map?`, `vector?`, `set?`, `seq?`, `coll?`, `sequential?`, `fn?`, `ifn?` |
+| questions | `some`, `every?`, `not-any?`, `not-every?`, `contains?`, `empty?`, `seq`, `not-empty`, `empty`, `count`, `nil?`, `some?`, `true?`, `false?`, `number?`, `int?`, `integer?`, `float?`, `string?`, `keyword?`, `symbol?`, `map?`, `vector?`, `set?`, `seq?`, `coll?`, `record?`, `sequential?`, `fn?`, `ifn?` |
 | numbers | `max`, `min`, `abs`, `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `==`, `compare`, `int`, `long`, `double`, `parse-long`, `parse-double`, `bit-and`, `bit-or`, `bit-xor`, `bit-not`, `bit-shift-left`, `bit-shift-right` |
 | functions | `apply`, `partial`, `comp`, `complement`, `constantly`, `identity`, `juxt`, `fnil`, `every-pred`, `some-fn` |
 | names and text | `str`, `pr-str`, `subs`, `format`, `name`, `keyword`, `symbol`, `boolean` |
 
-The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `cond`, `condp`, `case`, `for`, `doseq`, `dotimes`, `->`, `->>`, `as->`, `some->`, `some->>`, `cond->`, `cond->>`, `doto`, `letfn`, `comment`.
+The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `cond`, `condp`, `case`, `for`, `doseq`, `dotimes`, `->`, `->>`, `as->`, `some->`, `some->>`, `cond->`, `cond->>`, `doto`, `letfn`, `lazy-seq`, `lazy-cat`, `comment`.
 
 ```clojure
 (for [x (range 4) :when (odd? x) y [:a :b]] [x y])     ; [[1 :a] [1 :b] [3 :a] [3 :b]]
@@ -299,7 +338,7 @@ The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `c
 (some-> user :address :city str/upper-case)            ; nil when one part is not there
 ```
 
-- Each function works at once and gives a vector or a list with all of its items. So a list must have an end: `(range)`, `iterate` and `cycle` are not here. `(take 2 (map f xs))` calls `f` for all of `xs`.
+- On a vector or a list, each function works at once: `(take 2 (map f [1 2 3]))` calls `f` three times. On a [lazy sequence](#lazy-sequences), it makes only the items that somebody needs.
 - A list function gives plain data. In a place with a type it is checked: `(let [xs :- (Vec i64) (range 5)] ..)`.
 - `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `max` and `min` on typed whole numbers keep the type. So `:pre [(pos? n)]` works.
 - `update`, `into`, `assoc` and `conj` change a value in place at its last use, so a loop with them is fast.
@@ -308,6 +347,33 @@ The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `c
 - `doto` is for steps that do something with a value, such as `println`. Values never change, so `(doto {} (assoc :a 1))` gives `{}`.
 - Text is not a list of characters: `(first "abc")` is a failure. Use `subs`, or `clojure.string`.
 - Not here yet: transducers such as `(map inc)`, `:while` in `for`, `rand`, `printf` and `prn`.
+
+## Lazy sequences
+
+A list whose items are made only when somebody needs them. So it can have no end:
+
+```clojure
+(take 5 (iterate inc 0))                       ; [0 1 2 3 4]
+(first (filter (fn [x] (> x 1000)) (map (fn [x] (* x x)) (range))))   ; 1024
+(map vector [:a :b] (range))                   ; [[:a 0] [:b 1]]
+
+(defn fibs [a b]
+  (lazy-seq (cons a (fibs b (+ a b)))))
+(take 8 (fibs 0 1))                            ; [0 1 1 2 3 5 8 13]
+(let [[a b & more] (fibs 1 2)] ..)             ; `more` is lazy too
+```
+
+- These make one: `(range)`, `(iterate f x)`, `(cycle xs)`, `(repeat x)`, `(repeatedly f)`, `lazy-seq` and `lazy-cat`.
+- These give a lazy sequence when they get one: `map`, `mapcat`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `take-while`, `drop`, `drop-while`, `rest`, `next`, `cons`, `conj`, `concat`, `interleave`, `interpose`, `partition`, `partition-all`, `partition-by`, `distinct`, `split-at` and `split-with`.
+- These stop early: `first`, `second`, `nth`, `take`, `some`, `every?`, `empty?` and `zipmap`. All others need each item, such as `count`, `reduce`, `sort`, `vec`, `doseq` and `for`.
+- **`(count (range))` does not hang.** It is a failure: ``this sequence has no end: use `take` to get a part of it``. `println` shows the first 10 items: `(0 1 2 3 4 5 6 7 8 9 ...)`. For a sequence of your own, Bloonk cannot know this, so the failure comes after 10,000,000 items. A `filter` that finds nothing more in `(range)` runs for ever, as in Clojure.
+- **A sequence does not keep its items.** Code that walks through it twice makes them twice. The result is the same, because a function value cannot use the outside world. When the work is slow, keep the part that you need: `(let [xs (vec (take 100 (primes)))] ..)`.
+- The code in it is a function value, with the same [rules](#plain-data-with-no-types). A `map` whose function prints or needs a service works at once, so its list must have an end.
+- In an atom, a ref, a channel, a task or a `def`, a lazy sequence becomes a list. One with no end is refused there.
+- A comparison cannot fail in Blood. So when the code of a sequence fails inside of an `=`, the program stops. `println` and `str` show `#<failed: ..>` then.
+- There is no `realized?`, and `for` is not lazy.
+
+The full example is `examples/lazy.bloonk`.
 
 ## Text
 
@@ -598,7 +664,7 @@ The rules are [proved in a model](verify/refs.bloonk). The full example is `exam
 
 **Limits.** The code has at most `:steps` steps. Without this option it has 10,000,000, which is less than a second. Each part of a value that a step makes or copies counts as a step. All data of the code at the same time can have 500,000 parts, which is about 300 MB. The code cannot catch the end of its steps or of its memory. The text can have 100,000 characters. In a `deftest`, use a small number of steps, because Blood runs tests more slowly.
 
-**The code is plain data only,** as on the [website](https://esshka.github.io/bloonk/#repl): `defn`, `defmulti`, `let`, `loop`, `fn`, `try`, the macros of Clojure, patterns and `clojure.string`. It has no types, no `def`, no `defmacro`, no channels and no Blood code.
+**The code is plain data only,** as on the [website](https://esshka.github.io/bloonk/#repl): `defn`, `defmulti`, records and protocols, `let`, `loop`, `fn`, `try`, the macros of Clojure, patterns and `clojure.string`. It has no types, no `def`, no `defmacro`, no channels and no Blood code.
 
 **What a sandbox does not do:**
 
@@ -729,7 +795,7 @@ pub fn half_price(name: str) -> i64 fails { Unknown } { half_price_code(name)? }
 
 Here only Blood knows the types of these functions. So the result of such a call is plain data, or it has the type that you write with `:-`. A call that can fail needs `(? ..)`.
 
-**What works only in a `.bloonk` file:** tasks, channels, atoms, refs, layers, tests, `defmulti`, your own types and your own macros. A function with type parameters or a `mut` parameter cannot have such code.
+**What works only in a `.bloonk` file:** tasks, channels, atoms, refs, layers, tests, `defmulti`, records and protocols, your own types and your own macros. A function with type parameters or a `mut` parameter cannot have such code.
 
 **Limits of Blood's build:** the code of one function can have about 60 full lines, and about 15 brackets inside of each other. If there are more, give a part a name with `let`, or make two functions.
 
@@ -744,7 +810,8 @@ The full example is [`test/inside/shop.blood`](test/inside/shop.blood).
 - With types, `and`, `or` and tests in `if` take only `true` and `false`.
 - Very big and very small floats print as `1e21`, not `1.0E21`.
 - A typed whole number that is too big stops the program. In plain data it is a failure.
-- `map` and `filter` work at once, on vectors and plain data, and give a vector. So `conj` puts a new item at the end. There are no lazy sequences.
+- `map` and `filter` on a vector or a list work at once, and give a vector. So `conj` puts a new item at the end. They are lazy only on a [lazy sequence](#lazy-sequences), which does not keep its items.
+- `(dissoc record :key)` always gives a plain map. In Clojure, that is so only for the fields of the `defrecord`.
 - `` ` `` gives a namespace only to the names that its file defines. Another `` ` `` inside it needs a `~` between the two.
 - Two function values are equal when they come from the same place in the code and hold equal values.
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.

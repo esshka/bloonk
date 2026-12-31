@@ -222,3 +222,17 @@ priv fn macro_parts(f: Form) -> (str, Form) fails { Error } {
     s.parts = 1000
     (name.clone(), list(f.at, one_list(mut s, f.at, parts, 1, name)?))
 }
+
+/// Adds each name in the code of `f`. Quoted code is data, so its names do not count.
+priv fn note_names(f: Form, mut out: Vec<str>) {
+    if is_quoted(f) { return }
+    match f.kind {
+        .Sym(name) => {
+            // `Shape/Circle` uses `Shape`.
+            let first = name[..name.find("/") ?? name.len()]
+            if !out.contains(first) { out.push(first.clone()) }
+        },
+        .List(items) | .Vector(items) | .Map(items) | .Set(items) => { for x in items { note_names(x, mut out) } },
+        _ => (),
+    }
+}

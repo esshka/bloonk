@@ -15,6 +15,7 @@ pub enum Held {
     Vector(Trie),
     Set(Table),
     Map(Table),
+    Record(str, Table),
 }
 
 priv fn put_in(mut h: Heap, v: Val) -> Held fails { Bad } {
@@ -46,16 +47,20 @@ priv fn put_in(mut h: Heap, v: Val) -> Held fails { Bad } {
             let entries: Vec<Vec<Held>> = [[put_in(mut h, x)?] for x in xs.items_view()]
             Held.Set(table_of(mut h, move entries, 1))
         },
-        .Map(m) => {
-            let entries: Vec<Vec<Held>> = [[put_in(mut h, k)?, put_in(mut h, x)?] for (k, x) in m.entries()]
-            Held.Map(table_of(mut h, move entries, 2))
-        },
+        .Map(m) => Held.Map(put_entries(mut h, m)?),
+        .Record(r) => Held.Record(r.view().name.clone(), put_entries(mut h, r.view().fields)?),
+        .Lazy(l) => put_in(mut h, .List(whole_list(l)?))?,
         // It has the text for the user.
         .Fn(_) => {
             let _ = keep(v)?
             Held.Nil
         },
     }
+}
+
+priv fn put_entries(mut h: Heap, m: Map<Val, Val>) -> Table fails { Bad } {
+    let entries: Vec<Vec<Held>> = [[put_in(mut h, k)?, put_in(mut h, x)?] for (k, x) in m.entries()]
+    table_of(mut h, move entries, 2)
 }
 
 priv fn table_of(mut h: Heap, move entries: Vec<Vec<Held>>, width: u64) -> Table {
@@ -79,6 +84,7 @@ priv fn take_out(h: Heap, v: Held) -> Val {
         .Vector(p) => Val.Vector([take_out(h, item_at(h, p, i)) for i in 0..p.len]),
         .Set(t) => set_from([take_out(h, x) for x in entries(h, t, 1)]),
         .Map(t) => table([take_out(h, x) for x in entries(h, t, 2)]),
+        .Record(name, t) => record_of_table(name, table([take_out(h, x) for x in entries(h, t, 2)])),
     }
 }
 
@@ -96,6 +102,7 @@ priv fn is_same(h: Heap, a: Held, b: Held) -> bool {
         (.List(x), .Vector(y)) | (.Vector(x), .List(y)) => same_items(h, x, y, true),
         (.Set(x), .Set(y)) => same_table(h, x, y, 1),
         (.Map(x), .Map(y)) => same_table(h, x, y, 2),
+        (.Record(a_name, x), .Record(b_name, y)) => a_name == b_name && same_table(h, x, y, 2),
         _ => false,
     }
 }
@@ -147,11 +154,14 @@ priv fn full_hash(h: Heap, v: Held) -> u64 {
             for x in entries(h, t, 1) { out = std.u64.wrapping_add(out, mix(9, full_hash(h, x))) }
             out
         },
-        .Map(t) => {
-            let out: u64 = 10
-            let xs = entries(h, t, 2)
-            for i in 0..t.len { out = std.u64.wrapping_add(out, mix(full_hash(h, xs[i * 2]), full_hash(h, xs[i * 2 + 1]))) }
-            out
-        },
+        .Map(t) => table_hash(h, t),
+        .Record(name, t) => mix(name.hash(), table_hash(h, t)),
     }
+}
+
+priv fn table_hash(h: Heap, t: Table) -> u64 {
+    let out: u64 = 10
+    let xs = entries(h, t, 2)
+    for i in 0..t.len { out = std.u64.wrapping_add(out, mix(full_hash(h, xs[i * 2]), full_hash(h, xs[i * 2 + 1]))) }
+    out
 }

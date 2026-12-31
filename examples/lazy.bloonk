@@ -1,0 +1,51 @@
+(ns demo.lazy)
+
+; Lists with no end: each item is made only when somebody needs it. The tests also run on real Clojure.
+
+(defn squares [] (map (fn [x] (* x x)) (range)))
+
+(defn fibs [a b]
+  (lazy-seq (cons a (fibs b (+ a b)))))
+
+(defn sieve [xs]
+  (lazy-seq
+    (let [p (first xs)]
+      (cons p (sieve (remove (fn [x] (= 0 (rem x p))) (rest xs)))))))
+
+(defn primes [] (sieve (iterate inc 2)))
+
+; The steps from `n` to 1.
+(defn collatz [n]
+  (take-while (fn [x] (> x 1))
+              (iterate (fn [x] (if (even? x) (quot x 2) (+ 1 (* 3 x)))) n)))
+
+; This works for a list with an end, and for one with none.
+(defn pairs [xs] (map vector xs (rest xs)))
+
+(deftest no-end
+  (is (= (take 5 (squares)) [0 1 4 9 16]))
+  (is (= (take 8 (fibs 0 1)) [0 1 1 2 3 5 8 13]))
+  (is (= (take 6 (primes)) [2 3 5 7 11 13]))
+  (is (= (first (filter (fn [x] (> x 1000)) (squares))) 1024))
+  (is (= (take 5 (cycle [:a :b])) [:a :b :a :b :a]))
+  (is (= (nth (iterate (fn [x] (* 2 x)) 1) 10) 1024)))
+
+(deftest an-end-that-comes-late
+  (is (= (count (collatz 27)) 111))
+  (is (= (reduce max (collatz 27)) 9232))
+  (is (= (reduce + (take-while (fn [x] (< x 100)) (squares))) 285)))
+
+(deftest lists-side-by-side
+  (is (= (map vector [:a :b] (range)) [[:a 0] [:b 1]]))
+  (is (= (zipmap [:a :b] (primes)) {:a 2 :b 3}))
+  (is (= (pairs [1 2 3]) [[1 2] [2 3]]))
+  (is (= (take 2 (pairs (primes))) [[2 3] [3 5]])))
+
+(deftest parts-of-it
+  (is (= (let [[a b & more] (fibs 1 2)] [a b (first more)]) [1 2 3]))
+  (is (= (take 2 (partition 3 (range))) [[0 1 2] [3 4 5]]))
+  (is (= (let [[small big] (split-with (fn [x] (< x 10)) (squares))] [small (first big)]) [[0 1 4 9] 16])))
+
+(defn main []
+  (println (take 10 (primes)))
+  (println "steps from 27:" (count (collatz 27))))

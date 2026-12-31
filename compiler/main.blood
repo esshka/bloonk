@@ -308,7 +308,7 @@ priv const RUNTIME_HEAD: str = "${HEADER}. This is what values with no type can 
 
 priv const GUEST_HEAD: str = "${HEADER}. This runs the code in a `sandbox`. Do not change it.\n"
 
-pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_CORE}${RUNTIME_FORMAT}${RUNTIME_CHANNEL}${RUNTIME_MULT}${RUNTIME_HELD}${RUNTIME_HEAP}${RUNTIME_TRIE}${RUNTIME_TABLE}${RUNTIME_GROW}${RUNTIME_HELD_CORE}${RUNTIME_REFS}${RUNTIME_FUNCTIONS}" }
+pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_RECORD}${RUNTIME_LAZY}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_CORE}${RUNTIME_FORMAT}${RUNTIME_CHANNEL}${RUNTIME_MULT}${RUNTIME_HELD}${RUNTIME_HEAP}${RUNTIME_TRIE}${RUNTIME_TABLE}${RUNTIME_GROW}${RUNTIME_HELD_CORE}${RUNTIME_REFS}${RUNTIME_FUNCTIONS}" }
 
 /// Puts the code behind `Val` next to `package.blood`, so that the package has it once. Only a program for WebAssembly or with a
 /// `sandbox` needs the machine, which has a file of its own. The code in a sandbox needs a part of the compiler too.
@@ -326,7 +326,7 @@ priv fn write_runtime(folder: str, needs_machine: bool = false, needs_guest: boo
     // An old one must change with the other file.
     let guest = std.path.join(home, "bloonk_guest.blood")
     let has_guest = needs_guest || std.sys.Fs.exists(guest)?
-    if needs_machine || has_guest || std.sys.Fs.exists(machine)? { write_ours(machine, "${RUNTIME_HEAD}${RUNTIME_MACHINE}${RUNTIME_HANDLER}${RUNTIME_COST}")? }
+    if needs_machine || has_guest || std.sys.Fs.exists(machine)? { write_ours(machine, "${RUNTIME_HEAD}${RUNTIME_MACHINE}${RUNTIME_HANDLER}${RUNTIME_COST}${RUNTIME_LAZY_STEPS}")? }
     if has_guest {
         write_ours(guest, "${GUEST_HEAD}namespace bloonk\n${RUNTIME_GUEST}")?
         write_ours(std.path.join(home, "bloonk_core.blood"), "${GUEST_HEAD}namespace bloonk.core\n${RUNTIME_MACROS}")?

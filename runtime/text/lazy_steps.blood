@@ -1,0 +1,128 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_LAZY_STEPS: str = r###"
+
+/// As `MOST_ITEMS`. A machine is slower, and has less memory.
+priv const MOST_STEPPED: u64 = 100_000
+
+/// The code in `core/functions.bloonk` that makes each sequence in a value whole. A program without it has no such sequences.
+priv const WHOLE: str = "whole'"
+
+/// These look into each part of their values.
+priv fn looks_inside(name: str) -> bool {
+    match name {
+        "=" | "not=" | "str" | "pr-str" | "same" | "println" | "shown" | "list_of" | "vector_of" | "map_of" | "set_of" | "flatten" => true,
+        _ => false,
+    }
+}
+
+priv fn has_lazy_part(v: Val) -> bool {
+    match v {
+        .Lazy(l) => is_for_machine(l),
+        .List(xs) | .Vector(xs) => xs.any({ x => has_lazy_part(x) }),
+        .Set(xs) => xs.items_view().any({ x => has_lazy_part(x) }),
+        .Map(m) => m.keys_view().any({ x => has_lazy_part(x) }) || m.values_view().any({ x => has_lazy_part(x) }),
+        .Record(r) => r.view().fields.values_view().any({ x => has_lazy_part(x) }),
+        _ => false,
+    }
+}
+
+/// How many more items `args[i]` needs, or 0.
+priv fn lacks(name: str, args: Vec<Val>, i: u64) -> u64 {
+    let .Lazy(l) = args[i] else { return 0 }
+    if !is_for_machine(l) { return 0 }
+    let n = wants(name, lent(args), i)
+    if n > l.ready.len() { n } else { 0 }
+}
+
+/// Starts the work that `f` needs before it runs with `args`. False when it can run now. `f` is a function, or the name of one
+/// of `call_plain` as a symbol.
+priv fn prepare(codes: Vec<Code>, mut t: Thread, name: str, f: Val, args: Vec<Val>) -> bool {
+    let is_ready = true
+    for i in 0..args.len() { if looks_inside(name) && has_lazy_part(args[i]) || !looks_inside(name) && lacks(name, args, i) > 0 { is_ready = false } }
+    if is_ready { return false }
+    let c = no_call(.Grow)
+    c.f = f.clone()
+    c.items = args.clone()
+    t.calls.push(move c)
+    true
+}
+
+/// In a `Grow` call, `items` are the values of `f`, `at` is the number of the one at work, and `out` has its items. `code` is 1
+/// when its next items are on the stack, and 2 when the whole value is there.
+priv fn step_grow(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64) fails { Bad } {
+    let name = grown_name(t.calls[k].f)
+    let i = t.calls[k].at
+    if t.calls[k].code != 0 {
+        let is_whole = t.calls[k].code == 2
+        t.calls[k].code = 0
+        let made = t.stack.pop() ?? .Nil
+        if is_whole {
+            t.calls[k].items[i] = move made
+            t.calls[k].at = i + 1
+            return
+        }
+        if t.calls[k].items[i] is .Lazy(old) && made is .Lazy(new) {
+            let next = Val.Lazy(Lazy { ready: [], code: new.code.clone(), is_endless: old.is_endless || new.is_endless })
+            t.calls[k].out.append_move(new.ready.clone())
+            t.calls[k].items[i] = move next
+        } else {
+            t.calls[k].out.append_move(items(made)?)
+            let all = t.calls[k].out.clone()
+            t.calls[k].out = []
+            t.calls[k].items[i] = .List(move all)
+            t.calls[k].at = i + 1
+            return
+        }
+    }
+    if i >= t.calls[k].items.len() {
+        let c = t.calls.pop() ?? no_call(.Grow)
+        if c.f is .Sym(plain) { return step_plain(mut m, mut t, plain, c.items)? }
+        return if looks_inside(name) { give_call(mut t, name, c.f, c.items)? } else { begin_call(codes, mut t, c.f, c.items)? }
+    }
+    if looks_inside(name) {
+        if !has_lazy_part(t.calls[k].items[i]) {
+            t.calls[k].at = i + 1
+            return
+        }
+        t.calls[k].code = 2
+        let v = t.calls[k].items[i].clone()
+        return begin_call(codes, mut t, find_code(codes, WHOLE), [v])?
+    }
+    let .Lazy(l) = t.calls[k].items[i].clone() else {
+        t.calls[k].at = i + 1
+        return
+    }
+    if !l.ready.is_empty() {
+        t.calls[k].out = l.ready.clone()
+        t.calls[k].items[i] = after_ready(.Lazy(l.clone()))
+    }
+    let n = wants(name, lent(t.calls[k].items), i)
+    let have = t.calls[k].out.len()
+    if n == ALL_ITEMS && l.is_endless { fail bad(NO_END) }
+    if n == ALL_ITEMS && have > MOST_STEPPED { fail too_long(MOST_STEPPED) }
+    if have >= n {
+        let ready = t.calls[k].out.clone()
+        t.calls[k].out = []
+        t.calls[k].items[i] = .Lazy(Lazy { ready: move ready, ..l.clone() })
+        t.calls[k].at = i + 1
+        return
+    }
+    t.calls[k].code = 1
+    begin_call(codes, mut t, .Fn(l.code.clone()), [])?
+}
+
+priv fn grown_name(f: Val) -> str { match f { .Fn(it) => it.name.clone(), .Sym(name) => name.clone(), _ => "" } }
+
+/// Calls `f` for a value that leaves the machine, so each sequence in it must be whole.
+priv fn begin_whole(codes: Vec<Code>, mut t: Thread, f: Val, args: Vec<Val>) fails { Bad } {
+    let whole = find_code(codes, WHOLE)
+    if whole is .Fn(_) {
+        let c = no_call(.Comp)
+        c.items = [move whole]
+        t.calls.push(move c)
+    }
+    begin_call(codes, mut t, f, args)?
+}
+"###;

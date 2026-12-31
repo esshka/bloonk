@@ -28,19 +28,26 @@ priv fn write(mut out: str, v: Val, is_quoted: bool) {
         .List(xs) => write_all(mut out, "(", xs, ")", is_quoted),
         .Vector(xs) => write_all(mut out, "[", xs, "]", is_quoted),
         .Set(xs) => write_all(mut out, "#{", xs.items_view(), "}", is_quoted),
-        .Map(entries) => {
-            out.push("{")
-            let ks = entries.keys_view()
-            let xs = entries.values_view()
-            for i in 0..ks.len() {
-                if i > 0 { out.push(", ") }
-                write(mut out, ks[i], is_quoted)
-                out.push(" ")
-                write(mut out, xs[i], is_quoted)
-            }
-            out.push("}")
+        .Map(entries) => write_entries(mut out, entries, is_quoted),
+        .Record(r) => {
+            out.push("#${r.view().name}")
+            write_entries(mut out, r.view().fields, is_quoted)
         },
+        .Lazy(l) => write_lazy(mut out, l, is_quoted),
     }
+}
+
+priv fn write_entries(mut out: str, entries: Map<Val, Val>, is_quoted: bool) {
+    out.push("{")
+    let ks = entries.keys_view()
+    let xs = entries.values_view()
+    for i in 0..ks.len() {
+        if i > 0 { out.push(", ") }
+        write(mut out, ks[i], is_quoted)
+        out.push(" ")
+        write(mut out, xs[i], is_quoted)
+    }
+    out.push("}")
 }
 
 priv fn write_all(mut out: str, open: str, xs: [Val], close: str, is_quoted: bool) {
@@ -161,8 +168,21 @@ priv fn read_value(mut r: Reader) -> Val fails { Bad } {
             }
             .Set(move out)
         },
+        '#' if !record_name(r).is_empty() => {
+            let name = record_name(r)
+            r.i += 1 + name.len()
+            record_from(name, read_value(mut r)?)?
+        },
         _ => read_word(mut r)?,
     }
+}
+
+/// `demo.core.Circle` in `#demo.core.Circle{:r 1}`, the text of a record. Empty for all else.
+priv fn record_name(r: Reader) -> str {
+    let end = r.i + 1
+    while end < r.text.len() && !ends_token(r.text.byte(end)) { end += 1 }
+    let name = r.text[r.i + 1..end]
+    if name.contains(".") && end < r.text.len() && r.text.byte(end) == '{' { name.clone() } else { "" }
 }
 
 /// The values up to `close`, after an opening bracket of `skip` bytes.

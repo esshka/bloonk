@@ -1,11 +1,13 @@
 /// The tree between the source forms and the Blood text.
 namespace bloonk
 
+@derive(Eq)
 pub struct Node {
     pub at: Pos
     pub expr: Expr
 }
 
+@derive(Eq)
 pub enum Expr {
     Unit,
     Bool(bool),
@@ -53,8 +55,9 @@ pub enum Expr {
     Shown(Node),
     /// `conj`, `assoc`, `get`, `count` and others: what they mean depends on a type. `adapt` turns them into calls.
     Core { name: str, args: Vec<Node> },
-    /// `map` and `filter`: a new vector of `body` for each `item` of `source` that passes `keep`.
-    Each { item: str, source: Node, keep: Node, body: Node },
+    /// `map` and `filter`: a new vector of `body` for each `item` of `source` that passes `keep`. Without `is_whole`, it is a lazy
+    /// sequence when `source` is one, see `lazy.blood`.
+    Each { item: str, source: Node, keep: Node, body: Node, is_whole: bool },
     /// `reduce`: `body` gives the next `acc`.
     Fold { acc: Binding, item: str, source: Node, body: Node },
     /// `(fn [x] ..)` as a value. `name` says where it is, for messages.
@@ -99,6 +102,7 @@ pub enum Expr {
     Owned(Node),
 }
 
+@derive(Eq)
 pub struct FieldInit {
     pub at: Pos
     pub name: str
@@ -108,6 +112,7 @@ pub struct FieldInit {
 }
 
 /// `pattern` is Blood text already, because a pattern is never adapted.
+@derive(Eq)
 pub struct Arm {
     pub at: Pos
     pub pattern: str
@@ -118,6 +123,7 @@ pub struct Arm {
 }
 
 /// `name` stands for `field` of `path`; `field` is empty for a value that is there by position.
+@derive(Eq)
 pub struct PatternName {
     pub name: str
     pub path: str
@@ -127,6 +133,7 @@ pub struct PatternName {
 /// `ty` is `.None` when Blood must find the type, and only a guess from a number with `is_guess`.
 /// With `keys`, the binding takes these fields out of a value of type `ty`, and `name` is empty.
 /// `labels` are the same names as the user wrote them.
+@derive(Eq)
 pub struct Binding {
     pub at: Pos
     pub name: str
@@ -137,6 +144,7 @@ pub struct Binding {
     pub init: Node
 }
 
+@derive(Eq)
 pub struct Param {
     pub at: Pos
     pub name: str
@@ -145,6 +153,7 @@ pub struct Param {
 }
 
 /// `T` in `:types [T]`, or `(T std.Ord)` with a rule for the type.
+@derive(Eq)
 pub struct TypeParam {
     pub name: str
     pub bounds: Vec<str>
@@ -179,6 +188,7 @@ pub struct TypeDef {
     pub shape: Shape
 }
 
+@derive(Eq)
 pub struct Defn {
     pub at: Pos
     pub name: str
@@ -266,7 +276,7 @@ priv fn free(n: Node) -> Vec<str> {
             out
         },
         .Match { value, arms } => join_names(free(value), free_arms(arms)),
-        .Each { item, source, keep, body } =>
+        .Each { item, source, keep, body, .. } =>
             join_names(free(source), without_all(join_names(free(keep), free(body)), [item.clone()])),
         .Fold { acc, item, source, body } =>
             join_names(free(acc.init), join_names(free(source), without_all(free(body), [acc.name.clone(), item.clone()]))),
@@ -320,5 +330,33 @@ priv fn literal_type(n: Node) -> Option<str> {
         },
         .Do(xs) => literal_type(xs[xs.len() - 1]),
         _ => .None,
+    }
+}
+
+/// All parts of `n`.
+priv fn inner_nodes(n: Node) -> Vec<Node> {
+    match n.expr {
+        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) | .Name(_) | .Mut(_) | .Give(_) | .Code(_) => [],
+        .Call { args, .. } | .Infix { args, .. } | .Method { args, .. } | .Core { args, .. } => args.clone(),
+        .Join(xs) | .Do(xs) | .Recur(xs) | .Vector(xs) | .Table(xs) => xs.clone(),
+        .Prefix { arg: x, .. } | .Pass(x) | .Assert(x) | .Shown(x) | .Fail(x) | .Clone(x) | .Owned(x) | .Go(x) | .Spread(x) | .Sync(x) | .Store(x)
+        | .Frame { body: x, .. } | .Scoped { body: x, .. } | .As { value: x, .. } | .Defer { step: x, .. } | .Lambda { body: x, .. } | .Field { base: x, .. } => [x.clone()],
+        .If { cond, yes, no } => [cond.clone(), yes.clone(), no.clone()],
+        .IfSome { value, yes, no, .. } => [value.clone(), yes.clone(), no.clone()],
+        .Let { bindings, body } | .Loop { bindings, body } => both([b.init.clone() for b in bindings], [body.clone()]),
+        .Build { fields, base, .. } => both(base, [f.value.clone() for f in fields]),
+        .Match { value, arms } => both([value.clone()], [arm.body.clone() for arm in arms]),
+        .Each { source, keep, body, .. } => [source.clone(), keep.clone(), body.clone()],
+        .Fold { acc, source, body, .. } => [acc.init.clone(), source.clone(), body.clone()],
+        .Provide { layers, body } => {
+            let out = [body.clone()].to_vec()
+            for l in layers { for x in l.args { out.push(x.clone()) } }
+            out
+        },
+        .Try { body, catches } => both([body.clone()], [c.body.clone() for c in catches]),
+        .Tasks { from, arms, .. } => both(from, arms),
+        .Concurrent { limit, calls, .. } => both(limit, calls),
+        .Handled { body, arms, .. } => both([body.clone()], [arm.body.clone() for arm in arms]),
+        .Function { held, .. } => held.clone(),
     }
 }

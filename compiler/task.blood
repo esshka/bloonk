@@ -316,7 +316,7 @@ priv fn own_pmap(mut a: Adapter, at: Pos, item: str, source: Node, body: Node, t
     let items = walked(mut a, source)
     if holds_val(a, item_ty ?? VAL, 0) {
         let x = "bloonk_i"
-        items = Node { at, expr: .Each { item: x, source: source.clone(), keep: Node { at, expr: .Bool(true) }, body: call(at, "bloonk.data.keep", [name_node(at, x)]) } }
+        items = Node { at, expr: .Each { item: x, source: source.clone(), keep: Node { at, expr: .Bool(true) }, body: call(at, "bloonk.data.keep", [name_node(at, x)]), is_whole: true } }
     }
     let own_items = own(mut a, items, .Read, outer)
     // `(conj [] x)` has no type of its own for the function that starts the tasks.
@@ -330,7 +330,7 @@ priv fn own_pmap(mut a: Adapter, at: Pos, item: str, source: Node, body: Node, t
     let result = name_node(at, all)
     if task.returns != task.ty {
         let x = "bloonk_i"
-        result = Node { at, expr: .Each { item: x, source: move result, keep: Node { at, expr: .Bool(true) }, body: back(at, task.ty, x) } }
+        result = Node { at, expr: .Each { item: x, source: move result, keep: Node { at, expr: .Bool(true) }, body: back(at, task.ty, x), is_whole: true } }
     }
     with_results(mut a, at, bindings, [(all, "Vec<${task.returns}>")], result, ty, end, live)
 }

@@ -16,6 +16,7 @@ pub enum Kept {
     Set(Vec<Kept>),
     /// Keys and values in turn.
     Map(Vec<Kept>),
+    Record(str, Vec<Kept>),
 }
 
 pub fn keep(v: Val) -> Kept fails { Bad } {
@@ -30,16 +31,26 @@ pub fn keep(v: Val) -> Kept fails { Bad } {
         .List(xs) => .List([keep(x)? for x in xs]),
         .Vector(xs) => .Vector([keep(x)? for x in xs]),
         .Set(xs) => .Set([keep(x)? for x in xs.items_view()]),
-        .Map(m) => {
-            let out: Vec<Kept> = []
-            for (k, x) in m.entries() {
-                out.push(keep(k)?)
-                out.push(keep(x)?)
-            }
-            .Map(move out)
+        .Map(m) => .Map(kept_entries(m)?),
+        .Record(r) => .Record(r.view().name.clone(), kept_entries(r.view().fields)?),
+        .Lazy(l) => {
+            if is_for_machine(l) { fail bad("a lazy sequence cannot go to another task: use `vec` first") }
+            .List([keep(x)? for x in whole_list(l)?])
         },
         .Fn(_) => fail wrong("data with no function in it, because this goes to another task", v),
     }
+}
+
+/// The failure of `(def name v)` in a REPL.
+pub fn not_kept(name: str, v: Val) -> Bad { bad(if is_endless(v) { "the REPL cannot keep a sequence with no end: write `(defn ${name} [] ..)`" } else { "the REPL cannot keep a function inside a value: write `(defn ${name} [..] ..)`" }) }
+
+priv fn kept_entries(m: Map<Val, Val>) -> Vec<Kept> fails { Bad } {
+    let out: Vec<Kept> = []
+    for (k, x) in m.entries() {
+        out.push(keep(k)?)
+        out.push(keep(x)?)
+    }
+    out
 }
 
 pub fn kept(k: Kept) -> Val {
@@ -59,5 +70,6 @@ pub fn kept(k: Kept) -> Val {
             .Set(move out)
         },
         .Map(xs) => table([kept(x) for x in xs]),
+        .Record(name, xs) => record_of_table(name, table([kept(x) for x in xs])),
     }
 }

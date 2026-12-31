@@ -7,9 +7,10 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
     let n = items.len() - 1
     // `run` has these for more lists, and for no start value.
     if head == "map" && n > 2 || head == "reduce" && n == 2 { return .None }
-    // `map` and `filter` give a vector already.
-    if n == 2 && head == "mapv" { return collection(mut s, at, "map", items)? }
-    if n == 2 && head == "filterv" { return collection(mut s, at, "filter", items)? }
+    if n == 2 && (head == "mapv" || head == "filterv") {
+        let same = collection(mut s, at, if head == "mapv" { "map" } else { "filter" }, items)?
+        return if same is .Some(expr) { .Some(at_once(Node { at, expr: expr.clone() }).expr) } else { .None }
+    }
     if n >= 3 && head == "update" { return .Some(updated(mut s, at, items)?) }
     if n == 2 && head == "into" && !(items[1].kind is .Vector(_) | .Map(_) | .Set(_)) {
         let (kept, names, bindings) = held(mut s, [items[1].clone(), items[2].clone()])?
@@ -57,10 +58,10 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
             let (names, body) = inline_fn(mut s, items[1], 1, head)?
             let item = names[0].clone()
             if head == "map" {
-                .Each { item: move item, source: move source, keep: Node { at, expr: .Bool(true) }, body: move body }
+                .Each { item: move item, source: move source, keep: Node { at, expr: .Bool(true) }, body: move body, is_whole: false }
             } else {
                 let keep = if head == "remove" { Node { at, expr: .Prefix { op: "!", arg: move body } } } else { body }
-                .Each { item: item.clone(), source: move source, keep: move keep, body: Node { at, expr: .Name(item) } }
+                .Each { item: item.clone(), source: move source, keep: move keep, body: Node { at, expr: .Name(item) }, is_whole: false }
             }
         },
         "reduce" => {
@@ -361,6 +362,7 @@ priv fn is_unknown(n: Node, ty: str) -> bool { ty.contains("?") && lacks_type(n)
 
 /// What a loop over `source` walks through.
 priv fn walked(mut a: Adapter, source: Node) -> Node {
+    if is_late(mut a, source) { return at_once(source) }
     let ty = type_of(mut a, source)
     if is_val(ty) || ty is .Some(t) && is_unknown(source, t) { call(source.at, "bloonk.data.items", [source.clone()]) } else { source.clone() }
 }
@@ -384,7 +386,7 @@ priv fn own_each(mut a: Adapter, item: str, source: Node, keep: Node, body: Node
     let new_body = own_slot(mut a, body, slot, .Give, outer)
     if is_block_number(body) && literal_type(body) is .None { new_body = with_whole_type(mut a, body, new_body, slot) }
     a.locals.truncate(kept)
-    .Each { item: item.clone(), source: move new_source, keep: move new_test, body: move new_body }
+    .Each { item: item.clone(), source: move new_source, keep: move new_test, body: move new_body, is_whole: true }
 }
 
 priv fn own_fold(mut a: Adapter, acc: Binding, item: str, source: Node, body: Node, live: Vec<str>) -> Expr {

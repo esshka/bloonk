@@ -277,6 +277,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
     let is_literal = n.expr is .Key(_) | .Vector(_) | .Table(_)
     if ty is .None && (is_literal || !(want is .Drop)) && has_parts(n) && is_val(type_of(mut a, n)) { ty = .Some(VAL) }
     if val_form(mut a, n) is .Some(new) { return own_slot(mut a, new, ty, want, live) }
+    if is_late(mut a, n) { return if want is .Drop || ty is .Some(t) && bare(t) != VAL { own_slot(mut a, at_once(n), ty, want, live) } else { own_slot(mut a, late_form(mut a, n), .Some(VAL), want, live) } }
     if own_open(mut a, n, ty, live) is .Some(done) { return done }
     if ty is .Some(slot) && fitted(mut a, n, slot) is .Some(new) { return own_slot(mut a, new, if new.expr is .Do(_) { .Some(slot.clone()) } else { .None }, want, live) }
     // A block gives its value away, also when the place around it only reads.
@@ -308,7 +309,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             let .Some(calls) = core_call(mut a, at, name, args) else { return n.clone() }
             return own(mut a, if want is .Drop { unread(calls) } else { calls }, want, live)
         },
-        .Each { item, source, keep, body } => own_each(mut a, item, source, keep, body, ty, live),
+        .Each { item, source, keep, body, .. } => own_each(mut a, item, source, keep, body, ty, live),
         .Fold { acc, item, source, body } => own_fold(mut a, acc, item, source, body, live),
         .Build { path, fields, base } => {
             if base.is_empty() || base[0].expr is .Name(_) || fields.all({ f => is_still(f.value) }) {

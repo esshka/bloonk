@@ -154,3 +154,9 @@
       `(let [~all (fn ~all [i#] (case i# ~@(interleave (range (count codes)) codes)))]
          (do ~@(letfn-body names all [] body)))
       `(let ~(vec (interleave names plain)) ~@body))))
+
+(defmacro lazy-seq [& body]
+  `(bloonk.data/later (fn [] ~@body) false))
+
+(defmacro lazy-cat [& colls]
+  `(concat ~@(map (fn [xs] `(lazy-seq ~xs)) colls)))

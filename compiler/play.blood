@@ -112,14 +112,16 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
         let f = expanded[i]
         if f.kind is .Nil && !is_after { is_after = true } else if is_definition(f) {
             top.push(f.clone())
-            if is_after && head_name(f) != VALUE && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
+            if is_after && head_name(f) != VALUE && !is_extension(f) && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
         } else if is_after { steps.push(f.clone()) }
     }
     let is_step = [false for _ in top]
     for s in steps { top.push(s.clone()); is_step.push(true) }
     let opened = with_effects(top, ["perform", "handle"])?
     steps = [opened[i].clone() for i in 0..opened.len() if is_step[i]]
-    top = open_multis(latest([opened[i].clone() for i in 0..opened.len() if !is_step[i]]))?
+    let (functions, ready_steps) = opened_types(latest([opened[i].clone() for i in 0..opened.len() if !is_step[i]]), steps)?
+    top = functions
+    steps = ready_steps
     let checked = top.clone()
     if !steps.is_empty() { checked.push(line_function(steps[0].at, steps)) }
     check_defined(checked)?
@@ -131,7 +133,7 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
         let ready = lowered(mut g, mut scope, steps[i])?
         if ready.kind is .List(xs) && head_name(ready) == "bloonk_session/put" && xs[1].kind is .Text(name) && xs[3].kind is .Text(shown) {
             let v = play_step(mut g, xs[2], mut out)?
-            if (try bloonk.data.keep(v)) is .Err(_) { fail bloonk.data.bad("the REPL cannot keep a function inside a value: write `(defn ${name} [..] ..)`") }
+            if (try bloonk.data.keep(v)) is .Err(_) { fail bloonk.data.not_kept(name, v) }
             g.values.insert(name.clone(), move v)
             out.push("${shown}\n")
         } else {
@@ -139,7 +141,7 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
             if i + 1 == steps.len() { out.push("${bloonk.data.edn(v)}\n") }
         }
     }
-    if !names.is_empty() || group.any({ f => head_name(f) == "def" || is_require(f) }) { session = "${session.trim_end()}\n${group_text(line, mine, group)}" }
+    if !names.is_empty() || group.any({ f => head_name(f) == "def" || is_require(f) || is_extension(f) }) { session = "${session.trim_end()}\n${group_text(line, mine, group)}" }
     for name in names { out.push("#'user/${name}\n") }
     if names.is_empty() && steps.is_empty() { out.push("nil\n") }
     true
@@ -162,7 +164,7 @@ priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>, why: str = "needs the
         .Vector(items) if is_channel_params(items) => (),
         .Key(k) if k == "-" => fail problem(f.at, "a type ${why}"),
         // A `` ` `` becomes calls of `bloonk.data`.
-        .Sym(name) if name.len() > 1 && name != "clojure.lang.ExceptionInfo" && !name.starts_with("bloonk.data/") && !is_task_word(name) && async_name(aliases, name) is .None && !unalias(aliases, name).starts_with(STRING_HOME) && (name.contains("/") || name.contains(".")) => fail problem(f.at, "`${name}` ${why}"),
+        .Sym(name) if name.len() > 1 && name != "clojure.lang.ExceptionInfo" && kind_name(name) is .None && !name.starts_with("bloonk.data/") && !is_task_word(name) && async_name(aliases, name) is .None && !unalias(aliases, name).starts_with(STRING_HOME) && !(name.ends_with(".") && is_upper(name)) && (name.contains("/") || name.contains(".")) => fail problem(f.at, "`${name}` ${why}"),
         .List(items) => {
             if is_quoted(f) { return }
             let head = head_name(f)
@@ -304,25 +306,28 @@ priv const WITH: str = "sort-with'"
 
 /// Makes the code of each function of `core/functions.bloonk` that `forms` need, and of the ones that these need.
 priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
-    let all = read(if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { "${CORE_FUNCTIONS}${TRAFFIC}" } else { CORE_FUNCTIONS })?
+    // Each function starts on a line of its own. Only the ones that are needed are read, because that takes time.
+    let all = (if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { "${CORE_FUNCTIONS}\n${TRAFFIC}" } else { CORE_FUNCTIONS }).split("\n(defn ")
+    let chosen: Vec<Form> = []
     let used: Vec<str> = []
     for f in forms { note_names(f, mut used) }
     if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { for name in ["pass_on'", "put_all'", "take_all'", "deal'", "collect'"] { used.push(name.clone()) } }
+    if forms.any({ f => makes_lazy(f) }) { for name in LAZY_CODES { used.push(name.clone()) } }
     let is_in = [false for _ in all]
     let is_done = false
     while !is_done {
         is_done = true
         for (name, helper) in [("map", MANY), ("reduce", FIRST), ("sort", WITH)] { if used.contains(name) && !used.contains(helper) { used.push(helper.clone()) } }
         for i in 1..all.len() {
-            let .List(items) = all[i].kind else { continue }
-            if is_in[i] || !(items[1].kind is .Sym(name) && used.contains(name)) { continue }
+            if is_in[i] || !used.contains(all[i][..all[i].find(" ") ?? 0]) { continue }
             is_in[i] = true
             is_done = false
-            note_names(all[i], mut used)
+            let f = read("(defn ${all[i]}")?[0].clone()
+            note_names(f, mut used)
+            chosen.push(move f)
         }
     }
     let from = g.codes.len()
-    let chosen = [all[i].clone() for i in 0..all.len() if is_in[i]]
     for f in expand_all(chosen, [], Map.new())?.forms {
         let .List(items) = f.kind else { continue }
         let .Sym(name) = items[1].kind else { continue }
@@ -331,6 +336,21 @@ priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
         g.core.insert(name.clone(), n)
     }
     for i in from..g.codes.len() { g.codes[i].is_core = true }
+}
+
+/// The functions that `lazy_name` and `begin_whole` of the runtime call by their names.
+priv const LAZY_CODES: [str; 14] = [
+    "whole'", "count-up'", "repeat-later'", "map-later'", "map-all-later'", "filter-later'", "concat-later'", "concat-all-later'", "interleave-later'", "interpose-later'",
+    "partition-later'", "partition-all-later'", "distinct-later'", "zipmap-later'",
+]
+
+/// True for code that can make a lazy sequence. All others come from one of these.
+priv fn makes_lazy(f: Form) -> bool {
+    match f.kind {
+        .Sym(name) => match name { "bloonk.data/later" | "iterate" | "cycle" | "repeatedly" | "repeat" | "range" => true, _ => false },
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => !is_quoted(f) && xs.any({ x => makes_lazy(x) }),
+        _ => false,
+    }
 }
 
 /// Each list of parameters without its `{:needs [..]}`, which says nothing here.

@@ -58,6 +58,11 @@ priv fn weight(v: Val, depth: u64 = 0) -> u64 fails { Bad } {
         .Set(xs) => 1 + weights(xs.items_view(), depth)?,
         .Map(m) => 1 + weights(m.keys_view(), depth)? + weights(m.values_view(), depth)?,
         .Fn(f) => 1 + weights(f.held, depth)?,
+        .Record(r) => {
+            let m = r.view()
+            2 + m.name.len() / 16 + weights(m.fields.keys_view(), depth)? + weights(m.fields.values_view(), depth)?
+        },
+        .Lazy(l) => 1 + weights(l.ready, depth)? + weights(l.code.held, depth)?,
     }
 }
 
@@ -108,7 +113,7 @@ priv fn cost_of(name: str, args: Vec<Val>) -> u64 fails { Bad } {
 
 priv fn size_of(v: Val) -> u64 { if v is .Int(i) && i > 0 { i.to_u64() } else { 0 } }
 
-priv fn parts_of(v: Val) -> u64 { match v { .List(xs) | .Vector(xs) => xs.len(), .Set(xs) => xs.len(), .Map(m) => m.len(), .Text(s) => s.len(), _ => 0 } }
+priv fn parts_of(v: Val) -> u64 { match v { .List(xs) | .Vector(xs) => xs.len(), .Set(xs) => xs.len(), .Map(m) => m.len(), .Record(r) => r.view().fields.len(), .Lazy(l) => l.ready.len(), .Text(s) => s.len(), _ => 0 } }
 
 /// How many numbers `range` makes. A step that is too small next to a number with a point never ends.
 priv fn range_size(args: Vec<Val>) -> u64 {

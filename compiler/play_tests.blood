@@ -120,3 +120,18 @@ test "no text can break the page" {
         assert answer_line(Asked { session: said.session, values: said.values, line: "[1 (count [1 2])]" }).out == "[1 2]\n"
     }
 }
+
+test "lazy sequences on the page" {
+    assert on_page(["(take 3 (map inc (range)))", "(range)", "(count (range))", "(= (take-while (fn [x] (< x 2)) (range)) [0 1])"]) == "[1 2 3]\n(0 1 2 3 4 5 6 7 8 9 ...)\nfailed: this sequence has no end: use `take` to get a part of it\ntrue\n"
+    assert on_page(["(defn fibs [a b] (lazy-seq (cons a (fibs b (+ a b)))))", "(let [[a & more] (fibs 1 2)] [a (take 3 more)])"]) == "#'user/fibs\n[1 [2 3 5]]\n"
+    // The code of a sequence can fail, and a `catch` gets it.
+    assert on_page(["(try (first (map (fn [x] (quot 1 x)) (range))) (catch Exception e (ex-message e)))"]) == "\"a number cannot be divided by zero\"\n"
+    // A value keeps only items, and no code.
+    assert on_page(["(def xs (take-while (fn [x] (< x 2)) (range)))", "xs", "(def ys (range))"]) == "#'user/xs\n(0 1)\nfailed: the REPL cannot keep a sequence with no end: write `(defn ys [] ..)`\n"
+}
+
+test "records on the page" {
+    let start = ["(defprotocol Shape (area [this]))", "(defrecord Circle [r] Shape (area [_] (* 3 r r)))", "(def c (->Circle 2))"]
+    assert on_page(both(start.to_vec(), ["[(area c) c (instance? Circle c)]", "(extend-type String Shape (area [s] (count s)))", "(map area [c \"ab\"])", "(defrecord Circle [r] Shape (area [_] r))", "(area c)"].to_vec()))
+        == "#'user/Shape\n#'user/Circle\n#'user/c\n[12 #user.Circle{:r 2} true]\nnil\n[12 2]\n#'user/Circle\n2\n"
+}

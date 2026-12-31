@@ -199,6 +199,7 @@ priv fn built_type(mut a: Adapter, path: str, args: Vec<Node>) -> Option<str> {
 
 /// The type of the items of a vector.
 priv fn item_type(mut a: Adapter, source: Node) -> Option<str> {
+    if is_late(mut a, source) { return item_type(mut a, at_once(source)) }
     let .Some(ty) = type_of(mut a, source) else { return .None }
     if bare(ty) == VAL || is_unknown(source, ty) { return .Some(VAL) }
     let args = type_args(ty)
@@ -372,6 +373,7 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
         },
         .Core { name, args } => core_type(mut a, name, args),
         .Each { item, source, body, .. } => {
+            if is_late(mut a, n) { return .Some(VAL) }
             let item_ty = item_type(mut a, source)
             push_local(mut a, item, true, move item_ty)
             let ty = type_of(mut a, body)

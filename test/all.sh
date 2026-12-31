@@ -227,7 +227,8 @@ attacks() {
     folder=$(own_folder test/attacks.bloonk)
     ./bloonk build "$folder/attacks.bloonk" -o "$folder/attacks" || return 1
     got=$("$folder/attacks" 2>&1)
-    [ "$got" = '182 functions: {:ok 177, the code needs more memory than it can have 5}' ] || { echo "$got"; return 1; }
+    [ "$got" = '187 functions: {:ok 182, the code needs more memory than it can have 5}
+187 functions with no end' ] || { echo "$got"; return 1; }
 }
 
 # Transactions mean the same as in Clojure.
@@ -299,7 +300,7 @@ job embedded embedded
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
-for name in sum numbers collections edn functions macros daily failures tasks text orders refs methods; do
+for name in sum numbers collections edn functions macros daily failures tasks text orders refs methods records lazy; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
 job clojure-channels clojure -Sdeps "$core_async" -M test/clojure.clj examples/channels.bloonk
@@ -341,6 +342,10 @@ Bo pays 5'
 job functions example functions '[11 12 13]'
 job methods example methods 'Hi, Ann!
 3.14    10|'
+job records example records '12 a circle of 2
+#demo.records.User{:name Ann, :age 42}'
+job lazy example lazy '[2 3 5 7 11 13 17 19 23 29]
+steps from 27: 111'
 job text-example example text 'art-text
 Hi, friend Ann! You gave us 1 facts.'
 job users example users

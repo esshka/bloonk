@@ -13,34 +13,6 @@ priv struct Walk {
 /// True for a function that runs in the machine.
 priv fn is_for_machine(f: Signature) -> bool { f.needs.any({ n => n == TASKS || n.ends_with(".Tasks") }) || f.types.any({ t => last_part(bare(t)) == "Chan" }) }
 
-/// All parts of `n`.
-priv fn inner_nodes(n: Node) -> Vec<Node> {
-    match n.expr {
-        .Unit | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) | .Name(_) | .Mut(_) | .Give(_) | .Code(_) => [],
-        .Call { args, .. } | .Infix { args, .. } | .Method { args, .. } | .Core { args, .. } => args.clone(),
-        .Join(xs) | .Do(xs) | .Recur(xs) | .Vector(xs) | .Table(xs) => xs.clone(),
-        .Prefix { arg: x, .. } | .Pass(x) | .Assert(x) | .Shown(x) | .Fail(x) | .Clone(x) | .Owned(x) | .Go(x) | .Spread(x) | .Sync(x) | .Store(x)
-        | .Frame { body: x, .. } | .Scoped { body: x, .. } | .As { value: x, .. } | .Defer { step: x, .. } | .Lambda { body: x, .. } | .Field { base: x, .. } => [x.clone()],
-        .If { cond, yes, no } => [cond.clone(), yes.clone(), no.clone()],
-        .IfSome { value, yes, no, .. } => [value.clone(), yes.clone(), no.clone()],
-        .Let { bindings, body } | .Loop { bindings, body } => both([b.init.clone() for b in bindings], [body.clone()]),
-        .Build { fields, base, .. } => both(base, [f.value.clone() for f in fields]),
-        .Match { value, arms } => both([value.clone()], [arm.body.clone() for arm in arms]),
-        .Each { source, keep, body, .. } => [source.clone(), keep.clone(), body.clone()],
-        .Fold { acc, source, body, .. } => [acc.init.clone(), source.clone(), body.clone()],
-        .Provide { layers, body } => {
-            let out = [body.clone()].to_vec()
-            for l in layers { for x in l.args { out.push(x.clone()) } }
-            out
-        },
-        .Try { body, catches } => both([body.clone()], [c.body.clone() for c in catches]),
-        .Tasks { from, arms, .. } => both(from, arms),
-        .Concurrent { limit, calls, .. } => both(limit, calls),
-        .Handled { body, arms, .. } => both([body.clone()], [arm.body.clone() for arm in arms]),
-        .Function { held, .. } => held.clone(),
-    }
-}
-
 /// The work of `target` in the machine. `.None` for a function that needs no channel.
 priv fn traffic_of(target: str) -> Option<bloonk.data.Traffic> {
     .Some(match target {
@@ -156,7 +128,7 @@ priv fn walk(mut a: Adapter, mut w: Walk, n: Node, slot: Option<str>, wants: boo
             add_step(mut w, .Jump(w.maker.start))
         },
         .Match { value, arms } => walk_match(mut a, mut w, at, value, arms, slot, wants),
-        .Each { item, source, keep, body } => walk_each(mut a, mut w, item, source, keep, body),
+        .Each { item, source, keep, body, .. } => walk_each(mut a, mut w, item, source, keep, body),
         .Fold { acc, item, source, body } => walk_fold(mut a, mut w, acc, item, source, body, wants),
         .Try { body, catches } => walk_try(mut a, mut w, body, catches, slot, wants),
         .Go(body) => walk_go(mut a, mut w, at, body, wants),

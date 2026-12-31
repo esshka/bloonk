@@ -79,7 +79,8 @@ test "a function that calls one that can fail can fail too" {
 }
 
 test "a loop over a Val, and a loop that makes one" {
-    assert body_of("(map inc x)")? == "val([add(bloonk_item0, Val.Int(1))? for bloonk_item0 in items(x)?])"
+    assert body_of("(mapv inc x)")? == "val([add(bloonk_item0, Val.Int(1))? for bloonk_item0 in items(x)?])"
+    assert body_of("(map inc (range 3))")? == "val([add(bloonk_item0, Val.Int(1))? for bloonk_item0 in items(run(\"range\", [Val.Int(3)])?)?])"
     assert body_of("(loop [i 0] (if (> i 3) i (recur (+ i x))))")?.starts_with("loop (i = Val.Int(0)) {")
     assert body_of("(loop [i 0, out []] (if (= i n) nil (recur (inc i) (conj out i))))")?.starts_with("loop (i: i64 = 0, out: Vec<i64> = []) {")
 }

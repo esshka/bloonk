@@ -93,6 +93,8 @@ priv fn call_comp(held: Vec<Val>, args: Vec<Val>) -> Val fails { Bad } {
 
 /// `(apply f a b xs)` from `[f a b xs]`.
 pub fn apply(xs: Vec<Val>) -> Val fails { Bad } {
+    let other = lazy_name("apply", lent(xs))
+    if !other.is_empty() { return run_later(other, .List(xs.clone()))? }
     let args = [xs[i].clone() for i in 1..xs.len() - 1]
     for x in items(xs[xs.len() - 1])? { args.push(x.clone()) }
     call(xs[0], args)?
@@ -100,11 +102,15 @@ pub fn apply(xs: Vec<Val>) -> Val fails { Bad } {
 
 /// Item `i` of `v`, or `nil` when there is none.
 pub fn item(v: Val, i: u64) -> Val fails { Bad } {
-    match v { .List(xs) | .Vector(xs) => xs.get_cloned(i) ?? .Nil, _ => items(v)?.get_cloned(i) ?? .Nil }
+    match v { .List(xs) | .Vector(xs) => xs.get_cloned(i) ?? .Nil, .Lazy(l) => item(.List(ready(grow(l.clone(), i + 1)?)?), i)?, _ => items(v)?.get_cloned(i) ?? .Nil }
 }
 
 /// What is in `v` from item `i` on, or `nil` when there is nothing.
-pub fn after(v: Val, i: u64) -> Val fails { Bad } { rest_from(items(v)?, i) }
+pub fn after(v: Val, i: u64) -> Val fails { Bad } {
+    let .Lazy(l) = v else { return rest_from(items(v)?, i) }
+    let grown = grow(l.clone(), i + 1)?
+    if grown is .Lazy(_) { without_first(grown, i) } else { rest_from(items(grown)?, i) }
+}
 
 /// Clojure's functions that can be a value, such as `+` in `(partial + 1)`.
 pub const CORE: [str; 53] = [
@@ -122,7 +128,9 @@ pub fn core(name: str) -> Val {
 }
 
 /// Calls one of the functions in `CORE` or `MORE`. It only borrows the values, so that `(nth xs i)` does not copy `xs`.
-pub fn run(name: str, args: [view Val]) -> Val fails { Bad } {
+pub fn run(name: str, args: [view Val]) -> Val fails { Bad } { if has_lazy(args) { run_lazy(name, args)? } else { run_plain(name, args)? } }
+
+priv fn run_plain(name: str, args: [view Val]) -> Val fails { Bad } {
     let n = args.len()
     match name {
         "+" => fold(.Int(0), args, { a, b => try add(a, b) })?,
@@ -187,9 +195,9 @@ pub fn run(name: str, args: [view Val]) -> Val fails { Bad } {
         "vec" if n == 1 => .Vector(items(args[0])?),
         "symbol" if n == 1 => .Sym(name_of(args[0])?),
         "name" if n == 1 => .Text(name_of(args[0])?),
-        "seq?" if n == 1 => .Bool(args[0] is .List(_)),
+        "seq?" if n == 1 => .Bool(args[0] is .List(_) | .Lazy(_)),
         "vector?" if n == 1 => .Bool(args[0] is .Vector(_)),
-        "map?" if n == 1 => .Bool(args[0] is .Map(_)),
+        "map?" if n == 1 => .Bool(args[0] is .Map(_) | .Record(_)),
         "symbol?" if n == 1 => .Bool(args[0] is .Sym(_)),
         "keyword?" if n == 1 => .Bool(args[0] is .Key(_)),
         "string?" if n == 1 => .Bool(args[0] is .Text(_)),

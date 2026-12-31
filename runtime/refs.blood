@@ -139,7 +139,7 @@ priv fn whole_get_in(r: Ref, ks: Val) -> Val fails { Bad } { call(core("get-in")
 pub fn ref_contains(r: Ref, k: Val) -> bool fails { Bad } {
     let found: Option<bool> = r.db.with { s =>
         let m = seen(s, r.id)
-        if !(m is .Map(_) | .Set(_) | .Vector(_)) { Option.None } else {
+        if !(m is .Map(_) | .Record(_, _) | .Set(_) | .Vector(_)) { Option.None } else {
             let from = heap_mark(s.heap)
             let key = try put_in(mut s.heap, k)
             let has = if key is .Ok(held) { held_find(s.heap, m, held) is .Some(_) } else { false }
@@ -265,7 +265,7 @@ pub fn part_count(db: std.sync.Mutex<Store>, m: Held) -> i64 fails { Bad } {
 }
 
 pub fn part_contains(db: std.sync.Mutex<Store>, m: Held, k: Val) -> bool fails { Bad } {
-    if !(m is .Map(_) | .Set(_) | .Vector(_)) { return contains(part_val(db, m), k)? }
+    if !(m is .Map(_) | .Record(_, _) | .Set(_) | .Vector(_)) { return contains(part_val(db, m), k)? }
     let key = (try part_of(db, k)).ok() ?? return false
     db.with { s => held_find(s.heap, m, key) is .Some(_) }
 }

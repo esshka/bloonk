@@ -1,0 +1,64 @@
+namespace bloonk
+
+priv const SHAPE: str = "(defprotocol Shape (area [this]) (scale [this n] [this n m]))\n(defrecord Circle [r] Shape (area [_] (* 3 r r)) (scale [c n] (assoc c :r n)))\n"
+
+test "a protocol picks the code by the type" {
+    let out = dynamic("${SHAPE}(extend-protocol Shape Object (area [_] 0) nil (area [_] 1) Number (area [n] n))\n(defn main [] nil)")?
+    // A record comes first, and `Object` last.
+    let at = [out.find("has_type(bloonk_arg1, \"${name}\")") ?? 0 for name in ["t.a.Circle", "nil", "Number", "Object"]]
+    assert at[0] > 0 && at[0] < at[1] && at[1] < at[2] && at[2] < at[3]
+    assert out.contains("fail no_type(\"area\", \"Shape\", bloonk_arg1)")
+    // The code of a method sees the fields that it uses.
+    assert out.contains("pub fn area_for_Circle(bloonk_arg0: Val) -> Val\n    fails { Bad }\n{\n    let r = get(bloonk_arg0, Val.Key(\"r\"));")
+    assert out.contains("pub fn scale_for_Circle(c: Val, n: Val) -> Val\n    fails { Bad }\n{\n    let bloonk_v0: Val = c.clone();")
+    // Nobody has a method for three values, so this one always fails.
+    assert out.contains("pub fn scale_3(bloonk_arg1: Val, bloonk_arg2: Val, bloonk_arg3: Val) -> Val")
+}
+
+test "a record has two functions that make it" {
+    let out = dynamic("(defrecord User [name :- str age])")?
+    assert out.contains("pub fn __GT_User(name: str, age: Val) -> Val")
+    assert out.contains("record_from(\"t.a.User\", table([Val.Key(\"name\"), val(name), Val.Key(\"age\"), age.clone()]))?")
+    assert out.contains("pub fn map__GT_User(bloonk_arg1: Val) -> Val")
+}
+
+test "questions about types" {
+    let out = dynamic("${SHAPE}(extend-type String Shape (area [s] 1))\n(defn f [x] (instance? Circle x))\n(defn g [x] (satisfies? Shape x))\n(defn h [] (Circle. 1))\n(defn k [x] (instance? clojure.lang.Keyword x))")?
+    assert out.contains("has_type(x, \"t.a.Circle\")") && out.contains("has_type(x, \"t.a.Circle String\")") && out.contains("__GT_Circle(Val.Int(1))?") && out.contains("has_type(x, \"Keyword\")")
+    let other = read("(ns t.a (:require [o.b :as b :refer [Rect]]))\n(defn f [x] [(instance? b/Circle x) (instance? Rect x)])")?
+    let shown = std.text.join([form_text(f) for f in open_records(other)?], "\n")
+    assert shown.contains("(bloonk.data/has_type x \"o.b.Circle\")") && shown.contains("(bloonk.data/has_type x \"o.b.Rect\")")
+    // Quoted code is data.
+    assert form_text(open_records(read("(ns t.a) (defn f [] '(instance? A 1))")?)?[1]) == "(defn f [] (quote (instance? A 1)))"
+}
+
+test "methods can say what they need" {
+    let out = dynamic("(defprotocol P (f [x]))\n(defrecord A [] P (f [_] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println 1)))\n(defrecord B [] P (f [_] 2))")?
+    assert out.contains("pub fn f(bloonk_arg1: Val) -> Val\n    needs { std.sys.Stdio }\n    fails { std.sys.IoError, Bad }")
+}
+
+test "a later extension takes the place of the one before it" {
+    let forms = open_records(read("(ns t.a) (defprotocol P (f [x])) (extend-type String P (f [_] 1)) (extend-type String P (f [_] 2))")?)?
+    assert std.text.join([form_text(forms[i]) for i in 2..forms.len()], " ") == "(defn f-for-String [_] 2)"
+}
+
+test "what records and protocols refuse" {
+    assert refused("(extend-type String Shape (area [s] 1))").contains("there is no `(defprotocol Shape ..)` in this file")
+    assert refused("${SHAPE}(defrecord A [] Shape (size [_] 1))").contains("the protocol `Shape` has no method `size`")
+    assert refused("${SHAPE}(defrecord A [] Shape (area [_ x] 1))").contains("`area` of `Shape` takes 1 values here, and not 2")
+    assert refused("${SHAPE}(defrecord A [] (area [_] 1))").contains("the name of a protocol comes before its methods")
+    assert refused("${SHAPE}(defrecord A [] Object (toString [_] \"\"))").contains("methods of `Object`")
+    assert refused("${SHAPE}(defrecord Circle [x])").contains("`Circle` is defined twice")
+    assert refused("${SHAPE}(defstruct Circle [x :- i64])").contains("`Circle` is defined twice")
+    assert refused("${SHAPE}(defn f [x] (instance? Nope x))").contains("there is no `(defrecord Nope ..)` in this file")
+    assert refused("(defrecord a [x])").contains("starts with a capital letter")
+    assert refused("(defrecord A x)").contains("write this as `(defrecord Name [field ..]")
+    assert refused("(defprotocol P (f []))").contains("needs a first value")
+    assert refused("(defn f [] (defrecord A []))").contains("can only be at the top level")
+    assert refused("(defn f [x] (map instance? x))").contains("takes the name of a type and a value")
+}
+
+test "in a session, extensions stay and a new record takes the place of the old one" {
+    let forms = read("(defrecord A [x]) (extend-type A P (f [_] 1)) (extend-type A Q (g [_] 1)) (defrecord A [y])")?
+    assert std.text.join([form_text(f) for f in latest(forms)], " ") == "(extend-type A P (f [_] 1)) (extend-type A Q (g [_] 1)) (defrecord A [y])"
+}

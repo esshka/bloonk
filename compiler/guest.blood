@@ -41,8 +41,10 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
     let top: Vec<Form> = []
     let body = [sym(start, "do")].to_vec()
     for f in all { if is_definition(f) || head_name(f) == "ns" { top.push(f.clone()) } else if !(f.kind is .Nil && f.at == ns.at) { body.push(f.clone()) } }
-    top = open_multis(top)?
     let steps = list(start, body)
+    let opened = open_multis(open_records(both(top, [steps.clone()]))?)?
+    steps = opened.pop() ?? steps
+    top = opened
     check_effects(both(top, [steps.clone()]), effects)?
     let checked = both(top, [line_function(start, [steps.clone()])])
     check_defined(checked)?

@@ -1,0 +1,83 @@
+namespace bloonk.data
+
+/// The numbers from `held[0]` on. Each step gives as many as `held[1]` says, and after `held[2]` comes the end.
+priv fn count_on(held: Vec<Val>, _args: Vec<Val>) -> Val fails { Bad } {
+    let from = Data.from_val<i64>(held[0])?
+    let size = Data.from_val<i64>(held[1])?
+    let end = Data.from_val<i64>(held[2])?
+    if from > end { fail bad("too far") }
+    let part = [Val.Int(i) for i in from..std.num.min(from + size, end)]
+    if from + size > end { .List(part) } else { put_before(part, numbers(from + size, size, end)) }
+}
+
+priv fn numbers(from: i64, size: i64, end: i64) -> Val {
+    .Lazy(Lazy { ready: [], code: Function { name: "numbers", takes: 0, has_rest: false, code: { held, args => try count_on(held, args) }, held: [.Int(from), .Int(size), .Int(end)] }, is_endless: false })
+}
+
+/// `n` items, and then code that fails.
+priv fn broken(n: i64) -> Val {
+    let code = Function { name: "broken", takes: 0, has_rest: false, code: { _, _ => .Err(bad("no more")) }, held: [] }
+    .Lazy(Lazy { ready: [Val.Int(i) for i in 0..n], code, is_endless: false })
+}
+
+test "a lazy sequence is equal to a list with the same items" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(40).to_i64()
+    let a = numbers(0, random.pick(9).to_i64() + 1, n)
+    let b = numbers(0, random.pick(9).to_i64() + 1, n)
+    let whole = Val.Vector([Val.Int(i) for i in 0..n])
+    assert a == whole && whole == a && a == b
+    assert std.Hash.hash(a) == std.Hash.hash(whole)
+    assert edn(a) == edn(.List(items(whole)?))
+    let other = numbers(0, 3, n + 1)
+    assert a != other && other != whole && whole != other
+    assert to<Vec<i64>>(a)? == [i for i in 0..n]
+}
+
+test "each part of a lazy sequence is the same as of a list" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(12).to_i64()
+    let late = numbers(0, random.pick(4).to_i64() + 1, n)
+    let now = Val.List(items(late)?)
+    let k = Val.Int(random.pick(15).to_i64() - 1)
+    for name in ["first", "second", "rest", "next", "seq", "empty?", "count", "vec", "last", "reverse", "not-empty", "sort"] {
+        assert run(name, lent([late.clone()]))? == run(name, lent([now.clone()]))?
+    }
+    for name in ["take", "drop", "split-at", "cons"] { assert run(name, lent([k.clone(), late.clone()]))? == run(name, lent([k.clone(), now.clone()]))? }
+    for name in ["nth", "conj"] { assert run(name, lent([late.clone(), k.clone(), .Nil]))? == run(name, lent([now.clone(), k.clone(), .Nil]))? }
+    let i = random.pick(9)
+    assert item(late, i)? == item(now, i)? && after(late, i)? == after(now, i)?
+}
+
+test "only the items that somebody needs are made" {
+    let xs = broken(2)
+    assert run("take", lent([.Int(2), xs.clone()]))? == .Vector([.Int(0), .Int(1)])
+    assert item(xs, 1)? == .Int(1)
+    assert run("rest", lent([xs.clone()]))? is .Lazy(_)
+    assert (try run("take", lent([.Int(3), xs.clone()]))) is .Err(e) && e.message == "no more"
+    assert (try items(xs)) is .Err(_)
+    assert xs != Val.Vector([.Int(5)])
+    assert edn(xs) == "#<failed: no more>"
+}
+
+test "a sequence with no end" {
+    let xs = run("range", [])?
+    assert edn(xs) == "(0 1 2 3 4 5 6 7 8 9 ...)" && "${xs}" == edn(xs)
+    assert xs == xs && xs != Val.Vector([.Int(0)])
+    assert (try items(xs)) is .Err(e) && e.message == NO_END
+    assert (try keep(xs)) is .Err(_)
+    assert keep(numbers(0, 2, 3))? == Kept.List([.Int(0), .Int(1), .Int(2)])
+}
+
+test "a record is a map with a type" {
+    let a = record_from("t.a.P", read_edn("{:x 1}")?)?
+    assert a != read_edn("{:x 1}")? && read_edn("{:x 1}")? != a && a != record_from("t.a.Q", read_edn("{:x 1}")?)?
+    assert edn(a) == "#t.a.P{:x 1}" && read_edn(edn(a))? == a && kept(keep(a)?) == a
+    let b = a.clone()
+    assoc(mut b, .Key("y"), .Int(2))?
+    conj(mut b, read_edn("[:z 3]")?)?
+    assert edn(b) == "#t.a.P{:x 1, :y 2, :z 3}" && get(b, .Key("y")) == .Int(2) && count(b)? == 3
+    dissoc(mut b, .Key("q"))?
+    assert b is .Record(_)
+    dissoc(mut b, .Key("x"))?
+    assert b == read_edn("{:y 2 :z 3}")?
+    assert (try read_edn("#t.a.P[1]")) is .Err(_) && (try read_edn("#inst \"2026\"")) is .Err(_)
+}

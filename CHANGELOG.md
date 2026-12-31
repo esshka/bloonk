@@ -7,6 +7,16 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Use lazy sequences: `lazy-seq`, `lazy-cat`, `iterate`, `cycle`, `(range)`, `(repeat x)`, `(repeatedly f)`, `doall` and `dorun`. `map`, `filter` and the other list functions make only the items that you need from them. The [guide](GUIDE.md#lazy-sequences) shows it.
+- Use protocols and records: `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `instance?`, `satisfies?` and `record?`. All methods must be in the file of their protocol. The [guide](GUIDE.md#protocols-and-records) says what is different from Clojure.
+
+### Changed
+
+- The names `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `instance?`, `satisfies?`, `lazy-seq` and `lazy-cat` are forms now. If your code has a function or a local with one of these names, rename it.
+- `map`, `filter` and `remove` on plain data give plain data, and not a `(Vec Val)`, because the result can be lazy. If you call a method of Blood on the result, such as `(.len (map f xs))`, write `mapv` or `filterv`, or give it a type: `(let [ys :- (Vec Val) (map f xs)] ..)`.
+
 ## [0.25.2] - 2026-12-31
 
 ### Fixed

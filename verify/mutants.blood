@@ -381,7 +381,7 @@ fn breaks() -> Vec<Break> { [
         broken: r#"if is_fixed(out[k]) && i > 99 { out[k] = named_form(mut w, out[k]) }"#,
     },
     Break {
-        what: "filter keeps all inside of a Blood function", file: "compiler/plan.blood", check: .Inside(1),
+        what: "filter keeps all inside of a Blood function", file: "compiler/plan.blood", check: .Inside(3),
         right: r#"if !(keep.expr is .Bool(true)) {"#,
         broken: r#"if keep.expr is .Unit {"#,
     },
@@ -452,5 +452,35 @@ fn breaks() -> Vec<Break> { [
         what: "a tap gets the values of all topics", file: "runtime/mult.blood", check: .Channels(1),
         right: r#"if t.topic == g.topic { s.open.push"#,
         broken: r#"if t.topic == g.topic || !(t.topic is .Nil) { s.open.push"#,
+    },
+    Break {
+        what: "a lazy sequence gives its first item again", file: "runtime/lazy.blood", check: .Laws("runtime/lazy_tests.blood"),
+        right: r#"for i in n..l.ready.len()]"#,
+        broken: r#"for i in n * 0..l.ready.len()]"#,
+    },
+    Break {
+        what: "a lazy sequence is equal to a longer list", file: "runtime/lazy.blood", check: .Laws("runtime/lazy_tests.blood"),
+        right: r#"{ return xs.len() == ys.len() }"#,
+        broken: r#"{ return true }"#,
+    },
+    Break {
+        what: "a record is equal to one of another type", file: "runtime/data.blood", check: .Laws("runtime/lazy_tests.blood"),
+        right: r#"x.view().name == y.view().name && same_entries"#,
+        broken: r#"same_entries"#,
+    },
+    Break {
+        what: "a method for `Object` hides all others", file: "compiler/record.blood", check: .Laws("compiler/record_tests.blood"),
+        right: r#"if all.contains(k) { out.push(k.clone()) }"#,
+        broken: r#"if all.contains(k) { out.insert(0, k.clone()) ?? () }"#,
+    },
+    Break {
+        what: "a machine gives a function a sequence that is too short", file: "runtime/lazy_steps.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"if n > l.ready.len() { n } else { 0 }"#,
+        broken: r#"if n > l.ready.len() + 1 { n } else { 0 }"#,
+    },
+    Break {
+        what: "a `map` with code of its own needs the end of each list", file: "compiler/lazy.blood", check: .Forms,
+        right: r#"if is_whole || !is_val"#,
+        broken: r#"if keep.expr is .Bool(true) || is_whole || !is_val"#,
     },
 ] }
