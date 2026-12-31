@@ -23,8 +23,8 @@ pub linear struct Hub {
     priv mults: Map<u64, Mult>
 }
 
-/// `failure` is for the result of a `go` that failed.
-priv struct Cell { frame: u64, room: u64, when_full: Full, items: Vec<Kept>, is_closed: bool, ends_at: Option<u64>, failure: Option<Bad> }
+/// `failure` is for the result of a `go` that failed, and for `flow`, see `chan_flow.blood`.
+priv struct Cell { frame: u64, room: u64, when_full: Full, items: Vec<Kept>, is_closed: bool, ends_at: Option<u64>, failure: Option<Bad>, flow: Flow = .None }
 
 /// What a put does when there is no room.
 @derive(std.Copy)
@@ -46,16 +46,23 @@ priv enum Op {
     Gone(u64),
     /// A new `go` waits until fewer than so many threads are in use.
     Room(u64),
+    /// The task of a channel with a transducer waits for its next value.
+    Work(u64),
+    /// Until that task has nothing to do.
+    Rest(u64),
 }
 
-/// `machine.blood` has no threads, so there `flag` is empty.
-priv linear struct Wait { id: u64, job: u64, ops: Vec<Op>, ends_at: Option<u64>, flag: Option<std.sync.Shared<std.sync.WaitFlag>> }
+/// `machine.blood` has no threads, so there `flag` is empty. `chosen` is the step whose value a transducer works on now. Then no
+/// other step can end the wait.
+priv linear struct Wait { id: u64, job: u64, ops: Vec<Op>, ends_at: Option<u64>, flag: Option<std.sync.Shared<std.sync.WaitFlag>>, chosen: Option<u64> = .None }
 
 priv enum Answer {
     /// The number of the step that is done, and what it gave. `.None` is a closed channel.
     Done(u64, Option<Kept>),
     Stopped,
     Failed(Bad),
+    /// Nothing can be done now, and nobody wants to wait.
+    Nothing,
 }
 
 pub fn hub() -> std.sync.Mutex<Hub> { std.sync.Mutex.new(new_hub(std.tasks.job_id())) }
@@ -132,6 +139,8 @@ priv fn drop_frame(mut h: Hub, me: u64) {
             let .Some((i, k)) = find_wait(h, { op => op is .Put(x, _) && x == id }) else { break }
             answer(mut h, i, .Done(k, .Some(.Bool(false))))
         }
+        if chosen_wait(h, id) is .Some((i, k)) { answer(mut h, i, .Done(k, .Some(.Bool(false)))) }
+        wake_after(mut h, id)
     }
     if !(h.frames.lookup(me) is .Some(f) && f.failure is .Some(_)) { let _ = h.frames.shift_remove(me) }
 }
@@ -142,8 +151,10 @@ pub fn check(hub: std.sync.Mutex<Hub>, me: u64) fails { Bad } {
     if found is .Some(f) && f.failure is .Some(e) { fail e.clone() }
 }
 
-/// True for a task with work, and for one that did not run yet: it can still fail.
-priv fn has_work(h: Hub, frame: u64) -> bool { h.tasks.values().any({ t => t.frame == frame && (t.has_work || t.job == 0) }) }
+/// True for a task with work, and for one that did not run yet: it can still fail. A transducer that waits for a value has none.
+priv fn has_work(h: Hub, frame: u64) -> bool {
+    h.tasks.values().any({ t => t.frame == frame && (t.job == 0 || t.has_work && !h.waits.any({ w => w.job == t.job && w.ops[0] is .Work(_) })) })
+}
 
 priv fn add_cell(mut h: Hub, frame: u64, room: u64, when_full: Full, ends_at: Option<u64>) -> u64 {
     let id = next(mut h)
@@ -187,7 +198,14 @@ pub fn chan_at(hub: std.sync.Mutex<Hub>, id: u64) -> Chan { Chan { hub, id } }
 /// A channel as plain data. It is good only for `=`.
 pub fn mark(c: Chan) -> Val { .Sym("chan-${c.id}") }
 
-pub fn close(c: Chan) { c.hub.with { h => close_cell(mut h, c.id) } }
+pub fn close(c: Chan) {
+    let has_steps = c.hub.with { h =>
+        close_cell(mut h, c.id)
+        h.cells.lookup(c.id) is .Some(cell) && cell.flow == Flow.Open
+    }
+    // The steps can still make values from what they remember. They have no failure for this place.
+    if has_steps { let _ = try wait(c.hub, [.Rest(c.id)], "") }
+}
 
 /// `(<! c)` gives `nil` when the channel is closed and empty.
 pub fn take(c: Chan, place: str) -> Val fails { Bad } { shown(wait(c.hub, [.Take(c.id)], place)?.1) }
@@ -196,19 +214,11 @@ pub fn take(c: Chan, place: str) -> Val fails { Bad } { shown(wait(c.hub, [.Take
 pub fn put(c: Chan, x: Val, place: str) -> bool fails { Bad } { wait(c.hub, [.Put(c.id, given_value(x)?)], place)?.1 == .Some(Kept.Bool(true)) }
 
 /// `(poll! c)`: a value that is there now, or `nil`.
-pub fn poll(c: Chan) -> Val { if at_once(c, .Take(c.id)) is .Some(x) { shown(x) } else { .Nil } }
+pub fn poll(c: Chan) -> Val fails { Bad } { if wait_or(c.hub, [.Take(c.id)], true, "")? is .Some((_, x)) { shown(x) } else { .Nil } }
 
 /// `(offer! c x)`: `true` when `x` is in, `nil` when there is no room now, and `false` when the channel is closed.
 pub fn offer(c: Chan, x: Val) -> Val fails { Bad } {
-    let k = given_value(x)?
-    if at_once(c, .Put(c.id, move k)) is .Some(done) { shown(done) } else { .Nil }
-}
-
-priv fn at_once(c: Chan, op: Op) -> Option<Option<Kept>> {
-    c.hub.with { h =>
-        close_ended(mut h)
-        try_op(mut h, op)
-    }
+    if wait_or(c.hub, [.Put(c.id, given_value(x)?)], true, "")? is .Some((_, done)) { shown(done) } else { .Nil }
 }
 
 /// The work of `merge` and `pipe`: all values from all channels in `from` go into `to`.
@@ -283,14 +293,7 @@ pub fn alts(chans: [Chan], gives: Vec<Val>, puts: Vec<bool>, is_in_order: bool, 
         let k = (first + i) % n
         ops.push(if puts[k] { .Put(chans[k].id, given_value(gives[k])?) } else { .Take(chans[k].id) })
     }
-    if !other.is_empty() {
-        let now = hub.with { h =>
-            close_ended(mut h)
-            try_all(mut h, ops)
-        }
-        return if now is .Some((i, x)) { .Vector([shown(x), mark(chans[(first + i) % n])]) } else { .Vector([other[0].clone(), .Key("default")]) }
-    }
-    let (i, x) = wait(hub, ops, place)?
+    let .Some((i, x)) = wait_or(hub, ops, !other.is_empty(), place)? else { return .Vector([other[0].clone(), .Key("default")]) }
     .Vector([shown(x), mark(chans[(first + i) % n])])
 }
 
@@ -374,6 +377,7 @@ priv fn answer(mut h: Hub, i: u64, move a: Answer) {
 /// The first wait with a step that `fits`, and the number of the step.
 priv fn find_wait(h: Hub, fits: (Op) -> bool) -> Option<(u64, u64)> {
     for i in 0..h.waits.len() {
+        if h.waits[i].chosen is .Some(_) { continue }
         for k in 0..h.waits[i].ops.len() { if fits(h.waits[i].ops[k]) { return .Some((i, k)) } }
     }
     .None
@@ -384,6 +388,7 @@ priv fn close_cell(mut h: Hub, id: u64) {
     let c = h.cells.lookup(id) ?? return
     if c.is_closed { return }
     h.cells.insert(id, Cell { is_closed: true, ..c })
+    if c.flow == Flow.Open { return feed(mut h, id) }
     loop {
         let .Some((i, k)) = find_wait(h, { op => op is .Take(x) && x == id }) else { break }
         answer(mut h, i, .Done(k, .None))
@@ -402,29 +407,26 @@ priv fn try_op(mut h: Hub, op: Op) -> Option<Option<Kept>> {
     match op {
         .Take(id) => {
             let c = h.cells.lookup(id) ?? return .Some(.None)
-            let from = find_wait(h, { op => op is .Put(x, _) && x == id })
-            if from is .Some((i, k)) {
+            if c.flow == Flow.None && find_wait(h, { op => op is .Put(x, _) && x == id }) is .Some((i, k)) {
                 if h.waits[i].ops[k] is .Put(_, x) { c.items.push(x.clone()) }
                 answer(mut h, i, .Done(k, .Some(.Bool(true))))
             }
-            if c.items.is_empty() { return if c.is_closed { .Some(.None) } else { .None } }
+            if c.items.is_empty() { return if c.is_closed && c.flow != Flow.Open { .Some(.None) } else { .None } }
             // ponytail: this moves all other values, a ring if somebody makes channels with much room
             let x = c.items.remove(0) ?? Kept.Nil
+            let has_steps = c.flow == Flow.Open
             h.cells.insert(id, move c)
+            if has_steps { feed(mut h, id) }
             .Some(.Some(x))
         },
         .Put(id, x) => {
             let c = h.cells.lookup(id) ?? return .Some(.Some(.Bool(false)))
             if c.is_closed { return .Some(.Some(.Bool(false))) }
+            // The task of the channel takes it from the waits.
+            if c.flow == Flow.Open { return .None }
             if find_wait(h, { op => op is .Take(t) && t == id }) is .Some((i, k)) { answer(mut h, i, .Done(k, .Some(x.clone()))) } else {
-                if c.items.len() >= c.room {
-                    match c.when_full {
-                        .Waits => return .None,
-                        .DropsNew => return .Some(.Some(.Bool(true))),
-                        .DropsOld => { let _ = try c.items.remove(0) },
-                    }
-                }
-                c.items.push(x.clone())
+                if !has_room(c) { return .None }
+                add_item(mut c, x)
                 h.cells.insert(id, move c)
             }
             .Some(.Some(.Bool(true)))
@@ -432,22 +434,57 @@ priv fn try_op(mut h: Hub, op: Op) -> Option<Option<Kept>> {
         .Join(frame) => if has_work(h, frame) { .None } else { .Some(.None) },
         .Gone(frame) => if h.tasks.values().any({ t => t.frame == frame }) { .None } else { .Some(.None) },
         .Room(most) => if threads(h) > most { .None } else { .Some(.None) },
+        .Work(id) => next_work(mut h, id),
+        .Rest(id) => if h.cells.lookup(id) is .Some(c) && c.flow == Flow.Open && !rests(h, id) { .None } else { .Some(.None) },
     }
 }
 
-priv fn try_all(mut h: Hub, ops: Vec<Op>) -> Option<(u64, Option<Kept>)> {
-    for i in 0..ops.len() { if try_op(mut h, ops[i]) is .Some(x) { return .Some((i, x.clone())) } }
-    .None
+/// Puts `x` into the channel, when there is room or the channel makes some.
+priv fn add_item(mut c: Cell, x: Kept) {
+    if c.items.len() >= c.room {
+        match c.when_full {
+            .Waits => (),
+            .DropsNew => return,
+            .DropsOld => { let _ = try c.items.remove(0) },
+        }
+    }
+    c.items.push(x.clone())
 }
 
-/// The failure of a `go` whose result one of `ops` takes. After that, its function does not fail with it any more.
-priv fn take_failure(mut h: Hub, ops: Vec<Op>) -> Option<Bad> {
-    for op in ops {
-        let .Take(id) = op else { continue }
+priv enum Begun {
+    Ready(Answer),
+    /// A wait with these steps gets the answer.
+    Waits,
+    /// Nobody knows it before the steps of this channel have ended their work.
+    Later(u64),
+}
+
+/// Does the first of `ops` that can be done. With `is_now`, nobody waits, but for the steps of a transducer.
+priv fn begin_ops(mut h: Hub, ops: Vec<Op>, is_now: bool) -> Begun {
+    close_ended(mut h)
+    if take_failure(mut h, ops, is_now) is .Some(e) { return .Ready(.Failed(e.clone())) }
+    for i in 0..ops.len() {
+        if try_op(mut h, ops[i]) is .Some(x) { return .Ready(.Done(i, x.clone())) }
+        let .Take(id) | .Put(id, _) = ops[i] else { continue }
         let c = h.cells.lookup(id) ?? continue
+        if c.flow != Flow.Open { continue }
+        if !rests(h, id) { if is_now { return .Later(id) } else { continue } }
+        if ops[i] is .Put(_, _) && has_room(c) { return .Waits }
+    }
+    if is_now { .Ready(.Nothing) } else { .Waits }
+}
+
+/// The failure of a `go` whose result one of `ops` takes. After that, its function does not fail with it any more. The failure of
+/// a transducer stays, and it is there for each step but a take of a value from before it.
+priv fn take_failure(mut h: Hub, ops: Vec<Op>, is_now: bool) -> Option<Bad> {
+    for op in ops {
+        let .Take(id) | .Put(id, _) = op else { continue }
+        let c = h.cells.lookup(id) ?? continue
+        let has_steps = c.flow != Flow.None
+        if if has_steps { op is .Take(_) && !c.items.is_empty() } else { is_now || op is .Put(_, _) } { continue }
         let e = c.failure.clone() ?? continue
         if h.frames.lookup(c.frame) is .Some(f) && f.failure is .Some(own) && own.message == e.message { h.frames.insert(c.frame, Frame { failure: .None, ..f }) }
-        h.cells.insert(id, Cell { failure: .None, ..c })
+        if !has_steps { h.cells.insert(id, Cell { failure: .None, ..c }) }
         return .Some(e)
     }
     .None
@@ -465,41 +502,60 @@ priv fn first_end(h: Hub, ops: Vec<Op>) -> Option<u64> {
 priv fn add_wait(mut h: Hub, job: u64, ops: Vec<Op>, ends_at: Option<u64>, move flag: Option<std.sync.Shared<std.sync.WaitFlag>>) -> u64 {
     let id = next(mut h)
     h.waits.push(Wait { id, job, ops: ops.clone(), ends_at, flag: move flag })
+    for op in ops { match op { .Put(c, _) => feed(mut h, c), .Work(c) => begin_rest(mut h, c), _ => () } }
     settle(mut h)
     id
 }
 
 /// Does the first of `ops` that can be done, and waits for it if necessary.
-priv fn wait(hub: std.sync.Mutex<Hub>, ops: Vec<Op>, place: str) -> (u64, Option<Kept>) fails { Bad } {
-    let flag = std.sync.Shared.new(std.sync.WaitFlag.new())
-    let id: u64 = 0
-    let end: Option<u64> = .None
-    let got: Option<Answer> = hub.with { h =>
-        close_ended(mut h)
-        if take_failure(mut h, ops) is .Some(e) { .Some(.Failed(e.clone())) } else if try_all(mut h, ops) is .Some((i, x)) { .Some(.Done(i, x.clone())) } else {
-            end = first_end(h, ops)
-            id = add_wait(mut h, std.tasks.job_id(), ops, end, .Some(flag.share()))
-            .None
+priv fn wait(hub: std.sync.Mutex<Hub>, ops: Vec<Op>, place: str) -> (u64, Option<Kept>) fails { Bad } { wait_or(hub, ops, false, place)? ?? (0, .None) }
+
+/// The same, but with `is_now` it gives `.None` when nothing can be done now.
+priv fn wait_or(hub: std.sync.Mutex<Hub>, ops: Vec<Op>, is_now: bool, place: str) -> Option<(u64, Option<Kept>)> fails { Bad } {
+    loop {
+        let flag = std.sync.Shared.new(std.sync.WaitFlag.new())
+        let id: u64 = 0
+        let end: Option<u64> = .None
+        let comes_again = false
+        let got: Option<Answer> = hub.with { h =>
+            match begin_ops(mut h, ops, is_now) {
+                .Ready(a) => .Some(a.clone()),
+                .Waits => {
+                    end = first_end(h, ops)
+                    id = add_wait(mut h, std.tasks.job_id(), ops, end, .Some(flag.share()))
+                    .None
+                },
+                .Later(c) => {
+                    comes_again = true
+                    id = add_wait(mut h, std.tasks.job_id(), [.Rest(c)], .None, .Some(flag.share()))
+                    .None
+                },
+            }
         }
-    }
-    while got is .None {
-        let left: Option<u64> = if end is .Some(t) { .Some(std.u64.saturating_sub(t, std.sync.wait_clock_ns())) } else { .None }
-        let is_set = flag.with { f => f.wait_cancel(left) }
-        got = hub.with { h =>
-            if !is_set { close_ended(mut h) }
-            let a = h.answers.shift_remove(id)
-            // Only a stop from outside ends a wait with no answer.
-            if a is .None && (std.tasks.scope_cancelled() || end is .None) {
-                for i in 0..h.waits.len() { if h.waits[i].id == id { answer(mut h, i, .Stopped); break } }
-                h.answers.shift_remove(id)
-            } else { a }
+        while got is .None {
+            let left: Option<u64> = if end is .Some(t) { .Some(std.u64.saturating_sub(t, std.sync.wait_clock_ns())) } else { .None }
+            let is_set = flag.with { f => f.wait_cancel(left) }
+            got = hub.with { h =>
+                if !is_set { close_ended(mut h) }
+                let a = h.answers.shift_remove(id)
+                // Only a stop from outside ends a wait with no answer.
+                if a is .None && (std.tasks.scope_cancelled() || end is .None) {
+                    for i in 0..h.waits.len() { if h.waits[i].id == id { answer(mut h, i, .Stopped); break } }
+                    h.answers.shift_remove(id)
+                } else {
+                    // A timer cannot end it any more.
+                    if a is .None && h.waits.any({ w => w.id == id && w.chosen is .Some(_) }) { end = .None }
+                    a
+                }
+            }
         }
-    }
-    std.sync.Shared.release(move flag)
-    match got ?? .Stopped {
-        .Done(i, x) => (i, x.clone()),
-        .Stopped => fail bad(STOPPED),
-        .Failed(e) => fail reason(e, place),
+        std.sync.Shared.release(move flag)
+        match got ?? .Stopped {
+            .Done(i, x) => if !comes_again { return .Some((i, x.clone())) },
+            .Nothing => return .None,
+            .Stopped => fail bad(STOPPED),
+            .Failed(e) => fail reason(e, place),
+        }
     }
 }
 
@@ -516,7 +572,7 @@ priv fn settle(mut h: Hub) {
         let is_own = h.waits.all({ w => !jobs.contains(w.job) || w.ops.all({ op => match op {
             .Join(_) | .Gone(_) => true,
             .Room(_) => false,
-            .Take(c) | .Put(c, _) => h.cells.lookup(c) is .Some(cell) && (cell.frame == frame || h.frames.lookup(cell.frame) is .Some(f) && jobs.contains(f.job)),
+            .Take(c) | .Put(c, _) | .Work(c) | .Rest(c) => h.cells.lookup(c) is .Some(cell) && (cell.frame == frame || h.frames.lookup(cell.frame) is .Some(f) && jobs.contains(f.job)),
         } }) })
         if is_own { return end_steps(mut h, jobs, .Stopped) }
     }
@@ -554,12 +610,12 @@ priv fn jobs_in(h: Hub, frame: u64) -> Vec<u64> {
 }
 
 /// Answers each step of `jobs`, but not the end of a function: that one still waits for its tasks. What a `go` says after
-/// this is no news.
+/// this is no news. The task of a transducer goes on after a failure of others.
 priv fn end_steps(mut h: Hub, jobs: Vec<u64>, a: Answer) {
     for id in h.tasks.keys() { if h.tasks.lookup(id) is .Some(t) && jobs.contains(t.job) { h.tasks.insert(id, Task { is_stopped: true, ..t }) } }
     let i: u64 = 0
     while i < h.waits.len() {
-        if h.waits[i].ops[0] is .Join(_) | .Gone(_) || !jobs.contains(h.waits[i].job) { i += 1 } else { answer(mut h, i, a.clone()) }
+        if h.waits[i].ops[0] is .Join(_) | .Gone(_) || h.waits[i].ops[0] is .Work(_) && a is .Failed(_) || !jobs.contains(h.waits[i].job) { i += 1 } else { answer(mut h, i, a.clone()) }
     }
 }
 

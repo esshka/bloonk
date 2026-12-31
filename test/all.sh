@@ -206,14 +206,20 @@ inside_and_files() {
 
 # Channels mean the same as in the real `core.async`.
 core_async='{:deps {org.clojure/core.async {:mvn/version "1.6.681"}}}'
-random_channels() { clojure -Sdeps "$core_async" -M test/channels.clj ./bloonk "$1" 25; }
-page_channels() { clojure -Sdeps "$core_async" -M test/channels.clj test/play.mjs "$1" 40; }
-wasm_channels() { clojure -Sdeps "$core_async" -M test/channels.clj ./bloonk "$1" 25 wasm; }
+random_channels() { clojure -Sdeps "$core_async" -M test/channels.clj ./bloonk "$1" 34; }
+page_channels() { clojure -Sdeps "$core_async" -M test/channels.clj test/play.mjs "$1" 54; }
+wasm_channels() { clojure -Sdeps "$core_async" -M test/channels.clj ./bloonk "$1" 34 wasm; }
 
 # What a channel of Bloonk does and one of Clojure does not: no function waits for ever.
 channels() {
     folder=$(own_folder test/channels.bloonk)
     ./bloonk test "$folder/channels.bloonk"
+}
+
+# The same for a channel with a transducer: where a failure goes, and when its task ends.
+flows() {
+    folder=$(own_folder test/flows.bloonk)
+    ./bloonk test "$folder/flows.bloonk"
 }
 
 # What the program around a sandbox sees.
@@ -358,12 +364,14 @@ job model-of-the-editors core_model stop-line stop-line 1
 job model-of-the-channels core_model channels channels 6
 job model-of-the-refs core_model refs refs 3
 job model-of-mult core_model mult mult 7
+job model-of-the-steps core_model chan-flow chan-flow 8
 job found found
 job refs-too refs
 job refs example refs ':done
 not enough money
 {:ann 70, :bob 80}'
 job channels-too channels
+job flows flows
 job channels example channels '4950 [1 4 9]
 :answer :too-late'
 job editor editor

@@ -488,14 +488,14 @@ Steps for the items of a list, without the list. You can use the same steps for 
 ```
 
 - These make a step when you leave out the list: `map`, `filter`, `remove`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `drop-while`, `take-nth`, `map-indexed`, `keep-indexed`, `partition-all`, `partition-by`, `distinct`, `dedupe`, `interpose` and `replace`. `cat` is a step too. `comp` puts them in order: the first one gets each item first.
-- These use them: `(into to xf xs)`, `(transduce xf f start xs)`, `(sequence xf xs)`, `(eduction xf xs)`, and [`pipeline`](#more-functions-for-channels) for channels. `sequence` and `eduction` are lazy when `xs` is.
+- These use them: `(into to xf xs)`, `(transduce xf f start xs)`, `(sequence xf xs)`, `(eduction xf xs)`, and for channels [`(chan 10 xf)`](#a-channel-with-a-transducer) and [`pipeline`](#more-functions-for-channels). `sequence` and `eduction` are lazy when `xs` is.
 - **Put the steps in the call when you can.** Then the compiler makes one loop from `into` and `transduce`, with no lists between the steps. The loop keeps the types, and its functions can print, read files and use services: `(into {} (map (fn [f] [f (std.sys.Fs/read_text f)])) files)`.
 - A transducer that is a value, such as `(long-words 2)`, has the [rules](#plain-data-with-no-types) of all function values: it cannot use the outside world. It is slower too, because each step is a call.
 - At the end, `transduce` calls `f` with one value. So `f` needs two lists of parameters: `(fn ([all] all) ([all x] ..))`. Or write `(completing (fn [all x] ..))`.
 - **`(reduced x)` ends a `reduce` at once**, with the value `x`. So a `reduce` can work on a list with no end: `(reduce (fn [sum x] (if (> sum 20) (reduced sum) (+ sum x))) 0 (range))`. `reduced?`, `unreduced` and `ensure-reduced` are there too.
 - You can write a transducer of your own, as in Clojure. But a function value cannot change, so there is no `volatile!`: make a step that remembers something from the ones above.
 - `(((take 2) conj) [] 1)` gives a value that only `transduce`, `into` and `sequence` can use, because the count is in it. In Clojure, the function has the count.
-- Not here yet: `halt-when`, `random-sample`, and a transducer in a `chan`.
+- Not here yet: `halt-when` and `random-sample`.
 
 The full example is `examples/transducers.bloonk`.
 
@@ -683,9 +683,30 @@ Tasks that send values to each other, as in `clojure.core.async`:
 - A task stops only where it waits: at a channel, a timer or `Thread/sleep`. A pure calculation runs to its end.
 - The values go in as copies, and a function cannot be one of them. `nil` cannot either.
 - Each task that waits needs a thread. On most computers about 240 can wait at the same time, and a new `go` waits for a free place.
-- Not here yet: `take!`, `mix`, `split`, `pipeline-async`, `promise-chan`, and a transducer in a `chan`: use a second channel and `(a/pipeline 1 to xf from)`.
+- Not here yet: `take!`, `mix`, `split`, `pipeline-async` and `promise-chan`.
 - In [WebAssembly](#webassembly), all tasks share one thread.
-- The rules for waiting are [proved in a model](verify/channels.bloonk), and so are the ones for [`mult` and `pub`](verify/mult.bloonk).
+- The rules for waiting are [proved in a model](verify/channels.bloonk), and so are the ones for [`mult` and `pub`](verify/mult.bloonk) and for [a channel with a transducer](verify/chan-flow.bloonk).
+
+### A channel with a transducer
+
+Each value goes through the steps on its way into the channel, as in `core.async`:
+
+```clojure
+(let [c (chan 10 (comp (filter odd?) (map inc)))]
+  (go (doseq [x [1 2 3]] (>! c x)) (close! c))
+  [(<! c) (<! c) (<! c)])                       ; [2 4 nil]
+
+(chan 10 (partition-all 100))                   ; packs of 100. `close!` sends the last, smaller one
+(chan 10 (distinct))                            ; each value only once
+(chan 1 (take 3))                               ; closes itself after 3 values
+(chan (a/sliding-buffer 1) (map read-price))    ; only the newest one, after the step
+```
+
+- The channel needs room for 1 value or more. The room counts what comes out of the steps. They can make more values than there is room for, and then the next `>!` waits.
+- `>!` and `close!` go on when the steps are done, so what they print stands in the same order as in Clojure.
+- **A failure of a step goes to the `>!` with the bad value**, and in Clojure it is only printed. After that, the channel is broken: who takes from it gets the values from before the failure, and then the failure. Each later `>!` fails too. If one bad value must not stop the others, catch it in the step: `(keep (fn [s] (try (read-order s) (catch Exception _ nil))))`. So `chan` takes no function for failures as a third value.
+- Write the steps in the call, and they can use files and services. Or call a function of yours that gives a transducer: `(chan 10 (good-orders 5))`. A local, as in `(let [xf (map inc)] (chan 10 xf))`, is refused, because a function value cannot go into a task.
+- The steps run in a task of their own. So the function says `{:needs [std.tasks.Tasks]}`, and the channel needs a thread like a `go`.
 
 ### More functions for channels
 

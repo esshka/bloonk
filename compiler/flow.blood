@@ -45,15 +45,7 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     let item = new_part(mut s)
     let body = stage(mut s, stages, 0, item, acc, adds)?
     let out = Node { at, expr: .Fold { acc: Binding { at, name: acc, keys: [], labels: [], ty: literal_type(to), is_guess: true, init: to }, item, source, body, ends: .Loop } }
-    // At the end, a step can have items that did not go on yet.
-    for i in 0..stages.len() {
-        if !stages[i].word.starts_with("partition") { continue }
-        let sum = new_part(mut s)
-        let part = new_part(mut s)
-        let rest = call(at, "bloonk.data.unreduced", [stage(mut s, stages, i + 1, part, sum, adds)?])
-        let last = with_name(at, part, .Some(VAL), call(at, "bloonk.data.rest_of_part", [changing(at, stages[i].memory)]), unless_nil(at, part, sum, rest))
-        out = with_name(at, sum, .None, out, last)
-    }
+    out = with_last_parts(mut s, at, stages, adds, out)?
     if adds.end is .Some(f) {
         let sum = new_part(mut s)
         out = with_name(at, sum, .None, out, applied(mut s, f, [sum.clone()], head)?)
@@ -61,6 +53,63 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     s.locals.truncate(kept)
     if !memories.is_empty() { out = Node { at, expr: .Let { bindings: move memories, body: out } } }
     .Some(if bindings.is_empty() { out.expr } else { .Let { bindings: move bindings, body: out } })
+}
+
+/// `out` with the items that a step has at the end, because they did not go on yet.
+priv fn with_last_parts(mut s: Scope, at: Pos, stages: Vec<Stage>, adds: Adds, out: Node) -> Node fails { Error } {
+    let all = out.clone()
+    for i in 0..stages.len() {
+        if !stages[i].word.starts_with("partition") { continue }
+        let sum = new_part(mut s)
+        let part = new_part(mut s)
+        let rest = call(at, "bloonk.data.unreduced", [stage(mut s, stages, i + 1, part, sum, adds)?])
+        let last = with_name(at, part, .Some(VAL), call(at, "bloonk.data.rest_of_part", [changing(at, stages[i].memory)]), unless_nil(at, part, sum, rest))
+        all = with_name(at, sum, .None, all, last)
+    }
+    all
+}
+
+/// `(chan 10 (comp (map f) (take 3)))`: the loop in the task of the channel `c`, see `runtime/chan_flow.blood`. What the steps
+/// remember goes from turn to turn as values. So the code between two waits changes no local from around it, which WebAssembly
+/// needs.
+priv fn flow_loop(mut s: Scope, at: Pos, c: Form, steps: Vec<Form>) -> Expr fails { Error } {
+    let kept = s.locals.len()
+    let chan = node(mut s, c, false)?
+    let bindings: Vec<Binding> = []
+    let memories: Vec<Binding> = []
+    let stages = [stage_of(mut s, mut bindings, mut memories, f)? for f in steps]
+    let adds = Adds { f: .None, end: .None }
+    let nothing = Node { at, expr: .Vector([]) }
+    let turn = new_part(mut s)
+    let given = new_part(mut s)
+    let left = new_part(mut s)
+    let memory = new_part(mut s)
+    let x = new_part(mut s)
+    let acc = new_part(mut s)
+    let out = new_part(mut s)
+    // No value is the end of the channel.
+    let is_end = Node { at, expr: .Infix { op: "==", args: [name_node(at, x), Node { at, expr: .Unit }] } }
+    let made = with_name(at, acc, .Some(VAL), nothing, stage(mut s, stages, 0, x, acc, adds)?)
+    let opened: Vec<Binding> = []
+    if memories.is_empty() { opened.push(binding(at, x, .Some(VAL), call(at, "bloonk.data.item", [name_node(at, given), Node { at, expr: .Int("1") }]))) } else {
+        // A copy of all that `distinct` remembers for each value would be slow.
+        opened = [binding(at, left, .Some(VAL), name_node(at, given)), binding(at, memory, .Some(VAL), call(at, "bloonk.data.next_item", [changing(at, left)]))].to_vec()
+        for m in memories { opened.push(binding(at, m.name, .Some(VAL), call(at, "bloonk.data.next_item", [changing(at, memory)]))) }
+        opened.push(binding(at, x, .Some(VAL), call(at, "bloonk.data.next_item", [changing(at, left)])))
+    }
+    opened.push(binding(at, out, .Some(VAL), choice(at, is_end, call(at, "bloonk.data.reduced", [nothing.clone()]), made)))
+    let last = Node { at, expr: .Vector([with_last_parts(mut s, at, stages, adds, call(at, "bloonk.data.unreduced", [name_node(at, out)]))?]) }
+    let next = Node { at, expr: .Vector([name_node(at, out), Node { at, expr: .Vector([name_node(at, m.name) for m in memories]) }]) }
+    let work = Node { at, expr: .Let { bindings: move opened, body: choice(at, call(at, "bloonk.data.is_reduced", [name_node(at, out)]), last, next) } }
+    let ask = call(at, "bloonk.data.work", [chan.clone(), name_node(at, turn), Node { at, expr: .Text("line ${at.line}") }])
+    let is_over = Node { at, expr: .Infix { op: "==", args: [name_node(at, given), Node { at, expr: .Unit }] } }
+    let walk = with_name(at, given, .Some(VAL), ask, choice(at, is_over, Node { at, expr: .Unit }, Node { at, expr: .Recur([work]) }))
+    let first = Node { at, expr: .Vector([nothing, Node { at, expr: .Vector([m.init.clone() for m in memories]) }]) }
+    s.locals.truncate(kept)
+    let all = Node { at, expr: .Loop { bindings: [binding(at, turn, .Some(VAL), first)], body: walk } }
+    if !bindings.is_empty() { all = Node { at, expr: .Let { bindings: move bindings, body: all } } }
+    let e = new_part(mut s)
+    .Try { body: all, catches: [Catch { at, path: "", name: e, keys: [], body: call(at, "bloonk.data.break_flow", [chan, name_node(at, e)]) }] }
 }
 
 /// The steps of `(comp (map f) cat)`. `.None` when one of them is another value.

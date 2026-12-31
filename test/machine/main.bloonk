@@ -84,6 +84,8 @@
       (close! c)
       got)))
 
+(defn pairs [n] (comp (map-indexed vector) (partition-all n)))
+
 (defn main []
   (let [c (chan 20)]
     (send-all c [1 2 3])
@@ -125,5 +127,16 @@
     (send-all c [1 2 3])
     (println (into [] (comp (map (fn [_] (<! c))) (filter odd?)) [:a :b :c]))
     (let [[x from] (alts! [c (timeout 50)])] (println x (= from c)))
+    ; The steps between two waits are a function of Blood. The steps of `pairs` are a function value.
+    (let [d (chan 1 (comp (map (fn [x] (println "step" x) (+ x 1))) (distinct) (take 3) (partition-all 2))) e (chan (a/buffer 2) (pairs 2))]
+      (a/pipe d e)
+      (let [all (a/into [] e) done (go (doseq [x [1 1 2 3 4]] (println x (>! d x))) :done)]
+        (println (<! done) (<! all))))
+    (let [d (chan 2 (map (fn [x] (+ x 1))))]
+      (>! d 1)
+      (println (try (>! d :b) (catch Exception e (ex-message e))) (<! d) (try (<! d) (catch Exception e (ex-message e))) (a/poll! c)))
+    (let [d (chan 1 (mapcat (fn [x] [(<! c) x])))]
+      (send-all c [:from-c])
+      (println (>! d 7) (<! d) (<! d) (a/poll! d)))
     (go (Thread/sleep 5) (println "the last word"))
     (println "main ends")))

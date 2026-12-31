@@ -1,0 +1,70 @@
+/// Tests for channels with a transducer. `test/channels.clj` compares them with `core.async`, and `test/flows.bloonk` has more.
+namespace bloonk.data
+
+/// The hub of a channel with a transducer, whose task waits as job 9. The tests make its turns by hand.
+priv fn flow_hub(room: u64, when_full: Full) -> (Hub, u64) {
+    let h = new_hub(1)
+    h.clock = .Some(0)
+    let me = add_frame(mut h, 1)
+    let c = add_cell(mut h, me, room, when_full, .None)
+    assert open_flow(mut h, c)
+    h.tasks.insert(99, Task { frame: me, job: 9, out: .None, has_work: true, is_stopped: false })
+    let _ = add_wait(mut h, 9, [.Work(c)], .None, .None)
+    (move h, c)
+}
+
+/// The number of the first wait in it.
+priv const FIRST: u64 = 3
+
+/// The steps made these values, and then the task waits for its next work or gets it.
+priv fn worked(mut h: Hub, c: u64, made: Vec<i64>, is_over: bool) -> Option<Kept> {
+    end_step(mut h, c, [Kept.Int(x) for x in made], is_over)
+    if is_over { return .None }
+    if try_op(mut h, .Work(c)) is .Some(x) { return x }
+    let _ = add_wait(mut h, 9, [.Work(c)], .None, .None)
+    .None
+}
+
+priv fn is_done(mut h: Hub, wait: u64, k: u64, x: Option<Kept>) -> bool { h.answers.shift_remove(wait) is .Some(.Done(i, y)) && i == k && y == x }
+
+test "a put ends when the steps are done with its value" {
+    let (h, c) = flow_hub(1, .Waits)
+    let d = add_cell(mut h, 1, 1, .Waits, .None)
+    let put = add_wait(mut h, 1, [.Take(d), .Put(c, .Int(1))], .None, .None)
+    assert h.answers.shift_remove(FIRST) is .Some(.Done(0, .Some(.Int(1)))) && !h.answers.contains(put)
+    // The other step of this wait cannot come any more, and a step that does not wait knows nothing yet.
+    assert try_op(mut h, .Put(d, .Int(7))) == .Some(.Some(.Bool(true))) && !h.answers.contains(put)
+    assert begin_ops(mut h, [.Put(c, .Int(2))], true) is .Later(x) && x == c && begin_ops(mut h, [.Take(c)], true) is .Later(_)
+    let late = add_wait(mut h, 2, [.Put(c, .Int(2))], .None, .None)
+    assert worked(mut h, c, [10, 11], false) == .None && is_done(mut h, put, 1, .Some(.Bool(true))) && !h.answers.contains(late)
+    // The steps can make more than there is room for. The next value goes in when there is room again.
+    assert try_op(mut h, .Take(c)) == .Some(.Some(.Int(10))) && !h.answers.contains(late)
+    assert try_op(mut h, .Take(c)) == .Some(.Some(.Int(11))) && worked(mut h, c, [20], false) == .None && is_done(mut h, late, 0, .Some(.Bool(true)))
+    drop_hub(move h)
+}
+
+test "a reduced lets all go on who put" {
+    let (h, c) = flow_hub(1, .Waits)
+    let first = add_wait(mut h, 1, [.Put(c, .Int(1))], .None, .None)
+    let second = add_wait(mut h, 2, [.Put(c, .Int(2))], .None, .None)
+    let _ = worked(mut h, c, [5], true)
+    assert is_done(mut h, first, 0, .Some(.Bool(true))) && is_done(mut h, second, 0, .Some(.Bool(true)))
+    assert try_op(mut h, .Put(c, .Int(3))) == .Some(.Some(.Bool(false)))
+    assert try_op(mut h, .Take(c)) == .Some(.Some(.Int(5))) && try_op(mut h, .Take(c)) == .Some(.None)
+    drop_hub(move h)
+}
+
+test "a failure of a step goes to who put, or else to the function" {
+    let (h, c) = flow_hub(3, .Waits)
+    let put = add_wait(mut h, 1, [.Put(c, .Int(1))], .None, .None)
+    fail_flow(mut h, c, bad("no luck"))
+    assert h.answers.shift_remove(put) is .Some(.Failed(e)) && e.message == "no luck" && !h.frames.values().any({ f => f.failure is .Some(_) })
+    assert take_failure(mut h, [.Put(c, .Int(2))], true) is .Some(_) && take_failure(mut h, [.Take(c)], false) is .Some(_)
+    drop_hub(move h)
+    let (h2, c2) = flow_hub(3, .Waits)
+    close_cell(mut h2, c2)
+    fail_flow(mut h2, c2, bad("no luck"))
+    assert h2.frames.values().any({ f => f.failure is .Some(_) }) && take_failure(mut h2, [.Take(c2)], false) is .Some(_)
+    assert !h2.frames.values().any({ f => f.failure is .Some(_) })
+    drop_hub(move h2)
+}

@@ -164,7 +164,7 @@ priv fn runtime_signature(path: str) -> str {
         "close" => "pub fn close(c: Chan)",
         "take" => "pub fn take(c: Chan, place: str) -> Val fails { Bad }",
         "put" => "pub fn put(c: Chan, x: Val, place: str) -> bool fails { Bad }",
-        "poll" => "pub fn poll(c: Chan) -> Val",
+        "poll" => "pub fn poll(c: Chan) -> Val fails { Bad }",
         "offer" => "pub fn offer(c: Chan, x: Val) -> Val fails { Bad }",
         "pass_on" => "pub fn pass_on(from: [Chan], to: Chan, closes: bool, place: str) fails { Bad }",
         "put_all" => "pub fn put_all(c: Chan, xs: Val, closes: bool, place: str) fails { Bad }",
@@ -182,6 +182,10 @@ priv fn runtime_signature(path: str) -> str {
         "drop_tap" => "pub fn drop_tap(m: Chan, topic: Val, c: Chan) fails { Bad }",
         "turn" => "pub fn turn(from: Chan, m: Chan, is_pub: bool, place: str) -> Val fails { Bad }",
         "hold" => "pub fn hold(m: Chan, topic: Val, x: Val) fails { Bad }",
+        "add_flow" => "pub fn add_flow(c: Chan) fails { Bad }",
+        "run_flow" => "pub fn run_flow(c: Chan, xf: Val, place: str)",
+        "work" => "pub fn work(c: Chan, move turn: Val, place: str) -> Val fails { Bad }",
+        "break_flow" => "pub fn break_flow(c: Chan, e: Bad)",
         "Code" => "pub struct Code",
         "Group" => "pub enum Group",
         "Step" => "pub enum Step",
@@ -1580,6 +1584,9 @@ priv const HUB: str = "bloonk_hub"
 
 priv const FRAME: str = "bloonk_frame"
 
+/// The task of a channel with a transducer. When the steps stand in the call, `flow_loop` makes its code.
+priv const RUN_FLOW: str = "bloonk.data.run_flow"
+
 /// What a body uses.
 @derive(std.Copy, std.Eq)
 priv enum Traffic { None, Channels, Tasks }
@@ -1607,7 +1614,7 @@ priv fn check_async(at: Pos, name: str) fails { Error } {
 /// How a form of `clojure.core.async` with `n` parts is written, or nothing when it is right.
 priv fn async_shape(name: str, n: u64, items: Vec<Form>) -> str {
     match name {
-        "chan" => if n < 2 { "" } else { "`(chan)` or `(chan 10)`, and `(pipeline 1 to xf from)` for a transducer" },
+        "chan" => if n < 3 { "" } else { "`(chan 10 (map f))`: a failure of `f` goes to `>!`, so a `try` in `f` does the work of a third value" },
         "timeout" => if n == 1 { "" } else { "`(timeout 100)`, with the time in milliseconds" },
         "<!" | "<!!" | "close!" | "poll!" => if n == 1 { "" } else { "`(${name} c)`" },
         ">!" | ">!!" | "offer!" | "put!" => if n == 2 { "" } else { "`(${name} c value)`" },
@@ -1633,6 +1640,7 @@ priv fn async_shape(name: str, n: u64, items: Vec<Form>) -> str {
 
 /// `.None` when `head` is not from `clojure.core.async`.
 priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
+    if head == RUN_FLOW && steps_in(s, items[2]) is .Some(steps) { return .Some(flow_loop(mut s, at, items[1], steps)?) }
     let name = async_name(s.aliases, head) ?? return .None
     check_async(at, name)?
     if s.in_sync { fail problem(at, "a `dosync` cannot use channels, because all other transactions wait for it: do this before or after it") }
@@ -1642,7 +1650,9 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
     let place = Node { at, expr: .Text("line ${at.line}") }
     let hub = name_node(at, HUB)
     let me = name_node(at, FRAME)
-    if name == "chan" || name == "timeout" {
+    if name == "chan" && n == 1 && steps_in(s, items[1]) is .Some(_) { fail problem(items[1].at, "a transducer comes after the room of the channel: `(chan 10 (map f))`") }
+    if name == "chan" && n == 2 && items[2].kind is .Sym(x) && find_local(s, x) is .Some(_) { fail problem(items[2].at, LOCAL_STEPS) }
+    if name == "timeout" || name == "chan" && n < 2 {
         if s.traffic is .None { s.traffic = .Channels }
         let kind: str = if n == 1 && items[1].kind is .List(xs) && xs.len() == 2 { async_name(s.aliases, head_name(items[1])) ?? "" } else { "" }
         let is_buffer = kind == "buffer" || kind == "sliding-buffer" || kind == "dropping-buffer"
@@ -1680,12 +1690,15 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
     })
 }
 
+priv const LOCAL_STEPS: str = "a function value cannot go into the task of a channel: write the steps here, such as `(chan 10 (map f))`, or call a function that gives them, such as `(chan 10 (steps))`"
+
 /// `merge`, `pipe`, `pipeline` and others as code with a `go`. In it, `<1>` is the first part of the form, `<v1>` the first
 /// value of a vector in that place, `<line>` the place in the file, and each other `<name>` is a new local.
 priv fn traffic_form(mut s: Scope, at: Pos, name: str, items: Vec<Form>) -> Form fails { Error } {
     let n = items.len() - 1
     let ends: str = if name == "pipeline" || name == "pipeline-blocking" { if n == 5 { "<5>" } else { "true" } } else if name == "sub" { if n == 4 { "<4>" } else { "true" } } else if n == 3 { "<3>" } else { "true" }
     let code: str = match name {
+        "chan" => "(let [<c> (clojure.core.async/chan <1>)] (bloonk.data.add_flow <c>) (GO (${RUN_FLOW} <c> <2> <line>)) <c>)",
         "put!" => "(let [<c> <1> <x> <2>] (GO (bloonk.data.put <c> <x> <line>)) true)",
         "pipe" => "(let [<a> <1> <b> <2> <ends> ${ends}] (GO (bloonk.data.pass_on [<a>] <b> <ends> <line>)) <b>)",
         "onto-chan!" => "(let [<c> <1> <xs> <2> <ends> ${ends}] (GO (bloonk.data.put_all <c> <xs> <ends> <line>)))",
@@ -2514,15 +2527,7 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     let item = new_part(mut s)
     let body = stage(mut s, stages, 0, item, acc, adds)?
     let out = Node { at, expr: .Fold { acc: Binding { at, name: acc, keys: [], labels: [], ty: literal_type(to), is_guess: true, init: to }, item, source, body, ends: .Loop } }
-    // At the end, a step can have items that did not go on yet.
-    for i in 0..stages.len() {
-        if !stages[i].word.starts_with("partition") { continue }
-        let sum = new_part(mut s)
-        let part = new_part(mut s)
-        let rest = call(at, "bloonk.data.unreduced", [stage(mut s, stages, i + 1, part, sum, adds)?])
-        let last = with_name(at, part, .Some(VAL), call(at, "bloonk.data.rest_of_part", [changing(at, stages[i].memory)]), unless_nil(at, part, sum, rest))
-        out = with_name(at, sum, .None, out, last)
-    }
+    out = with_last_parts(mut s, at, stages, adds, out)?
     if adds.end is .Some(f) {
         let sum = new_part(mut s)
         out = with_name(at, sum, .None, out, applied(mut s, f, [sum.clone()], head)?)
@@ -2530,6 +2535,63 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     s.locals.truncate(kept)
     if !memories.is_empty() { out = Node { at, expr: .Let { bindings: move memories, body: out } } }
     .Some(if bindings.is_empty() { out.expr } else { .Let { bindings: move bindings, body: out } })
+}
+
+/// `out` with the items that a step has at the end, because they did not go on yet.
+priv fn with_last_parts(mut s: Scope, at: Pos, stages: Vec<Stage>, adds: Adds, out: Node) -> Node fails { Error } {
+    let all = out.clone()
+    for i in 0..stages.len() {
+        if !stages[i].word.starts_with("partition") { continue }
+        let sum = new_part(mut s)
+        let part = new_part(mut s)
+        let rest = call(at, "bloonk.data.unreduced", [stage(mut s, stages, i + 1, part, sum, adds)?])
+        let last = with_name(at, part, .Some(VAL), call(at, "bloonk.data.rest_of_part", [changing(at, stages[i].memory)]), unless_nil(at, part, sum, rest))
+        all = with_name(at, sum, .None, all, last)
+    }
+    all
+}
+
+/// `(chan 10 (comp (map f) (take 3)))`: the loop in the task of the channel `c`, see `runtime/chan_flow.blood`. What the steps
+/// remember goes from turn to turn as values. So the code between two waits changes no local from around it, which WebAssembly
+/// needs.
+priv fn flow_loop(mut s: Scope, at: Pos, c: Form, steps: Vec<Form>) -> Expr fails { Error } {
+    let kept = s.locals.len()
+    let chan = node(mut s, c, false)?
+    let bindings: Vec<Binding> = []
+    let memories: Vec<Binding> = []
+    let stages = [stage_of(mut s, mut bindings, mut memories, f)? for f in steps]
+    let adds = Adds { f: .None, end: .None }
+    let nothing = Node { at, expr: .Vector([]) }
+    let turn = new_part(mut s)
+    let given = new_part(mut s)
+    let left = new_part(mut s)
+    let memory = new_part(mut s)
+    let x = new_part(mut s)
+    let acc = new_part(mut s)
+    let out = new_part(mut s)
+    // No value is the end of the channel.
+    let is_end = Node { at, expr: .Infix { op: "==", args: [name_node(at, x), Node { at, expr: .Unit }] } }
+    let made = with_name(at, acc, .Some(VAL), nothing, stage(mut s, stages, 0, x, acc, adds)?)
+    let opened: Vec<Binding> = []
+    if memories.is_empty() { opened.push(binding(at, x, .Some(VAL), call(at, "bloonk.data.item", [name_node(at, given), Node { at, expr: .Int("1") }]))) } else {
+        // A copy of all that `distinct` remembers for each value would be slow.
+        opened = [binding(at, left, .Some(VAL), name_node(at, given)), binding(at, memory, .Some(VAL), call(at, "bloonk.data.next_item", [changing(at, left)]))].to_vec()
+        for m in memories { opened.push(binding(at, m.name, .Some(VAL), call(at, "bloonk.data.next_item", [changing(at, memory)]))) }
+        opened.push(binding(at, x, .Some(VAL), call(at, "bloonk.data.next_item", [changing(at, left)])))
+    }
+    opened.push(binding(at, out, .Some(VAL), choice(at, is_end, call(at, "bloonk.data.reduced", [nothing.clone()]), made)))
+    let last = Node { at, expr: .Vector([with_last_parts(mut s, at, stages, adds, call(at, "bloonk.data.unreduced", [name_node(at, out)]))?]) }
+    let next = Node { at, expr: .Vector([name_node(at, out), Node { at, expr: .Vector([name_node(at, m.name) for m in memories]) }]) }
+    let work = Node { at, expr: .Let { bindings: move opened, body: choice(at, call(at, "bloonk.data.is_reduced", [name_node(at, out)]), last, next) } }
+    let ask = call(at, "bloonk.data.work", [chan.clone(), name_node(at, turn), Node { at, expr: .Text("line ${at.line}") }])
+    let is_over = Node { at, expr: .Infix { op: "==", args: [name_node(at, given), Node { at, expr: .Unit }] } }
+    let walk = with_name(at, given, .Some(VAL), ask, choice(at, is_over, Node { at, expr: .Unit }, Node { at, expr: .Recur([work]) }))
+    let first = Node { at, expr: .Vector([nothing, Node { at, expr: .Vector([m.init.clone() for m in memories]) }]) }
+    s.locals.truncate(kept)
+    let all = Node { at, expr: .Loop { bindings: [binding(at, turn, .Some(VAL), first)], body: walk } }
+    if !bindings.is_empty() { all = Node { at, expr: .Let { bindings: move bindings, body: all } } }
+    let e = new_part(mut s)
+    .Try { body: all, catches: [Catch { at, path: "", name: e, keys: [], body: call(at, "bloonk.data.break_flow", [chan, name_node(at, e)]) }] }
 }
 
 /// The steps of `(comp (map f) cat)`. `.None` when one of them is another value.
@@ -3554,7 +3616,7 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
     let name = async_name(g.aliases, head) ?? if head.starts_with("bloonk.data.") { head["bloonk.data.".len()..].clone() } else { return false }
     let place = "line ${at.line}"
     match name {
-        "chan" => {
+        "chan" if items.len() < 3 => {
             let kind: str = if items.len() == 2 && items[1].kind is .List(xs) && xs.len() == 2 { async_name(g.aliases, head_name(items[1])) ?? "" } else { "" }
             let full: bloonk.data.Full = match kind { "sliding-buffer" => .DropsOld, "dropping-buffer" => .DropsNew, _ => .Waits }
             let is_buffer = kind == "buffer" || !(full is .Waits)
@@ -3592,18 +3654,19 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
             if other is .Some(x) { make(mut g, mut m, x, true)? }
             put_step(mut m, .Traffic(.Alts(puts, other is .Some(_)), place))
         },
-        "timeout" | "<!" | "<!!" | ">!" | ">!!" | "close!" | "offer!" | "poll!" | "take" | "put" | "close" | "chans" | "beside" | "any" | "new_mult" | "add_tap" | "drop_tap" | "turn" | "hold" => {
+        "timeout" | "<!" | "<!!" | ">!" | ">!!" | "close!" | "offer!" | "poll!" | "take" | "put" | "close" | "chans" | "beside" | "any" | "new_mult" | "add_tap" | "drop_tap" | "turn" | "hold" | "add_flow" | "work" | "break_flow" => {
             // The last part of `take` and `put` is the place, and `chans` starts with the hub and the frame.
             let from: u64 = if name == "chans" || name == "new_mult" { 3 } else { 1 }
-            let to = if name == "take" || name == "put" || name == "turn" { items.len() - 1 } else { items.len() }
+            let to = if name == "take" || name == "put" || name == "turn" || name == "work" { items.len() - 1 } else { items.len() }
             let sends = name == ">!" || name == ">!!" || name == "put" || name == "offer!"
             for i in from..to { if sends && i == 2 { make_whole(mut g, mut m, items[i])? } else { make(mut g, mut m, items[i], true)? } }
             put_step(mut m, .Traffic(match name {
                 "timeout" => .Timer, "<!" | "<!!" | "take" => .Take, ">!" | ">!!" | "put" => .Put, "close!" | "close" => .Close,
-                "offer!" => .Offer, "poll!" => .Poll, "chans" => .Chans, "beside" => .Beside, "new_mult" => .NewMult, "add_tap" => .AddTap, "drop_tap" => .DropTap, "turn" => .Turn, "hold" => .Hold, _ => .Any,
+                "offer!" => .Offer, "poll!" => .Poll, "chans" => .Chans, "beside" => .Beside, "new_mult" => .NewMult, "add_tap" => .AddTap, "drop_tap" => .DropTap, "turn" => .Turn, "hold" => .Hold,
+                "add_flow" => .AddFlow, "work" => .Work, "break_flow" => .BreakFlow, _ => .Any,
             }, place))
         },
-        "pass_on" | "put_all" | "take_all" | "deal" | "collect" => {
+        "pass_on" | "put_all" | "take_all" | "deal" | "collect" | "run_flow" => {
             push_value(mut m, bloonk.data.code_value(g.ready, g.core.lookup("${name}'") ?? return false, []))
             for i in 1..items.len() - 1 { make(mut g, mut m, items[i], true)? }
             put_step(mut m, .Call(items.len() - 2))
@@ -3650,6 +3713,18 @@ priv const TRAFFIC: str = """
             (if (loop [left (seq xs)] (if (nil? left) true (if (clojure.core.async/>! to (first left)) (recur (next left)) false)))
               (recur (rem (inc i) n))
               nil)))))
+    (defn run_flow' [c xf]
+      (try
+        (let [step (xf conj)]
+          (loop [turn [[] []]]
+            (let [[acc x] (bloonk.data.work c turn "")]
+              (if (nil? acc)
+                nil
+                (let [next (if (nil? x) (reduced acc) (step acc x))]
+                  (recur (if (reduced? next)
+                           [(whole' (end-of' step (unreduced next)))]
+                           [(whole' (bloonk.data/below next)) (bloonk.data/emptied next)])))))))
+        (catch Exception e (bloonk.data.break_flow c e))))
     """
 
 /// `(defmethod area :circle [x] ..)`
@@ -4646,7 +4721,7 @@ priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
         note_names(f, mut used)
         note_steps(f, mut used)
     }
-    if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { for name in ["pass_on'", "put_all'", "take_all'", "deal'", "collect'"] { used.push(name.clone()) } }
+    if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { for name in ["pass_on'", "put_all'", "take_all'", "deal'", "collect'", "run_flow'", "into-with'"] { used.push(name.clone()) } }
     if forms.any({ f => makes_lazy(f) }) { for name in LAZY_CODES { used.push(name.clone()) } }
     let is_in = [false for _ in all]
     let is_done = false
@@ -6322,6 +6397,10 @@ priv fn concurrent(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
     s.in_test = was_test
     s.target = target
     .Some(move out)
+}
+
+priv fn binding(at: Pos, name: str, ty: Option<str>, init: Node) -> Binding {
+    Binding { at, name: name.clone(), keys: [], labels: [], ty: ty.clone(), is_guess: false, init: init.clone() }
 }
 
 /// `{:derive [Data]}`: the type can become a map, and a map can become the type.

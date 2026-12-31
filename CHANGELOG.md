@@ -7,6 +7,14 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Give a channel a transducer: `(chan 10 (comp (filter odd?) (map inc)))`, also with a buffer such as `(a/sliding-buffer 1)`. Each value goes through the steps on its way in, as in `core.async`. When the steps stand in the call, they can use files and services. A failure of a step goes to the `>!` with the bad value, and then the channel is broken. The [guide](GUIDE.md#a-channel-with-a-transducer) has the rules.
+
+### Fixed
+
+- On the website, a `pipeline` can have each transducer, such as `(take-while f)` or `(partition-by f)`. Before, some of them failed there with `this function cannot run here`.
+
 ## [0.31.0] - 2026-12-31
 
 ### Added

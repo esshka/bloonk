@@ -15,6 +15,15 @@
 (defn pick [xs] (nth xs (.nextInt random (count xs))))
 (defn upto [n] (.nextInt random n))
 (defn chance [n] (zero? (upto n)))
+(defn steps
+  "A transducer. In an `identity`, it is a function value for the compiler, and not steps in the call."
+  []
+  (let [one #(pick ['(map (fn [x] [x x])) '(map str) '(filter number?) '(remove number?) '(keep #{1 2 "a" 7}) '(mapcat (fn [x] [x 1 x])) '(distinct) '(dedupe)
+                    '(take-while number?) '(drop-while number?) '(partition-by number?) '(map-indexed vector) '(interpose :then) '(comp (partition-all 3) cat)
+                    (list 'take (upto 5)) (list 'drop (upto 4)) (list 'partition-all (inc (upto 4))) (list 'take-nth (inc (upto 3)))])
+        all (let [xs (vec (repeatedly (inc (upto 3)) one))] (if (next xs) (cons 'comp xs) (first xs)))]
+    (if (chance 2) all (list 'identity all))))
+(defn room [] (pick [1 1 2 3 8 (list (pick ['a/buffer 'a/sliding-buffer 'a/dropping-buffer]) (inc (upto 4)))]))
 (defn chan-form [] (pick ['(chan) '(chan) '(chan 1) '(chan 2) '(chan 7)]))
 (defn chan-form-closed [] '(let [c (chan 2)] (close! c) c))
 (defn values [n] (vec (repeatedly n #(pick [1 2 3 -4 7 "a" :k [1 2] {:a 1}]))))
@@ -100,6 +109,28 @@
            `(~'let [~'c ~(chan-form)] (~'a/onto-chan! ~'c ~xs) ~(read-all 'c))
            `(~'let [~'c (~'chan 99)] (~'<!! (~'a/onto-chan! ~'c ~xs false)) (~'a/put! ~'c :last) (~'<!! (~'timeout 5)) (~'close! ~'c) ~(read-all 'c))])))
 
+(defn flows
+  "Channels with a transducer."
+  []
+  (let [xs (values (upto 9)) n (inc (upto 4)) fixed #(list 'chan (inc (upto 4)) (steps))]
+    (pick [;; No step waits, so each answer shows what is in the channel then.
+           `(~'let [~'c (~'chan ~(room) ~(steps))]
+              [~@(repeatedly (+ 3 (upto 9)) #(pick [(list 'a/offer! 'c (first (values 1))) (list 'a/offer! 'c (first (values 1))) '(a/poll! c) '(first (alts!! [c] :default :none))
+                                                   (list 'first (list 'alts!! [['c (first (values 1))]] :default :full)) '(first (alts!! [[c 1] c] :priority true :default 0))]))
+               (~'close! ~'c) (~'a/poll! ~'c) (~'a/offer! ~'c 5) ~@(when (chance 2) ['(a/poll! c)]) ~(read-all 'c)])
+           `(~'let [~'c ~(fixed)] ~(from-list 'c xs true) ~(read-all 'c))
+           `(~'let [~'c ~(fixed)] ~(from-list 'c xs true) [(~'<!! ~'c) (~'first (~'alts!! [~'c])) ~(read-all 'c)])
+           `(~'let [~'c (~'chan) ~'d ~(fixed) ~'e ~(fixed)] ~(stage 'd 'e false) ~(from-list 'c xs true) (~'a/pipe ~'c ~'d) ~(read-all 'e))
+           `(~'let [~'c ~(fixed)] (~'a/onto-chan! ~'c ~xs) (~'<!! (~'a/into [] ~'c)))
+           `(~'let [~'c ~(fixed) ~'to ~(fixed)] (~'a/pipeline ~n ~'to ~(steps) ~'c) ~(from-list 'c xs true) ~(read-all 'to))
+           ;; A step that says `reduced` lets all go on who wait.
+           `(~'let [~'c (~'chan 1 (~'take ~n)) ~'d (~'chan 9)]
+              ~@(repeat 3 '(go (doseq [i [1 1 1]] (>! c i)) (>! d :done)))
+              [~(read-all 'c) (~'<!! ~'d) (~'<!! ~'d) (~'<!! ~'d) (~'>!! ~'c 1)])
+           `(~'let [~'c ~(chan-form) ~'m (~'a/mult ~'c) ~'x (~'a/tap ~'m ~(fixed)) ~'y (~'a/tap ~'m ~(fixed)) ~'r (~'a/into [] ~'x) ~'s (~'a/into [] ~'y)]
+              ~(from-list 'c xs true)
+              [(~'<!! ~'r) (~'<!! ~'s)])])))
+
 (defn taps
   "`mult` and `pub`."
   []
@@ -123,7 +154,7 @@
               (~'go ~@(map (fn [v] (list '>! 'c v)) (pick [[{:k 1} {:k 3} {:k 2 :v 5}] [{:k 2 :v 1} {:k 1}] [{:k 1 :v 7} {:k 2}]])) (~'close! ~'c))
               [(~'<!! ~'y) (~'<!! ~'x) (~'<!! ~'x)])])))
 
-(def programs (vec (repeatedly total #((pick [pipeline pipeline pipeline many-to-one results choices helpers helpers helpers taps taps taps])))))
+(def programs (vec (repeatedly total #((pick [pipeline pipeline pipeline many-to-one results choices helpers helpers helpers taps taps taps flows flows flows flows])))))
 
 (def lib '[clojure.core.async :as a :refer [chan go go-loop thread >! <! >!! <!! close! timeout alts! alts!!]])
 

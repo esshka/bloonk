@@ -98,8 +98,8 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
         .Forms => ["clojure", "-M", "test/random.clj", "./bloonk", "test/forms.clj"],
         .Inside(seed) => ["clojure", "-M", "test/random.clj", "inside", "${seed}", "60"],
         .Refs(seed) => ["clojure", "-M", "test/refs.clj", "./bloonk", "${seed}", "25"],
-        .Channels(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "25"],
-        .Wasm(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "25", "wasm"],
+        .Channels(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "34"],
+        .Wasm(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "34", "wasm"],
         .Session(seed) => ["clojure", "-M", "test/repl.clj", "./bloonk", "${seed}", "25"],
         .Dev => ["test/dev.sh", "./bloonk"],
         _ => ["clojure", "-J-Djdk.attach.allowAttachSelf", "-Sdeps", "{:deps {nrepl/nrepl {:mvn/version \"1.3.1\"}}}", "-M", "test/nrepl.clj", "./bloonk"],
@@ -317,7 +317,7 @@ fn breaks() -> Vec<Break> { [
         broken: r#"ends_at, flag: move flag })"#,
     },
     Break {
-        what: "a sliding buffer drops the last value", file: "runtime/channel.blood", check: .Channels(4),
+        what: "a sliding buffer drops the last value", file: "runtime/channel.blood", check: .Channels(12),
         right: r#"let _ = try c.items.remove(0)"#,
         broken: r#"let _ = try c.items.pop()"#,
     },
@@ -607,5 +607,39 @@ fn breaks() -> Vec<Break> { [
         what: "a `reduce` in a machine does not end at a `reduced`", file: "runtime/machine.blood", check: .Laws("compiler/play_tests.blood"),
         right: r#"is_reduced(t.stack[t.stack.len() - 1]) && i > 0"#,
         broken: r#"is_reduced(t.stack[t.stack.len() - 1]) && i > 9"#,
+    },
+    Break {
+        what: "a value goes into a full channel with a transducer", file: "runtime/chan_flow.blood", check: .Laws("runtime/chan_flow_tests.blood"),
+        right: r#"if !has_room(c) { return .None }"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "a wait ends while a transducer works on its value", file: "runtime/channel.blood", check: .Laws("runtime/chan_flow_tests.blood"),
+        right: r#"if h.waits[i].chosen is .Some(_) { continue }"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "a put waits for ever after a `reduced`", file: "runtime/chan_flow.blood", check: .Laws("runtime/chan_flow_tests.blood"),
+        right: r#"answer(mut h, i, .Done(k, .Some(.Bool(true))))
+    }
+    wake_after(mut h, id)"#,
+        broken: r#"let _ = k + i; break
+    }
+    wake_after(mut h, id)"#,
+    },
+    Break {
+        what: "a failure at the end of a channel gets lost", file: "runtime/chan_flow.blood", check: .Laws("runtime/chan_flow_tests.blood"),
+        right: r#"if !is_told && h.frames"#,
+        broken: r#"if is_told && h.frames"#,
+    },
+    Break {
+        what: "a transducer in a channel forgets all after each value", file: "compiler/flow.blood", check: .Channels(1),
+        right: r#"Node { at, expr: .Vector([name_node(at, m.name) for m in memories]) }"#,
+        broken: r#"Node { at, expr: .Vector([m.init.clone() for m in memories]) }"#,
+    },
+    Break {
+        what: "the last part of a channel gets lost", file: "compiler/flow.blood", check: .Channels(7),
+        right: r#"let last = Node { at, expr: .Vector([with_last_parts(mut s, at, stages, adds, call(at, "bloonk.data.unreduced", [name_node(at, out)]))?]) }"#,
+        broken: r#"let last = Node { at, expr: .Vector([call(at, "bloonk.data.unreduced", [name_node(at, out)])]) }"#,
     },
 ] }

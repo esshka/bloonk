@@ -149,7 +149,7 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | [protocols and records](GUIDE.md#protocols-and-records): `defprotocol`, `defrecord`, `extend-type` | `reify` |
 | [methods](GUIDE.md#methods): `defmulti`, `defmethod` | `derive`, methods in other files |
 | about 170 [functions of Clojure](GUIDE.md#functions-and-macros-of-clojure): `range`, `sort-by`, `group-by`, `update`, `format` .. | |
-| [transducers](GUIDE.md#transducers): `transduce`, `(into [] (map f) xs)`, `reduced`. The compiler makes one loop from the steps | a transducer in a `chan` |
+| [transducers](GUIDE.md#transducers): `transduce`, `(into [] (map f) xs)`, `reduced`. The compiler makes one loop from the steps | `halt-when` |
 | `clojure.string`, and patterns such as `#"\s+"` | other libraries |
 | a REPL: `bloonk repl FILE.bloonk` | names and documentation in the editor |
 | a server for editors: `bloonk nrepl` | |
@@ -162,7 +162,7 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | `try`, `catch`, `finally`, and failures with types | |
 | services, layers, `provide`, `defer` | |
 | tasks: `pmap`, `pvalues`, `race`, `with-timeout` | |
-| [channels](GUIDE.md#channels), as in `core.async`: `go`, `chan`, `alts!`, `pipeline`, `mult`, `pub`, also in WebAssembly | `mix` |
+| [channels](GUIDE.md#channels), as in `core.async`: `go`, `chan`, `alts!`, `pipeline`, `mult`, `pub`, `(chan 10 (map f))`, also in WebAssembly | `mix` |
 | [transactions](GUIDE.md#transactions): `ref`, `dosync`, `alter` | `agent`, watches |
 | [a sandbox](GUIDE.md#a-sandbox-for-code-that-you-do-not-trust) for code from agents and users, with effects: `perform`, `handle` | `perform` in compiled code |
 | structs, enums, `match`, types with rules | |
@@ -214,6 +214,7 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | Code in a sandbox cannot stop, crash or fill the program around it | [attacks](test/attacks.bloonk), and each function with bad values | tested |
 | No text can break the REPL of the website | [thousands of broken lines](test/page_lines.mjs) | tested |
 | Each channel of a `mult` or a `pub` gets each value, and a slow one stops the others only when it must | [a model](verify/mult.bloonk) with three channels, in Bloonk itself | **proved**, for all states of the model |
+| A `>!` into a channel with a transducer goes on when the steps are done, and nobody waits for nothing | [a model](verify/chan-flow.bloonk) with three tasks, in Bloonk itself | **proved**, for all states of the model |
 | No task sees half of a transaction | [a model](verify/refs.bloonk) with two transactions that can fail at each step, in Bloonk itself | **proved**, for all states of the model |
 | Transactions and atoms do the same as in Clojure | [random transactions and atoms](test/refs.clj) run in both | tested |
 | A REPL session gives the same answers as in Clojure, also after a crash | [random sessions](test/repl.clj) run in both | tested |

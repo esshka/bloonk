@@ -14,6 +14,9 @@ priv const FRAME: str = "bloonk_frame"
 /// A channel of Blood that tells the starter at which place a `go` starts.
 priv const PLACES: str = "bloonk_places"
 
+/// The task of a channel with a transducer. When the steps stand in the call, `flow_loop` makes its code.
+priv const RUN_FLOW: str = "bloonk.data.run_flow"
+
 /// What a body uses.
 @derive(std.Copy, std.Eq)
 priv enum Traffic { None, Channels, Tasks }
@@ -41,7 +44,7 @@ priv fn check_async(at: Pos, name: str) fails { Error } {
 /// How a form of `clojure.core.async` with `n` parts is written, or nothing when it is right.
 priv fn async_shape(name: str, n: u64, items: Vec<Form>) -> str {
     match name {
-        "chan" => if n < 2 { "" } else { "`(chan)` or `(chan 10)`, and `(pipeline 1 to xf from)` for a transducer" },
+        "chan" => if n < 3 { "" } else { "`(chan 10 (map f))`: a failure of `f` goes to `>!`, so a `try` in `f` does the work of a third value" },
         "timeout" => if n == 1 { "" } else { "`(timeout 100)`, with the time in milliseconds" },
         "<!" | "<!!" | "close!" | "poll!" => if n == 1 { "" } else { "`(${name} c)`" },
         ">!" | ">!!" | "offer!" | "put!" => if n == 2 { "" } else { "`(${name} c value)`" },
@@ -67,6 +70,7 @@ priv fn async_shape(name: str, n: u64, items: Vec<Form>) -> str {
 
 /// `.None` when `head` is not from `clojure.core.async`.
 priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Expr> fails { Error } {
+    if head == RUN_FLOW && steps_in(s, items[2]) is .Some(steps) { return .Some(flow_loop(mut s, at, items[1], steps)?) }
     let name = async_name(s.aliases, head) ?? return .None
     check_async(at, name)?
     if s.in_sync { fail problem(at, "a `dosync` cannot use channels, because all other transactions wait for it: do this before or after it") }
@@ -76,7 +80,9 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
     let place = Node { at, expr: .Text("line ${at.line}") }
     let hub = name_node(at, HUB)
     let me = name_node(at, FRAME)
-    if name == "chan" || name == "timeout" {
+    if name == "chan" && n == 1 && steps_in(s, items[1]) is .Some(_) { fail problem(items[1].at, "a transducer comes after the room of the channel: `(chan 10 (map f))`") }
+    if name == "chan" && n == 2 && items[2].kind is .Sym(x) && find_local(s, x) is .Some(_) { fail problem(items[2].at, LOCAL_STEPS) }
+    if name == "timeout" || name == "chan" && n < 2 {
         if s.traffic is .None { s.traffic = .Channels }
         let kind: str = if n == 1 && items[1].kind is .List(xs) && xs.len() == 2 { async_name(s.aliases, head_name(items[1])) ?? "" } else { "" }
         let is_buffer = kind == "buffer" || kind == "sliding-buffer" || kind == "dropping-buffer"
@@ -114,12 +120,15 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
     })
 }
 
+priv const LOCAL_STEPS: str = "a function value cannot go into the task of a channel: write the steps here, such as `(chan 10 (map f))`, or call a function that gives them, such as `(chan 10 (steps))`"
+
 /// `merge`, `pipe`, `pipeline` and others as code with a `go`. In it, `<1>` is the first part of the form, `<v1>` the first
 /// value of a vector in that place, `<line>` the place in the file, and each other `<name>` is a new local.
 priv fn traffic_form(mut s: Scope, at: Pos, name: str, items: Vec<Form>) -> Form fails { Error } {
     let n = items.len() - 1
     let ends: str = if name == "pipeline" || name == "pipeline-blocking" { if n == 5 { "<5>" } else { "true" } } else if name == "sub" { if n == 4 { "<4>" } else { "true" } } else if n == 3 { "<3>" } else { "true" }
     let code: str = match name {
+        "chan" => "(let [<c> (clojure.core.async/chan <1>)] (bloonk.data.add_flow <c>) (GO (${RUN_FLOW} <c> <2> <line>)) <c>)",
         "put!" => "(let [<c> <1> <x> <2>] (GO (bloonk.data.put <c> <x> <line>)) true)",
         "pipe" => "(let [<a> <1> <b> <2> <ends> ${ends}] (GO (bloonk.data.pass_on [<a>] <b> <ends> <line>)) <b>)",
         "onto-chan!" => "(let [<c> <1> <xs> <2> <ends> ${ends}] (GO (bloonk.data.put_all <c> <xs> <ends> <line>)))",

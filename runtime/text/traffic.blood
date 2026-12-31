@@ -1,0 +1,146 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_TRAFFIC: str = r###"
+
+/// The number of the frame that a channel or a task of this call belongs to. It is made when the function needs it.
+priv fn frame_of(codes: Vec<Code>, mut h: Hub, mut t: Thread, k: u64) -> u64 {
+    let i = k
+    while i > 0 && (!(t.calls[i].kind is .Code) || codes[t.calls[i].code].is_part) { i -= 1 }
+    if t.calls[i].frame == 0 { t.calls[i].frame = add_frame(mut h, t.job) }
+    t.calls[i].frame
+}
+
+priv fn chan_in(v: Val) -> u64 fails { Bad } {
+    if v is .Sym(name) && name.starts_with("chan-") { if (try std.num.parse_u64(name[5..])).ok() is .Some(id) { return id } }
+    fail wrong("a channel", v)
+}
+
+priv fn chan_mark(id: u64) -> Val { .Sym("chan-${id}") }
+
+priv fn step_traffic(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64, what: Traffic) fails { Bad } {
+    match what {
+        .Chan(full) => {
+            let room = whole(t.stack.pop() ?? .Nil, std.i64.MIN, std.i64.MAX)?
+            if room < 0 || room == 0 && !(full is .Waits) { fail bad("a buffer needs room for 1 value or more, and not for ${room}") }
+            let me = frame_of(codes, mut m.hub, mut t, k)
+            t.stack.push(chan_mark(add_cell(mut m.hub, me, room.to_u64(), full, .None)))
+        },
+        .Timer | .Sleep => {
+            let ms = whole(t.stack.pop() ?? .Nil, std.i64.MIN, std.i64.MAX)?
+            let me = frame_of(codes, mut m.hub, mut t, k)
+            let id = add_cell(mut m.hub, me, 0, .Waits, .Some(time_of(m.hub) + std.num.max(ms, 0).to_u64() * 1_000_000))
+            if what is .Timer { t.stack.push(chan_mark(id)) } else { ask(mut m.hub, mut t, [.Take(id)], .Take, false)? }
+        },
+        .Close => {
+            let id = chan_in(t.stack.pop() ?? .Nil)?
+            close_cell(mut m.hub, id)
+            ask(mut m.hub, mut t, [.Rest(id)], .Take, false)?
+        },
+        .Take => {
+            let id = chan_in(t.stack.pop() ?? .Nil)?
+            ask(mut m.hub, mut t, [.Take(id)], .Take, false)?
+        },
+        .Poll => {
+            let id = chan_in(t.stack.pop() ?? .Nil)?
+            ask(mut m.hub, mut t, [.Take(id)], .Take, false, [.Nil])?
+        },
+        .Put | .Offer => {
+            let x = given_value(t.stack.pop() ?? .Nil)?
+            let id = chan_in(t.stack.pop() ?? .Nil)?
+            ask(mut m.hub, mut t, [.Put(id, x)], .Put, false, if what is .Put { [] } else { [.Nil] })?
+        },
+        .Alts(puts, has_other) => {
+            let other: Val = if has_other { t.stack.pop() ?? .Nil } else { .Nil }
+            let is_in_order = is_true(t.stack.pop() ?? .Nil)
+            let given = pop_many(mut t, puts.len() * 2)
+            let n = puts.len()
+            let first = if is_in_order { 0 } else { next(mut m.hub) % n }
+            let ops: Vec<Op> = []
+            let ids: Vec<u64> = []
+            for i in 0..n {
+                let j = (first + i) % n
+                let id = chan_in(given[j * 2])?
+                ids.push(id)
+                ops.push(if puts[j] { .Put(id, given_value(given[j * 2 + 1])?) } else { .Take(id) })
+            }
+            ask(mut m.hub, mut t, ops, .Alts(ids), false, if has_other { [.Vector([other, .Key("default")])] } else { [] })?
+        },
+        .Any => {
+            let ids = [chan_in(x)? for x in items(t.stack.pop() ?? .Nil)?]
+            let first = next(mut m.hub) % std.num.max(ids.len(), 1)
+            let turned = [ids[(first + i) % ids.len()] for i in 0..ids.len()]
+            let ops: Vec<Op> = [.Take(id) for id in turned]
+            ask(mut m.hub, mut t, ops, .Alts(turned), false)?
+        },
+        .Go(code, from, wants) => {
+            let held = [t.calls[k].places[i].clone() for i in from]
+            let me = frame_of(codes, mut m.hub, mut t, k)
+            let chans = [id for v in held if (try chan_in(v)).ok() is .Some(id)]
+            let ticket = add_task(mut m.hub, me, wants, m.prints[code], chans)
+            // Values with a function in them cannot go into a task.
+            for v in held { let _ = keep(v)? }
+            let new = Thread { job: ticket + 1, ticket, calls: [], stack: [], waits: .No, wait: 0, place: "", is_stopped: false, left: t.left, unseen: LOOK_AFTER, why: NO_STEPS }
+            begin_whole(codes, mut new, code_value(codes, code, held), [])?
+            begin_task(mut m.hub, ticket, ticket + 1)
+            m.threads.push(move new)
+            t.stack.push(if wants { chan_mark(ticket - 1) } else { .Nil })
+        },
+        .Chans => {
+            let n = whole(t.stack.pop() ?? .Nil, std.i64.MIN, std.i64.MAX)?
+            if n < 1 { fail bad("`pipeline` needs 1 task or more, and not ${n}") }
+            let me = frame_of(codes, mut m.hub, mut t, k)
+            let first = add_cell(mut m.hub, me, 1, .Waits, .None)
+            for _ in 1..n { let _ = add_cell(mut m.hub, me, 1, .Waits, .None) }
+            t.stack.push(chan_mark(first))
+        },
+        .Beside => {
+            let i = whole(t.stack.pop() ?? .Nil, 0, std.i64.MAX)?
+            let id = chan_in(t.stack.pop() ?? .Nil)?
+            t.stack.push(chan_mark(id + i.to_u64()))
+        },
+        .NewMult => {
+            let me = frame_of(codes, mut m.hub, mut t, k)
+            t.stack.push(chan_mark(add_mult(mut m.hub, me)))
+        },
+        .AddTap => {
+            let given = pop_many(mut t, 4)
+            if !tap_cell(mut m.hub, chan_in(given[0])?, keep(given[1])?, chan_in(given[2])?, is_true(given[3])) { fail bad(NO_MULT) }
+            t.stack.push(.Nil)
+        },
+        .DropTap => {
+            let given = pop_many(mut t, 3)
+            untap_cell(mut m.hub, chan_in(given[0])?, keep(given[1])?, chan_in(given[2])?)
+            t.stack.push(.Nil)
+        },
+        .Turn => {
+            let given = pop_many(mut t, 3)
+            let id = chan_in(given[1])?
+            let ops = turn_ops(mut m.hub, id, chan_in(given[0])?, is_true(given[2]), t.job)
+            if ops.is_empty() { t.stack.push(.Nil) } else { ask(mut m.hub, mut t, ops, .Turn(id), false)? }
+        },
+        .Hold => {
+            let given = pop_many(mut t, 3)
+            hold_value(mut m.hub, chan_in(given[0])?, Given { id: 0, topic: keep(given[1])?, x: keep(given[2])? })
+            t.stack.push(.Nil)
+        },
+        .AddFlow | .Work | .BreakFlow => step_flow(mut m.hub, mut t, what)?,
+    }
+}
+
+/// The steps for `chan_flow.blood`.
+priv fn step_flow(mut h: Hub, mut t: Thread, what: Traffic) fails { Bad } {
+    let last = if what is .AddFlow { Val.Nil } else { t.stack.pop() ?? .Nil }
+    let id = chan_in(t.stack.pop() ?? .Nil)?
+    if what is .Work {
+        let made = made_in(mut last)?
+        let memory = next_item(mut last)
+        end_step(mut h, id, made, memory is .Nil)
+        let is_over = memory is .Nil
+        t.stack.push(move memory)
+        return if !is_over { ask(mut h, mut t, [.Work(id)], .Work, false)? }
+    }
+    if what is .BreakFlow { fail_flow(mut h, id, failure_in(last)) } else if !open_flow(mut h, id) { fail bad(NO_FLOW_ROOM) }
+    t.stack.push(.Nil)
+}
+"###;

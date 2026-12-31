@@ -34,6 +34,17 @@
 (deftest from-task-to-task
   (is (= (squares [1 2 3]) [1 4 9])))
 
+; The steps work on each value on its way into the channel.
+(defn packs [xs]
+  {:needs [std.tasks.Tasks]}
+  (let [c (chan 2 (comp (filter odd?) (map (fn [x] (* x x))) (partition-all 2)))]
+    (go (doseq [x xs] (>! c x))
+        (close! c))
+    (collect c)))
+
+(deftest a-channel-with-a-transducer
+  (is (= (packs [1 2 3 4 5]) [[1 9] [25]])))
+
 (defn both []
   {:needs [std.tasks.Tasks]}
   (let [a (go (+ 1 2)) b (thread {:n 4})]

@@ -19,7 +19,7 @@ test "a function that only uses a channel needs no hub" {
 }
 
 test "what channels refuse" {
-    assert channel_refusal("(defn f [] (chan 1 2))") == "2:12 write this as `(chan)` or `(chan 10)`, and `(pipeline 1 to xf from)` for a transducer"
+    assert channel_refusal("(defn f [] (let [c (chan 1 (map f) 3)] 1))") == "2:20 write this as `(chan 10 (map f))`: a failure of `f` goes to `>!`, so a `try` in `f` does the work of a third value"
     assert channel_refusal("(defn f [c :- Chan] (alts! c))").contains("with the channels in `[ ]`")
     assert channel_refusal("(defn f [c :- Chan] (alts! [c] :when 1))").contains("only `:priority true` and `:default value`")
     assert channel_refusal("(defn f [] (a/mix 1))").contains("has no `mix` in Bloonk yet")
@@ -37,4 +37,20 @@ test "what the helpers refuse" {
     assert channel_refusal("(defn f [c :- Chan] (a/pub c :k 5))").contains("write this as `(pub c :kind)`")
     assert channel_refusal("(defn f [c :- Chan] (a/tap c))").contains("write this as `(tap m c)`")
     assert channel_refusal("(defn f [] (a/sliding-buffer 2))").contains("a buffer can only be in a `chan`")
+}
+
+test "steps that stand in the call go into the task of the channel" {
+    let user = "(defn show [x] {:needs [a.B]} x)\n"
+    let out = adapted_file(with_channels("${user}(defn f [] {:needs [a.B std.tasks.Tasks]} (let [c (chan 9 (comp (map show) (take 2)))] (<! c)))"))?
+    assert out.contains("bloonk.data.add_flow(") && out.contains("= show(") && out.contains("bloonk.data.break_flow(") && !out.contains("run_flow(")
+    // What they remember comes back from each turn.
+    assert out.contains("bloonk.data.Val.Vector([bloonk.data.Val.Vector([]), bloonk.data.Val.Vector([bloonk_part") && out.contains("bloonk.data.count_down(mut bloonk_part")
+}
+
+test "a function that gives a transducer runs in the task of the channel" {
+    let out = adapted_file(with_channels("(defn steps [n] (take n))\n(defn f [n] {:needs [std.tasks.Tasks]} (let [c (chan (a/sliding-buffer 2) (steps n))] (<! c)))"))?
+    assert out.contains("bloonk.data.run_flow(") && out.contains("steps(n)") && out.contains("bloonk.data.Full.DropsOld")
+    assert channel_refusal("(defn f [xf] (let [c (chan 9 xf)] 1))").starts_with("2:30 a function value cannot go into the task of a channel: write the steps here")
+    assert channel_refusal("(defn f [] (let [c (chan (map inc))] 1))").contains("comes after the room of the channel")
+    assert channel_refusal("(defn f [] (let [c (chan 9 (map inc))] 1))").contains("add `{:needs [std.tasks.Tasks]}`")
 }

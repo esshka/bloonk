@@ -1,0 +1,126 @@
+(ns examples.flows
+  (:require [clojure.core.async :as a :refer [chan go >! <! close! timeout alts!]]))
+
+; What is special in Bloonk for a channel with a transducer: where a failure of a step goes, and when its task ends.
+; `test/channels.clj` compares all else with `core.async`.
+
+(defn plus-one [] (map (fn [x] (+ x 1))))
+
+(defn broken [c :- Chan]
+  (>! c 1)
+  [(try (>! c "a") (catch Exception e (ex-message e)))
+   (<! c)
+   (try (<! c) (catch Exception e (ex-message e)))
+   (try (<! c) (catch Exception e (ex-message e)))
+   (try (>! c 5) (catch Exception e (ex-message e)))
+   (try (a/offer! c 5) (catch Exception e (ex-message e)))
+   (try (a/poll! c) (catch Exception e (ex-message e)))
+   (try (alts! [c] :default 1) (catch Exception e (ex-message e)))])
+(deftest a-failed-step-breaks-the-channel
+  (let [why "wanted a number, found `\"a\"`" all [why 2 why why why why why why]]
+    (is (= (let [c (chan 3 (map (fn [x] (+ x 1))))] (broken c)) all))
+    (is (= (let [c (chan 3 (plus-one))] (broken c)) all))))
+
+; The one who put the value fails, and with it its function.
+(defn from-a-go [] {:needs [std.tasks.Tasks]}
+  (let [c (chan 1 (plus-one))] (go (>! c 1) (>! c :k) (close! c)) (<! (a/into [] c))))
+(defn put-later [] {:needs [std.tasks.Tasks]}
+  (let [c (chan 1 (plus-one))]
+    (>! c 1)
+    (let [r (go (try (>! c :k) (catch Exception e (ex-message e))))]
+      (<! (timeout 5))
+      [(<! c) (<! r)])))
+(defn nil-out [] {:needs [std.tasks.Tasks]} (let [c (chan 1 (map (fn [x] (get x :a))))] (>! c {:b 1}) nil))
+(deftest the-one-who-puts-gets-the-failure
+  (is (= (try (from-a-go) (catch Exception e (ex-message e))) "wanted a number, found `:k`"))
+  (is (= (put-later) [2 "wanted a number, found `:k`"]))
+  (is (= (try (nil-out) (catch Exception e (ex-message e))) "a channel cannot carry `nil`, because `<!` gives `nil` for a closed channel")))
+
+; After `close!`, no one waits for the steps with a value. So the failure goes to who takes next, or to the function.
+(defn sum-of [xs] (reduce + xs))
+(defn at-the-end [takes :- bool] {:needs [std.tasks.Tasks]}
+  (let [c (chan 1 (comp (partition-all 9) (map sum-of)))]
+    (>! c 1)
+    (>! c "b")
+    (close! c)
+    (if takes (try (<! c) (catch Exception e (ex-message e))) :end)))
+(deftest a-failure-at-the-end-is-not-lost
+  (is (= (at-the-end true) "wanted a number, found `\"b\"`"))
+  (is (= (try (at-the-end false) (catch Exception e (ex-message e))) "wanted a number, found `\"b\"`")))
+
+(deftest a-transducer-needs-room
+  (is (= (try (let [c (chan 0 (map inc))] (<! c)) (catch Exception e (ex-message e))) "a channel with a transducer needs room for 1 value or more, such as `(chan 1 (map f))`")))
+
+; The task of the channel waits too, but nobody waits for it. It goes on after a failure of others.
+(defn waits [] {:needs [std.tasks.Tasks]}
+  (let [c (chan 1 (map inc))]
+    [(try (<! c) (catch Exception e (subs (ex-message e) 0 30)))
+     (>! c 1)
+     (try (>! c 2) (catch Exception e (subs (ex-message e) 0 30)))
+     (<! c)
+     (>! c 3)
+     (<! c)]))
+(deftest a-wait-with-no-end-is-a-failure
+  (is (= (waits) ["all tasks wait for each other," true "all tasks wait for each other," 2 true 4])))
+
+; Steps in the call can use a service. The end of the function waits for them only while they work on a value.
+(defservice Log (note [x]) (notes []))
+(deflayer Kept :- Log
+  {:let [all (atom [])]}
+  (note [x] (swap! all conj x) x)
+  (notes [] @all))
+
+(defn noted [] {:needs [Log std.tasks.Tasks]}
+  (let [c (chan 4 (comp (map (fn [x] (Log/note x))) (partition-all 2) (map (fn [xs] (Log/note xs)))))]
+    (>! c 1)
+    (>! c 2)
+    (Log/note :put)
+    (>! c 3)
+    (close! c)
+    (Log/note :closed)
+    nil))
+; Nobody closes this one.
+(defn left-open [] {:needs [Log std.tasks.Tasks]} (let [c (chan 4 (map (fn [x] (Log/note x))))] (go (>! c 5)) (<! c)))
+(deftest steps-with-a-service
+  (provide [Kept]
+    (noted)
+    (is (= (Log/notes) [1 2 [1 2] :put 3 [3] :closed]))
+    (is (= (left-open) 5))
+    (is (= (last (Log/notes)) 5))))
+
+; A step can use another channel.
+(defn doubled [d :- Chan] {:needs [std.tasks.Tasks]}
+  (let [c (chan 1 (map (fn [x] (>! d x) (* 2 x))))]
+    [(>! c 1) (<! c) (<! d) (>! c 2) (<! c) (<! d)]))
+(deftest steps-with-a-channel
+  (is (= (let [d (chan 1)] (doubled d)) [true 2 1 true 4 2])))
+
+; The function ends while a `mult` from outside still has a value for its channel, or while the steps work on it.
+(defn one-tap [m :- Chan c :- Chan slow :- bool] {:needs [std.tasks.Tasks]}
+  (let [mine (chan 1 (map (fn [x] (if slow (Thread/sleep 5000) nil) [x])))]
+    (a/tap m mine)
+    (>! c :in)
+    (if slow (do (Thread/sleep 20) :end) (let [x (<! mine)] (>! c 1) (>! c 2) x))))
+(deftest a-tap-that-is-gone-stops-nobody
+  (let [c (chan) m (a/mult c) all (a/tap m (chan 9 (map-indexed vector)))]
+    (is (= (one-tap m c false) [:in]))
+    (is (= (one-tap m c true) :end))
+    (>! c 5)
+    (close! c)
+    (is (= (<! (a/into [] all)) [[0 :in] [1 1] [2 2] [3 :in] [4 5]]))))
+
+(defn slow-steps [] {:needs [std.tasks.Tasks]} (let [c (chan 1 (map (fn [x] (Thread/sleep 9000) x)))] (go (>! c 1)) (first (alts! [c (timeout 5)]))))
+(deftest steps-that-nobody-waits-for-are-stopped
+  (is (nil? (slow-steps)))
+  (is (= (try (with-timeout 20 (let [c (chan 1 (map (fn [x] (Thread/sleep 9000) x)))] (>! c 1))) (catch std.tasks.Timeout _ :late)) :late)))
+
+; Many tasks put at the same time. No value gets lost, and the steps see one after the other.
+(defn many [n :- i64] {:needs [std.tasks.Tasks]}
+  (let [c (chan 2 (comp (map-indexed vector) (partition-all 3) cat))]
+    (dotimes [i n] (go (dotimes [k 50] (>! c 1))))
+    (let [r (go (loop [out [] left (* 50 n)] (if (= left 0) (do (close! c) out) (recur (conj out (<! c)) (dec left)))))]
+      (<! r))))
+(deftest many-tasks-put
+  (let [out (many 21)]
+    (is (= (count out) 1050))
+    (is (= (map first out) (range 1050)))))

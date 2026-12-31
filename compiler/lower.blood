@@ -431,7 +431,7 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
     let name = async_name(g.aliases, head) ?? if head.starts_with("bloonk.data.") { head["bloonk.data.".len()..].clone() } else { return false }
     let place = "line ${at.line}"
     match name {
-        "chan" => {
+        "chan" if items.len() < 3 => {
             let kind: str = if items.len() == 2 && items[1].kind is .List(xs) && xs.len() == 2 { async_name(g.aliases, head_name(items[1])) ?? "" } else { "" }
             let full: bloonk.data.Full = match kind { "sliding-buffer" => .DropsOld, "dropping-buffer" => .DropsNew, _ => .Waits }
             let is_buffer = kind == "buffer" || !(full is .Waits)
@@ -469,18 +469,19 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
             if other is .Some(x) { make(mut g, mut m, x, true)? }
             put_step(mut m, .Traffic(.Alts(puts, other is .Some(_)), place))
         },
-        "timeout" | "<!" | "<!!" | ">!" | ">!!" | "close!" | "offer!" | "poll!" | "take" | "put" | "close" | "chans" | "beside" | "any" | "new_mult" | "add_tap" | "drop_tap" | "turn" | "hold" => {
+        "timeout" | "<!" | "<!!" | ">!" | ">!!" | "close!" | "offer!" | "poll!" | "take" | "put" | "close" | "chans" | "beside" | "any" | "new_mult" | "add_tap" | "drop_tap" | "turn" | "hold" | "add_flow" | "work" | "break_flow" => {
             // The last part of `take` and `put` is the place, and `chans` starts with the hub and the frame.
             let from: u64 = if name == "chans" || name == "new_mult" { 3 } else { 1 }
-            let to = if name == "take" || name == "put" || name == "turn" { items.len() - 1 } else { items.len() }
+            let to = if name == "take" || name == "put" || name == "turn" || name == "work" { items.len() - 1 } else { items.len() }
             let sends = name == ">!" || name == ">!!" || name == "put" || name == "offer!"
             for i in from..to { if sends && i == 2 { make_whole(mut g, mut m, items[i])? } else { make(mut g, mut m, items[i], true)? } }
             put_step(mut m, .Traffic(match name {
                 "timeout" => .Timer, "<!" | "<!!" | "take" => .Take, ">!" | ">!!" | "put" => .Put, "close!" | "close" => .Close,
-                "offer!" => .Offer, "poll!" => .Poll, "chans" => .Chans, "beside" => .Beside, "new_mult" => .NewMult, "add_tap" => .AddTap, "drop_tap" => .DropTap, "turn" => .Turn, "hold" => .Hold, _ => .Any,
+                "offer!" => .Offer, "poll!" => .Poll, "chans" => .Chans, "beside" => .Beside, "new_mult" => .NewMult, "add_tap" => .AddTap, "drop_tap" => .DropTap, "turn" => .Turn, "hold" => .Hold,
+                "add_flow" => .AddFlow, "work" => .Work, "break_flow" => .BreakFlow, _ => .Any,
             }, place))
         },
-        "pass_on" | "put_all" | "take_all" | "deal" | "collect" => {
+        "pass_on" | "put_all" | "take_all" | "deal" | "collect" | "run_flow" => {
             push_value(mut m, bloonk.data.code_value(g.ready, g.core.lookup("${name}'") ?? return false, []))
             for i in 1..items.len() - 1 { make(mut g, mut m, items[i], true)? }
             put_step(mut m, .Call(items.len() - 2))
@@ -527,4 +528,16 @@ priv const TRAFFIC: str = """
             (if (loop [left (seq xs)] (if (nil? left) true (if (clojure.core.async/>! to (first left)) (recur (next left)) false)))
               (recur (rem (inc i) n))
               nil)))))
+    (defn run_flow' [c xf]
+      (try
+        (let [step (xf conj)]
+          (loop [turn [[] []]]
+            (let [[acc x] (bloonk.data.work c turn "")]
+              (if (nil? acc)
+                nil
+                (let [next (if (nil? x) (reduced acc) (step acc x))]
+                  (recur (if (reduced? next)
+                           [(whole' (end-of' step (unreduced next)))]
+                           [(whole' (bloonk.data/below next)) (bloonk.data/emptied next)])))))))
+        (catch Exception e (bloonk.data.break_flow c e))))
     """

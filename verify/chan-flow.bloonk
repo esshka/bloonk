@@ -1,0 +1,139 @@
+(ns verified.chan-flow)
+
+; The task of a channel with a transducer, see `runtime/chan_flow.blood`. Two tasks put and take values, and one closes
+; the channel, in every order. The steps make no value or two from each one, and can say `reduced`.
+; The questions: does a put go on only when the steps are done with its value? And does somebody wait for nothing?
+
+(defenum Work
+  ; Before its first turn, the task did not ask for a value yet.
+  Begins
+  Rests
+  Works
+  ; The steps give what they still have.
+  Ends
+  Over
+  {:derive [Copy Eq Hash Show]})
+
+(defenum At
+  Runs
+  Puts
+  ; The steps work on the value of this put.
+  Chosen
+  Takes
+  Closes
+  {:derive [Copy Eq Hash Show]})
+
+(defstruct State
+  [work :- Work
+   ; `waits` has the tasks that wait, and the one that waits longest comes first.
+   tasks :- (Vec At)
+   waits :- (Vec i64)
+   room :- i64
+   items :- i64
+   closed :- bool
+   ; A put went on too early, a value went in late, or the steps ended with a value still to come.
+   early :- bool
+   cut :- bool]
+  {:derive [Eq Hash Show]})
+
+(defenum Action
+  (Make [room :- i64])
+  (Put [n :- i64])
+  (Take [n :- i64])
+  (Close [n :- i64])
+  Begin
+  ; The steps are done with a value, and made so many from it.
+  (Done [made :- i64])
+  Reduced
+  Rest
+  {:derive [Show]})
+
+(defn at-of [s :- State n :- i64] :- At (get (:tasks s) n At/Runs))
+(defn go-to [s :- State n :- i64 at :- At] :- State
+  (assoc s :tasks (try (assoc (:tasks s) n at) (catch std.NotFound _ (:tasks s)))))
+(defn wait [s :- State n :- i64 at :- At] :- State (go-to (assoc s :waits (conj (:waits s) n)) n at))
+(defn answer [s :- State n :- i64] :- State
+  (if (= n -1) s (go-to (assoc s :waits (filter (fn [x] (not= x n)) (:waits s))) n At/Runs)))
+
+; The task that waits longest for `at`, or -1.
+(defn first-at [s :- State at :- At] :- i64
+  (reduce (fn [found n] (if (and (= found -1) (= (at-of s n) at)) n found)) -1 (:waits s)))
+(defn all-go-on [s :- State at :- At] :- State
+  (let [one (answer s (first-at s at)) two (answer one (first-at one at))] (answer two (first-at two at))))
+
+; `feed`: a task that rests gets the value that waits longest, if there is room, or the end.
+(defn feed [s :- State minds-room :- bool ends-last :- bool] :- State
+  (let [n (first-at s At/Puts)]
+    (cond (not= (:work s) Work/Rests) s
+          (and (:closed s) (or (= n -1) (not ends-last))) (assoc s :work Work/Ends :cut (not= n -1))
+          (= n -1) s
+          (or (< (:items s) (:room s)) (not minds-room)) (go-to (assoc s :work Work/Works) n At/Chosen)
+          :else s)))
+
+; Who waits for a value gets one, or the end.
+(defn give [s :- State] :- State
+  (let [n (first-at s At/Takes)]
+    (cond (= n -1) s
+          (> (:items s) 0) (answer (assoc s :items (- (:items s) 1)) n)
+          (= (:work s) Work/Over) (answer s n)
+          :else s)))
+(defn give-all [s :- State gives :- bool] :- State (if gives (give (give (give s))) s))
+
+; The task asks for its next value, and then who waits for its rest goes on.
+(defn ask [s :- State minds-room :- bool ends-last :- bool wakes-closer :- bool] :- State
+  (let [next (feed (assoc s :work Work/Rests) minds-room ends-last)]
+    (if (and wakes-closer (= (:work next) Work/Rests)) (all-go-on next At/Closes) next)))
+
+(defn finish [s :- State lets-go :- bool gives :- bool] :- State
+  (let [over (give-all (answer (assoc s :work Work/Over :closed true) (first-at s At/Chosen)) gives)]
+    (all-go-on (if lets-go (all-go-on over At/Puts) over) At/Closes)))
+
+(defn put-step [s :- State n :- i64 holds :- bool minds-room :- bool ends-last :- bool] :- State
+  (if (:closed s)
+    s
+    (let [next (feed (wait s n At/Puts) minds-room ends-last)]
+      (if (and (not holds) (= (at-of next n) At/Chosen)) (assoc (answer next n) :early true) next))))
+
+(defn take-step [s :- State n :- i64 feeds :- bool minds-room :- bool ends-last :- bool] :- State
+  (cond (> (:items s) 0) (let [next (assoc s :items (- (:items s) 1))] (if feeds (feed next minds-room ends-last) next))
+        (= (:work s) Work/Over) s
+        :else (wait s n At/Takes)))
+
+(defn close-step [s :- State n :- i64 tells :- bool minds-room :- bool ends-last :- bool] :- State
+  (let [shut (assoc s :closed true) next (if tells (feed shut minds-room ends-last) shut)]
+    (if (or (= (:work next) Work/Rests) (= (:work next) Work/Over)) next (wait next n At/Closes))))
+
+; `holds`: a put waits for the steps. `minds-room`: a value goes in only when there is room. `feeds`: a take lets the next value
+; in. `ends-last`: the end comes after the values that wait. `tells`: a close is work for the task. `wakes-closer`: a close goes
+; on when the task rests. `lets-go`: a `reduced` lets all puts go on. `gives`: who waits for a value gets it from the steps.
+(defmodel chan-flow [holds minds-room feeds ends-last tells wakes-closer lets-go gives]
+  (start (State {:work Work/Begins :tasks [At/Runs At/Runs At/Runs] :waits [] :room -1 :items 0 :closed false :early false :cut false}))
+  (actions (Action/Make 1) (Action/Make 2)
+           (Action/Put 0) (Action/Put 1) (Action/Take 0) (Action/Take 1) (Action/Close 2)
+           Action/Begin (Action/Done 0) (Action/Done 2) Action/Reduced Action/Rest)
+  (step [s :- State a :- Action]
+    (match a
+      (Action/Make r) (if (= (:room s) -1) (Option/Some (assoc s :room r)) Option/None)
+      (Action/Put n) (if (and (not= (:room s) -1) (= (at-of s n) At/Runs)) (Option/Some (put-step s n holds minds-room ends-last)) Option/None)
+      (Action/Take n) (if (and (not= (:room s) -1) (= (at-of s n) At/Runs)) (Option/Some (take-step s n feeds minds-room ends-last)) Option/None)
+      (Action/Close n) (if (and (not= (:room s) -1) (= (at-of s n) At/Runs)) (Option/Some (close-step s n tells minds-room ends-last)) Option/None)
+      Action/Begin (if (and (not= (:room s) -1) (= (:work s) Work/Begins)) (Option/Some (ask s minds-room ends-last wakes-closer)) Option/None)
+      (Action/Done k) ; With a rule broken, the number of values could grow for ever.
+                      (let [made (assoc s :items (min (+ (:items s) k) (+ (:room s) 4)))]
+                        (cond (= (:work s) Work/Works) (Option/Some (ask (give-all (answer made (first-at made At/Chosen)) gives) minds-room ends-last wakes-closer))
+                              (= (:work s) Work/Ends) (Option/Some (finish made lets-go gives))
+                              :else Option/None))
+      Action/Reduced (if (= (:work s) Work/Works) (Option/Some (finish s lets-go gives)) Option/None)
+      ; When all others wait too, the hub ends the waits, see `channels.bloonk`.
+      Action/Rest (if (or (= (:work s) Work/Over) (= (:work s) Work/Rests)) (Option/Some s) Option/None)))
+  (never "a put goes on before the steps are done" [s] (:early s))
+  (never "the steps end before the last value" [s] (:cut s))
+  (never "a value waits, there is room, and the task rests" [s]
+    (and (= (:work s) Work/Rests) (not= (first-at s At/Puts) -1) (< (:items s) (:room s))))
+  (never "the task rests at the end of the channel" [s] (and (= (:work s) Work/Rests) (:closed s) (= (first-at s At/Puts) -1)))
+  (never "a task waits for a value that is there" [s] (and (not= (first-at s At/Takes) -1) (> (:items s) 0)))
+  (never "a task waits after the end" [s] (and (= (:work s) Work/Over) (reduce (fn [_ _] true) false (:waits s))))
+  (never "a close waits while the task rests" [s] (and (= (:work s) Work/Rests) (not= (first-at s At/Closes) -1)))
+  ; The value of a put can become two, and so can what the steps still have at the end.
+  (never "a value goes in without room" [s] (> (:items s) (+ (:room s) (if (= (:work s) Work/Over) 3 1))))
+  {:deadlock true :max-states 1000000})
