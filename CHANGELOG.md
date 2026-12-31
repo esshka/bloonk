@@ -7,6 +7,11 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Changed
+
+- Bloonk needs Blood 0.0.28 now. Run `blood update`. If your `package.blood` has a `toolchain`, set it to `"0.0.28"`, because Blood refuses a version before 0.0.26 there.
+- A package with a `defmodel` needs `verify` in its `deps`, because Blood does not take it from `test_deps` any more. Run `blood pkg remove verify --test` and `blood pkg add verify`.
+
 ## [0.25.0] - 2026-12-31
 
 ### Added

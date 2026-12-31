@@ -636,11 +636,11 @@ In a sandbox and on the website, the code can answer effects itself:
 - `(defer ..)` runs at the end of the body that it is in, also after a failure. The last `defer` runs first.
 - `(errdefer ..)` runs only after a failure. A failure of its own is dropped, because the first one counts.
 - A stop of the program, such as a number that is too big, runs neither of them.
-- Blood 0.0.24 refuses a loop over a new list inside a `defer`, such as `(defer (println (map f (conj xs 1))))`. Put the loop in a function, and call it.
+- Blood 0.0.28 refuses a loop over a new list inside a `defer`, such as `(defer (println (map f (conj xs 1))))`. Put the loop in a function, and call it.
 
 ## Proofs
 
-First add Blood's `verify` package to your own package: `blood pkg add verify --test`.
+First add Blood's `verify` package to your own package: `blood pkg add verify`.
 
 **A property** must be true for random values. Bloonk tries 200, and shows the values if one is wrong.
 

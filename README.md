@@ -51,7 +51,7 @@ pub fn sum_to(n: i64) -> i64
 ## Get started
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.24
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
 export PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/esshka/bloonk && cd bloonk
