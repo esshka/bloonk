@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.34.0] - 2027-01-01
+
 ### Security
 
 - Code from somebody else cannot bring a program that Bloonk runs. The programs that Bloonk builds, for macros and for the REPL, are in `~/.cache/bloonk` now, where only you can write. Before, they were in `.blood` of the project, and `bloonk check` in a strange folder could run a program that was there already.
@@ -505,7 +507,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/esshka/bloonk/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/esshka/bloonk/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/esshka/bloonk/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/esshka/bloonk/compare/v0.30.0...v0.31.0
