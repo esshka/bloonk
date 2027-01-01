@@ -23,6 +23,10 @@ priv fn is_form(name: str) -> bool {
     }
 }
 
+/// True for a function of `core/functions.bloonk` that only this file calls. The code from `ask_function` calls the ones with `bloonk-`,
+/// a name that no function of the user has.
+priv fn is_hidden(name: str) -> bool { name.ends_with("'") && !name.starts_with("bloonk-") }
+
 /// The macros of `core/macros.bloonk`.
 priv fn is_core_macro(name: str) -> bool {
     match name {
@@ -134,6 +138,9 @@ priv fn unalias(aliases: Vec<Alias>, name: str) -> str {
     if out == "clojure.edn.read-string" { "bloonk.data.read_edn" } else { string_home(out) }
 }
 
+/// `bloonk.data.string_join` is `clojure.string/join`.
+priv fn string_word(path: str) -> str { if path.starts_with(STRING_HOME) { "clojure.string/${bloonk.data.clojure_name(path[STRING_HOME.len()..].clone())}" } else { path.clone() } }
+
 /// `clojure.string.join` is `bloonk.data.string_join`.
 priv fn string_home(path: str) -> str { if path.starts_with(STRING) { "${STRING_HOME}${path[STRING.len()..]}" } else { path.clone() } }
 
@@ -163,3 +170,19 @@ priv fn type_param(aliases: Vec<Alias>, f: Form) -> TypeParam fails { Error } {
     }
     fail problem(f.at, "write a type parameter as `T` or `(T std.Ord)`")
 }
+
+/// The names that a file defines.
+priv fn top_names(forms: Vec<Form>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in forms {
+        if head_name(f).starts_with("def") && f.kind is .List(items) && items.len() > 1 && items[1].kind is .Sym(name) {
+            out.push(name.clone())
+            if head_name(f) == "defrecord" { out.append_move(["->${name}", "map->${name}"].to_vec()) }
+            if head_name(f) == "defprotocol" { for x in items { if !head_name(x).is_empty() { out.push(head_name(x)) } } }
+        }
+    }
+    out
+}
+
+/// True when the code in `forms` has no function with this name.
+priv fn is_free_word(forms: Vec<Form>, word: str) -> bool fails { Error } { !top_names(forms).contains(word) && referred(read_head(forms)?.aliases, word) is .None }

@@ -232,7 +232,7 @@ priv fn make_name(g: Program, mut m: Maker, at: Pos, name: str) fails { Error } 
     if place_of_name(m, name) is .Some(i) { return put_step(mut m, .Get(i)) }
     if !m.is_core && g.functions.lookup(name) is .Some(n) { return push_value(mut m, bloonk.data.code_value(g.ready, n, [])) }
     if !m.is_core && g.values.contains(name) { return put_step(mut m, .Value(name.clone())) }
-    if g.core.lookup(name) is .Some(n) && (m.is_core || !name.ends_with("'")) { return push_value(mut m, bloonk.data.code_value(g.ready, n, [])) }
+    if g.core.lookup(name) is .Some(n) && (m.is_core || !is_hidden(name)) { return push_value(mut m, bloonk.data.code_value(g.ready, n, [])) }
     if unalias(g.aliases, name).starts_with(STRING_HOME) { return push_value(mut m, bloonk.data.string_function(if (try name.find("/")) is .Ok(i) { name[i + 1..].clone() } else { name.clone() })) }
     if !is_core(name) { fail problem(at, "`${name}` is not defined") }
     push_value(mut m, bloonk.data.core(name))

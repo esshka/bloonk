@@ -1,0 +1,152 @@
+/// Tests for a program of more than one file. `test/open_files` and `test/files.clj` run such programs.
+namespace bloonk
+
+/// The files of a program with only functions, as text. The first one loads first.
+priv fn opened(texts: Vec<str>) -> Vec<str> fails { Error } {
+    let files = [lifted_types(read(t)?)? for t in texts]
+    let w = new_world(true)
+    for f in files { add_names(mut w, f)? }
+    for f in files { add_methods(mut w, f)? }
+    let out: Vec<str> = []
+    for f in files {
+        let forms = open_in(w, f)?
+        out.push(std.text.join([form_text(forms[i]) for i in 1..forms.len()], "\n"))
+    }
+    out
+}
+
+priv fn refused_file(text: str) -> str {
+    try {
+        let _ = opened([SHAPES, text.clone()])?
+        "no error"
+    } catch { Error { message, .. } => message.clone() }
+}
+
+priv const SHAPES: str = "(ns my-app.shapes) (defmulti area :shape) (defprotocol Named (label [x])) (defrecord Dot-One [n])"
+
+test "a method is a function of its own file, and the `defmulti` calls it there" {
+    let out = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s])) (defn area [] 1) (defmethod s/area :square [x] :- i64 (area))"])?
+    assert out[0].starts_with("(defn area [bloonk-arg1] :- i64 (let [bloonk-arg :- Val (:shape bloonk-arg1)] (match bloonk-arg :square (my-app.sq/my-app-shapes-area-for-square bloonk-arg1) :else (throw")
+    assert out[1] == "(defn area [] 1)\n(defn my-app-shapes-area-for-square [x] :- i64 (area))"
+}
+
+test "the head of a method has full names in the other file" {
+    let out = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s] [std.sys.Fs :as fs] [a.b :refer [Box]])) (defenum Kind Round) (defmethod s/area Kind/Round [x :- Box k :- (Vec Kind)] :- fs/Entry {:needs [Kind Box std.sys.Fs]} 1) (defmethod s/area '[Kind] [x :- Box k :- (Vec Kind)] :- fs/Entry 1)"])?
+    assert out[0].starts_with("(defn area [bloonk-arg1 :- a.b.Box bloonk-arg2 :- (Vec my_app.sq.Kind)] :- std.sys.Fs.Entry {:needs [my_app.sq.Kind a.b.Box std.sys.Fs]} ")
+    assert out[0].contains("(bloonk.data/same bloonk-arg my_app.sq.Kind/Round)") && out[0].contains("(bloonk.data/same bloonk-arg (quote [Kind]))")
+}
+
+test "the file that loads later wins" {
+    let one = "(ns my-app.one (:require [my-app.shapes :as s])) (defmethod s/area :a [_] 1) (defmethod s/area :b [_] 1) (extend-type String s/Named (label [_] 1)) (extend-type s/Dot-One s/Named (label [_] 1))"
+    let two = "(ns my-app.two (:require [my-app.shapes :refer [area Named]])) (defmethod area :a [_] 2) (extend-type String Named (label [_] 2))"
+    let out = opened([SHAPES, one, two])?
+    assert out[0].contains(":a (my-app.two/my-app-shapes-area-for-a bloonk-arg1) :b (my-app.one/my-app-shapes-area-for-b bloonk-arg1)")
+    assert out[0].contains("\"String\") (my-app.two/my-app-shapes-label-for-String bloonk-arg1)") && !out[0].contains("my-app.one/my-app-shapes-label-for-String")
+    // The name of a record is the one that its values have.
+    assert out[0].contains("(bloonk.data/has_type bloonk-arg1 \"my_app.shapes.Dot-One\") (my-app.one/my-app-shapes-label-for-Dot-One bloonk-arg1)")
+}
+
+test "two types can have the same last name" {
+    // `f-for-R-2` would have the Blood name of the second list of `f-for-R`.
+    let forms = open_alone(read("(ns t.a (:require [t.b :as b])) (defprotocol P (f [x] [x y])) (defrecord R []) (extend-type R P (f ([_] 1) ([_ y] 2))) (extend-type b/R P (f ([_] 3) ([_ y] 4)))")?)?
+    let text = std.text.join([form_text(f) for f in forms], "\n")
+    assert text.contains("(defn f-for-R ([_] 1) ([_ y] 2))") && text.contains("(defn f-for-2-R ([_] 3) ([_ y] 4))")
+    assert (try analyze(forms)) is .Ok(_)
+}
+
+test "two functions of other files can have the same start in the names of their methods" {
+    let files = opened([
+        "(ns t.a-b) (defmulti f identity) (defprotocol P (g [x]))", "(ns t.a.b) (defmulti f identity) (defprotocol P (g [x]))", "(ns t.a) (defmulti b-f identity)",
+        "(ns t.main (:require [t.a-b :as x] [t.a.b :as y] [t.a :as z])) (defrecord R [] x/P (g [_] 1) y/P (g [_] 2)) (defmethod x/f 1 [_] :x1) (defmethod y/f 1 [_] :y1) (defmethod z/b-f 1 [_] :z1) (defmethod x/f :k [_] :x2) (defmethod y/f :k [_] :y2) (defn t-a-b-f-method-5 [] 1)",
+    ])?
+    let calls: Vec<(u64, str)> = [(0, "1 (t.main/t-a-b-f-method-1 "), (1, "1 (t.main/t-a-b-f-method-2 "), (2, "1 (t.main/t-a-b-f-method-3 "), (0, ":k (t.main/t-a-b-f-for-k "), (1, ":k (t.main/t-a-b-f-method-6 "), (0, "(t.main/t-a-b-g-for-R "), (1, "(t.main/t-a-b-g-for-2-R ")]
+    for (i, call_) in calls {
+        assert files[i].contains(call_)
+    }
+    assert (try analyze(read("(ns t.main)\n${files[3]}")?)) is .Ok(_)
+}
+
+test "a function of the user can have the name that a method would get" {
+    let out = opened([SHAPES, "(ns t.m) (defmulti area :k) (defn area-for-circle [] 1) (defmethod area :circle [_] 2)"])?
+    assert out[1].contains(":circle (area-method-1 bloonk-arg1)") && out[1].contains("(defn area-method-1 [_] 2)")
+}
+
+test "two values with other names can be equal, and then the later one comes first" {
+    let out = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s])) (defmethod s/area [1] [_] 1) (defmethod s/area (f) [_] 2)"])?
+    assert out[0].find("(f)")? < out[0].find("[1]")?
+}
+
+test "a type with no such method does not get the one of `Object`" {
+    let forms = open_alone(read("(ns t.a) (defprotocol P (f [x]) (g [x])) (defrecord A [] P (f [_] 1)) (extend-protocol P String (f [_] 1) Object (f [_] 1) (g [_] 2))")?)?
+    let g = form_text(forms[2])
+    let refused_ = "(throw (bloonk.data/no_type \"g\" \"P\" bloonk-arg1))"
+    assert g == "(defn g [bloonk-arg1] (if (bloonk.data/has_type bloonk-arg1 \"t.a.A\") ${refused_} (if (bloonk.data/has_type bloonk-arg1 \"String\") ${refused_} (if (bloonk.data/has_type bloonk-arg1 \"Object\") (g-for-Object bloonk-arg1) ${refused_}))))"
+}
+
+test "many methods do not stand inside of each other" {
+    let text = "(ns t.a) (defprotocol P (f [x])) (defmulti m identity)"
+    for i in 0..200 { text.push("(defrecord R${i} [] P (f [_] 1)) (defmethod m [${i}] [_] 1)") }
+    let forms = open_alone(read(text)?)?
+    let f = form_text(forms[1])
+    let m = form_text(forms[2])
+    assert f.starts_with("(defn f [bloonk-arg1] (match (bloonk.data/type_number bloonk-arg1 \"t.a.R0 t.a.R1 ") && f.contains(" 199 (f-for-R199 bloonk-arg1) :else (throw ")
+    assert m.contains("(match (bloonk.data/same_number bloonk-arg [[199] [198] ") && m.contains(" 0 (m-method-200 bloonk-arg1) 1 (m-method-199 bloonk-arg1) ")
+}
+
+test "a wrong name of another file" {
+    let start = "(ns my-app.sq (:require [my-app.shapes :as s :refer [label]]))"
+    for (code, words) in [
+        ("(defmethod s/size 1 [_] 1)", "there is no `(defmulti size ..)` in the file that `s/size` names"),
+        ("(defmethod label 1 [_] 1)", "there is no `(defmulti label ..)` in the file that `label` names"),
+        ("(defmethod area 1 [_] 1)", "there is no `(defmulti area ..)` in this file. One of another file needs the name from `:as` or `:refer`"),
+        ("(extend-type s/Dot s/Named (label [_] 1))", "there is no `(defrecord Dot ..)` in the file that `s/Dot` names"),
+        ("(extend-type s/Dot-One s/Name (label [_] 1))", "there is no `(defprotocol Name ..)` in the file that `s/Name` names"),
+        ("(extend-type s/Dot-One Named (label [_] 1))", "there is no `(defprotocol Named ..)` in this file. One of another file needs"),
+        ("(extend-type s/Dot-One s/Named (size [_] 1))", "the protocol `Named` has no method `size`"),
+        ("(defn f [x] (instance? s/Dot x))", "there is no `(defrecord Dot ..)` in the file that `s/Dot` names"),
+        ("(defn f [x] (instance? o.b.Dot x))", "there is no `(defrecord Dot ..)` for `o.b.Dot`: its file must be in the `:require` of this one"),
+        ("(defn f [x] (satisfies? s/Name x))", "there is no `(defprotocol Name ..)`"),
+    ] {
+        let said = refused_file("${start} ${code}")
+        assert said.contains(words)
+    }
+    assert refused_file("${start} (defn f [x] (instance? s/Dot-One x))") == "no error"
+}
+
+test "a method for a file that is not there" {
+    let start = "(ns my-app.sq (:require [my-app.gone :as g :refer [size Big]]))"
+    for (code, name) in [("(defmethod g/area 1 [_] 1)", "g/area"), ("(defmethod size 1 [_] 1)", "size"), ("(prefer-method g/area 1 2)", "g/area"), ("(defrecord R [n] Big (size [_] 1))", "Big"), ("(extend-type g/Dot my-app.shapes/Named (label [_] 1))", "g/Dot"), ("(extend-protocol g/Big String (size [_] 1))", "g/Big")] {
+        let said = refused_file("${start} ${code}")
+        assert said == "there is no `.bloonk` file with `(ns my-app.gone)`, and `${name}` must be in one"
+    }
+    // The file can be in Blood, when this one has no methods for it.
+    assert refused_file("${start} (defn f [] (g/size))") == "no error"
+    let at = try opened(["${start}\n(defmethod g/area 1 [_] 1)"])
+    assert at is .Err(Error { at: Pos { line: 1, col: 26 }, .. })
+}
+
+test "only a form for something of another file changes the other files of a session" {
+    let head = read_head(read("(ns my-app.main (:require [my-app.shapes :as s :refer [area Named]]))")?)?
+    for code in ["(defmethod s/area 1 [_] 1)", "(defmethod area 1 [_] 1)", "(prefer-method area 1 2)", "(defrecord R [] Named (label [_] 1))", "(extend-type String s/Named (label [_] 1))", "(extend-protocol Named String (label [_] 1))", "(bloonk-reified f/reify-1 [] Own (a [_] 1) Named (label [_] 1))"] { assert is_for_others(head, read(code)?[0], false) }
+    for code in ["(defmethod mine 1 [_] (s/area 1))", "(prefer-method mine 1 2)", "(defrecord R [a] Own (ow [_] (area a)))", "(extend-type clojure.lang.Keyword Own (ow [_] 1))", "(extend-protocol Own String (ow [_] 1) nil (ow [_] 1))", "(bloonk-reified f/reify-1 [] Own (ow [_] 1))", "(derive :a/b :a/c)", "(defn f [] s/x)", "(ns a.b)"] { assert !is_for_others(head, read(code)?[0], false) }
+    assert is_for_others(head, read("(derive :a/b :a/c)")?[0], true)
+}
+
+test "the other files of a session know what their methods call" {
+    let text = "(ns my-app.main (:require [my-app.shapes :as s])) (defn h [x] (g x)) (defn g [x] 1) (defn k [x] 2) (defmulti mu :k) (defmethod mu 1 [_] 1) (defprotocol Own (ow [x])) (extend-type String Own (ow [_] 1)) (defmethod s/area 1 [x] "
+    for (code, names) in [("(h x))", "h g s/area"), ("(mu x))", "mu mu s/area"), ("(ow x))", "Own String s/area"), ("1)", "s/area")] {
+        let forms = read("${text}${code} (do (k 1))")?
+        let out = [if read(x)?[0].kind is .List(xs) { form_text(xs[1]) } else { "" } for x in forms_for_others(read_head(forms)?, forms, [])]
+        assert std.text.join(out, " ") == names
+    }
+}
+
+test "a name in the answer of a REPL has the namespace of its file" {
+    let head = read_head(read("(ns my-app.main (:require [my-app.shapes :as s :refer [label]]))")?)?
+    assert [told_var(head, n) for n in ["f", "s/area", "label", "my-app.shapes/area", "x/y"]] == ["my-app.main/f", "my-app.shapes/area", "my-app.shapes/label", "my-app.shapes/area", "x/y"]
+}
+
+test "a name of `clojure.string` is the same in the other file" {
+    let out = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s] [clojure.string :as str])) (defmethod s/area (str/upper-case \"a\") [_] 1)"])?
+    assert out[0].contains("(bloonk.data/same bloonk-arg (clojure.string/upper-case \"a\"))")
+}

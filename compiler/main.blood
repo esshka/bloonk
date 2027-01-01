@@ -19,7 +19,7 @@ pub struct NotOurs { pub path: str }
 /// There is no `package.blood` for the file.
 priv struct NoPackage {}
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio } {
     let args = std.os.args()
     if !is_usage_ok(args) {
         std.sys.Stdio.eprintln(USAGE.trim())
@@ -99,7 +99,7 @@ priv fn run(args: Vec<str>) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NoPackage, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
-    let program = std.path.join(std.sys.temp_dir(), "bloonk-${std.sys.Process.pid()}")
+    let program = std.path.join(own_folder(), "run-${std.sys.Process.pid()}")
     defer remove_quiet(program)
     let code = locked(args, program)?
     if code != 0 || args[0] != "run" { return code }
@@ -169,20 +169,18 @@ priv fn work(args: Vec<str>, source: str, program: str) -> u8
     }
     let is_wasm = verb == "build" && option(args, "--target") is .Some(_)
     if is_wasm { for s in sources { for f in s.forms { refuse_threads(s, f)? } } }
-    let (all, is_complete) = translate(sources, !is_wasm)?
+    let (all, code) = make_files(sources, if verb == "check" { .All } else { .Errors }, !is_wasm)?
+    if code != 0 || verb == "check" { return code }
     let module = all[all.len() - 1].module.clone()
     let origins = [origin_of(t) for t in all]
-    // `blood test` and `blood build` leave out the place of some errors, `blood check` gives them all.
-    let code = check_made(all, folder, if verb == "check" && is_complete { .All } else { .Errors })?
-    if code == 0 && !is_complete { fail problem(this.forms[0].at, "Blood did not give the signatures that this file needs") }
-    if code != 0 || verb == "check" { return code }
     let entry = "${module.name}.main"
     match verb {
         "test" => {
             // `--show-output` prints each failure twice, so a failure runs again without it.
-            if has_proofs(module) && blood(origins, folder, ["test", made_name.clone(), "--show-output"], .Proofs)? == 0 { return 0 }
+            let words = both(["test".clone(), made_name].to_vec(), own_tests(module))
+            if has_proofs(module) && blood(origins, folder, both(words, ["--show-output".clone()]), .Proofs)? == 0 { return 0 }
             let others = [sources[i].clone() for i in 0..sources.len() - 1]
-            let (code, results, messages) = blood_said(origins, folder, ["test", made_name])?
+            let (code, results, messages) = blood_said(origins, folder, words)?
             std.sys.Stdio.write_out(results)?
             // Blood shows the failures here.
             if !messages.is_empty() { std.sys.Stdio.eprintln((if code == 0 { messages } else { with_reasons(messages, this, others) }).trim_end()) }
@@ -223,13 +221,13 @@ priv fn check_made(all: Vec<Translated>, folder: str, shows: Shows) -> u8
 priv fn empties_old(folder: str, output: str, own: Vec<str>) -> bool needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let root = package_root(folder)?
     let files: Vec<str> = []
-    list_files(root, ".bloonk", mut files)?
+    list_files(root, ".blood", mut files)?
     let is_new = false
-    for path in files {
-        let made = "${path[..path.len() - ".bloonk".len()]}.blood"
-        if own.contains(made) || !output.contains("(${std.path.relative(root, made)}) at ") || !std.sys.Fs.exists(made)? { continue }
+    for made in files {
+        let shown = std.path.relative(root, made)
+        if own.contains(made) || !["(${shown}) at ", " in ${shown} and ", " and ${shown} ("].any({ x => output.contains(x) }) { continue }
         let lines = std.sys.Fs.read_text(made)?.lines()
-        if lines.len() < 3 || !lines[0].starts_with(HEADER) || !lines[1].starts_with("namespace ") { continue }
+        if lines.len() < 3 || !lines[0].starts_with("${HEADER} from ") || !lines[1].starts_with("namespace ") { continue }
         std.sys.Fs.write_atomic(made, "${lines[0]}\n${lines[1]}\n")?
         is_new = true
     }
@@ -255,15 +253,24 @@ priv fn make_core(file: str, source: str) -> u8
     let s = read_source(file, std.path.resolve(file)?, source)?
     if s.head.name == "bloonk.data" {
         let module = analyze(expand_all(core_functions(s.forms), [], Map.new())?.forms)?
-        let (emitted, _) = generate(s.folder, made_path(s), "${s.stem}.bloonk", module)?
-        std.sys.Fs.write_atomic(made_path(s), emitted.text)?
+        write_core(s, module)?
         return 0
     }
     // `cond` in this file is the one that the compiler has already.
     let module = macro_module(Part { forms: macro_file(s.forms, own_keys(s.forms)?)?, source: s.clone() }, [])?
-    let (emitted, _) = generate(s.folder, made_path(s), "${s.stem}.bloonk", module)?
-    std.sys.Fs.write_atomic(made_path(s), emitted.text)?
+    write_core(s, module)?
     0
+}
+
+priv fn write_core(s: Source, module: Module)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Error, NotOurs, std.Malformed, std.sys.IoError }
+{
+    let old = kept_files([made_path(s)])?
+    errdefer { let _: Option<()> = try put_back(old) }
+    let (emitted, is_complete) = generate(s.folder, made_path(s), "${s.stem}.bloonk", module)?
+    if !is_complete { fail problem(s.forms[0].at, "Blood did not give the signatures that this file needs: run `runtime/embed.sh`, and build Bloonk first") }
+    std.sys.Fs.write_atomic(made_path(s), emitted.text)?
 }
 
 /// The functions with `core-` before their names, because the runtime has functions such as `keep` already. At the end
@@ -293,50 +300,93 @@ priv fn core_named(f: Form, names: Vec<str>) -> Form {
     }
 }
 
+/// The options that pick the tests of `m`. Without them, Blood also runs the tests of the files that call this one, and these are
+/// from another program.
+priv fn own_tests(m: Module) -> Vec<str> {
+    let names: Vec<str> = [""]
+    for item in m.items {
+        match item {
+            .Test { title, .. } => names.push(title.clone()),
+            .Property(p) => names.push(p.title.clone()),
+            .Model(d) => { for end in ["", ": broken twins"] { names.push("${d.title}${end}") } },
+            _ => (),
+        }
+    }
+    let out: Vec<str> = ["--exact"]
+    for n in names { out.push("-k"); out.push("${m.name}.${n}") }
+    out
+}
+
 priv fn has_proofs(m: Module) -> bool { m.items.any { item => item is .Model(_) | .Property(_) } }
 
 /// Makes the Blood file, and asks Blood for each signature that this needs.
 /// Gives `false` and only the outline when the package does not load: `blood check` then tells why.
-priv fn generate(folder: str, made: str, source_name: str, m: Module, machine: Option<Vec<str>> = .None) -> (Emitted, bool)
+priv fn generate(folder: str, made: str, source_name: str, m: Module) -> (Emitted, bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Error, NotOurs, std.Malformed, std.sys.IoError }
 {
     let known: Map<str, str> = Map.new()
-    generate_with(folder, made, source_name, m, mut known, machine)?
+    generate_with(folder, made, source_name, m, mut known)?
 }
 
 /// Like `generate`, with the signatures that Blood gave before in `known`. It adds the new ones.
-priv fn generate_with(folder: str, made: str, source_name: str, m: Module, mut known: Map<str, str>, machine: Option<Vec<str>> = .None, noted: Option<Noted> = .None) -> (Emitted, bool)
+priv fn generate_with(folder: str, made: str, source_name: str, m: Module, mut known: Map<str, str>, noted: Option<Noted> = .None) -> (Emitted, bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Error, NotOurs, std.Malformed, std.sys.IoError }
 {
-    let adapted = adapt(m, known, machine, noted)
-    let had_codes = machine is .Some(_) && std.sys.Fs.exists(made)? && std.sys.Fs.read_text(made)?.contains("fn ${CODES}()")
-    let start = emit(if had_codes { outline_with_codes(m) } else { outline(m) }, source_name)
-    if start.text.contains("bloonk.data.") { write_runtime(folder, had_codes)? }
+    let adapted = adapt(m, known, .None, noted)
+    let start = emit(outline(m), source_name)
+    if start.text.contains("bloonk.data.") { write_runtime(folder)? }
     // Blood answers only when all names in the package exist, and an old file here can have a wrong one.
     if !adapted.asks.is_empty() { std.sys.Fs.write_atomic(made, start.text)? }
     while !adapted.asks.is_empty() {
-        let .Some(answers) = look_up(folder, adapted.asks)? else { return (move start, false) }
-        for name in adapted.asks {
-            // Blood takes `a.r#type`, and calls it `a.type` in its answer.
-            let plain = name.replace("r#", "")
-            let text = ""
-            for a in answers { if a.name == plain { text = a.text.clone() } }
-            known.insert(name.clone(), move text)
-        }
-        adapted = adapt(m, known, machine, noted)
+        if !answer_asks(folder, adapted.asks, mut known)? { return (move start, false) }
+        adapted = adapt(m, known, .None, noted)
     }
     if adapted.problem is .Some(e) { fail e.clone() }
     let done = emit(adapted.module, source_name)
     if done.text.contains("bloonk.data.") {
-        let needs_guest = done.text.contains("${RUN_GUEST}(")
-        write_runtime(folder, machine is .Some(_), needs_guest)?
-        if (needs_guest || ["Chan", "hub(", "sleep("].any({ x => done.text.contains("bloonk.data.${x}") })) && uses_library(package_root(folder)?)? {
-            fail problem(m.at, "channels, `sandbox` and `Thread/sleep` do not work in a package that has `bloonk` in its `deps`: move this file to a package of its own")
-        }
+        write_runtime(folder, false, done.text.contains("${RUN_GUEST}("))?
+        check_library(folder, m.at, done.text)?
     }
     (move done, true)
+}
+
+/// The folder for each program that Bloonk builds and then runs. Only the user can write there: a package from somebody else, or
+/// another user of the temp folder, could bring a program of its own.
+priv fn own_folder() -> str needs { std.sys.Env, std.sys.Fs } {
+    let base = std.sys.Env.var("XDG_CACHE_HOME") ?? std.path.join(std.sys.home_dir() ?? "/", ".cache")
+    let folder = std.path.join(base, "bloonk")
+    // It can be there already. Without it, the first file in it is a failure with its path.
+    let _: Option<()> = try {
+        std.sys.Fs.make_dir_all(base)?
+        std.sys.Fs.create_dir_mode(folder, 0o700)?
+    }
+    folder
+}
+
+/// Asks Blood for the signatures in `asks`, and puts them into `known`. False when the package does not load.
+priv fn answer_asks(folder: str, asks: Vec<str>, mut known: Map<str, str>) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let .Some(answers) = look_up(folder, asks)? else { return false }
+    for name in asks {
+        // Blood takes `a.r#type`, and calls it `a.type` in its answer.
+        let plain = name.replace("r#", "")
+        let text = ""
+        for a in answers { if a.name == plain { text = a.text.clone() } }
+        known.insert(name.clone(), move text)
+    }
+    true
+}
+
+/// `text` is a file that Bloonk made. The library `bloonk` has only a part of the runtime.
+priv fn check_library(folder: str, at: Pos, text: str) needs { std.sys.Fs } fails { Error, std.Malformed, std.sys.IoError } {
+    let is_too_much = text.contains("${RUN_GUEST}(") || ["Chan", "hub(", "sleep("].any({ x => text.contains("bloonk.data.${x}") })
+    if is_too_much && uses_library(package_root(folder)?)? {
+        fail problem(at, "channels, `sandbox` and `Thread/sleep` do not work in a package that has `bloonk` in its `deps`: move this file to a package of its own")
+    }
 }
 
 /// The nearest folder up from `folder` with a `package.blood`, or `folder` itself.

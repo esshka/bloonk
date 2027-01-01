@@ -101,3 +101,15 @@
     ; After the failure the next one does not wait.
     (is (= (count (Hits/fail 9)) 10))
     (is (= (Hits/note) 11))))
+
+; A transaction knows that nobody can look into the value of a `reify`.
+(defprotocol Shape (area [this]))
+(defn square [w] (reify Shape (area [_] (* w w))))
+(defn failed? [r :- Ref, what] (try (dosync (alter r (fn [m] (case what :count (count (:s m)) :assoc (assoc-in m [:s :w] 1) :has (contains? (:s m) :w)))) false) (catch Exception _ true)))
+
+(deftest values-with-methods
+  (let [r (ref {:s (square 3)})]
+    (dosync (alter r (fn [m] (assoc m :in (:w (:s m)) :or (get (:s m) :w 7) :deep (get-in m [:s :w]) :map (map? (:s m)) :area (area (:s m))))))
+    (is (= (dissoc @r :s) {:in nil :or 7 :deep nil :map false :area 9}))
+    (is (= (map (fn [what] (failed? r what)) [:count :assoc :has]) [true true true]))
+    (is (= [(get-in @r [:s :w] :none) (area (:s @r))] [:none 9]))))

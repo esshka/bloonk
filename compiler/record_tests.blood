@@ -26,10 +26,10 @@ test "questions about types" {
     let out = dynamic("${SHAPE}(extend-type String Shape (area [s] 1))\n(defn f [x] (instance? Circle x))\n(defn g [x] (satisfies? Shape x))\n(defn h [] (Circle. 1))\n(defn k [x] (instance? clojure.lang.Keyword x))")?
     assert out.contains("has_type(x, \"t.a.Circle\")") && out.contains("has_type(x, \"t.a.Circle String\")") && out.contains("__GT_Circle(Val.Int(1))?") && out.contains("has_type(x, \"Keyword\")")
     let other = read("(ns t.a (:require [o.b :as b :refer [Rect]]))\n(defn f [x] [(instance? b/Circle x) (instance? Rect x)])")?
-    let shown = std.text.join([form_text(f) for f in open_records(other)?], "\n")
+    let shown = std.text.join([form_text(f) for f in open_alone(other)?], "\n")
     assert shown.contains("(bloonk.data/has_type x \"o.b.Circle\")") && shown.contains("(bloonk.data/has_type x \"o.b.Rect\")")
     // Quoted code is data.
-    assert form_text(open_records(read("(ns t.a) (defn f [] '(instance? A 1))")?)?[1]) == "(defn f [] (quote (instance? A 1)))"
+    assert form_text(open_alone(read("(ns t.a) (defn f [] '(instance? A 1))")?)?[1]) == "(defn f [] (quote (instance? A 1)))"
 }
 
 test "methods can say what they need" {
@@ -38,7 +38,7 @@ test "methods can say what they need" {
 }
 
 test "a later extension takes the place of the one before it" {
-    let forms = open_records(read("(ns t.a) (defprotocol P (f [x])) (extend-type String P (f [_] 1)) (extend-type String P (f [_] 2))")?)?
+    let forms = open_alone(read("(ns t.a) (defprotocol P (f [x])) (extend-type String P (f [_] 1)) (extend-type String P (f [_] 2))")?)?
     assert std.text.join([form_text(forms[i]) for i in 2..forms.len()], " ") == "(defn f-for-String [_] 2)"
 }
 

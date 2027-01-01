@@ -17,6 +17,8 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
             .Some(.Fold { acc, item: item.clone(), source: source.clone(), body: body.clone(), ends: if is_first { .For } else { .ForPart } })
         } else { .None }
     }
+    if (head == "derive" || head == "underive") && n == 2 { fail problem(at, "`(${head} tag parent)` works only at the top level of a file, because Bloonk must know it before the program runs. In a function, change a hierarchy of your own: `(${head} h tag parent)`, with `(make-hierarchy)` for the first `h`") }
+    if head == "prefer-method" { fail problem(at, PREFER_SHAPE) }
     if n > most_values(head) || head == "transduce" && n < 3 { fail problem(at, "`${head}` cannot take ${n} values here") }
     // `run` has these for more lists, and for no start value.
     if head == "map" && n > 2 || head == "reduce" && n == 2 { return .None }

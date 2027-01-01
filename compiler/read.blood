@@ -160,7 +160,8 @@ priv fn read_form(text: str, mut c: Cursor, depth: u64) -> Form fails { Error } 
         ':' => {
             step(text, mut c)
             let name = read_token(text, mut c)
-            if name.is_empty() || name.starts_with(":") { fail Error { at, message: "this is not a keyword" } }
+            // `::a` waits for the `ns` of its file, see `with_own_keys`.
+            if name.is_empty() || name == ":" || name.starts_with("::") { fail Error { at, message: "this is not a keyword" } }
             .Key(name)
         },
         _ if is_digit(b) || ((b == '-' || b == '+') && is_digit(next)) => read_number(read_token(text, mut c), at)?,

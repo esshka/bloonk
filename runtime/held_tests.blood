@@ -4,7 +4,7 @@ namespace bloonk.data
 
 /// Small values, so that equal ones come often. Some are collections.
 priv fn any(mut random: std.Tape, depth: u64) -> Val {
-    match random.pick(if depth == 0 { 8 } else { 12 }) {
+    match random.pick(if depth == 0 { 8 } else { 14 }) {
         0 => .Nil,
         1 => .Bool(random.bool()),
         2 => .Float(random.int_span(-2, 2).to_f64() / 2.0),
@@ -15,6 +15,9 @@ priv fn any(mut random: std.Tape, depth: u64) -> Val {
         9 => .List([any(mut random, depth - 1) for _ in 0..random.pick(4)]),
         10 => set_from([any(mut random, depth - 1) for _ in 0..random.pick(4)]),
         11 => table([any(mut random, depth - 1) for _ in 0..random.pick(4) * 2]),
+        12 => record_of_table("t.a.R", table([any(mut random, depth - 1) for _ in 0..random.pick(4) * 2])),
+        // Nobody sees what is in this one.
+        13 => record_of_table("t.a/reify-1", table([any(mut random, depth - 1) for _ in 0..random.pick(4) * 2])),
         _ => .Int(random.int_span(-6, 60)),
     }
 }

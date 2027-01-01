@@ -160,16 +160,39 @@ priv fn is_scalar(ty: str) -> bool {
     }
 }
 
-/// The module with empty function bodies. Blood can load it when the bodies are still wrong.
+/// The module with no code in its functions. Blood can load it when the code is still wrong. A program from it stops at once: one
+/// that does nothing would look right.
 pub fn outline(m: Module) -> Module {
     let items: Vec<Item> = []
     for item in m.items {
         match item {
-            .Fn(d) => items.push(.Fn(Defn { pre: [], post: [], body: Node { at: d.at, expr: .Unit }, ..d.clone() })),
+            .Fn(d) => items.push(.Fn(Defn { pre: [], post: [], body: Node { at: d.at, expr: .Code("assert false") }, ..d.clone() })),
             .Type(_) | .Service(_) => items.push(item.clone()),
             .Layer(l) => items.push(.Layer(Layer { lets: [], ends: [], ops: [], ..l.clone() })),
             .Test { .. } | .Model(_) | .Property(_) | .Split(_) => (),
         }
     }
     Module { at: m.at, name: m.name.clone(), items: move items }
+}
+
+/// `home demo.main` is a key for a namespace whose functions are all known.
+priv const HOME: str = "home "
+
+/// The signatures in the Blood code `text` of the namespace `ns`, in the form that Blood gives.
+priv fn note_signatures(mut known: Map<str, str>, ns: str, text: str) {
+    known.insert("${HOME}${ns}", "")
+    let parts = text.split("\npub fn ")
+    for i in 1..parts.len() {
+        let end = std.num.min(parts[i].find("\n{") ?? parts[i].len(), parts[i].find(" {\n") ?? parts[i].len())
+        let name = parts[i][..std.num.min(parts[i].find("(") ?? 0, parts[i].find("<") ?? parts[i].len())].clone()
+        let line = parts[i][..end].clone().replace("\n    ", " ").clone()
+        known.insert("${ns}.${name}", "pub fn ${ns}.${line}")
+    }
+}
+
+/// True for a function that Bloonk makes when a call needs it, and that a file with known functions does not have yet. Blood
+/// gets the question for all other names, because a file in Blood can have the same namespace.
+priv fn is_missing(known: Map<str, str>, p: str) -> bool {
+    let end = p.rfind(".") ?? return false
+    last_part(p).starts_with("bloonk_") && known.get_view("${HOME}${p[..end]}") is .Some(_)
 }

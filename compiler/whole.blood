@@ -58,9 +58,11 @@ priv fn spread_bad(mut a: Adapter, items: Vec<Item>) -> bool {
             _ => (),
         }
     }
+    let paths: Set<str> = Set.new()
+    for n in names { let _ = paths.insert(n.clone()); let _ = paths.insert("${a.ns}.${n}") }
     let is_new = false
     for i in 0..a.own.len() {
-        if a.own[i].fails.contains(BAD) || !names.any({ n => a.own[i].path == n || a.own[i].path == "${a.ns}.${n}" }) { continue }
+        if a.own[i].fails.contains(BAD) || !paths.contains(a.own[i].path) { continue }
         a.own[i].fails.push(BAD.clone())
         is_new = true
     }

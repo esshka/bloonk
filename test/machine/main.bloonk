@@ -31,6 +31,13 @@
     (catch Exception e (str "caught " (ex-message e) (ex-data e)))
     (finally (>! c :done))))
 
+; A method that waits, and one that prints.
+(defprotocol Source (item-of [this c]) (tell [this]))
+(defn numbered [n]
+  (reify Source
+    (item-of [_ c :- Chan] [n (<! c)])
+    (tell [this] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println "number" n (satisfies? Source this)))))
+
 (defn closing [c :- Chan] {:needs [std.sys.Stdio] :fails [std.sys.IoError]}
   (defer (println "closed" (<! c)))
   (println "open" (<! c))
@@ -143,4 +150,7 @@
       (send-all c [:from-c])
       (println (>! d 7) (<! d) (<! d) (a/poll! d)))
     (go (Thread/sleep 5) (println "the last word"))
+    (send-all c [:x])
+    (println (item-of (numbered 4) c))
+    (tell (numbered 5))
     (println "main ends")))

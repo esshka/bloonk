@@ -23,6 +23,29 @@
 (defmethod join [true true] [a b] (str a b))
 (defmethod join [false false] [a b] (+ a b))
 
+; A tag can be a kind of another one. `::circle` is `:demo.methods/circle`.
+(derive ::circle ::shape)
+(derive ::square ::shape)
+(derive ::square ::rect)
+
+(defmulti describe :kind :default ::thing)
+(defmethod describe ::shape [_] "a shape")
+(defmethod describe ::rect [_] "a rectangle")
+(defmethod describe ::thing [_] "a thing")
+(prefer-method describe ::rect ::shape)
+
+; Each part of a vector counts by itself.
+(defmulti hit (fn [a b] [(:kind a) (:kind b)]))
+(defmethod hit [::shape ::shape] [_ _] :bump)
+(defmethod hit [::circle ::circle] [_ _] :roll)
+
+; A hierarchy can also be a value.
+(defn kinds []
+  (-> (make-hierarchy) (derive :circle :shape) (derive :ball :circle)))
+
+(defmulti draw :kind :hierarchy (atom (kinds)))
+(defmethod draw :shape [_] "( )")
+
 (defn even-steps [n]
   (letfn [(even [n] (if (= n 0) true (odd (dec n))))
           (odd [n] (if (= n 0) false (even (dec n))))]
@@ -41,6 +64,17 @@
   (is (= (join "a" "b") "ab"))
   (is (= (join 1 2) 3))
   (is (thrown? Exception (join 1 "b"))))
+
+(deftest tags
+  (is (= (map describe [{:kind ::circle} {:kind ::square} {:kind ::cloud} {}]) ["a shape" "a rectangle" "a thing" "a thing"]))
+  (is (= [(hit {:kind ::circle} {:kind ::circle}) (hit {:kind ::circle} {:kind ::square})] [:roll :bump]))
+  (is (= [(isa? ::circle ::shape) (isa? ::shape ::circle) (isa? [::square 1] [::rect 1])] [true false true]))
+  (is (= [(parents ::circle) (ancestors ::square) (descendants ::rect)] [#{::shape} #{::shape ::rect} #{::square}])))
+
+(deftest hierarchies-as-values
+  (is (= (draw {:kind :ball}) "( )"))
+  (is (= [(isa? (kinds) :ball :shape) (isa? (underive (kinds) :ball :circle) :ball :shape)] [true false]))
+  (is (thrown? Exception (derive (kinds) :shape :ball))))
 
 (deftest functions-that-call-each-other
   (is (= (map even-steps [4 7]) [true false])))

@@ -1,0 +1,36 @@
+(ns demo.my-shapes)
+
+(defmulti area :shape)
+(defmethod area :circle [{:keys [r]}] (* 3 r r))
+(defmethod area :pair [{:keys [a b]}] (+ (area a) (area b)))
+
+(defmulti name-of identity)
+
+; The facts about these tags are in other files.
+(defmulti corners identity)
+(defmethod corners ::shape [_] :some)
+(defmethod corners [::shape 1] [_] :one-shape)
+(defn is-shape [x] (isa? x ::shape))
+
+; The method for a square needs the world outside.
+(defmulti show :shape)
+
+(defprotocol Has-Label
+  (label [x])
+  (greet [x] [x word]))
+
+(defrecord Dot [n])
+
+(defn labels [xs] (map label xs))
+
+(defmacro labelled [text] `(reify Has-Label (label [_#] ~text) (greet [_# word#] (str word# ", " ~text))))
+
+(defn total [xs]
+  (reduce + 0 (map area xs)))
+
+; A program with only this file knows no squares.
+(deftest only-circles
+  (is (= (area {:shape :circle :r 2}) 12))
+  (is (thrown? Exception (area {:shape :square :w 2})))
+  (is (= [(corners ::shape) (is-shape ::square)] [:some false]))
+  (is (= (satisfies? Has-Label (->Dot 1)) false)))

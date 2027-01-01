@@ -1,28 +1,54 @@
 /// `defmulti` and `defmethod`. Each method becomes a function, and `defmulti` the function that picks one of them.
 ///
-/// Blood knows all functions before the program runs, so all methods must be in the file of their `defmulti`.
+/// Blood knows all functions before the program runs, so `open.blood` finds the methods of all files first.
 namespace bloonk
 
 /// `(defmethod area :circle [x] ..)`
 priv struct Method {
     at: Pos
+    /// The full name of the function that picks it, and the path of the file with this code.
+    multi: str = ""
+    home: str = ""
     value: Form
+    /// The value as text, with full names. Two files can each have a `Kind/Round`.
+    key: str = ""
     /// The name of its function.
     name: str
     /// `[x] ..` or `([x] ..) ([x y] ..)`
     code: Vec<Form>
 }
 
-priv fn open_multis(forms: Vec<Form>) -> Vec<Form> fails { Error } {
+priv fn open_multis(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } {
+    let head = read_head(forms)?
+    let tops = top_names(forms)
     let out: Vec<Form> = []
+    let own: u64 = 0
+    let tree = tree_of(w.tags)
     for f in forms {
         match head_name(f) {
-            "defmulti" => out.push(picking_function(f, methods_of(forms, multi_name(f)?)?)?),
+            "defmulti" => {
+                let multi = "${head.path}.${munge(multi_name(f)?, f.at)?}"
+                let all: Vec<Method> = []
+                let places: Map<str, u64> = Map.new()
+                for m in w.methods {
+                    if m.multi != multi { continue }
+                    let new = if m.home == head.path { m.clone() } else { Method { at: f.at, name: called_from(w, head.path, m.home, m.name), value: far_form(w, m.home, f.at, m.value), code: far_code(w, m.home, f.at, m.code), ..m.clone() } }
+                    // As in Clojure, a file that loads later wins.
+                    if places.lookup(m.key) is .Some(i) { all[i] = new } else {
+                        places.insert(m.key.clone(), all.len())
+                        all.push(new)
+                    }
+                }
+                let parts = multi_parts(f)?
+                parts.default = with_full_names(parts.default, f.at, head, tops)
+                let said = [p.clone() for p in w.preferred if p.multi == multi]
+                out.push(if w.trees.get_view(multi) is .Some(own_tree) { picking_function(f, parts, all, own_tree, said)? } else { picking_function(f, parts, all, tree, said)? })
+            },
             "defmethod" => {
-                let name = multi_name(f)?
-                if !forms.any({ m => head_name(m) == "defmulti" && is_named(m, name) }) { fail problem(f.at, "there is no `(defmulti ${name} ..)` in this file, and all methods of a function must be in its file") }
-                // Two methods from one macro have the same place, but never the same value.
-                for m in methods_of(forms, name)? { if f.kind is .List(xs) && form_text(m.value) == form_text(xs[2]) { out.push(joined_list(f.at, [sym(f.at, "defn"), sym(f.at, m.name)], m.code.clone())) } }
+                // `methods_in` has one for each of these forms, in their order.
+                while w.methods[own].home != head.path { own += 1 }
+                out.push(joined_list(f.at, [sym(f.at, "defn"), sym(f.at, w.methods[own].name)], w.methods[own].code.clone()))
+                own += 1
             },
             _ => out.push(f.clone()),
         }
@@ -30,23 +56,63 @@ priv fn open_multis(forms: Vec<Form>) -> Vec<Form> fails { Error } {
     out
 }
 
-priv fn is_named(f: Form, name: str) -> bool { f.kind is .List(xs) && xs.len() > 1 && is_sym(xs[1], name) }
-
 priv fn multi_name(f: Form) -> str fails { Error } {
     if f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) { return name.clone() }
     fail problem(f.at, "`${head_name(f)}` needs a name")
 }
 
-/// The methods of `name`, in the order of the file.
-priv fn methods_of(forms: Vec<Form>, name: str) -> Vec<Method> fails { Error } {
+/// The end of the error for a `defmulti` that is not there.
+priv fn where_multi(head: Head, name: str) -> str { if name.contains("/") || referred(head.aliases, name) is .Some(_) { "in the file that `${name}` names" } else { "in this file. One of another file needs the name from `:as` or `:refer`, such as `t/${name}`" } }
+
+/// `(defmulti area "doc" :shape :default ::other :hierarchy (atom h))`
+priv struct MultiParts { doc: Vec<Form>, picks: Form, default: Form, hierarchy: Option<Form> }
+
+priv fn multi_parts(f: Form) -> MultiParts fails { Error } {
+    let .List(xs) = f.kind else { fail problem(f.at, "this is not a list") }
+    let doc: Vec<Form> = if xs.len() > 3 && xs[2].kind is .Text(_) { [xs[2].clone()] } else { [] }
+    let from = 3 + doc.len()
+    if xs.len() < from || (xs.len() - from) % 2 != 0 { fail problem(f.at, "write this as `(defmulti name f)`, where `f` gives the value that picks the method, such as `:shape`") }
+    let out = MultiParts { doc, picks: xs[from - 1].clone(), default: Form { at: f.at, kind: .Key("default") }, hierarchy: .None }
+    for i in 0..(xs.len() - from) / 2 {
+        let key = xs[from + i * 2]
+        let value = xs[from + i * 2 + 1].clone()
+        if key.kind is .Key(k) && k == "default" { out.default = value } else if key.kind is .Key(k) && k == "hierarchy" { out.hierarchy = .Some(value) } else { fail problem(key.at, "the options of `defmulti` are `:default` and `:hierarchy`") }
+    }
+    out
+}
+
+/// True for a `defmulti` with `:hierarchy`, whose code needs its macros opened.
+priv fn has_hierarchy(f: Form) -> bool { head_name(f) == "defmulti" && f.kind is .List(xs) && xs.any({ x => x.kind is .Key(k) && k == "hierarchy" }) }
+
+/// The methods in a file, in its order. `multis` are the full names of all that a method can be for.
+priv fn methods_in(forms: Vec<Form>, multis: Vec<str>) -> Vec<Method> fails { Error } {
+    let head = read_head(forms)?
+    let tops = top_names(forms)
     let out: Vec<Method> = []
+    let seen: Set<str> = Set.new()
+    let names: Set<str> = Set.new()
+    for name in tops { let _ = names.insert(field_name(name)) }
+    let counts: Map<str, u64> = Map.new()
     for f in forms {
-        if head_name(f) != "defmethod" || !is_named(f, name) { continue }
+        if head_name(f) != "defmethod" { continue }
+        let name = multi_name(f)?
+        let multi = full_name_in(head, name, f.at)?
+        if !multis.contains(multi) { fail problem(f.at, "there is no `(defmulti ${last_part(name.replace("/", "."))} ..)` ${where_multi(head, name)}") }
         let .List(xs) = f.kind else { continue }
         if xs.len() < 4 || !(xs[3].kind is .Vector(_) | .List(_)) { fail problem(f.at, "write this as `(defmethod ${name} :value [x] ..)`") }
-        if out.any({ m => form_text(m.value) == form_text(xs[2]) }) { fail problem(f.at, "`${name}` has another method for `${form_text(xs[2])}`") }
-        let word: str = if xs[2].kind is .Key(k) && !field_name(k).is_empty() { "for-${k.replace("/", "-")}" } else { "method-${out.len() + 1}" }
-        out.push(Method { at: f.at, value: xs[2].clone(), name: "${name}-${word}", code: one_or_more([xs[i].clone() for i in 3..xs.len()]) })
+        let key = form_text(with_full_names(xs[2], f.at, head, tops))
+        if !seen.insert("${multi} ${key}") { fail problem(f.at, "`${name}` has another method for `${form_text(xs[2])}`") }
+        // `demo.a-b/f` and `demo.a.b/f` have the same start.
+        let start = "${far_prefix(multi, head.path)}${last_part(name.replace("/", "."))}"
+        let count = (counts.lookup(start) ?? 0) + 1
+        let word: str = if xs[2].kind is .Key(k) { "for-${k.replace("/", "-").replace(".", "-")}" } else { "" }
+        // `:x/y` and `:x-y` cannot have the same name.
+        if field_name(word).is_empty() || !names.insert(field_name("${start}-${word}")) {
+            while !names.insert(field_name("${start}-method-${count}")) { count += 1 }
+            word = "method-${count}"
+        }
+        counts.insert(start.clone(), count)
+        out.push(Method { at: f.at, multi: multi.clone(), home: head.path.clone(), value: xs[2].clone(), key: move key, name: "${start}-${word}", code: one_or_more([xs[i].clone() for i in 3..xs.len()]) })
     }
     out
 }
@@ -55,12 +121,10 @@ priv fn methods_of(forms: Vec<Form>, name: str) -> Vec<Method> fails { Error } {
 priv fn one_or_more(code: Vec<Form>) -> Vec<Form> { if code.len() == 1 && code[0].kind is .List(xs) && lists_of(code, 0).len() == 1 { xs.clone() } else { code.clone() } }
 
 /// `(defn area [x] (match (:shape x) :circle (area-for-circle x) ..))`
-priv fn picking_function(f: Form, methods: Vec<Method>) -> Form fails { Error } {
+priv fn picking_function(f: Form, m: MultiParts, methods: Vec<Method>, tree: Tree, said: Vec<Preferred>) -> Form fails { Error } {
     let at = f.at
     let .List(items) = f.kind else { return f.clone() }
-    let doc = [items[i].clone() for i in 2..items.len() if i == 2 && items.len() > 3 && items[i].kind is .Text(_)]
-    if items.len() != 3 + doc.len() { fail problem(at, "write this as `(defmulti name f)`, where `f` gives the value that picks the method, such as `:shape`") }
-    let picks = items[2 + doc.len()].clone()
+    let picks = m.picks.clone()
     let head = head_of(at, methods)?
     // Methods with different parameters get all arguments in one list.
     let args: Vec<Form> = if head is .Some(h) { h.names.clone() } else { [sym(at, "bloonk-args")] }
@@ -68,22 +132,33 @@ priv fn picking_function(f: Form, methods: Vec<Method>) -> Form fails { Error } 
     let kind = sym(at, "bloonk-arg")
     let code = list(at, [sym(at, "throw"), list(at, [sym(at, "bloonk.data/no_method"), text_form(at, multi_name(f)?), kind.clone()])])
     let others: Vec<Method> = []
-    for m in methods { if m.value.kind is .Key(k) && k == "default" { code = call_with(first, sym(m.at, m.name), args) } else { others.push(m.clone()) } }
-    if !others.is_empty() && others.all({ m => !val_pattern(m.value).is_empty() }) {
+    for x in methods {
+        let is_default = x.key == form_text(m.default)
+        if is_default { code = call_with(first, sym(x.at, x.name), args) }
+        // Its value can also have a place in the hierarchy.
+        if !is_default || is_in_tree(tree, x.value) { others.push(x.clone()) }
+    }
+    if others.any({ m => has_below(tree, m.value) }) {
+        code = picked_by_tags(at, tree, said, multi_name(f)?, kind, others, [call_with(first, sym(m.at, m.name), args) for m in others], code)
+    } else if !others.is_empty() && others.all({ m => !val_pattern(m.value).is_empty() }) {
         let arms = [sym(at, "match"), kind.clone()].to_vec()
         for m in others { arms.push(m.value.clone()); arms.push(call_with(first, sym(m.at, m.name), args)) }
         arms.push(Form { at, kind: .Key("else") })
         arms.push(code)
         code = list(at, move arms)
+    } else if others.len() > MOST_TESTS {
+        others.reverse()
+        code = numbered(at, list(at, [sym(at, "bloonk.data/same_number"), kind.clone(), Form { at, kind: .Vector([m.value.clone() for m in others]) }]), [call_with(first, sym(m.at, m.name), args) for m in others], code)
     } else {
         for i in 0..others.len() {
-            let m = others[others.len() - 1 - i]
+            // Two values can have other names and be equal. Then the later one wins.
+            let m = others[i]
             code = list(m.at, [sym(m.at, "if"), list(m.at, [sym(m.at, "bloonk.data/same"), kind.clone(), m.value.clone()]), call_with(first, sym(m.at, m.name), args), code])
         }
     }
     let pair = [kind, Form { at, kind: .Key("-") }, sym(at, "Val"), if head is .Some(_) { opened_call(picks, args)? } else { call_with(first, picks, args) }].to_vec()
     let parts: Vec<Form> = if head is .Some(h) { h.parts.clone() } else { [Form { at, kind: .Vector([sym(at, "&"), args[0].clone()]) }] }
-    let out = both(both([sym(at, "defn"), items[1].clone()].to_vec(), doc), parts)
+    let out = both(both([sym(at, "defn"), items[1].clone()].to_vec(), m.doc), parts)
     out.push(list(at, [sym(at, "let"), Form { at, kind: .Vector(pair) }, code]))
     list(at, move out)
 }

@@ -1,0 +1,63 @@
+/// The files of one command become Blood code in memory. All of them change together until they agree, and only then they go to
+/// the disk, because two files can need each other.
+///
+/// Blood is slow to ask, and each round has new answers. But the signatures of these files are known already, so Blood gets only
+/// questions about other code.
+namespace bloonk
+
+/// A round only adds to what the one before it knew, so more of them than this is a mistake in Bloonk.
+priv const MOST_ROUNDS: u64 = 100
+
+/// A mistake in the file with the number `file`.
+priv struct Wrong { file: u64, at: Pos, message: str }
+
+/// `outlines` are the files with only their signatures, and they are on the disk. Gives them and `false` when Blood cannot load the package.
+priv fn generate_all(outlines: Vec<Translated>, has_threads: bool, noted: Option<Noted> = .None) -> (Vec<Translated>, bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { NotOurs, Wrong, std.Malformed, std.sys.IoError }
+{
+    let known: Map<str, str> = Map.new()
+    let out = outlines.clone()
+    for t in out { note_signatures(mut known, t.module.name, t.emitted.text) }
+    let rounds: u64 = 0
+    let is_same = false
+    while !is_same {
+        is_same = true
+        rounds += 1
+        if rounds > MOST_ROUNDS { fail Wrong { file: 0, at: out[0].module.at, message: "Bloonk cannot find the signatures of this file: this is a mistake in Bloonk" } }
+        for i in 0..out.len() {
+            // With the file itself in this list, its functions seem to fail in ways that they do not.
+            let machine: Option<Vec<str>> = if has_threads { .None } else { .Some([out[k].module.name.clone() for k in 0..out.len() if k != i && out[k].emitted.text.contains("fn ${CODES}()")]) }
+            let made: Option<Emitted> = try { emit_known(out[i], mut known, machine, noted)? } catch {
+                Error { at, message } => fail Wrong { file: i, at, message },
+                _ => ?,
+            }
+            let .Some(emitted) = move made else { return (outlines.clone(), false) }
+            if emitted.text == out[i].emitted.text { continue }
+            is_same = false
+            note_signatures(mut known, out[i].module.name, emitted.text)
+            out[i].emitted = move emitted
+        }
+    }
+    let folder = out[0].source.folder
+    if out.any({ t => t.emitted.text.contains("bloonk.data.") }) { write_runtime(folder, !has_threads, out.any({ t => t.emitted.text.contains("${RUN_GUEST}(") }))? }
+    for i in 0..out.len() {
+        try { check_library(folder, out[i].module.at, out[i].emitted.text)? } catch { Error { at, message } => fail Wrong { file: i, at, message }, _ => ? }
+    }
+    for t in out { std.sys.Fs.write_atomic(t.made, t.emitted.text)? }
+    (move out, true)
+}
+
+/// `.None` when the package does not load.
+priv fn emit_known(t: Translated, mut known: Map<str, str>, machine: Option<Vec<str>>, noted: Option<Noted>) -> Option<Emitted>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Error, std.sys.IoError }
+{
+    let adapted = adapt(t.module, known, machine, noted)
+    while !adapted.asks.is_empty() {
+        if !answer_asks(t.source.folder, adapted.asks, mut known)? { return .None }
+        adapted = adapt(t.module, known, machine, noted)
+    }
+    if adapted.problem is .Some(e) { fail e.clone() }
+    .Some(emit(adapted.module, "${t.source.stem}.bloonk"))
+}

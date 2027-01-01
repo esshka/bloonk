@@ -459,3 +459,57 @@
 ; `reduce`, but a `reduced` stays one, so that the work around it ends too.
 (defn passing-reduce' [f acc xs]
   (reduce (fn [acc x] (let [next (f acc x)] (if (reduced? next) (reduced next) next))) acc xs))
+
+; Hierarchies. `compiler/hierarchy.blood` makes the functions that ask one, such as `parents`, and knows the facts of the program.
+(defn make-hierarchy [] {:parents {} :descendants {} :ancestors {}})
+
+(defn check-tags' [tag parent]
+  (cond (= tag parent) (throw (ex-info (str "`" tag "` cannot be its own parent") {}))
+        (not (and (or (keyword? tag) (symbol? tag)) (or (keyword? parent) (symbol? parent))))
+        (throw (ex-info (str "`derive` takes keywords or symbols, and not `" (pr-str tag) "` and `" (pr-str parent) "`") {}))
+        :else nil))
+
+; Each map is taken out once: a copy for each question would be slow.
+(defn derive [h tag parent]
+  (check-tags' tag parent)
+  (let [parents (:parents h) up (:ancestors h) down (:descendants h)
+        old (get parents tag #{}) above (get up parent #{})]
+    (cond (contains? old parent) h
+          (contains? (get up tag) parent) (throw (ex-info (str "`" tag "` has `" parent "` above it already") {}))
+          (contains? above tag) (throw (ex-info (str "this is a circle: `" parent "` has `" tag "` above it") {}))
+          :else (let [above (conj above parent) under (conj (get down tag #{}) tag)]
+                  {:parents (assoc parents tag (conj old parent))
+                   :ancestors (reduce (fn [all k] (assoc all k (into (get all k #{}) above))) up under)
+                   :descendants (reduce (fn [all k] (assoc all k (into (get all k #{}) under))) down above)}))))
+
+; `near` gives what is next to a tag: its parents, or its children. It is a map or a function.
+(defn bloonk-all-from' [near tag]
+  (loop [out #{} todo (vec (near tag)) i 0]
+    (if (= i (count todo))
+      out
+      (let [x (get todo i)]
+        (if (contains? out x) (recur out todo (inc i)) (recur (conj out x) (into todo (near x)) (inc i)))))))
+
+(defn bloonk-some-from' [near tag] (not-empty (bloonk-all-from' near tag)))
+
+; As in Clojure, a tag with nothing above or below it has no place in the maps.
+(defn underive [h tag parent]
+  (let [parents (:parents h) up (:ancestors h) down (:descendants h) old (get parents tag)]
+    (if (contains? old parent)
+      (let [above (get up tag) under (conj (get down tag #{}) tag) left (disj old parent)
+            parents (if (empty? left) (dissoc parents tag) (assoc parents tag left))
+            up (reduce (fn [all k] (let [left (bloonk-all-from' parents k)] (if (empty? left) (dissoc all k) (assoc all k left)))) up under)
+            down (reduce (fn [all k]
+                           (let [left (reduce (fn [left x] (if (and (contains? under x) (not (contains? (get up x) k))) left (conj left x))) #{} (get all k))]
+                             (if (empty? left) (dissoc all k) (assoc all k left))))
+                         down above)]
+        {:parents parents :ancestors up :descendants down})
+      h)))
+
+; `up` gives the set of all that is above a tag.
+(defn bloonk-isa' [up a b]
+  (cond (= a b) true
+        (and (vector? a) (vector? b))
+        (and (= (count a) (count b))
+             (loop [i 0] (cond (= i (count a)) true (bloonk-isa' up (get a i) (get b i)) (recur (inc i)) :else false)))
+        :else (contains? (up a) b)))

@@ -37,6 +37,31 @@ test "nothing runs when the program has no answer for an effect" {
     assert in_sandbox("(-> \"a\" (->> (perform :send)))").contains("does not allow `:send`")
 }
 
+/// A chain of `n` facts, and `m` functions with a method for its end.
+priv fn chain(n: u64, m: u64) -> str {
+    let out = ""
+    for i in 0..n { out.push("(derive :a/${i} :a/${i + 1})") }
+    for i in 0..m { out.push("(defmulti f${i} identity)(defmethod f${i} :a/${n} [_] 1)") }
+    out
+}
+
+test "code with too many facts does not start" {
+    assert in_sandbox("${chain(40, 30)}[(f0 :a/1) (f29 :a/40) (isa? :a/1 :a/9)]") == "[1 1 true]"
+    assert in_sandbox(chain(400, 100)) == "failed: line 1, column 1: this code has too many `derive` for a sandbox, or too many methods next to them"
+}
+
+test "the value of a reify stays in its program" {
+    let start = "(defprotocol P (f [x])) (defn mk [r] (reify P (f [_] (* r 2))))"
+    assert in_sandbox("${start} [(f (mk 4)) (map f [(mk 1) (mk 2)]) (:r (mk 1))]") == "[8 [2 4] nil]"
+    for code in ["(mk 1)", "{:a [(mk 1)]}", "(let [m (mk 1)] (fn [] m))", "(perform :read (mk 1))", "(perform :add 1 [(mk 1)])", "(throw (ex-info \"no\" {:a (mk 1)}))"] {
+        assert in_sandbox("${start} ${code}") == "failed: ${NO_REIFY}"
+    }
+    // An answer of the program cannot have one too.
+    let answer = try run_guest("(perform :get)", 100, [("get", 0)]) { _, _, _ => .Ok(.Vector([bloonk.data.reified("user.mk/reify-1", bloonk.data.table([]))])) }
+    assert answer is .Err(e) && e.message == NO_REIFY
+    assert in_sandbox("(bloonk-reified a/b [] P)").contains("are kept for the compiler")
+}
+
 test "what is not plain data is refused" {
     for code in ["(std.sys.Fs/read_text \"a\")", "(slurp \"a\")", "(def x 1)", "(defmacro m [] 1)", "(sandbox \"1\")", "(defn f [x :- i64] x)", "(eval '(+ 1 2))", "(atom 1)", "(provide [] 1)", "(bloonk-fn 99)", "'bloonk-code",
                  "(require '[clojure.core.async :refer [chan]]) (chan)", "(clojure.core.async/go 1)", "(Thread/sleep 5)", "(bloonk.data.take 1 2)", "(", ")"] {

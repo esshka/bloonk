@@ -1,6 +1,6 @@
 /// Breaks copies of Bloonk on purpose, one place at a time. The checks must find each break: a check that never failed proves nothing.
 ///
-/// Run it from the folder of Bloonk: `blood run verify/mutants.blood`. It takes some minutes.
+/// Run it in the folder `verify`: `blood run verified.mutants.main`. It takes some minutes.
 namespace verified.mutants
 
 /// What must find a break.
@@ -9,6 +9,10 @@ enum Check {
     Laws(str),
     /// Random whole programs. This seed has one that shows the break.
     Programs(u64),
+    /// The same for programs of more than one file.
+    Files(u64),
+    /// The same for facts such as `derive` and the methods for tags.
+    Methods(u64),
     /// The same for random REPL sessions.
     Session(u64),
     /// The fixed forms with the functions and macros of Clojure.
@@ -40,13 +44,15 @@ const AT_ONCE: u64 = 3
 const LAWS_TIME: u64 = 120_000_000_000
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    if !(std.sys.Fs.exists("compiler/main.blood") ?? false) {
-        std.sys.Stdio.eprintln("start this in the folder of Bloonk: `blood run verify/mutants.blood`")
+    if !(std.sys.Fs.exists("../compiler/main.blood") ?? false) {
+        std.sys.Stdio.eprintln("start this in the folder `verify` of Bloonk: `blood run verified.mutants.main`")
         return 2
     }
     let blood = std.path.join(std.sys.Env.var("HOME") ?? "/", ".blood/bin/blood")
     let temp = std.path.join(std.sys.temp_dir(), "bloonk-mutants-${std.sys.Process.pid()}")
     let all = breaks()
+    all.append_move(method_breaks())
+    all.append_move(flow_breaks())
     let answers = provide { std.tasks.PoolTasks } {
         std.tasks.for_n_bounded(all.len(), AT_ONCE) { i =>
             let copy = "${temp}-${i}"
@@ -75,7 +81,7 @@ fn run(folder: str, words: Vec<str>, time: u64) -> (bool, str) needs { std.sys.P
 
 fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.Malformed, std.sys.IoError } {
     std.sys.Fs.make_dir_all(copy)?
-    let _ = run(".", ["cp", "-R", "compiler", "core", "runtime", "test", "docs", "package.blood", "package.sh", "LICENSE", copy.clone()], 0)?
+    let _ = run("..", ["cp", "-R", "compiler", "core", "runtime", "test", "docs", "package.blood", "package.sh", "LICENSE", copy.clone()], 0)?
     let path = std.path.join(copy, b.file)
     let code = std.sys.Fs.read_text(path)?
     if code.split(b.right).len() != 2 { return "NOT FOUND, the code for this break changed" }
@@ -97,6 +103,8 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
         .Programs(seed) => ["clojure", "-M", "test/programs.clj", "./bloonk", "${seed}", "12"],
         .Forms => ["clojure", "-M", "test/random.clj", "./bloonk", "test/forms.clj"],
         .Inside(seed) => ["clojure", "-M", "test/random.clj", "inside", "${seed}", "60"],
+        .Files(seed) => ["clojure", "-M", "test/files.clj", "./bloonk", "${seed}", "4"],
+        .Methods(seed) => ["clojure", "-M", "test/methods.clj", "./bloonk", "${seed}", "20"],
         .Refs(seed) => ["clojure", "-M", "test/refs.clj", "./bloonk", "${seed}", "25"],
         .Channels(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "34"],
         .Wasm(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "34", "wasm"],
@@ -107,7 +115,7 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
     let (is_ok, said) = run(copy, words, 0)?
     // Here a break can also make code that Blood refuses.
     if b.check is .Refs(_) | .Dev { return if is_ok { "NOT FOUND" } else { "found" } }
-    if said.contains("DIFFERENT") || b.check is .Forms | .Inside(_) && said.contains(" are different") && !said.contains(", 0 are different") { "found" } else { "NOT FOUND" }
+    if said.contains("DIFFERENT") || b.check is .Forms | .Inside(_) | .Methods(_) && said.contains(" are different") && !said.contains(", 0 are different") { "found" } else { "NOT FOUND" }
 }
 
 fn breaks() -> Vec<Break> { [
@@ -221,7 +229,7 @@ fn breaks() -> Vec<Break> { [
         broken: r#""#,
     },
     Break {
-        what: "a REPL calls the old function after a new defn", file: "runtime/repl/host.blood.in", check: .Session(1),
+        what: "a REPL calls the old function after a new defn", file: "runtime/repl/host.blood.in", check: .Session(3),
         right: r#"            0 => Load.forget(),
 "#,
         broken: r#"            0 => (),
@@ -299,39 +307,6 @@ fn breaks() -> Vec<Break> { [
         what: "a loop that waits mixes its values in WebAssembly", file: "compiler/steps.blood", check: .Wasm(1),
         right: r#".Put(w.maker.targets[xs.len() - 1 - i])"#,
         broken: r#".Put(w.maker.targets[i])"#,
-    },
-    Break {
-        what: "the end of a channel wakes nobody", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
-        right: r#"let .Some((i, k)) = find_wait(h, { op => op is .Take(x) && x == id }) else { break }"#,
-        broken: r#"let .Some((i, k)) = find_wait(h, { op => op is .Take(x) && x == id + 1000 }) else { break }"#,
-    },
-    Break {
-        what: "a channel takes one value too many", file: "runtime/chan_flow.blood", check: .Laws("runtime/channel_tests.blood"),
-        right: r#"|| c.items.len() < c.room }"#,
-        broken: r#"|| c.items.len() <= c.room }"#,
-    },
-    Break {
-        what: "nobody looks if all tasks wait", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
-        right: r#"begin_rest(mut h, c), _ => () } }
-    settle(mut h)"#,
-        broken: r#"begin_rest(mut h, c), _ => () } }"#,
-    },
-    Break {
-        what: "a sliding buffer drops the last value", file: "runtime/channel.blood", check: .Channels(12),
-        right: r#"let _ = try c.items.remove(0)"#,
-        broken: r#"let _ = try c.items.pop()"#,
-    },
-    Break {
-        what: "pipeline mixes the values", file: "runtime/channel.blood", check: .Channels(3),
-        right: r#"        let _ = put(beside(to, i), x, place)?
-        i = (i + 1) % n"#,
-        broken: r#"        let _ = put(beside(to, n - 1 - i), x, place)?
-        i = (i + 1) % n"#,
-    },
-    Break {
-        what: "alts! puts where it must take", file: "compiler/channel.blood", check: .Channels(1),
-        right: r#"expr: .Bool(is_put)"#,
-        broken: r#"expr: .Bool(!is_put)"#,
     },
     Break {
         what: "an old part of a ref points to a new one", file: "runtime/heap.blood", check: .Laws("runtime/held_tests.blood"),
@@ -495,7 +470,7 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "a method for all other values is forgotten", file: "compiler/multi.blood", check: .Programs(1),
-        right: r#"{ code = call_with(first, sym(m.at, m.name), args) }"#,
+        right: r#"{ code = call_with(first, sym(x.at, x.name), args) }"#,
         broken: r#"{ () }"#,
     },
     Break {
@@ -519,34 +494,9 @@ fn breaks() -> Vec<Break> { [
         broken: r#"if digits.byte(keep) <= '9' { return (out, false) }"#,
     },
     Break {
-        what: "a `pub` waits for the readers of all topics", file: "runtime/mult.blood", check: .Channels(1),
-        right: r#"(is_pub || s.open.is_empty())"#,
-        broken: r#"s.open.is_empty()"#,
-    },
-    Break {
-        what: "a `mult` does not close its taps", file: "runtime/mult.blood", check: .Wasm(1),
-        right: r#"else if t.closes { close_cell(mut h, t.id) }"#,
-        broken: r#"else { () }"#,
-    },
-    Break {
-        what: "a tap gets the values of all topics", file: "runtime/mult.blood", check: .Channels(1),
-        right: r#"if t.topic == g.topic { s.open.push"#,
-        broken: r#"if t.topic == g.topic || !(t.topic is .Nil) { s.open.push"#,
-    },
-    Break {
-        what: "a lazy sequence gives its first item again", file: "runtime/lazy.blood", check: .Laws("runtime/lazy_tests.blood"),
-        right: r#"for i in n..l.ready.len()]"#,
-        broken: r#"for i in n * 0..l.ready.len()]"#,
-    },
-    Break {
-        what: "a lazy sequence is equal to a longer list", file: "runtime/lazy.blood", check: .Laws("runtime/lazy_tests.blood"),
-        right: r#"{ return xs.len() == ys.len() }"#,
-        broken: r#"{ return true }"#,
-    },
-    Break {
         what: "a record is equal to one of another type", file: "runtime/data.blood", check: .Laws("runtime/lazy_tests.blood"),
-        right: r#"x.view().name == y.view().name && same_entries"#,
-        broken: r#"same_entries"#,
+        right: r#"(.Record(x), .Record(y)) => x.view().name == y.view().name && same_entries"#,
+        broken: r#"(.Record(x), .Record(y)) => same_entries"#,
     },
     Break {
         what: "a method for `Object` hides all others", file: "compiler/record.blood", check: .Laws("compiler/record_tests.blood"),
@@ -554,99 +504,9 @@ fn breaks() -> Vec<Break> { [
         broken: r#"if all.contains(k) { out.insert(0, k.clone()) ?? () }"#,
     },
     Break {
-        what: "a machine gives a function a sequence that is too short", file: "runtime/lazy_steps.blood", check: .Laws("compiler/play_tests.blood"),
-        right: r#"if n > l.ready.len() { n } else { 0 }"#,
-        broken: r#"if n > l.ready.len() + 1 { n } else { 0 }"#,
-    },
-    Break {
-        what: "a `map` with code of its own needs the end of each list", file: "compiler/lazy.blood", check: .Forms,
-        right: r#"if is_whole || !is_val"#,
-        broken: r#"if keep.expr is .Bool(true) || is_whole || !is_val"#,
-    },
-    Break {
-        what: "a `for` needs the end of its first list", file: "compiler/lazy.blood", check: .Forms,
-        right: r#"let is_open = can_be_lazy(mut a, source)"#,
-        broken: r#"let is_open = false && can_be_lazy(mut a, source)"#,
-    },
-    Break {
-        what: "the loop of a `for` goes on after an inner list with no end", file: "compiler/lazy.blood", check: .Forms,
-        right: r#"with_name(at, xs, .Some(VAL), source, choice(at, is_lazy,"#,
-        broken: r#"with_name(at, xs, .Some(VAL), source, choice(at, Node { at, expr: .Bool(false) },"#,
-    },
-    Break {
-        what: "a lazy `for` with a `:while` has no end", file: "compiler/lazy.blood", check: .Forms,
-        right: r#"expr: .Bool(ends) }"#,
-        broken: r#"expr: .Bool(false) }"#,
-    },
-    Break {
-        what: "a `for` that prints is lazy on the page", file: "runtime/codes.blood", check: .Laws("compiler/play_tests.blood"),
-        right: r#"name == "println" || s is .Leaf(_, _, _, true) | .Traffic"#,
-        broken: r#"s is .Leaf(_, _, _, true) | .Traffic"#,
-    },
-    Break {
-        what: "a `for` on the page does not see that a function value prints", file: "runtime/codes.blood", check: .Laws("compiler/play_tests.blood"),
-        right: r#"&& acts[n]) && f.held"#,
-        broken: r#"&& acts[n] && false) && f.held"#,
-    },
-    Break {
-        what: "the lists after a lazy one come in the wrong order", file: "runtime/lazy.blood", check: .Laws("runtime/lazy_tests.blood"),
-        right: r#"next[next.len() - 1 - i].clone()"#,
-        broken: r#"next[i].clone()"#,
-    },
-    Break {
-        what: "a `for` makes items that nobody needs", file: "runtime/lazy.blood", check: .Laws("runtime/lazy_tests.blood"),
-        right: r#"while ready.len() < n && !(n"#,
-        broken: r#"while ready.len() < n + 1 && !(n"#,
-    },
-    Break {
-        what: "a `take` in a loop ends too early", file: "compiler/flow.blood", check: .Forms,
-        right: r#"op: "<", args: [left, zero]"#,
-        broken: r#"op: "<", args: [zero, left]"#,
-    },
-    Break {
-        what: "the last part of a `partition-by` gets lost", file: "compiler/flow.blood", check: .Forms,
-        right: r#"if !word.starts_with("partition") {"#,
-        broken: r#"if !word.starts_with("partition-all") {"#,
-    },
-    Break {
-        what: "the value of a `halt-when` goes through the last function of a `transduce`", file: "compiler/flow.blood", check: .Forms,
-        right: r#"else { choice(at, is_over, taken, rest) }"#,
-        broken: r#"else { choice(at, is_over, with_name(at, "halt", .None, taken, end_from(mut s, at, all, all.len(), "halt", adds)?), rest) }"#,
-    },
-    Break {
-        what: "the second function of a `halt-when` does not get the result so far", file: "compiler/flow.blood", check: .Forms,
-        right: r#"applied(mut s, f, [sum.clone(), x.clone()], "halt-when")?"#,
-        broken: r#"applied(mut s, f, [x.clone(), x.clone()], "halt-when")?"#,
-    },
-    Break {
-        what: "the end of one `halt-when` runs for another one", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
-        right: r#" && xs[0] == Val.Int(number) }"#,
-        broken: r#" && number >= 0 }"#,
-    },
-    Break {
-        what: "a late `halt-when` in a channel takes the last part of the steps after it", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
-        right: r#"name_below(acc) == TO_CHAN"#,
-        broken: r#"name_below(acc) == FLOW"#,
-    },
-    Break {
         what: "`distinct` on a lazy sequence keeps each `nil`", file: "core/functions.blood", check: .Forms,
         right: r#"bloonk.data.val(bloonk.data.contains(seen, x)?)"#,
         broken: r#"bloonk.data.call(seen, [x.clone()])?"#,
-    },
-    Break {
-        what: "the steps before a `halt-when` lose their memory", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
-        right: r#"remember(move memory, unhalted(move inner))"#,
-        broken: r#"unhalted(move inner)"#,
-    },
-    Break {
-        what: "after its first item, a `halt-when` does not know where the items go", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
-        right: r#"acc = holder(name, .Vector([]))"#,
-        broken: r#"acc = .Vector([])"#,
-    },
-    Break {
-        what: "a `reduced` ends only the inner loop", file: "compiler/flow.blood", check: .Forms,
-        right: r#"body, ends: .LoopsAround }"#,
-        broken: r#"body, ends: .Loop }"#,
     },
     Break {
         what: "a name in a step of a transducer is the one from around it", file: "compiler/analyze.blood", check: .Laws("compiler/flow_tests.blood"),
@@ -659,16 +519,6 @@ fn breaks() -> Vec<Break> { [
         broken: r#"|| !has_reduced(a, acc.init, []))"#,
     },
     Break {
-        what: "a step of a transducer takes the memory of the next one too", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
-        right: r#"acc = remember(.Nil, move inner)"#,
-        broken: r#"acc = move inner"#,
-    },
-    Break {
-        what: "a `reduced` gets lost in the memory of a step", file: "runtime/flow.blood", check: .Laws("runtime/flow_tests.blood"),
-        right: r#"if is_end { reduced(move kept) } else { kept }"#,
-        broken: r#"kept"#,
-    },
-    Break {
         what: "a function value gets its arguments in the wrong order", file: "runtime/function.blood", check: .Laws("runtime/flow_tests.blood"),
         right: r#"xs.remove(0) ?? .Nil"#,
         broken: r#"xs.pop() ?? .Nil"#,
@@ -677,39 +527,5 @@ fn breaks() -> Vec<Break> { [
         what: "a `reduce` in a machine does not end at a `reduced`", file: "runtime/machine.blood", check: .Laws("compiler/play_tests.blood"),
         right: r#"is_reduced(t.stack[t.stack.len() - 1]) && i > 0"#,
         broken: r#"is_reduced(t.stack[t.stack.len() - 1]) && i > 9"#,
-    },
-    Break {
-        what: "a value goes into a full channel with a transducer", file: "runtime/chan_flow.blood", check: .Laws("runtime/chan_flow_tests.blood"),
-        right: r#"if !has_room(c) { return .None }"#,
-        broken: r#""#,
-    },
-    Break {
-        what: "a wait ends while a transducer works on its value", file: "runtime/channel.blood", check: .Laws("runtime/chan_flow_tests.blood"),
-        right: r#"if h.waits[i].chosen is .Some(_) { continue }"#,
-        broken: r#""#,
-    },
-    Break {
-        what: "a put waits for ever after a `reduced`", file: "runtime/chan_flow.blood", check: .Laws("runtime/chan_flow_tests.blood"),
-        right: r#"answer(mut h, i, .Done(k, .Some(.Bool(true))))
-    }
-    wake_after(mut h, id)"#,
-        broken: r#"let _ = k + i; break
-    }
-    wake_after(mut h, id)"#,
-    },
-    Break {
-        what: "a failure at the end of a channel gets lost", file: "runtime/chan_flow.blood", check: .Laws("runtime/chan_flow_tests.blood"),
-        right: r#"if !is_told && h.frames"#,
-        broken: r#"if is_told && h.frames"#,
-    },
-    Break {
-        what: "a transducer in a channel forgets all after each value", file: "compiler/flow.blood", check: .Channels(1),
-        right: r#"Node { at, expr: .Vector([name_node(at, m.name) for m in memories]) }"#,
-        broken: r#"Node { at, expr: .Vector([m.init.clone() for m in memories]) }"#,
-    },
-    Break {
-        what: "the last part of a channel gets lost", file: "compiler/flow.blood", check: .Channels(7),
-        right: r#"let last = Node { at, expr: .Vector([with_end(mut s, at, stages, adds, call(at, "bloonk.data.unreduced", [name_node(at, out)]))?]) }"#,
-        broken: r#"let last = Node { at, expr: .Vector([call(at, "bloonk.data.unreduced", [name_node(at, out)])]) }"#,
     },
 ] }

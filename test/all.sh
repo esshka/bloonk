@@ -101,6 +101,17 @@ changed_macro() {
     [ "$(./bloonk run "$folder/macros.bloonk")" = 'changed' ]
 }
 
+# A project from somebody else brings no program that Bloonk runs, and no link to a folder that the REPL empties.
+strange_project() {
+    folder=$(own_folder examples/macros.bloonk)
+    ./bloonk check "$folder/macros.bloonk" && echo 1 | ./bloonk repl "$folder/macros.bloonk" || return 1
+    found=$(find "$folder/.blood" -type f -perm +111 ! -name '*.dylib' ! -name '*.so')
+    [ -z "$found" ] || { echo "programs in the project: $found"; return 1; }
+    mkdir "$folder/mine" && echo x >"$folder/mine/keep" && rm -rf "$folder/.blood/bloonk/repl-1" && ln -s "$folder/mine" "$folder/.blood/bloonk/repl-1"
+    if echo 1 | ./bloonk repl "$folder/macros.bloonk" >"$folder/said" 2>&1; then echo "the link was accepted"; return 1; fi
+    grep -q 'a link to another folder' "$folder/said" && [ -e "$folder/mine/keep" ]
+}
+
 # One command works on a file and all files that it needs.
 two_files() {
     folder=$(mktemp -d "$logs/XXXXXX")
@@ -112,6 +123,122 @@ Bo!' ] || return 1
     if got=$(./bloonk check "$folder/main.bloonk" 2>&1); then echo "this was accepted"; return 1; fi
     case $got in *'my-macros.bloonk:10:17'*) ;; *) echo "$got"; return 1 ;; esac
 }
+
+# A method can be in another file than its `defmulti` or its protocol, and only the files that a program needs count for it.
+open_files() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    cp -R test/open_files/. "$folder/"
+    bloonk="$PWD/bloonk"
+    want='9 [:a-vector :my-symbol] [:my-round :my-round :flat]
+7
+[square 4 a dot nothing thing 7] hi 5
+a square of 6
+[4 :some :one-shape] [true false] 1 nil
+true false true
+[a box with thing 7 too: a box with thing 1] yo, too: 5'
+    [ "$(./bloonk run "$folder/main.bloonk")" = "$want" ] && [ "$(./bloonk run "$folder/other.bloonk")" = '[:other 3] :none false' ] && [ "$(./bloonk run "$folder/main.bloonk")" = "$want" ] || return 1
+    # The tests of `main.bloonk` call this file too, but they belong to another program.
+    got=$(./bloonk test "$folder/lib/my-shapes.bloonk") || { echo "$got"; return 1; }
+    case $got in *'picked=1'*) ;; *) echo "$got"; return 1 ;; esac
+    ./bloonk build "$folder/main.bloonk" --target wasm -o "$folder/main.wasm" && [ "$(node test/wasm.mjs "$folder/main.wasm" </dev/null)" = "$want" ] || return 1
+    ./bloonk test "$folder/main.bloonk" || return 1
+    (cd "$folder" && "$bloonk" repl main.bloonk <session.txt 2>&1) | diff test/open_files/answers.txt - || return 1
+    # The method is gone, and the file that `main.bloonk` made does not stop a command on another one.
+    sed '/name-of/d' test/open_files/lib/squares.bloonk >"$folder/lib/squares.bloonk"
+    [ "$(./bloonk run "$folder/lib/squares.bloonk")" = 4 ]
+}
+
+# Two programs give one function other methods, at the same time.
+two_programs() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    echo 'Package { name: "m" }' >"$folder/package.blood"
+    echo '(ns m.s) (defmulti area :k) (defn both [x] [(area x) (area x)])' >"$folder/s.bloonk"
+    echo '(ns m.a (:require [m.s :as s])) (defmethod s/area :x [_] 1) (defmethod s/area :default [_] :a) (defn main [] (println "a" (s/both {:k :x}) (s/area {:k 2})))' >"$folder/a.bloonk"
+    echo '(ns m.b (:require [m.s :as s])) (defmethod s/area :x [_] 2) (defn main [] (println "b" (s/both {:k :x}) (try (s/area {:k 2}) (catch Exception e :none))))' >"$folder/b.bloonk"
+    for i in 1 2; do
+        ./bloonk run "$folder/a.bloonk" >"$folder/a$i" 2>/dev/null &
+        ./bloonk run "$folder/b.bloonk" >"$folder/b$i" 2>/dev/null &
+    done
+    wait
+    [ "$(cat "$folder/a1" "$folder/a2" "$folder/b1" "$folder/b2")" = 'a [1 1] :a
+a [1 1] :a
+b [2 2] :none
+b [2 2] :none' ]
+}
+
+# Files that need each other get their signatures from each other.
+circle() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    echo 'Package { name: "m" }' >"$folder/package.blood"
+    echo '(ns demo.a (:require [demo.b :as b])) (defn k [n] (+ n 1)) (defn f [m] (if (:go m) (b/g m) m))' >"$folder/a.bloonk"
+    echo '(ns demo.b (:require [demo.a :as a])) (defn g [m] (assoc m :x (a/k (:y m))))' >"$folder/b.bloonk"
+    echo '(ns demo.c (:require [demo.a :as a])) (defn main [] (println (a/f {:go 1 :y 2}) (helper 1)))' >"$folder/c.bloonk"
+    # A file in Blood can have the namespace of another file.
+    printf 'namespace demo.c\npub fn helper(n: i64) -> i64 { n + 1 }\n' >"$folder/helper.blood"
+    [ "$(./bloonk run "$folder/c.bloonk")" = '{:go 1, :y 2, :x 3} 2' ]
+}
+
+# After a mistake, the last good Blood files come back. A command that dies leaves no program that does nothing.
+last_good() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    echo 'Package { name: "m" }' >"$folder/package.blood"
+    echo '(ns m.lib) (defn save [x] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println "saved" x))' >"$folder/lib.bloonk"
+    echo '(ns m.main (:require [m.lib :as l])) (defn main [] (l/save 1))' >"$folder/main.bloonk"
+    ./bloonk run "$folder/main.bloonk" || return 1
+    cp "$folder/main.blood" "$folder/main.good" && cp "$folder/lib.blood" "$folder/lib.good"
+    cp "$folder/main.bloonk" "$folder/main.old"
+    # Bloonk finds the first mistake, and Blood the second one.
+    for bad in '(if-let [a (+ 1 2)] a 2)' '(nope 1)'; do
+        { cat "$folder/main.old"; echo "(defn bad [] $bad)"; } >"$folder/main.bloonk"
+        if ./bloonk check "$folder/main.bloonk"; then echo "this was accepted"; return 1; fi
+        cmp "$folder/main.blood" "$folder/main.good" && cmp "$folder/lib.blood" "$folder/lib.good" || return 1
+    done
+    rm "$folder/main.blood" "$folder/lib.blood"
+    if ./bloonk check "$folder/main.bloonk"; then echo "this was accepted"; return 1; fi
+    if [ -e "$folder/main.blood" ] || [ -e "$folder/lib.blood" ]; then echo "an unfinished file is still there"; return 1; fi
+    cp "$folder/main.old" "$folder/main.bloonk"
+    ./bloonk run "$folder/main.bloonk" &
+    victim=$!
+    for _ in $(seq 1000); do if grep -q 'assert false' "$folder/main.blood" 2>/dev/null; then kill -9 $victim; break; fi; sleep 0.01; done
+    wait $victim && { echo "the command did not die"; return 1; }
+    if (cd "$folder" && blood run m.main.main); then echo "the unfinished program looks right"; return 1; fi
+    [ "$(./bloonk run "$folder/main.bloonk")" = 'saved 1' ]
+}
+
+# Old Blood code of a file that is gone does not answer for it.
+gone_file() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    echo 'Package { name: "m" }' >"$folder/package.blood"
+    echo '(ns m.my-tools) (defn twice [x] (* 2 x))' >"$folder/tools.bloonk"
+    echo '(ns m.main (:require [m.my-tools :as t])) (defn main [] (println (t/twice 2)))' >"$folder/main.bloonk"
+    ./bloonk check "$folder/main.bloonk" || return 1
+    mv "$folder/tools.bloonk" "$folder/new.bloonk"
+    [ "$(./bloonk run "$folder/main.bloonk")" = 4 ] || return 1
+    rm "$folder/new.bloonk"
+    if got=$(./bloonk check "$folder/main.bloonk" 2>&1); then echo "this was accepted"; return 1; fi
+    case $got in *'there is no `.bloonk` file with `(ns m.my-tools)`'*'main.bloonk:1:23'*) ;; *) echo "$got"; return 1 ;; esac
+}
+
+# Some hundred methods, whose tests would be inside of each other, and a long chain of tags.
+many_methods() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    echo 'Package { name: "m" }' >"$folder/package.blood"
+    awk 'BEGIN {
+        print "(ns m.main) (defprotocol P (f [x])) (defmulti g identity) (defmethod g :default [_] :none) (extend-type Object P (f [_] :object))"
+        for (i = 0; i < 1000; i++) printf "(defrecord R%d [] P (f [_] %d)) (defmethod g [%d] [_] %d)\n", i, i, i, i
+        print "(derive ::a ::b) (defmethod g [::b] [_] :tag) (defmulti h identity) (defmethod h ::t1400 [_] :top)"
+        for (i = 0; i < 1500; i++) printf "(derive ::t%d ::t%d)\n", i, i + 1
+        print "(defn main [] (println (h ::t3) (isa? ::t1 ::t0) (isa? ::t1 ::t1500) (count (descendants ::t1500)) (count (ancestors ::t700)))"
+        print "(println (g [::a]) (f (->R0)) (f (->R999)) (f 1) (g [0]) (g [999]) (g [1000])))"
+    }' >"$folder/main.bloonk"
+    [ "$(./bloonk run "$folder/main.bloonk")" = ':top false true 1500 800
+:tag 0 999 :object 0 999 :none' ]
+}
+
+random_methods() { clojure -M test/methods.clj ./bloonk "$1" 20; }
+page_methods() { clojure -M test/methods.clj test/play.mjs "$1" 20; }
+random_files() { clojure -M test/files.clj ./bloonk "$1" 4; }
+wasm_files() { clojure -M test/files.clj ./bloonk "$1" 1 wasm; }
 
 # A Blood file can name plain data before any `.bloonk` file needed it, also in the first command on a package.
 blood_files() {
@@ -345,7 +472,14 @@ job core-macros core_file macros
 job core-functions core_file functions
 job changed-macro changed_macro
 job macros example macros 'a macro made this'
+job strange-project strange_project
 job two-files two_files
+job open-files open_files
+job two-programs two_programs
+job circle circle
+job last-good last_good
+job gone-file gone_file
+job many-methods many_methods
 job blood-files blood_files
 job daily example daily 'apple 3
 pear 5'
@@ -399,6 +533,10 @@ for seed in ${SEEDS:-1 2 3}; do
     job "programs-$seed" random_programs "$seed"
     job "formats-$seed" random_formats "$seed"
     job "session-$seed" random_session "$seed"
+    job "methods-$seed" random_methods "$seed"
+    job "page-methods-$seed" page_methods "$seed"
+    job "files-$seed" random_files "$seed"
+    job "wasm-files-$seed" wasm_files "$seed"
     job "channels-$seed" random_channels "$seed"
     job "refs-$seed" random_refs "$seed"
     job "inside-$seed" random_inside "$seed"

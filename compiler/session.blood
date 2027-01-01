@@ -16,12 +16,15 @@ priv fn line_parts(forms: Vec<Form>) -> Vec<Vec<Form>> {
 priv fn is_definition(f: Form) -> bool {
     match head_name(f) {
         "defn" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" => true,
-        name => name == VALUE,
+        name => name == VALUE || name == REIFIED || is_fact(f),
     }
 }
 
-/// `extend-type` and `extend-protocol`: they change a protocol, and have no name of their own.
-priv fn is_extension(f: Form) -> bool { head_name(f).starts_with("extend-") }
+/// The same in a session with the names `own`.
+priv fn is_definition_in(own: Vec<str>, f: Form) -> bool { is_definition(f) && (!is_fact(f) || is_fact_in(own, f)) }
+
+/// `derive`, `extend-type` and so on: they change something else, and have no name of their own.
+priv fn is_extension(f: Form) -> bool { is_fact(f) || head_name(f) == REIFIED || head_name(f).starts_with("extend-") }
 
 /// An editor sends the `ns` of a file again, and it can have a new `:require`.
 priv fn is_require(f: Form) -> bool { head_name(f) == "require" || head_name(f) == "ns" }
@@ -117,24 +120,28 @@ priv fn latest(forms: Vec<Form>) -> Vec<Form> {
 }
 
 /// What `with_new` made, after all macros: the definitions with the `ns` first, the names of the new ones, and the code that runs.
-priv fn split_steps(forms: Vec<Form>) -> (Vec<Form>, Vec<str>, Vec<Form>) {
+/// At the end comes if there is a new form such as `derive`, which has no name.
+priv fn split_steps(forms: Vec<Form>) -> (Vec<Form>, Vec<str>, Vec<Form>, bool) {
     let is_after = false
     let top = [forms[0].clone()].to_vec()
     let names: Vec<str> = []
     let steps: Vec<Form> = []
+    let is_extended = false
+    let own = top_names(forms)
     for i in 1..forms.len() {
         let f = forms[i]
-        if f.kind is .Nil && !is_after { is_after = true } else if is_definition(f) {
+        if f.kind is .Nil && !is_after { is_after = true } else if is_definition_in(own, f) {
             top.push(f.clone())
+            is_extended = is_extended || is_after && is_extension(f)
             if is_after && head_name(f) != VALUE && !is_extension(f) && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
         } else if is_after { steps.push(f.clone()) }
     }
-    (top, names, steps)
+    (top, names, steps, is_extended)
 }
 
 /// `top` and `steps` with functions for records, protocols and methods.
 priv fn opened_types(top: Vec<Form>, steps: Vec<Form>) -> (Vec<Form>, Vec<Form>) fails { Error } {
-    let out = open_multis(open_records(both(top, [joined_list(top[0].at, [sym(top[0].at, "do")], steps.clone())]))?)?
+    let out = open_alone(both(top, [joined_list(top[0].at, [sym(top[0].at, "do")], steps.clone())]))?
     let last = out.pop() ?? list(top[0].at, [])
     (out, if last.kind is .List(xs) { [xs[i].clone() for i in 1..xs.len()] } else { [] })
 }
@@ -233,12 +240,13 @@ priv fn with_new(old: Vec<Form>, group: Vec<Form>, ns: str) -> Vec<Form> fails {
     for f in group { if !is_require(f) { code.push(without_def(f)) } }
     let head = old[0].clone()
     for f in all { if head_name(f) == "ns" { head = f.clone() } }
-    let kept = latest(code)
     let out: Vec<Form> = [with_requires(head, all)?]
+    let own = read_head(out)?
+    let kept = latest([with_own_keys(f, own)? for f in code])
     for f in kept { if !is_new(f, group) { out.push(f.clone()) } }
     out.push(Form { at: old[0].at, kind: .Nil })
     for f in kept { if is_new(f, group) { out.push(f.clone()) } }
-    for f in group { if head_name(f) == "def" && !defines_function(f) { out.push(def_step(f, ns)?) } }
+    for f in group { if head_name(f) == "def" && !defines_function(f) { out.push(with_own_keys(def_step(f, ns)?, own)?) } }
     out
 }
 
@@ -300,41 +308,60 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
         tell(s, "nil")?
         return SAME
     }
-    let source = Source { shown: "repl", folder: std.path.join(work, s.folder), stem: s.stem.clone(), text: whole.clone(), head: read_head(forms)?, forms: move forms }
-    let needed = needed_files(work, s, source, input.is_empty())?
+    let source = Source { shown: "repl", folder: std.path.join(work, s.folder), stem: s.stem.clone(), text: whole.clone(), head: read_head(forms)?, forms: forms.clone() }
+    let needed = needed_files(work, s, source, text, input.is_empty())?
     let known_path = std.path.join(work, "known")
     let noted: Option<Noted> = if hears { noted_of(asking_of(work, s, text, input, part)?, group) } else { .None }
     let noted_path = std.path.join(work, "noted")
-    let noted_key = noted_text(needed, noted)
+    let is_changed = copy_package(s.root, work, std.path.join(s.folder, "${s.stem}.blood"), [made_path(x) for x in needed])?
+    let (all_top, names, all_steps, is_extended) = split_steps(expand_file(source, needed)?)
+    let kept = kept_types(group, all_top, all_steps)?
+    let mine_opened = lifted_types(both(latest(all_top), [joined_list(all_top[0].at, [sym(all_top[0].at, "do")], all_steps)]))?
+    let noted_key = "${noted_text(needed, noted)}${std.text.join(forms_for_others(source.head, mine_opened, needed), "\n")}"
     let is_noted = std.sys.Fs.exists(noted_path)? && (!hears || std.sys.Fs.read_text(noted_path)? == noted_key)
-    let is_changed = copy_package(s.root, work, std.path.join(s.folder, "${s.stem}.blood"), [made_path(x) for x in needed], if is_noted { [made_path(x) for x in needed] } else { [] })?
     let known = read_known(known_path)?
-    if is_changed { known = lasting(known) }
+    if is_changed || !is_noted { known = lasting(known) }
     let count = known.len()
     write_runtime(source.folder)?
     needed.push(source.clone())
-    let (all_top, names, all_steps) = split_steps(expand_file(source, needed)?)
-    let (top, steps) = opened_types(latest(all_top), all_steps)?
+    let files: Vec<Vec<Form>> = []
+    let w = new_world(true)
+    let has_reify = needed.any({ x => x.text.contains("reify") })
+    for x in needed {
+        if x.head.name == ns { continue }
+        // A macro at the top of a file can make functions too, and one of these files can have a macro with a `reify`.
+        let is_plain_file = !has_reify && x.forms.all({ f => (head_name(f).starts_with("def") || head_name(f) == "ns" || is_extension(f)) && !has_hierarchy(f) })
+        files.push(lifted_types(if is_plain_file && is_noted { x.forms.clone() } else { expand_file(x, needed)? })?)
+    }
+    for f in both(files, [mine_opened.clone()]) { add_names(mut w, f)? }
+    for f in both(files, [mine_opened.clone()]) { add_methods(mut w, f)? }
+    let top = open_in(w, mine_opened)?
+    let last = top.pop() ?? list(top[0].at, [])
+    let steps: Vec<Form> = if last.kind is .List(xs) { [xs[i].clone() for i in 1..xs.len()] } else { [] }
     let has_names = with_names && !steps.is_empty()
     let names_form = names_function(top[0].at, ns, top)?
     if !steps.is_empty() { top.push(line_function(steps[0].at, both([list(steps[0].at, [sym(steps[0].at, "bloonk_session/begin")])], [inline_main(f, top) for f in steps]))) }
     if has_names { top.push(names_form) }
     let lists: Vec<Lists> = []
-    for x in needed {
-        if x.head.name == ns { continue }
-        // A macro at the top of a file can make functions too.
-        let is_plain_file = x.forms.all({ f => head_name(f).starts_with("def") || head_name(f) == "ns" })
-        lists.append_move(lists_in(x.head, if is_plain_file { x.forms.clone() } else { expand_file(x, needed)? })?)
+    let others = [x.clone() for x in needed if x.head.name != ns]
+    for i in 0..others.len() {
+        files[i] = open_in(w, files[i])?
+        lists.append_move(lists_in(others[i].head, files[i])?)
     }
     if !is_noted {
-        if noted is .Some(n) { write_noted(work, s.root, needed, ns, lists, n, mut known)? }
+        // A refused line leaves files with no code, so the next line must make them again.
+        if std.sys.Fs.exists(noted_path)? { std.sys.Fs.remove(noted_path)? }
+        // With any line in it, this file has no versions for transactions, see `add_open_versions`. So the others must not call them.
+        let empty_line = read("(defn ${LINE} [] :- i32 0)")?
+        let own = analyze(both([f.clone() for f in top if head_name(f) != "defn" || !(f.kind is .List(xs) && (is_sym(xs[1], LINE) || is_sym(xs[1], NAMES)))], empty_line), lists)?
+        make_needed(work, s.root, both(others, [source.clone()]), files, own, both(lists, lists_in(source.head, top)?), noted)?
         std.sys.Fs.write_atomic(noted_path, noted_key)?
     }
     let module = analyze(top, lists)?
     let made = made_path(source)
-    let (emitted, is_complete) = generate_with(source.folder, made, "a REPL", module, mut known, .None, noted)?
+    let (emitted, is_complete) = generate_with(source.folder, made, "a REPL", module, mut known, noted)?
     std.sys.Fs.write_atomic(made, emitted.text)?
-    if is_changed || known.len() != count { std.sys.Fs.write_atomic(known_path, known_text(known))? }
+    if is_changed || !is_noted || known.len() != count { std.sys.Fs.write_atomic(known_path, known_text(known))? }
     if input.is_empty() { return NO_PART }
     let origin = Origin { shown: s.place.clone(), source: whole, made: made.clone(), marks: emitted.marks.clone(), below: below(s, input) }
     if steps.is_empty() || !is_complete {
@@ -345,6 +372,8 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
         if !is_empty && !(hears && is_complete) && blood([origin.clone()], work, ["check", made.clone()], .Errors)? != 0 || !is_complete { return 1 }
     } else {
         let entry = "${module.name}.${LINE_OUT}"
+        // All lines after this one have these methods, and a build looks only at the code that runs.
+        if hears && !kept.is_empty() && blood_said([], work, ["check", made.clone()])?.0 != 0 { return compile(work, s, text, input, part, library, with_names, false)? }
         // `blood check` gives the places of all errors.
         if !hears && blood([origin.clone()], work, ["check", made.clone()], .Errors)? != 0 { return 1 }
         if !build_line(work, entry, library)? {
@@ -354,18 +383,101 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
             return 1
         }
     }
-    let is_extended = group.any({ f => is_extension(f) })
     let stays = !names.is_empty() || is_extended || group.any({ f => head_name(f) == "def" || is_require(f) })
-    let next = if stays { "${text.trim_end()}\n${group_text(input, mine, group)}" } else { text.clone() }
+    let next = if stays { "${text.trim_end()}\n${group_text(input, mine, group)}${kept}" } else { text.clone() }
     std.sys.Fs.write_atomic(std.path.join(work, if steps.is_empty() { "session" } else { "next" }), next)?
     if !steps.is_empty() {
-        let code = if stays && changes_names(group, old) { RUN_NEW } else { RUN }
+        let code = if stays && (changes_names(group, old) || !kept.is_empty()) { RUN_NEW } else { RUN }
         return if has_names { code + HAS_TABLE } else { code }
     }
-    for name in names { tell(s, "#'${ns}/${name}")? }
+    for name in names { tell(s, "#'${told_var(source.head, name)}")? }
     // A `require` shows nothing to a person, but an editor waits for a value.
-    if names.is_empty() && (is_extended || !s.mark.is_empty()) { tell(s, "nil")? }
+    if names.is_empty() && (is_extended && !group.all({ f => head_name(f) == REIFIED }) || !s.mark.is_empty()) { tell(s, "nil")? }
     DONE
+}
+
+/// What the other files know of the session, as text: the methods for them, the names that they use, and all that this code calls,
+/// because a function can fail in a new way when another one does.
+priv fn forms_for_others(head: Head, forms: Vec<Form>, needed: Vec<Source>) -> Vec<str> {
+    let has_asks = needed.any({ x => x.text.contains("defmulti") || ASKS.any({ word => x.text.contains(word) }) })
+    let used: Set<str> = Set.new()
+    for x in needed { if x.head.needed.contains(head.name) { for f in x.forms { add_last_names(f, mut used) } } }
+    let is_in = [is_for_others(head, f, has_asks) for f in forms]
+    for i in 0..forms.len() { if is_in[i] { add_last_names(forms[i], mut used) } }
+    let is_done = false
+    while !is_done {
+        is_done = true
+        for i in 0..forms.len() {
+            let .List(xs) = forms[i].kind else { continue }
+            if is_in[i] || is_fact(forms[i]) || head_name(forms[i]) == "do" || head_name(forms[i]) == "ns" { continue }
+            let names = if is_extension(forms[i]) || head_name(forms[i]) == VALUE { [name.clone() for x in xs if x.kind is .Sym(name)] } else { top_names([forms[i].clone()]) }
+            if !names.any({ n => used.contains(n) }) { continue }
+            is_in[i] = true
+            is_done = false
+            add_last_names(forms[i], mut used)
+        }
+    }
+    [form_text(forms[i]) for i in 0..forms.len() if is_in[i]]
+}
+
+/// `area` for `s/area` too.
+priv fn add_last_names(f: Form, mut out: Set<str>) {
+    match f.kind {
+        .Sym(name) => { let _ = out.insert(last_part(name.replace("/", "."))) },
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { add_last_names(x, mut out) } },
+        _ => (),
+    }
+}
+
+/// True for a method, or a type with methods, for something of another file. A fact counts there when `has_asks`.
+priv fn is_for_others(head: Head, f: Form, has_asks: bool) -> bool {
+    let .List(xs) = f.kind else { return false }
+    let word = head_name(f)
+    if word == "derive" || word == "underive" { return has_asks }
+    if word != "defmethod" && word != "defrecord" && !is_extension(f) { return false }
+    let from: u64 = if word == "defrecord" || word == REIFIED { 2 } else { 1 }
+    let end = if word == "defmethod" || word == "prefer-method" { 2 } else { xs.len() }
+    for i in from..end { if xs[i].kind is .Sym(name) && kind_name(name) is .None && is_name_of_other(head, name) { return true } }
+    false
+}
+
+/// `demo.shapes/area` for `s/area` from `[demo.shapes :as s]`, and `demo.main/f` for `f`.
+priv fn told_var(head: Head, name: str) -> str {
+    let at = Pos { line: 1, col: 1 }
+    let full = (try full_name_in(head, name, at)).ok() ?? ""
+    let parts = name.split("/")
+    if parts.len() == 1 && referred(head.aliases, name) is .None { return "${head.name}/${name}" }
+    let last = parts[parts.len() - 1]
+    for n in head.needed { if (try path("${n}/${last}", at)).ok() == Option.Some(full.clone()) { return "${n}/${last}" } }
+    name.clone()
+}
+
+/// Makes the other files of the session in its folder. They call the methods of the session, so all of them change together.
+priv fn make_needed(work: str, root: str, sources: Vec<Source>, files: Vec<Vec<Form>>, own: Module, lists: Vec<Lists>, noted: Option<Noted>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
+{
+    if files.is_empty() { return }
+    let here: Vec<Source> = []
+    let outlines: Vec<Translated> = []
+    for i in 0..sources.len() {
+        let is_own = i == files.len()
+        here.push(if is_own { sources[i].clone() } else { Source { folder: std.path.join(work, std.path.relative(root, sources[i].folder)), ..sources[i].clone() } })
+        outlines.push(outline_of(here[i], if is_own { own.clone() } else { analyze(files[i], lists)? }))
+    }
+    for asks in [noted.clone(), .None] {
+        for t in outlines {
+            std.sys.Fs.make_dir_all(t.source.folder)?
+            std.sys.Fs.write_atomic(t.made, t.emitted.text)?
+        }
+        let (done, is_ok) = try { generate_all(outlines, true, asks)? } catch {
+            // The caller knows where the lines of the session come from.
+            Wrong { file, at, message } => if file == files.len() { fail problem(at, message) } else { fail show_error(here[file], at, message) },
+            _ => ?,
+        }
+        // The questions in the code must not be the reason for a refusal.
+        if is_ok && blood_said([], work, both(["check".clone()].to_vec(), [t.made.clone() for t in done]))?.0 == 0 { return }
+    }
 }
 
 priv fn comes_after(a: Pos, b: Pos) -> bool { a.line > b.line || a.line == b.line && a.col > b.col }

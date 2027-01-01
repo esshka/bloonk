@@ -7,6 +7,44 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Security
+
+- Code from somebody else cannot bring a program that Bloonk runs. The programs that Bloonk builds, for macros and for the REPL, are in `~/.cache/bloonk` now, where only you can write. Before, they were in `.blood` of the project, and `bloonk check` in a strange folder could run a program that was there already.
+- `bloonk repl` refuses a session folder that is a link. Before, a project could bring such a link, and the REPL removed all files in the folder behind it.
+
+### Added
+
+- Put a method into another file than its `defmulti` or its protocol: `(defmethod s/area :square [x] ..)`, `(extend-type s/Circle n/Named ..)`, `(extend-protocol s/Shape ..)`, and a `defrecord` with a protocol of another file. As in Clojure, only the files that the program needs count, and the file that loads later wins. It works in the REPL, in `bloonk dev`, in WebAssembly and in the story after a failure too. The [guide](GUIDE.md#methods-in-other-files) has the rules.
+- Say that one tag is a kind of another one: `(derive ::circle ::shape)`. A method for `::shape` then works for `::circle` too, also in a vector such as `[::shape ::shape]`. `prefer-method` picks one of two, and `isa?`, `parents`, `ancestors`, `descendants` and `underive` are there. `(derive h :circle :shape)` changes a hierarchy of your own, from `make-hierarchy`. The [guide](GUIDE.md#tags-that-are-a-kind-of-other-tags) has the rules.
+- Use `:default` and `:hierarchy` in `defmulti`: `(defmulti draw :kind :default ::other :hierarchy (atom (kinds)))`.
+- Write `::circle` for `:app.main/circle`, and `::s/circle` with the short name of another file.
+- Use `reify` for a value with methods: `(reify Shape (area [_] (* 3 r r)))`. Its code sees the locals around it, and it can print and use files, which a function value cannot. It works in the REPL, on the website, in WebAssembly and in a `sandbox` too. The [guide](GUIDE.md#a-value-with-methods) says what is different from Clojure.
+
+### Changed
+
+- `recur` in a method of a `defrecord` does not give the first value again, as in Clojure: write `(scale [this n] (recur (dec n)))`, and not `(recur this (dec n))`. `extend-type` and `extend-protocol` stay as they are: there, `recur` gives all values, in Clojure too.
+- `(extend-type s/Circel ..)` and `(instance? s/Circel x)` with a wrong name are mistakes that `bloonk check` finds. Before, they did nothing, with no message.
+- When a type has some methods of a protocol, a call of another one is a failure, as in Clojure. Before, the method of `Object` ran.
+- Bloonk needs Blood 0.0.30 to build. The newest Blood refuses a project that asks for 0.0.28: run `blood update` first.
+- When a needed `.bloonk` file is gone, `bloonk check` says so. Before, the old `.blood` file of it answered. If you want to keep only the Blood file, remove its first line.
+
+### Faster
+
+- A command on many files needs less time. For 20 files with 20 functions each, the first run needs 6 s of work in place of 28 s, and the next one 0.7 s in place of 4 s.
+- A file with thousands of methods compiles. Before, 3,000 of them needed more than five minutes.
+
+### Fixed
+
+- Three files that need each other in a circle work. Before, `bloonk run` could say `type_mismatch` for right code.
+- `bloonk test` runs only the tests of its file. Before, the tests of files that call it ran too.
+- A protocol with 1,000 records works, and a `defmulti` with as many vectors as values. Before, the compiler stopped with no message.
+- In a file with a `-` in its namespace, the story after a failure goes through the calls of other files, and `(source t/f)` and `(callers t/f)` find the function.
+- Methods for `:x/y` and `:x-y` can stand in one file. Before, the second one was `defined twice`.
+- A method of a `defrecord` can use a field in the `:or` of a parameter: `(scale [_ {:keys [n] :or {n r}}] ..)`.
+- In a REPL, `(go-on)` works when a `def` holds a record. Before, it said `` `#` is not supported yet ``.
+- After a mistake, the last good `.blood` files come back. Before, `FILE.blood` then had functions that do nothing, and `blood run` on it ended with no message. When a command is killed in its work, such a file stops the program.
+- A renamed `.bloonk` file works at once. Before, the old `.blood` file was in the way: `declared in .. and ..`.
+
 ## [0.33.0] - 2026-12-31
 
 ### Added

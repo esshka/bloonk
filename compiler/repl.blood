@@ -41,12 +41,13 @@ priv fn reload(work: str, s: Session, text: str, file: str) -> u8
     fails { NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
     try {
-        let names = top_names(read(file)?)
+        let names = top_names([f.clone() for f in read(file)? if head_name(f) != "defmethod"])
+        let methods = [method_key(f) for f in read(file)? if head_name(f) == "defmethod"]
         let forms = read(text)?
         let new = "${file.trim_end()}\n"
         for i in 0..forms.len() {
             let end: Option<Pos> = if i + 1 < forms.len() { .Some(forms[i + 1].at) } else { .None }
-            if forms[i].at.line > s.lines && head_name(forms[i]) != "ns" && !top_names([forms[i].clone()]).any({ n => names.contains(n) }) { new.push(cut(text, forms[i].at, end)) }
+            if forms[i].at.line > s.lines && head_name(forms[i]) != "ns" && !top_names([forms[i].clone()]).any({ n => names.contains(n) }) && !methods.contains(method_key(forms[i])) { new.push(cut(text, forms[i].at, end)) }
         }
         let session = Session { lines: file.trim_end().lines().len().to_u32(), ..s.clone() }
         let _ = compile(work, session, new, "", 0, "", false)?
@@ -62,6 +63,9 @@ priv fn reload(work: str, s: Session, text: str, file: str) -> u8
         _ => ?,
     }
 }
+
+/// A file can have some methods for a function of another file, and a session more of them.
+priv fn method_key(f: Form) -> str { if f.kind is .List(xs) && xs.len() > 2 { "${form_text(xs[1])} ${form_text(xs[2])}" } else { "" } }
 
 priv fn about(s: Session) -> str { std.text.join([s.root.clone(), s.folder.clone(), s.stem.clone(), s.shown.clone(), "${s.lines}", s.mark.clone()], "\n") }
 
@@ -83,7 +87,7 @@ priv fn repl(args: Vec<str>) -> u8
     // Ctrl-C goes to the host too, and only that one stops.
     let watcher = std.sys.Signals.open([.Int])?
     defer { let _ = try std.sys.Signals.close(move watcher) }
-    let temp = std.path.join(std.sys.temp_dir(), "bloonk-repl-${std.sys.Process.pid()}")
+    let temp = std.path.join(own_folder(), "repl-${std.sys.Process.pid()}")
     let here = std.path.resolve(".")?
     let is_served = args.len() > 2
     let shown = args.get_cloned(if is_served { 3 } else { 1 }) ?? ""
@@ -92,9 +96,8 @@ priv fn repl(args: Vec<str>) -> u8
     if !std.sys.Fs.exists(std.path.join(root, "package.blood"))? {
         if !file.is_empty() { fail NoPackage {} }
         // With no package, a REPL still works.
-        root = std.path.resolve(std.sys.temp_dir())?
-        root = std.path.join(root, "bloonk-repl-${std.sys.Process.pid()}")
-        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all(temp)?
+        root = std.path.resolve(temp)?
         std.sys.Fs.write_atomic(std.path.join(root, "package.blood"), "Package { name: \"user\" }\n")?
     }
     defer remove_folder(temp)
@@ -109,7 +112,7 @@ priv fn repl(args: Vec<str>) -> u8
         stem: if file.is_empty() { "bloonk_user" } else { (std.path.file_name(file) ?? "").replace(".bloonk", "") },
         shown: shown.clone(), lines: text.lines().len().to_u32(), mark: if is_served { args[2].clone() } else { "" }, place: "repl",
     }
-    let (host, name) = try { prepare(home, work, session, text)? } catch {
+    let (host, name) = try { prepare(work, session, text)? } catch {
         Error { at, message } => {
             std.sys.Stdio.eprintln(report(shown, text, at, message))
             return 1
@@ -190,6 +193,8 @@ priv fn session_folder(home: str) -> (str, std.os.Fd) needs { std.sys.Fs } fails
     loop (n: u64 = 1) {
         let work = std.path.join(home, "repl-${n}")
         std.sys.Fs.make_dir_all(work)?
+        // `prepare` empties this folder. In a package from somebody else, it could be a link to the files of the user.
+        if std.path.resolve(work)? != work { fail std.sys.IoError { kind: .Invalid, path: "${work} (a link to another folder)" } }
         let lock = std.sys.Fs.open("${work}.lock", std.sys.OpenHow.ReadWriteCreate)?
         let is_free = try { std.sys.Fs.lock(lock, std.os.FlockMode.ExclusiveNonBlocking)?; true } catch { _ => false }
         if is_free { break (work, move lock) }
@@ -199,7 +204,7 @@ priv fn session_folder(home: str) -> (str, std.os.Fd) needs { std.sys.Fs } fails
 }
 
 /// Fills the session folder, and builds the host and the library with the state. Gives the host and the name of the namespace.
-priv fn prepare(home: str, work: str, session: Session, text: str) -> (str, str)
+priv fn prepare(work: str, session: Session, text: str) -> (str, str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
@@ -224,7 +229,7 @@ priv fn prepare(home: str, work: str, session: Session, text: str) -> (str, str)
     let head = read_head(read(text)?)?
     // This finds the mistakes of the file, before the first line.
     if compile(work, session, text, "", 0, "", false)? != NO_PART { fail Shown {} }
-    let host = build_host(home, version)?
+    let host = build_host(version)?
     let library = std.path.join(work, "start${std.os.DLL_SUFFIX}")
     if blood([], work, ["build", "bloonk_session.bloonk_start", "--dev", "--emit", "dylib", "-o", library], .Errors)? != 0 { fail Shown {} }
     (move host, head.name)
@@ -238,15 +243,18 @@ priv fn session_version() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proces
 }
 
 /// The host belongs to one version of Blood, and is made again for another one.
-priv fn build_host(home: str, version: str) -> str
+priv fn build_host(version: str) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Shown, std.Malformed, std.sys.IoError }
 {
-    let folder = std.path.join(home, "host")
-    let host = std.path.join(folder, "host")
     let key = "${version}${REPL_HOST}${REPL_LOAD}"
-    let key_path = std.path.join(folder, "key")
+    let home = std.path.join(own_folder(), "host-${std.text.fmt_hex_u64(std.hash.xxh64(std.bytes.of_str(key), 0), 16)}")
+    let host = std.path.join(home, "host")
+    let key_path = std.path.join(home, "key")
     if std.sys.Fs.exists(host)? && std.sys.Fs.exists(key_path)? && std.sys.Fs.read_text(key_path)? == key { return host }
+    // REPLs of other packages can build the same host now.
+    let folder = "${home}-${std.sys.Process.pid()}"
+    defer remove_folder(folder)
     std.sys.Fs.make_dir_all(folder)?
     std.sys.Fs.write_atomic(std.path.join(folder, "package.blood"), r#"
         Package {
@@ -260,7 +268,9 @@ priv fn build_host(home: str, version: str) -> str
         "#)?
     std.sys.Fs.write_atomic(std.path.join(folder, "load.c"), REPL_LOAD)?
     std.sys.Fs.write_atomic(std.path.join(folder, "host.blood"), REPL_HOST)?
-    if blood([], folder, ["build", "host.main.main", "--dev", "--export-rt", "-o", host.clone()], .Errors)? != 0 { fail Shown {} }
+    if blood([], folder, ["build", "host.main.main", "--dev", "--export-rt", "-o", std.path.join(folder, "host")], .Errors)? != 0 { fail Shown {} }
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.rename(std.path.join(folder, "host"), host)?
     std.sys.Fs.write_atomic(key_path, key)?
     host
 }
@@ -304,16 +314,17 @@ priv fn below(s: Session, input: str) -> Vec<Below> {
 }
 
 /// The other `.bloonk` files that the session needs, translated and checked in their own package.
-priv fn needed_files(work: str, s: Session, source: Source, is_start: bool) -> Vec<Source>
+priv fn needed_files(work: str, s: Session, source: Source, text: str, is_start: bool) -> Vec<Source>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
     let out: Vec<Source> = []
     let all: Vec<Source> = []
+    // Only a REPL knows the `def` in the lines under the file.
+    let lines = text.split("\n")
+    let file = std.text.join([lines[i].clone() for i in 0..std.num.min(s.lines.to_u64(), lines.len())], "\n")
     if is_start && !s.shown.is_empty() {
-        // Only a REPL knows the `def` in the lines under the file.
-        let lines = source.text.split("\n")
-        all = load_sources(s.shown, std.text.join([lines[i].clone() for i in 0..s.lines.to_u64()], "\n"))?
+        all = load_sources(s.shown, file)?
         for i in 0..all.len() - 1 { out.push(all[i].clone()) }
     } else {
         let files: Vec<str> = []
@@ -321,38 +332,39 @@ priv fn needed_files(work: str, s: Session, source: Source, is_start: bool) -> V
         add_source(source, s.root, mut files, mut seen, mut out)?
         out.truncate(out.len() - 1)
         all = out.clone()
+        // The others can have methods for the functions of this file.
+        if out.any({ x => x.head.needed.contains(source.head.name) }) { all.push(read_source(s.shown, std.path.join(s.root, std.path.join(s.folder, "${s.stem}.bloonk")), file)?) }
     }
     let key_path = std.path.join(work, "needed")
     let key = std.text.join([x.text.clone() for x in out], "\n")
     let is_same = !is_start && std.sys.Fs.exists(key_path)? && std.sys.Fs.read_text(key_path)? == key
     if is_same || all.is_empty() { return out }
-    let (done, is_complete) = translate(all)?
-    if check_made(done, s.root, .Errors)? != 0 || !is_complete { fail Shown {} }
+    if make_files(all, .Errors)?.1 != 0 { fail Shown {} }
     std.sys.Fs.write_atomic(key_path, key)?
     out
 }
 
-/// Copies the code of the package to the session folder, but not `skipped`, which the session makes itself.
-/// `needed` are the files that Bloonk made for the session, and `kept` are the ones that `write_noted` made. True when a file changed.
-priv fn copy_package(root: str, work: str, skipped: str, needed: Vec<str>, kept: Vec<str>) -> bool needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+/// Copies the code of the package to the session folder, but not `skipped`, which the session makes itself, and not `needed`, which
+/// `make_needed` makes. True when a file changed.
+priv fn copy_package(root: str, work: str, skipped: str, needed: Vec<str>) -> bool needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let (_, blood) = own_files(root)?
     let texts = [(try std.sys.Fs.read_text(path)).ok() ?? "" for path in blood]
-    let is_changed = copy_folder(root, work, "", skipped, needed, kept, texts)?
+    let is_changed = copy_folder(root, work, "", skipped, needed, texts)?
     std.sys.Fs.make_dir_all(std.path.join(work, std.path.parent(skipped) ?? ""))?
     write_changed(std.path.join(work, "package.blood"), with_ffi(std.sys.Fs.read_text(std.path.join(root, "package.blood"))?))?
     is_changed
 }
 
 /// `texts` has the code in Blood that people wrote.
-priv fn copy_folder(root: str, work: str, folder: str, skipped: str, needed: Vec<str>, kept: Vec<str>, texts: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn copy_folder(root: str, work: str, folder: str, skipped: str, needed: Vec<str>, texts: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let is_changed = false
     let all = std.sys.Fs.list(std.path.join(root, folder))?
     for e in all {
         let path = std.path.join(folder, e.name)
         let from = std.path.join(root, path)
-        if e.name.starts_with(".") || path == "package.blood" || path == skipped || kept.contains(from) { continue }
+        if e.name.starts_with(".") || path == "package.blood" || path == skipped || needed.contains(from) { continue }
         let source = e.name.replace(".blood", ".bloonk")
-        if source != e.name && all.any({ x => x.name == source }) && !needed.contains(from) && !is_called(from, texts)? {
+        if source != e.name && all.any({ x => x.name == source }) && !is_called(from, texts)? {
             // A mistake in a file that nobody here needs must not stop the session.
             if std.sys.Fs.exists(std.path.join(work, path))? {
                 std.sys.Fs.remove(std.path.join(work, path))?
@@ -361,7 +373,7 @@ priv fn copy_folder(root: str, work: str, folder: str, skipped: str, needed: Vec
             continue
         }
         if e.kind is .Dir {
-            if !std.sys.Fs.exists(std.path.join(from, "package.blood"))? { is_changed = copy_folder(root, work, path, skipped, needed, kept, texts)? || is_changed }
+            if !std.sys.Fs.exists(std.path.join(from, "package.blood"))? { is_changed = copy_folder(root, work, path, skipped, needed, texts)? || is_changed }
         } else if [".blood", ".c", ".h", ".m", ".lock"].any({ end => e.name.ends_with(end) }) {
             let to = std.path.join(work, path)
             let bytes = std.sys.Fs.read(from)?

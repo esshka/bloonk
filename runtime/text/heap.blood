@@ -112,6 +112,7 @@ priv fn moved_value(mut h: Heap, mut m: Moves, v: Held) -> Held {
         .List(p) => Held.List(move_vector(mut h, mut m, p)),
         .Map(t) => Held.Map(move_table(mut h, mut m, t)),
         .Record(name, t) => Held.Record(name.clone(), move_table(mut h, mut m, t)),
+        .Reified(name, t) => Held.Reified(name.clone(), move_table(mut h, mut m, t)),
         .Set(t) => Held.Set(move_table(mut h, mut m, t)),
         other => other.clone(),
     }
@@ -130,7 +131,7 @@ priv fn move_leaf(mut h: Heap, mut m: Moves, id: u64) -> u64 {
     let k = live_place(m.leaf_ages, id - h.floor.leaves)
     if m.seen_leaves[k] != 0 { return m.seen_leaves[k] }
     let xs = m.leaves[k].clone()
-    for i in 0..xs.len() { if xs[i] is .List(_) | .Vector(_) | .Set(_) | .Map(_) | .Record(_, _) { xs[i] = moved_value(mut h, mut m, xs[i]) } }
+    for i in 0..xs.len() { if xs[i] is .List(_) | .Vector(_) | .Set(_) | .Map(_) | .Record(_, _) | .Reified(_, _) { xs[i] = moved_value(mut h, mut m, xs[i]) } }
     let new = add_leaf(mut h, move xs)
     m.seen_leaves[k] = new
     new

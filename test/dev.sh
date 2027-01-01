@@ -172,6 +172,38 @@ sleep 1
 [ "$("$bloonk" eval main.bloonk '(t/g 1)' --timeout 4 2>&1)" = 3 ] || { wrong=1; echo "WRONG: a question waits for tests"; }
 rm slow.bloonk
 
+# A method in another file. The tests of the file with the `defmulti` run without it, and the REPL keeps it.
+echo '(ns dev.lib.shapes) (defmulti area :shape) (defn total [xs] (reduce + (map area xs))) (deftest alone (is (thrown? Exception (area {:shape :square}))))' >lib/shapes.bloonk
+echo '(ns dev.squares (:require [dev.lib.shapes :as s])) (defmethod s/area :square [x] (* (:w x) (:w x)))' >squares.bloonk
+echo '(ns dev.draw (:require [dev.lib.shapes :as s] [dev.squares :as q])) (defn draw [w] (s/total [{:shape :square :w w}]))' >draw.bloonk
+file=draw.bloonk
+expect '(draw 3)' 0 9
+expect "(defmethod s/area :dot [_] 0)" 0 "#'dev.lib.shapes/area"
+said 1 'lib/shapes.bloonk: 1 tests pass, 0 fail'
+"$bloonk" test lib/shapes.bloonk >out 2>&1 || { wrong=1; echo "WRONG: the tests of one program"; cat out; }
+expect '[(draw 3) (s/area {:shape :dot})]' 0 '[9 0]'
+echo '(ns dev.squares (:require [dev.lib.shapes :as s])) (defmethod s/area :square [x] (* 100 (:w x)))' >squares.bloonk
+expect '[(draw 3) (s/area {:shape :dot})]' 0 '[300 0]'
+# What a method calls can change, and then it fails in a new way.
+expect '(defn same [x] x)' 0 "#'dev.draw/same"
+expect '(defmethod s/area :same [x] (same x))' 0 "#'dev.lib.shapes/area"
+expect '(s/area {:shape :same})' 0 '{:shape :same}'
+expect '(defn same [x] (throw (ex-info "not the same" {})))' 0 "#'dev.draw/same"
+expect '(s/area {:shape :same})' 1 'failed: not the same'
+# A fact in another file counts too.
+echo '(ns dev.squares (:require [dev.lib.shapes :as s])) (derive ::sq ::s/shape) (defmethod s/area ::s/shape [x] 7) (defmethod s/area :square [x] (* 100 (:w x)))' >squares.bloonk
+expect '[(draw 3) (s/area {:shape ::q/sq}) (isa? ::q/sq ::s/shape)]' 0 '[300 7 true]'
+sed -i.old 's/(derive ::sq ::s.shape)//' squares.bloonk
+expect '[(draw 3) (isa? ::q/sq ::s/shape)]' 0 '[300 false]'
+expect '(draw "a")' 1 'at dev.squares/dev-lib-shapes-area-for-square, squares.bloonk:1'
+# A file with a mistake is repaired, and gets a new name.
+cp squares.bloonk squares.good
+echo '(defn f [] (nope))' >>squares.bloonk
+expect '(draw 3)' 1 'unbound_name: nope'
+rm squares.bloonk && mv squares.good new.bloonk
+expect '(draw 3)' 0 300
+file=main.bloonk
+
 # A file that is broken by a change does not stop the REPL of another one.
 echo '(ns dev.lib.tools) (defn h [x] (+ x 2))' >lib/tools.bloonk
 said 1 'main.bloonk: the tests cannot run'

@@ -1,0 +1,132 @@
+/// Tests for `derive`, `prefer-method` and the questions. `test/methods.clj` compares random ones with real Clojure.
+namespace bloonk
+
+/// The form `n` of a file with `code`, when only functions are left.
+priv fn fact_form(code: str, n: u64) -> str fails { Error } {
+    let whole = read("(ns my-app.x (:require [my-app.tools :as t] [clojure.string :as str]))\n${code}")?
+    let head = read_head(whole)?
+    form_text(open_alone([with_own_keys(f, head)? for f in whole])?[n])
+}
+
+priv fn refused_facts(code: str) -> str {
+    try {
+        let _ = fact_form(code, 0)?
+        "no error"
+    } catch { Error { at, message } => "${at.col}: ${message}" }
+}
+
+test "with no facts, a `defmulti` is the same as before" {
+    assert fact_form("(defmulti m :k) (defmethod m :a [x] 1)", 1)? == "(defn m [bloonk-arg1] (let [bloonk-arg :- Val (:k bloonk-arg1)] (match bloonk-arg :a (m-for-a bloonk-arg1) :else (throw (bloonk.data/no_method \"m\" bloonk-arg)))))"
+    let facts = "(derive ::b ::c) "
+    assert fact_form("${facts}(defmulti m :k) (defmethod m :a [x] 1)", 1)? == fact_form("(defmulti m :k) (defmethod m :a [x] 1)", 1)?
+}
+
+test "a tag gets the best method, and each group of tags is one pattern" {
+    let code = "(derive ::circle ::shape) (derive ::sq ::shape) (derive ::sq ::rect) (derive ::ball ::circle) (defmulti m :k) (defmethod m ::shape [x] 1) (defmethod m ::circle [x] 2) (defmethod m 5 [x] 3) (defmethod m ::rect [x] 4) (defmethod m :default [x] 5)"
+    let m = fact_form(code, 1)?
+    assert m.contains("(match bloonk-arg (or :my-app.x/circle :my-app.x/ball) (m-for-my-app-x-circle bloonk-arg1) :my-app.x/shape (m-for-my-app-x-shape bloonk-arg1) :my-app.x/sq (throw (bloonk.data/many_methods \"m\" bloonk-arg \"`:my-app.x/shape` and `:my-app.x/rect`\")) :my-app.x/rect (m-for-my-app-x-rect bloonk-arg1) 5 (m-method-3 bloonk-arg1) :else (m-for-default bloonk-arg1))")
+    let preferred = fact_form("${code} (prefer-method m ::rect ::shape)", 1)?
+    assert preferred.contains("(or :my-app.x/sq :my-app.x/rect) (m-for-my-app-x-rect bloonk-arg1)") && !preferred.contains("throw")
+}
+
+test "what is said about a parent holds for its children" {
+    let code = "(derive ::a ::a1) (derive ::a1 ::a2) (derive ::b ::b1) (derive ::x ::a) (derive ::x ::b) (defmulti m :k) (defmethod m ::a [x] 1) (defmethod m ::b [x] 2) (prefer-method m ::b1 ::a2)"
+    assert fact_form(code, 1)?.contains("(or :my-app.x/b :my-app.x/x) (m-for-my-app-x-b bloonk-arg1)")
+}
+
+test "the parts of a vector, the better methods first" {
+    let m = fact_form("(derive ::circle ::shape) (derive ::x ::circle) (derive ::x ::y) (defmulti m identity) (defmethod m [::shape 1] [x] 1) (defmethod m [::circle 1] [x] 2) (defmethod m [::y 1] [x] 3) (defmethod m {:a 1} [x] 4)", 1)?
+    assert m.contains("(match (bloonk.data/method_number \"m\" bloonk-arg [{:a 1} [:my-app.x/y 1] [:my-app.x/circle 1] [:my-app.x/shape 1]] [\"\" \"2 3\" \"\" \"\"] {:my-app.x/circle #{:my-app.x/shape} :my-app.x/x #{:my-app.x/circle :my-app.x/y}}) 0 (m-method-4 bloonk-arg1) 1 (m-method-3 bloonk-arg1) 2 (m-method-2 bloonk-arg1) 3 (m-method-1 bloonk-arg1) :else (throw ")
+}
+
+test "`:default` names another value, and it can have a place in the hierarchy" {
+    let m = fact_form("(defmulti m :k :default 7) (defmethod m :default [x] 1) (defmethod m 7 [x] 2)", 1)?
+    assert m.contains("(match bloonk-arg :default (m-for-default bloonk-arg1) :else (m-method-2 bloonk-arg1))")
+    let placed = fact_form("(derive ::none ::top) (derive ::a ::none) (defmulti m :k :default ::none) (defmethod m ::none [x] 1) (defmethod m ::top [x] 2)", 1)?
+    assert placed.contains("(match bloonk-arg (or :my-app.x/none :my-app.x/a) (m-for-my-app-x-none bloonk-arg1) :my-app.x/top (m-for-my-app-x-top bloonk-arg1) :else (m-for-my-app-x-none bloonk-arg1))")
+}
+
+test "a tag with the name `:else` is a value" {
+    let m = fact_form("(defmulti m :k :hierarchy (atom (derive (derive (make-hierarchy) :else :b) :a :b))) (defmethod m :b [x] 1)", 1)?
+    assert m.contains("(match (bloonk.data/method_number \"m\" bloonk-arg [:b] [\"\"] {:else #{:b} :a #{:b}}) 0 (m-for-b bloonk-arg1) :else (throw")
+}
+
+test "a hierarchy of its own, also from a function" {
+    for option in ["(atom (derive (make-hierarchy) :a :b))", "(atom (tree))"] {
+        let m = fact_form("(derive ::c ::b) (defn tree \"doc\" [] :- Val (underive (derive (base) :z :b) :z :b)) (defn base [] (derive (make-hierarchy) :a :b)) (defmulti m \"doc\" :k :hierarchy ${option}) (defmethod m :b [x] 1)", 3)?
+        assert m.starts_with("(defn m \"doc\" [") && m.contains("(match bloonk-arg (or :a :b) (m-for-b bloonk-arg1) :else")
+    }
+    assert refused_facts("(derive ::a :b)") == "13: `:b` needs a namespace, such as `::b`"
+}
+
+test "the questions are functions of the file, when it asks" {
+    let facts = "(derive ::a ::b) (derive ::b ::c) "
+    assert fact_form("${facts}(defn f [x] (parents x))", 1)? == "(defn parents ([bloonk-arg3] (match bloonk-arg3 :my-app.x/a #{:my-app.x/b} :my-app.x/b #{:my-app.x/c} :else nil)) ([bloonk-arg1 bloonk-arg2] (bloonk.data/get (:parents bloonk-arg1) bloonk-arg2)))"
+    assert fact_form("${facts}(defn f [x] (descendants x))", 1)?.contains("(defn descendants ([bloonk-arg4] (bloonk-some-from' (fn [bloonk-arg3] (match bloonk-arg3 :my-app.x/b #{:my-app.x/a} :my-app.x/c #{:my-app.x/b} :else nil)) bloonk-arg4))")
+    // The names in it cannot mean a function of the user.
+    assert fact_form("${facts}(defn ancestors [x] 1) (defn get [x] 1) (defn f [x] (isa? x ::c))", 1)? == "(defn isa? ([bloonk-arg1 bloonk-arg2] (bloonk-isa' (fn [bloonk-arg4] (bloonk-all-from' (fn [bloonk-arg3] (match bloonk-arg3 :my-app.x/a #{:my-app.x/b} :my-app.x/b #{:my-app.x/c} :else nil)) bloonk-arg4)) bloonk-arg1 bloonk-arg2)) ([bloonk-arg1 bloonk-arg2 bloonk-arg3] (bloonk-isa' (:ancestors bloonk-arg1) bloonk-arg2 bloonk-arg3)))"
+    assert fact_form("(defn f [x] (ancestors x))", 1)?.starts_with("(defn ancestors ([bloonk-arg4] (bloonk-some-from' (fn [bloonk-arg3] nil) bloonk-arg4))")
+    assert (try analyze(read("(ns a.b) (defn bloonk-isa' [near a b] 1)")?)) is .Err(e) && e.message.contains("are kept for the compiler")
+    assert fact_form("(defn parents [x] 1) (defn f [x] (parents x))", 1)? == "(defn parents [x] 1)"
+}
+
+test "the code for a long chain of tags does not grow with its square" {
+    let text = ""
+    for i in 0..300 { text.push("(derive ::a${i} ::a${i + 1})") }
+    for code in ["(defn f [x] (isa? x ::a1))", "(defn f [x] (descendants x))", "(defmulti f identity) (defmethod f [::a300] [_] 1) (defmethod f [::a9] [_] 2)"] { assert fact_form("${text}${code}", 1)?.len() < 20_000 }
+    // Blood refuses a pattern with all of them.
+    for i in 300..1_200 { text.push("(derive ::a${i} ::a${i + 1})") }
+    assert fact_form("${text}(defmulti f identity) (defmethod f ::a1200 [_] 1)", 1)?.contains("bloonk.data/method_number")
+}
+
+test "a tag can have many others above it" {
+    // More tags than bits in one number.
+    let text = "(derive ::x ::t0) (derive ::x ::z)"
+    for i in 0..130 { text.push("(derive ::t${i} ::t${i + 1})") }
+    let m = fact_form("${text} (defmulti m :k) (defmethod m ::t130 [x] 1) (defmethod m ::t70 [x] 2) (defmethod m ::z [x] 3)", 1)?
+    assert m.contains("(or :my-app.x/t71 ") && m.contains(" :my-app.x/t130) (m-for-my-app-x-t130 bloonk-arg1)")
+    assert m.contains(":my-app.x/x (throw (bloonk.data/many_methods \"m\" bloonk-arg \"`:my-app.x/t70` and `:my-app.x/z`\"))")
+}
+
+test "a function of the user with the name `derive` wins" {
+    assert refused_facts("(defn derive [a b] 1) (derive ::a ::b)") == "no error"
+    assert fact_form("(defn derive [a b] 1) (derive ::a ::b)", 2)? == "(derive :my-app.x/a :my-app.x/b)"
+}
+
+test "`::a` has the namespace of its file" {
+    assert fact_form("(defn f [] [::a ::t/b ::str/c ::my-app.tools/d '{::e 1}])", 1)? == "(defn f [] [:my-app.x/a :my-app.tools/b :clojure.string/c :my-app.tools/d (quote {:my-app.x/e 1})])"
+    assert refused_facts("(defn f [] ::no/a)") == "12: there is no `:as no` in the `:require` of this file, so `::no/a` has no meaning"
+    assert refused_facts("(defn f [] ::t/)") == "12: this is not a keyword"
+}
+
+test "mistakes in facts have their place" {
+    for (code, words) in [
+        ("(derive ::a)", "1: write this as `(derive ::circle ::shape)`"),
+        ("(derive String ::a)", "9: at the top level, `derive` takes two keywords such as `::circle`"),
+        ("(derive 'x ::a)", "9: `x` needs a namespace, such as `'my.app/x`"),
+        ("(derive ::a ::a)", "1: `:my-app.x/a` cannot be its own parent"),
+        ("(derive ::a ::b) (derive ::b ::c) (derive ::a ::c)", "35: `:my-app.x/a` has `:my-app.x/c` above it already"),
+        ("(derive ::a ::b) (derive ::b ::a)", "18: this is a circle: `:my-app.x/a` has `:my-app.x/b` above it"),
+        ("(derive ::a ::b) (underive ::a ::b) (derive ::b ::a)", "no error"),
+        ("(defmulti m :k) (prefer-method m ::a)", "17: write this at the top level of a file: `(prefer-method area ::better ::other)`"),
+        ("(defmulti m :k) (prefer-method m a ::b)", "34: `a` is not a value of a method: did you mean `::a`?"),
+        ("(prefer-method m ::a ::b)", "1: there is no `(defmulti m ..)` in this file."),
+        ("(defmulti m :k) (prefer-method m ::a ::b) (prefer-method m ::b ::a)", "43: `:my-app.x/a` is preferred to `:my-app.x/b` already"),
+        ("(derive ::a ::a1) (derive ::b ::b1) (defmulti m :k) (prefer-method m ::a1 ::b1) (prefer-method m ::b ::a)", "81: `:my-app.x/a` is preferred to `:my-app.x/b` already"),
+        ("(defmulti m :k :defualt 1)", "16: the options of `defmulti` are `:default` and `:hierarchy`"),
+        ("(defmulti m :k :hierarchy (make-hierarchy))", "27: Bloonk must know this hierarchy before the program runs"),
+        ("(defmulti m :k :hierarchy (atom (h))) (defn h [] (h))", "50: Bloonk must know this hierarchy before the program runs"),
+        ("(defmulti m :k :hierarchy (atom (derive (make-hierarchy) \"a\" :b)))", "58: `derive` takes keywords such as `::circle` here"),
+        ("(defn make-hierarchy [] {}) (defmulti m :k :hierarchy (atom (derive (make-hierarchy) :a :b)))", "25: Bloonk must know this hierarchy"),
+    ] {
+        let said = refused_facts(code)
+        assert said.starts_with(words)
+    }
+}
+
+test "the program of a macro has the facts that it needs" {
+    let forms = read("(ns a.b) (derive ::a ::b) (defmulti m :k) (defmulti n :k) (prefer-method m 1 2) (prefer-method n 1 2) (defn f [x] (m x)) (defn g [x] (isa? x ::b)) (defmacro one [x] (f x)) (defmacro two [x] (g x)) (defmacro three [x] x)")?
+    let texts: Vec<str> = []
+    for name in ["one", "two", "three"] { texts.push(std.text.join([form_text(f) for f in macro_file(forms, [MacroKey { key: name.clone(), name: name.clone() }])? if is_fact(f)], " ")) }
+    assert texts == ["(derive ::a ::b) (prefer-method m 1 2)", "(derive ::a ::b)", ""]
+}

@@ -15,7 +15,7 @@
 (defn pick [xs] (nth xs (below (count xs))))
 
 (def page? "The page has no types, and there a call that goes too deep is only a failure." (str/ends-with? bloonk "play.mjs"))
-(def start (str "(defmulti m (fn [x] (cond (< x 0) :below (= x 0) 0 :else [:above (even? x)])))\n(defmethod m :default [x] x)\n" (if page? "(defn crash [n] (crash (+ n 1)))\n" "(defn crash [n :- i64] :- i64 (* n 9223372036854775807))\n")))
+(def start (str "(defmulti m (fn [x] (cond (< x 0) :below (= x 0) 0 :else [:above (even? x)])))\n(defmethod m :default [x] x)\n(defmulti t identity)\n" (if page? "(defn crash [n] (crash (+ n 1)))\n" "(defn crash [n :- i64] :- i64 (* n 9223372036854775807))\n")))
 (def crash "A typed number that is too big stops the program, and nothing can catch it." '(crash 5))
 
 (defn number
@@ -37,10 +37,17 @@
       10 (if-let [fs (of :fn)] (list 'reduce '+ 0 (list 'map (pick (vec fs)) [(n) (n)])) (n))
       11 (list 'get [(n) (n)] (below 3) (n)))))
 
+(def tags "Only the last two have methods, so that no answer depends on the hidden order of Clojure." [:user/t0 :user/t1 :user/t2 :user/t3 :user/t4])
+
 (defn step
   "The next lines, and the names after them."
   [names]
-  (case (below 14)
+  (case (below 17)
+    ;; A fact changes `t` and the questions.
+    (14 15) (let [i (below 4) a (tags i) b (tags (+ i 1 (below (- 4 i))))]
+              [[(list (pick '[derive derive underive]) a b) (list 'mapv (list 'fn '[x] (list 'isa? 'x (pick tags))) tags) (list 'count (list (pick '[parents ancestors descendants]) (pick tags)))
+                (list 'mapv '(fn [x] (try (t x) (catch Exception e :failed))) tags)] names])
+    16 [[(pick [(list 'defmethod 't (tags 3) '[_] (below 9)) (list 'defmethod 't (tags 4) '[_] (below 9)) (list 'prefer-method 't (tags 3) (tags 4))]) (list 't (pick tags))] names]
     ;; A new method, or another one for the same value. `f` and `g` never call `m`.
     12 (let [n (dissoc names 'm 'h)] [[(list 'defmethod 'm (pick [:below 0 [:above true] [:above false] :default]) '[x] (number (assoc n 'x :int) 2)) '(m 4) '(m -1)] (assoc names 'm :fn)])
     13 (let [n (dissoc names 'm 'h)]
@@ -82,30 +89,43 @@
 
 (def direct (vec (remove has-character? (repeatedly (* 10 total) #(value 3)))))
 
+(def methods-lines
+  "Values of a `reify` stay after new functions and after a crash, each one with the code of its line."
+  (let [names {'a :int 'f :fn}
+        shape (fn [names] (list 'reify 'Shape (list 'area '[_] (number names 2))))
+        made (fn [] (case (below 3) 0 (shape names) 1 (list 'let ['k (number names 1)] (shape (assoc names 'k :int))) 2 (list (pick '[mk0 mk1]) (number names 1))))]
+    (concat '[(defprotocol Shape (area [this]))] (map (fn [n] (list 'defn n '[x] (shape (assoc names 'x :int)))) '[mk0 mk1])
+            (mapcat (fn [i] (let [n (symbol (str "s" (below 4)))] [(list 'def n (made)) (list 'area n) (list 'mapv 'area [n (made) n]) (list 'defn 'f '[x] (list '+ 'x i))])) (range 6))
+            ;; The methods and the facts that come later count in an old value too.
+            '[(def asks (let [k :user/t0] (reify Shape (area [_] [(isa? k :user/t3) (try (t k) (catch Exception _ :failed))])))) (area asks) (derive :user/t0 :user/t3) (area asks)]
+            '[(crash 5)] (map (fn [i] (list 'try (list 'area (symbol (str "s" i))) '(catch Exception _ :failed))) (range 4)))))
+
+(def all-lines (concat lines direct methods-lines))
+
 (defn answer
   "What Clojure prints for a line. A failure prints nothing here, because its text goes to the other output."
   [line]
   (when (not= line crash)
-    ;; `defmethod` gives an object in Clojure, and the name here.
-    (if (and (seq? line) (= 'defmethod (first line)))
-      (do (eval line) "#'user/m")
+    ;; These give an object in Clojure, and the name or nothing here.
+    (if-let [told (when (seq? line) ({'defmethod (str "#'user/" (second line)) 'defprotocol (str "#'user/" (second line)) 'prefer-method "nil" 'underive "nil"} (first line)))]
+      (try (eval line) told (catch Throwable _ nil))
       (try (pr-str (eval line)) (catch Throwable _ nil)))))
 
 (def folder (.toFile (java.nio.file.Files/createTempDirectory "bloonk-repl" (make-array java.nio.file.attribute.FileAttribute 0))))
 
 (spit (io/file folder "package.blood") "Package { name: \"t\" }")
-(let [{:keys [exit out err]} (sh bloonk "repl" :in (str start (str/join "\n" (map pr-str (concat lines direct))) "\n") :dir folder)
-      want (binding [*ns* (create-ns 'user)] (refer-clojure) (run! eval '[(defmulti m (fn [x] (cond (< x 0) :below (= x 0) 0 :else [:above (even? x)]))) (defmethod m :default [x] x)])
-                     (into ["#'user/m" "#'user/m" "#'user/crash"] (keep answer (concat lines direct))))
+(let [{:keys [exit out err]} (sh bloonk "repl" :in (str start (str/join "\n" (map pr-str all-lines)) "\n") :dir folder)
+      want (binding [*ns* (create-ns 'user)] (refer-clojure) (run! eval '[(defmulti m (fn [x] (cond (< x 0) :below (= x 0) 0 :else [:above (even? x)]))) (defmethod m :default [x] x) (defmulti t identity)])
+                     (into ["#'user/m" "#'user/m" "#'user/t" "#'user/crash"] (keep answer all-lines)))
       got (str/split-lines out)
-      crashes (count (filter #{crash} lines))
+      crashes (count (filter #{crash} all-lines))
       stops (count (re-seq (if page? #"go too deep" #"The program stopped") err))
       [i] (keep-indexed (fn [i [w g]] (when (not= w g) i)) (map vector (concat want [:end]) (concat got [:end])))]
   (when (or i (not= crashes stops))
-    (println "line" (pr-str (nth (filterv answer (concat lines direct)) (dec i) :end)) "\n  Clojure:" (get want i :end) " Bloonk:" (get got i :end))
-    (println (str/join "\n" (map pr-str (concat lines direct))))
+    (println "line" (pr-str (nth (filterv answer all-lines) (dec i) :end)) "\n  Clojure:" (get want i :end) " Bloonk:" (get got i :end))
+    (println (str/join "\n" (map pr-str all-lines)))
     (println err))
-  (println (count (concat lines direct)) "lines," (count want) "answers," crashes "crashes, exit" exit (if i "DIFFERENT" "all the same"))
+  (println (count all-lines) "lines," (count want) "answers," crashes "crashes, exit" exit (if i "DIFFERENT" "all the same"))
   (when-not i (sh "rm" "-r" (str folder)))
   (shutdown-agents)
   (System/exit (if (and (nil? i) (= crashes stops) (zero? exit)) 0 1)))

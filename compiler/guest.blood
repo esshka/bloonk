@@ -9,6 +9,9 @@ priv const LONGEST: u64 = 100_000
 /// For the letters in all calls of macros: this needs about a second.
 priv const MOST_MACROS: u64 = 1_000_000
 
+/// Each `defmulti` looks at all facts of `derive`, and at each two of its methods. This needs about two seconds.
+priv const MOST_FACTS: u64 = 16_000_000
+
 /// Runs `text` with at most `steps` steps. `answer` gets each effect that the code does not handle itself: its name, the number
 /// of its values, and the values. Before the first step, it is known that the program has an answer for each of them.
 pub fn run_guest(text: str, steps: i64, effects: Vec<(str, u64)>, answer: (str, u64, Vec<bloonk.data.Val>) -> Result<bloonk.data.Val, bloonk.data.Bad>) -> bloonk.data.Val fails { bloonk.data.Bad } {
@@ -17,7 +20,17 @@ pub fn run_guest(text: str, steps: i64, effects: Vec<(str, u64)>, answer: (str, 
         Error { at, message } => fail bloonk.data.Bad { message: "line ${at.line}, column ${at.col}: ${message}", data: .Nil },
     }
     let out = ""
-    bloonk.data.play(g.ready, g.values, answer, bloonk.data.code_value(g.ready, n, []), [], mut out, .Some(std.num.max(steps, 1).to_u64()))?
+    with_no_reify(try bloonk.data.play(g.ready, g.values, { name, count, args =>
+        if args.any({ x => bloonk.data.has_reified(x) }) { .Err(bloonk.data.bad(NO_REIFY)) } else { with_no_reify(answer(name, count, args)) }
+    }, bloonk.data.code_value(g.ready, n, []), [], mut out, .Some(std.num.max(steps, 1).to_u64())))?
+}
+
+/// Its methods are only in its own program, and another program can have a type with the same name.
+priv const NO_REIFY: str = "the value of a `reify` cannot go into a sandbox or out of it: give plain data"
+
+priv fn with_no_reify(r: Result<bloonk.data.Val, bloonk.data.Bad>) -> Result<bloonk.data.Val, bloonk.data.Bad> {
+    let v = match r { .Ok(v) => v.clone(), .Err(e) => bloonk.data.kept(e.data) }
+    if bloonk.data.has_reified(v) { .Err(bloonk.data.bad(NO_REIFY)) } else { r.clone() }
 }
 
 /// Makes the steps of `text`. Gives the number of the code that runs all of it.
@@ -28,6 +41,7 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
     let is_own_ns = !mine.is_empty() && head_name(mine[0]) == "ns"
     let ns = if is_own_ns { mine[0].clone() } else { list(start, [sym(start, "ns"), sym(start, "user")]) }
     let from: u64 = if is_own_ns { 1 } else { 0 }
+    if !is_own_ns { for f in mine { refuse_own_keys(f, "this code has no `(ns ..)`")? } }
     let group = [mine[i].clone() for i in from..mine.len()]
     for f in mine { check_guest(f)? }
     let head = read_head([with_requires(ns, group)?])?
@@ -38,11 +52,13 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
         refuse(f, true, g.aliases, "cannot be used in a sandbox")?
     }
     let all = with_effects(expand_all(with_new([ns.clone()], group, "user")?, [], Map.new(), .Some(MOST_MACROS))?.forms, ["perform", "handle", "println"])?
+    check_facts(all)?
     let top: Vec<Form> = []
     let body = [sym(start, "do")].to_vec()
-    for f in all { if is_definition(f) || head_name(f) == "ns" { top.push(f.clone()) } else if !(f.kind is .Nil && f.at == ns.at) { body.push(f.clone()) } }
+    let own = top_names(all)
+    for f in all { if is_definition_in(own, f) || head_name(f) == "ns" { top.push(f.clone()) } else if !(f.kind is .Nil && f.at == ns.at) { body.push(f.clone()) } }
     let steps = list(start, body)
-    let opened = open_multis(open_records(both(top, [steps.clone()]))?)?
+    let opened = open_alone(both(top, [steps.clone()]))?
     steps = opened.pop() ?? steps
     top = opened
     check_effects(both(top, [steps.clone()]), effects)?
@@ -68,6 +84,23 @@ priv fn check_guest(f: Form) fails { Error } {
         .List(items) | .Vector(items) | .Map(items) | .Set(items) => { for x in items { check_guest(x)? } },
         _ => (),
     }
+}
+
+priv fn check_facts(forms: Vec<Form>) fails { Error } {
+    let facts: Vec<Pos> = []
+    for f in forms { note_facts(f, mut facts) }
+    if facts.is_empty() { return }
+    let sizes: Map<str, u64> = Map.new()
+    for f in forms { if f.kind is .List(xs) && xs.len() > 1 && (head_name(f) == "defmulti" || head_name(f) == "defmethod") { sizes.insert(form_text(xs[1]), (sizes.lookup(form_text(xs[1])) ?? facts.len()) + 1) } }
+    let work = facts.len() * facts.len()
+    for n in sizes.values() { work += n * n }
+    if work > MOST_FACTS { fail problem(facts[0], "this code has too many `derive` for a sandbox, or too many methods next to them") }
+}
+
+/// Also the ones in the function of a `:hierarchy`.
+priv fn note_facts(f: Form, mut out: Vec<Pos>) {
+    if head_name(f) == "derive" { out.push(f.at) }
+    if f.kind is .List(xs) | .Vector(xs) { for x in xs { note_facts(x, mut out) } }
 }
 
 /// Each effect needs a `handle` in the code, or an answer from the program.

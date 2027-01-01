@@ -91,8 +91,14 @@ Bloonk refuses these. Write the other form at once:
 | `clojure.set` | `(into a b)`, `(set (filter a b))`, `(set (remove b a))` |
 | `slurp`, `spit` | `(std.sys.Fs/read_text path)`, `(std.sys.Fs/write_atomic path text)` |
 | `(rand-int n)`, `(System/currentTimeMillis)`, `(.toUpperCase s)` | functions of Blood, such as `(std.sys.Random/bytes 2)` and `(std.sys.Clock/now)`, or `clojure.string`. There is no Java |
-| `reify`, `proxy` | `defrecord` with the protocol, or a layer |
+| `proxy`, `(reify Object (toString [_] ..))` | a protocol of your own, with `reify` or `defrecord`, or a layer |
 | `(/ 7 2)` | `(quot 7 2)`, or `(/ 7.0 2)`. There are no ratios |
+
+A method can be in another file than its `defmulti` or its protocol, as in Clojure: `(defmethod s/area :square [x] ..)`, `(extend-type s/Circle n/Named ..)`. Only the files that the file of your command needs count, so `bloonk test shapes.bloonk` does not know the methods in a file that `shapes.bloonk` does not need. When all of them must be there, run the command on the file that needs them.
+
+`(derive ::circle ::shape)`, `underive` and `prefer-method` stand **only at the top level**: they are facts for the whole program. In a function, use a hierarchy as a value, and give it back: `(derive h :circle :shape)` with `(make-hierarchy)` for the first `h`. `isa?`, `parents`, `ancestors` and `descendants` work with the facts, or with an `h` before the tags. `defmulti` takes `:default ::other` and `:hierarchy (atom (kinds))`, where `kinds` is a function of the same file with no parameters. A tag is a keyword or a symbol, never a class. There is no `remove-method`, `methods` or `get-method`.
+
+`(reify Shape (area [_] ..))` works, and its code sees the locals around it. They go in as copies, so they must be plain data: read an atom before it. A method can print and use files with `{:needs [..]}`, but a function value cannot. So give a `reify` to a function that must call such code.
 
 These run, but they do something else than in Clojure, so they are worse:
 

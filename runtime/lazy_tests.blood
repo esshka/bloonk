@@ -85,6 +85,26 @@ test "a sequence with no end" {
     assert keep(numbers(0, 2, 3))? == Kept.List([.Int(0), .Int(1), .Int(2)])
 }
 
+test "the value of a reify is no map" {
+    let a = reified("t.a/reify-1", read_edn("{:x 1}")?)
+    assert a is .Reified(_) && a == a.clone() && a != read_edn("{:x 1}")? && a != record_from("t.a.P", read_edn("{:x 1}")?)? && a != reified("t.a/reify-2", read_edn("{:x 1}")?)
+    assert edn(a) == "#t.a/reify-1{:x 1}" && read_edn(edn(a))? == a && kept(keep(a)?) == a
+    assert get(a, .Key("x")) == .Nil && held_in(a, .Key("x"))? == .Int(1) && (try held_in(a, .Key("y"))) is .Err(_) && (try count(a)) is .Err(_)
+    // Values with other locals must have other hashes, or a set of them is slow.
+    assert std.Hash.hash(a) != std.Hash.hash(reified("t.a/reify-1", read_edn("{:x 2}")?))
+    assert has_type(a, "t.a/reify-1") && !has_type(a, "IRecord") && !has_type(a, "IPersistentMap") && has_type(a, "Object")
+    // The name counts too: each copy of the value has it.
+    let long = reified("t.a/${std.text.repeat("a", 1600)}", read_edn("{:x 1}")?)
+    assert weight(a)? < 6 && weight(long)? > 100
+}
+
+test "a reify is found in all kinds of values" {
+    let a = reified("t.a/reify-1", read_edn("{}")?)
+    let f = Val.Fn(Function { name: "f", takes: 0, has_rest: false, held: [a.clone()], code: { move _held, move _args => .Ok(.Nil) } })
+    for v in [a.clone(), .Vector([.Int(1), a.clone()]), .List([a.clone()]), set_from([a.clone()]), table([a.clone(), .Nil]), table([.Nil, a.clone()]), record_from("t.a.P", table([.Key("x"), a.clone()]))?, f.clone(), later(f, false)?] { assert has_reified(v) }
+    for v in [Val.Nil, .Int(1), table([.Key("x"), .Vector([.Nil])]), record_from("t.a.P", table([.Key("x"), .Int(1)]))?, run("range", [])?] { assert !has_reified(v) }
+}
+
 test "a record is a map with a type" {
     let a = record_from("t.a.P", read_edn("{:x 1}")?)?
     assert a != read_edn("{:x 1}")? && read_edn("{:x 1}")? != a && a != record_from("t.a.Q", read_edn("{:x 1}")?)?

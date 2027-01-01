@@ -8,6 +8,11 @@
 (defn times [n :- i64 s :- str] :- str (str/join (repeat n s)))
 (defn nested [n :- i64 before :- str after :- str] :- str (str (times n before) "1" (times n after)))
 
+; `n` tags, each one a kind of the next one, and `m` functions with a method for the last one.
+(defn tags [n :- i64 m :- i64] :- str
+  (str (str/join (map (fn [i] (str "(derive :a/" i " :a/" (inc i) ")")) (range n)))
+       (str/join (map (fn [i] (str "(defmulti f" i " identity)(defmethod f" i " :a/" n " [_] 1)")) (range m)))))
+
 ; The end of what the code gives, for each code.
 (defn attacks []
   [["(loop [] (recur))" "more steps than it can have"]
@@ -45,6 +50,10 @@
    [(str "(-> 1" (times 900 " inc") ")") "the forms are nested too deep"]
    [(str "(for [" (times 6000 "a [1] ") "] 1)") "which is too many for a sandbox"]
    [(times 50 (nested 110 "(doseq [x [1]] " ")")) "this code has too many macros for a sandbox"]
+   [(str (tags 1600 0) "(isa? :a/1 :a/2)") "true"]
+   [(str (tags 100 1500) "(f9 :a/1)") "1"]
+   [(tags 4100 0) "this code has too many `derive` for a sandbox, or too many methods next to them"]
+   [(tags 1400 800) "this code has too many `derive` for a sandbox, or too many methods next to them"]
    [(times 100001 " ") "it can have 100000 characters"]])
 
 (defn functions []

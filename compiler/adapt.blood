@@ -206,7 +206,9 @@ priv fn fault(mut a: Adapter, at: Pos, message: str) {
 priv fn find_path(mut a: Adapter, paths: Vec<str>) -> Option<str> {
     let waits = false
     for p in paths {
+        if !waits && a.known.get_view(p) is .Some(text) && !text.is_empty() { return .Some(p.clone()) }
         if a.known.get_view(p) is .None {
+            if is_missing(a.known, p) { continue }
             if p.starts_with("bloonk.data.") {
                 a.known.insert(p.clone(), runtime_signature(p))
                 continue
@@ -223,9 +225,8 @@ priv fn find_path(mut a: Adapter, paths: Vec<str>) -> Option<str> {
 }
 
 priv fn find_function(mut a: Adapter, name: str, home: str) -> Option<Signature> {
-    for f in a.own {
-        if home == a.ns && (f.path == name || f.path == "${a.ns}.${name}") { return .Some(f.clone()) }
-    }
+    let near = "${a.ns}.${name}"
+    if home == a.ns { for f in a.own { if f.path == name || f.path == near { return .Some(f.clone()) } } }
     let key = "${home} ${name}"
     let old = a.read.get_cloned(key)
     if old is .Some(_) { return old }
@@ -478,12 +479,14 @@ priv fn own_parts(mut a: Adapter, xs: Vec<Node>, wants: Vec<Want>, types: Vec<Op
 /// Like `own_parts`, for a call, where an argument can be `(mut x)`.
 priv fn own_args(mut a: Adapter, xs: Vec<Node>, wants: Vec<Want>, types: Vec<Option<str>>, live: Vec<str>) -> Vec<Node> {
     let out: Vec<Node> = []
+    let names = [free(x) for x in xs]
+    let counts: Map<str, u64> = Map.new()
+    for x in live { counts.insert(x.clone(), 2) }
+    for all in names { for x in all { counts.insert(x.clone(), (counts.lookup(x) ?? 0) + 1) } }
+    let used = std.Map.keys(counts)
     for i in 0..xs.len() {
-        let others = live.clone()
-        for j in 0..xs.len() {
-            if j != i { others = join_names(others, free(xs[j])) }
-        }
-        out.push(if xs[i].expr is .Mut(_) { xs[i].clone() } else { own_slot(mut a, xs[i], types[i], wants[i], others) })
+        let only = [x.clone() for x in names[i] if counts.lookup(x) == Option.Some(1)]
+        out.push(if xs[i].expr is .Mut(_) { xs[i].clone() } else if only.is_empty() { own_slot(mut a, xs[i], types[i], wants[i], used) } else { own_slot(mut a, xs[i], types[i], wants[i], without_all(used, only)) })
     }
     out
 }

@@ -17,6 +17,8 @@ pub enum Val {
     Map(Map<Val, Val>),
     Fn(Function),
     Record(Box<Record>),
+    /// From `reify`. Nobody outside of its methods sees what is in it.
+    Reified(Box<Record>),
     Lazy(Lazy),
 }
 
@@ -59,6 +61,7 @@ impl std.Eq for Val {
             (.Set(x), .Set(y)) => x.len() == y.len() && x.is_subset(y),
             (.Map(x), .Map(y)) => same_entries(x, y),
             (.Record(x), .Record(y)) => x.view().name == y.view().name && same_entries(x.view().fields, y.view().fields),
+            (.Reified(x), .Reified(y)) => x.view().name == y.view().name && same_entries(x.view().fields, y.view().fields),
             (.Lazy(_), _) | (_, .Lazy(_)) => same_lazy(a, b),
             _ => false,
         }
@@ -98,7 +101,7 @@ impl std.Hash for Val {
                 h
             },
             .Map(entries) => entries_hash(entries),
-            .Record(r) => mix(r.view().name.hash(), entries_hash(r.view().fields)),
+            .Record(r) | .Reified(r) => mix(r.view().name.hash(), entries_hash(r.view().fields)),
             .Lazy(l) => lazy_hash(l),
         }
     }

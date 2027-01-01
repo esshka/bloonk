@@ -27,6 +27,34 @@ priv fn type_at(forms: Vec<Form>, i: u64) -> Vec<Form> {
     if i + 1 < forms.len() && forms[i].kind is .Key(k) && k == "-" { [forms[i].clone(), forms[i + 1].clone()] } else { [] }
 }
 
+/// Adds the names that the pattern `f` gives to values.
+priv fn pattern_names(f: Form, mut out: Vec<str>) {
+    match f.kind {
+        .Sym(name) => if name != "_" && name != "&" && !out.contains(name) { out.push(name.clone()) },
+        // `(mut x)`
+        .List(xs) => if !xs.is_empty() { pattern_names(xs[xs.len() - 1], mut out) },
+        .Vector(xs) => { for i in 0..xs.len() { if i == 0 || type_at(xs, i - 1).is_empty() { pattern_names(xs[i], mut out) } } },
+        .Map(xs) => {
+            for i in 0..xs.len() / 2 {
+                let .Key(word) = xs[i * 2].kind else { pattern_names(xs[i * 2], mut out); continue }
+                if word != "or" { pattern_names(xs[i * 2 + 1], mut out) }
+            }
+        },
+        _ => (),
+    }
+}
+
+/// The same for a pattern of `match`.
+priv fn match_names(f: Form, mut out: Vec<str>) {
+    if is_quoted(f) { return }
+    match f.kind {
+        .Sym(name) => if !is_type_path(name) && name != "_" { out.push(name.clone()) },
+        .List(xs) => { for i in 1..xs.len() { match_names(xs[i], mut out) } },
+        .Vector(xs) | .Map(xs) => { for x in xs { match_names(x, mut out) } },
+        _ => (),
+    }
+}
+
 priv fn open_params(mut s: Scope, forms: Vec<Form>) -> Opened fails { Error } {
     let out = Opened { params: [], has_rest: false, rest_type: [], lets: [] }
     let i: u64 = 0

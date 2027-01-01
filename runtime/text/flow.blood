@@ -18,10 +18,10 @@ pub fn reduced(move x: Val) -> Val { holder(REDUCED, move x) }
 pub fn is_reduced(v: Val) -> bool { v is .Fn(f) && f.name == REDUCED }
 
 pub fn unreduced(move v: Val) -> Val {
-    if is_reduced(v) { held_in(move v) } else { v }
+    if is_reduced(v) { held_by_steps(move v) } else { v }
 }
 
-priv fn held_in(move v: Val) -> Val {
+priv fn held_by_steps(move v: Val) -> Val {
     let .Fn(f) = move v else { return .Nil }
     f.held.pop() ?? .Nil
 }
@@ -97,7 +97,7 @@ pub fn is_halted(acc: Val) -> bool { acc is .Fn(f) && f.name == HALTED }
 /// `acc` with the value of a `halt-when` in its place, below the memories of the steps before it.
 pub fn unhalted(move acc: Val) -> Val {
     if opened(mut acc) is .Some((memory, inner)) { return remember(move memory, unhalted(move inner)) }
-    if is_halted(acc) { held_in(move acc) } else { acc }
+    if is_halted(acc) { held_by_steps(move acc) } else { acc }
 }
 
 /// The same in a loop: the `halt-when` with this number ends it with the item `x`, and `acc` waits for the end of the later steps.
@@ -110,7 +110,7 @@ pub fn halt_item(mut acc: Val, number: i64) -> Val {
     if !is_halted_at(acc, number) { return .Nil }
     let whole = move acc
     acc = .Nil
-    let .Vector(xs) = held_in(move whole) else { return .Nil }
+    let .Vector(xs) = held_by_steps(move whole) else { return .Nil }
     let x = xs.pop() ?? .Nil
     acc = xs.pop() ?? .Nil
     x
@@ -126,7 +126,7 @@ pub fn below(mut acc: Val) -> Val {
             return out
         }
         acc = holder(name, .Vector([]))
-        return held_in(move out)
+        return held_by_steps(move out)
     }
     let out = below(mut inner)
     acc = remember(move memory, move inner)

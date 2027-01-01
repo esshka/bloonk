@@ -169,6 +169,16 @@ test "records on the page" {
         == "#'user/Shape\n#'user/Circle\n#'user/c\n[12 #user.Circle{:r 2} true]\nnil\n[12 2]\n#'user/Circle\n2\n"
 }
 
+test "a reify on the page" {
+    let start = ["(defprotocol Shape (area [this]))", "(defn mk [r] (reify Shape (area [_] (* r r))))", "(def a (mk 3))", "(def b (let [k 5] (reify Shape (area [_] k))))", "(defmacro shape [v] `(reify Shape (area [_#] ~v)))", "(def c (shape (+ 40 2)))"]
+    let made = "#'user/Shape\n#'user/mk\n#'user/a\n#'user/b\n#'user/shape\n#'user/c\n"
+    // Each value keeps the code of its line.
+    assert on_page(both(start.to_vec(), ["(map area [a b c (reify Shape (area [_] 1))])", "(defmacro shape [a b] 1)", "(def b (reify Shape (area [_] 7)))", "(map area [a b c])", "[(= a (mk 3)) (map? a) a]"].to_vec()))
+        == "${made}[9 5 42 1]\n#'user/shape\n#'user/b\n[9 7 42]\n[true false #user.mk/reify-1{:r 3}]\n"
+    // The new code needs a local that the old value does not have.
+    assert on_page(both(start.to_vec(), ["(defn mk [r] (let [q 1] (reify Shape (area [_] [q r]))))", "(area (mk 2))", "(area a)"].to_vec())) == "${made}#'user/mk\n[1 2]\nfailed: this value is from a `reify` that has changed: make it again\n"
+}
+
 test "transducers on the page" {
     assert on_page(["(defn xf [] (comp (map inc) (take 2) (partition-all 1)))", "(into [] (xf) (range))", "(def odd (vec (sequence (filter odd?) [1 2 3])))", "(transduce (map inc) + odd)"]) == "#'user/xf\n[[1] [2]]\n#'user/odd\n6\n"
     assert on_page(["(reduce (fn [a x] (if (> x 2) (reduced a) (+ a x))) 0 [1 2 3 4])", "(reduce (fn [a x] (if (> x 9) (reduced a) (+ a x))) (range))"]) == "3\n45\n"

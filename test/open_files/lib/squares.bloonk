@@ -1,0 +1,36 @@
+(ns demo.squares (:require [demo.my-shapes :as s :refer [Has-Label labelled]] [clojure.string :as str]))
+
+(defenum Kind Round Flat {:derive [Eq Data]})
+
+(derive ::s/square ::s/shape)
+(derive ::s/square ::four)
+(defmethod s/corners ::four [_] 4)
+
+; The code of a macro sees the facts of its file.
+(defmacro when-square [tag x] (if (isa? tag ::four) x nil))
+
+(defn side [x] (:w x))
+
+(defmethod s/area :square [x]
+  (* (side x) (side x)))
+(defmethod s/area [:a 1] [_] :a-vector)
+(defmethod s/area 'square [_] :a-symbol)
+(defmethod s/name-of Kind/Round [_] :round)
+(defmethod s/name-of Kind/Flat [_] :flat) (defmethod s/name-of (str/upper-case "a") [_] :text)
+(defmethod s/show :square [x] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println "a square of" (side x)))
+
+(defrecord Square-One [w]
+  Has-Label
+  (label [_] (str "square " w))
+  (greet [this] (hello this "hi"))
+  (greet [_ word] (str word " " w)))
+
+(extend-type s/Dot Has-Label (label [_] "a dot"))
+
+; The macro of another file makes a `reify`, and its names mean the ones of that file.
+(defn boxed-too [x] (labelled (str "too: " (if (int? x) x (s/label x)))))
+
+(defn hello [x word] (s/greet x word))
+(defn round [] Kind/Round)
+
+(defn main [] (println (s/total [{:shape :square :w 2}])))

@@ -121,3 +121,32 @@ test "no story is better than a wrong one" {
 test "a failure in a task" {
     assert reason_of("(worker 0)") == "failed: a number cannot be divided by zero\n  (/ 10 x) is (/ 10 0)\n  at go in worker, main.bloonk:20\n      x = 0\n      c = chan-2"
 }
+
+test "a method in another file, and names with a `-`" {
+    let shapes = "(ns my-app.my-shapes)\n(defmulti area-of :shape)\n(defprotocol Has-Label (label [x]))\n(defn total [xs]\n  (reduce + 0 (map area-of xs)))"
+    let squares = "(ns my-app.squares (:require [my-app.my-shapes :as s :refer [Has-Label]]))\n(defn side-of [x] (:w x))\n(defmethod s/area-of :square [x]\n  (* 100 (side-of x)))\n(defrecord Sq [w] Has-Label (label [_] (+ 1 w)))\n(defmethod s/area-of :line [_] 0)"
+    let main = "(ns my-app.main (:require [my-app.my-shapes :as s :refer [label total]] [my-app.squares :as q]))\n(defmethod s/area-of :line [x]\n  (/ 1 (:w x)))"
+    let told: Vec<str> = []
+    for line in ["(total [{:shape :square :w \"a\"}])", "(total [{:shape :line :w 0}])", "(label (q/->Sq :a))"] {
+        let a = Asking {
+            input: "${line}\n", session: main.clone(), part: 0, values: "{}", others: [Paper { shown: "my_shapes.bloonk", text: shapes.clone() }, Paper { shown: "squares.bloonk", text: squares.clone() }], place: "repl",
+            below: [Below { shown: "main.bloonk", above: 1 }], stop: .None,
+        }
+        let (story, _) = why(mut a, "", 20_000)?
+        told.push(move story)
+    }
+    assert told[0] == """
+        failed: wanted a number, found `"a"`
+          (* 100 (side-of x)) is (* 100 "a")
+          at my-app.squares/my-app-my-shapes-area-of-for-square, squares.bloonk:4
+              x = {:shape :square, :w "a"}
+          at my-app.my-shapes/area-of, my_shapes.bloonk:2
+          at map, item 1 of 1
+          at my-app.my-shapes/total, my_shapes.bloonk:5
+              xs = [{:shape :square, :w "a"}]
+          at repl:1
+        """
+    // A method of the session, which the other file calls. It wins over the one in `squares.bloonk`.
+    assert told[1].contains("(/ 1 (:w x)) is (/ 1 0)\n  at my-app-my-shapes-area-of-for-line, main.bloonk:3\n")
+    assert told[2].contains("(+ 1 w) is (+ 1 :a)\n  at my-app.squares/my-app-my-shapes-label-for-Sq, squares.bloonk:5\n")
+}

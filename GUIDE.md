@@ -17,7 +17,7 @@ To install it, see the [README](README.md).
 | `bloonk eval FILE.bloonk [CODE]` | runs code in the live program |
 | `bloonk build FILE.bloonk --target wasm` | makes a program for [WebAssembly](#webassembly) |
 
-Each command writes `FILE.blood` next to your file, then runs `blood` on it.
+Each command writes `FILE.blood` next to your file, then runs `blood` on it. When your code has a mistake, the last good `FILE.blood` stays.
 It never overwrites a Blood file that it did not make. Errors show the line of the `.bloonk` file.
 
 Commands on the same package wait for each other, so an editor and a terminal can both use it.
@@ -276,10 +276,58 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 ```
 
 - With no method for a value and no `:default`, the call is a failure: `` `area` has no method for `:line` ``.
-- All methods must be in the file of their `defmulti`, because Blood knows all functions before the program runs. In a REPL, you can add and change methods at any time.
+- A method can be in another file: `(defmethod s/area :square [x] ..)`, see [Methods in other files](#methods-in-other-files). In a REPL, you can add and change methods at any time.
 - When all methods have the same type for a parameter or for the result, the function has it too. A method says its own `:needs` and `:fails`.
-- There is no `derive`, `isa?`, `prefer-method` or `remove-method`, and no option such as `:default` in `defmulti`.
-- In Blood, the method for `:circle` is the function `area_for_circle`.
+- `(defmulti area :shape :default ::other)`: here `::other` is the value for all others, and `:default` is a value as each other one.
+- There is no `remove-method`, `methods`, `get-method` or `prefers`, and a value cannot be a class such as `String`: use a [protocol](#protocols-and-records).
+- In Blood, the method for `:circle` is the function `area_for_circle`, and the one for `:app.main/circle` is `area_for_app_main_circle`.
+
+### Tags that are a kind of other tags
+
+`derive` says that one tag is a kind of another one. A method for the parent then works for the child too:
+
+```clojure
+(derive ::circle ::shape)                      ; at the top level: a fact for the whole program
+(derive ::square ::shape)
+(derive ::square ::rect)
+
+(defmulti describe :kind)
+(defmethod describe ::shape [_] "a shape")     ; also for ::circle
+(defmethod describe ::rect [_] "a rectangle")
+(prefer-method describe ::rect ::shape)        ; a square is both
+
+(defmulti hit (fn [a b] [(:kind a) (:kind b)]))
+(defmethod hit [::shape ::shape] [_ _] "bump") ; each part of a vector by itself
+
+(isa? ::circle ::shape)                        ; true, and also (isa? [::circle 1] [::shape 1])
+(parents ::square)                             ; #{:app.main/shape :app.main/rect}
+(ancestors ::square)                           ; the parents, and all above them
+(descendants ::shape)                          ; #{:app.main/circle :app.main/square}
+```
+
+- `::circle` is the keyword `:app.main/circle`, with the namespace of its file. `::s/circle` has the one of `[app.shapes :as s]`.
+- A tag is a keyword or a quoted symbol, and it has a namespace.
+- **A fact counts in the whole program**, also in the files that do not need its file. `derive` stands at the top level, because Bloonk must know all facts before the program runs. `(underive ::square ::rect)` takes one away, for the files that load later too.
+- The method for the nearest tag wins. When two methods fit and none is better, the call is a failure, and `prefer-method` says which one is better. What you say about a parent holds for its children. In some of these cases, the answer of Clojure depends on the hidden order of its table: it fails, or it takes one of the methods. Bloonk always takes the most special one.
+- In a REPL, each of these can be a line at any time.
+
+**A hierarchy of your own** is a value. The functions take it first, and work in each place:
+
+```clojure
+(defn kinds []
+  (-> (make-hierarchy)
+      (derive :circle :shape)                  ; here, a tag needs no namespace
+      (derive :ball :circle)))
+
+(isa? (kinds) :ball :shape)                    ; true
+(descendants (kinds) :shape)                   ; #{:circle :ball}
+(underive (kinds) :ball :circle)               ; a new hierarchy
+
+(defmulti draw :kind :hierarchy (atom (kinds)))
+```
+
+- `:hierarchy` takes `(atom H)`, as in Clojure. Bloonk works it out when it compiles, so `H` has only `make-hierarchy`, `derive`, `underive` and calls of functions with no parameters in the same file. Such a `defmulti` does not see the facts of the program.
+- `derive` with two tags in a function is a mistake. Clojure changes the facts of the whole program there. Here, a function gives a new hierarchy back.
 
 The full example is `examples/methods.bloonk`.
 
@@ -314,11 +362,37 @@ A record is a map with a type. A protocol names functions, and the type of the f
 - All functions for maps work on a record. It is equal only to a record of the same type. Without one of its keys, such as after `(dissoc c :r)`, it is a plain map.
 - A field can have a type: `(defrecord User [name :- str age :- i64])`. Then `->User` and `map->User` check it.
 - With no method for a type, the call is a failure: `` `area` of `Shape` has no method for `:x` ``.
-- All methods must be in the file of their protocol. The records can be in other files: `(extend-type s/Circle Named ..)`. In a REPL, you can add and change all of them at any time.
+- The protocol, the record and the methods can be in different files: `(extend-type s/Circle n/Named ..)`, see [Methods in other files](#methods-in-other-files). In a REPL, you can add and change all of them at any time.
+- When a type has methods for a protocol, but not this one, the call is a failure. The method of `Object` is not for it, as in Clojure.
 - A method says its own `:needs` and `:fails`, as with `defmulti`.
 - A record is plain data, so it works in atoms, refs, tasks, channels and a [sandbox](#a-sandbox-for-code-that-you-do-not-trust). When Blood must check all fields before the program runs, use a [`defstruct`](#data-and-types).
-- There is no `reify`, `extend`, `definterface`, `:extend-via-metadata`, and no methods of `Object` such as `toString`. `deftype` makes a [type with a rule](#data-and-types).
+- There is no `extend`, `definterface`, `:extend-via-metadata`, and no methods of `Object` such as `toString`. `deftype` makes a [type with a rule](#data-and-types).
+- `recur` in a method of a `defrecord` or a `reify` gives all values but the first one: `(scale [_ n] (recur (dec n)))`.
 - In Blood, the method of `Circle` is the function `area_for_Circle`.
+
+### A value with methods
+
+`reify` makes a value with methods, and its type needs no name. The code sees the locals around it:
+
+```clojure
+(defn ring [outer inner]
+  (reify Shape
+    (area [_] (- (* 3 outer outer) (* 3 inner inner)))
+    (scale [_ n] (ring (* outer n) (* inner n)))))
+
+(area (scale (ring 3 1) 2))                    ; 96
+(map area [(ring 3 1) (->Circle 1) "four"])    ; [24 3 4]
+```
+
+- The value holds copies of the locals that its code uses. So they must be plain data: a struct needs `{:derive [Data]}`, and an atom, a ref, a channel or the failure from a `catch` cannot go in. Read it first: `(let [now @a] (reify ..))`.
+- A method can print, read files and use services, with its own `:needs` and `:fails`. A function value cannot do that, so a `reify` is the way to give such code to another function.
+- It can have more than one protocol. Each list of parameters stands alone: `(scale [_ n] ..) (scale [_ x y] ..)`.
+- Nobody can look into the value: `(:outer r)` is `nil`, `(map? r)` is `false`, and `count` and `assoc` are failures. Only its text shows the locals: `#app.main.ring/reify-1{:outer 3, :inner 1}`.
+- Two of them are equal when they come from the same place in the code and hold equal values. In Clojure, each one is equal only to itself.
+- It works in vectors, maps, sets, refs and atoms. When it holds a function, it cannot go into a ref, an atom, a task or a `def`.
+- It cannot go into a [sandbox](#a-sandbox-for-code-that-you-do-not-trust) or out of it, but the code in a sandbox can have its own.
+- When you have a function with the name `reify`, that one wins.
+- In a REPL, `(def r (reify ..))` keeps the code of its line. A value from a function gets the new code when you change the function. If this code needs a local that the value does not have, the call is a failure: make the value again.
 
 The full example is `examples/records.bloonk`.
 
@@ -333,6 +407,28 @@ The full example is `examples/records.bloonk`.
 - `:as` gives a short name, and `:refer` gives the name itself. Both work for functions, types and macros, from Bloonk and from Blood.
 - A command on one file also translates and checks all `.bloonk` files that it needs. They can be in each folder of the package.
 - `bloonk test` runs only the tests of the file that you name.
+
+### Methods in other files
+
+A file can add methods to a `defmulti` or a protocol of another file, when it has that file in its `:require`:
+
+```clojure
+(ns app.squares
+  (:require [app.shapes :as s :refer [Named]]))
+
+(defmethod s/area :square [{:keys [w]}] (* w w))
+(extend-type s/Circle Named (label [_] "a circle"))
+(defrecord Square [w] Named (label [_] (str "square " w)))
+```
+
+- **Only the files that a program needs count, as in Clojure.** The program is the file of your command, and all files that it needs. `bloonk test shapes.bloonk` does not know the methods in `squares.bloonk`, if `shapes.bloonk` does not need that file. So two programs in one package can have different methods for the same value.
+- When two files have a method for the same value or type, the file that loads later wins, as in Clojure. A file loads after the ones in its `:require`. Two methods for one value in the same file are a mistake.
+- A method with `:needs` or `:fails` gives them to the whole function. So each caller must say them too, also in the file with the `defmulti`.
+- The facts of `derive` count in all files of the program. In two files, a fact that others say already is no mistake.
+- A macro runs before the other files are there, so its own code sees only the methods and the facts of its file.
+- A REPL belongs to one file. In the REPL of `shapes.bloonk`, the methods of `squares.bloonk` are not there, also when another REPL has them.
+- In Blood, the method is a function of the file that has its code: `app.squares.app_shapes_area_for_square`.
+- When code in Blood starts the program, it uses what the last command wrote. So run `bloonk check` last on the file that needs all others.
 
 ## Data and types
 
@@ -545,7 +641,7 @@ A macro gets code as plain data, and gives new code. It runs while Bloonk compil
 - A macro can use the functions of its file. It cannot run another macro of its file, but the code that it makes can use all of them.
 - A macro cannot use the outside world, and must end in 10 seconds.
 - A macro works in other files too: `(t/unless ..)`, or `(unless ..)` after `:refer`. Its templates keep the names of their own file.
-- Bloonk builds the macros of a file as a small program in `.blood/bloonk/`, and builds it again only after a change.
+- Bloonk builds the macros of a file as a small program in `~/.cache/bloonk/`, and builds it again only after a change.
 
 ## Failures
 
@@ -817,9 +913,9 @@ The rules are [proved in a model](verify/refs.bloonk). The full example is `exam
 - For a dry run, change the layer and not the code: with `(provide [DryRun] (run-agent code))`, all writes go to an atom, and no file changes. `examples/agent.bloonk` shows it.
 - The rules are in your program, and the code cannot see or change them. When the code gives new code, run that in a `sandbox` too.
 
-**Limits.** The code has at most `:steps` steps. Without this option it has 10,000,000, which is less than a second. Each part of a value that a step makes or copies counts as a step. All data of the code at the same time can have 500,000 parts, which is about 300 MB. The code cannot catch the end of its steps or of its memory. The text can have 100,000 characters. In a `deftest`, use a small number of steps, because Blood runs tests more slowly.
+**Limits.** The code has at most `:steps` steps. Without this option it has 10,000,000, which is less than a second. Each part of a value that a step makes or copies counts as a step. All data of the code at the same time can have 500,000 parts, which is about 300 MB. The code cannot catch the end of its steps or of its memory. The text can have 100,000 characters, and many facts of `derive` next to many methods are refused: 400 facts can have about 90 functions from `defmulti`. In a `deftest`, use a small number of steps, because Blood runs tests more slowly.
 
-**The code is plain data only,** as on the [website](https://esshka.github.io/bloonk/#repl): `defn`, `defmulti`, records and protocols, `let`, `loop`, `fn`, `try`, the macros of Clojure, patterns and `clojure.string`. It has no types, no `def`, no `defmacro`, no channels and no Blood code.
+**The code is plain data only,** as on the [website](https://esshka.github.io/bloonk/#repl): `defn`, `defmulti`, records, protocols and `reify`, `let`, `loop`, `fn`, `try`, the macros of Clojure, patterns and `clojure.string`. It has no types, no `def`, no `defmacro`, no channels and no Blood code.
 
 **What a sandbox does not do:**
 
@@ -950,7 +1046,7 @@ pub fn half_price(name: str) -> i64 fails { Unknown } { half_price_code(name)? }
 
 Here only Blood knows the types of these functions. So the result of such a call is plain data, or it has the type that you write with `:-`. A call that can fail needs `(? ..)`.
 
-**What works only in a `.bloonk` file:** tasks, channels, atoms, refs, layers, tests, `defmulti`, records and protocols, your own types and your own macros. A function with type parameters or a `mut` parameter cannot have such code.
+**What works only in a `.bloonk` file:** tasks, channels, atoms, refs, layers, tests, `defmulti`, the facts of `derive`, `::a`, records, protocols and `reify`, your own types and your own macros. A [hierarchy of your own](#tags-that-are-a-kind-of-other-tags) works. A function with type parameters or a `mut` parameter cannot have such code.
 
 **Limits of Blood's build:** the code of one function can have about 60 full lines, and about 15 brackets inside of each other. If there are more, give a part a name with `let`, or make two functions.
 
@@ -968,7 +1064,8 @@ The full example is [`test/inside/shop.blood`](test/inside/shop.blood).
 - `map` and `filter` on a vector or a list work at once, and give a vector. So `conj` puts a new item at the end. They are lazy only on a [lazy sequence](#lazy-sequences), which does not keep its items.
 - `(dissoc record :key)` always gives a plain map. In Clojure, that is so only for the fields of the `defrecord`.
 - `` ` `` gives a namespace only to the names that its file defines. Another `` ` `` inside it needs a `~` between the two.
-- Two function values are equal when they come from the same place in the code and hold equal values.
+- Two function values, or two values of a `reify`, are equal when they come from the same place in the code and hold equal values.
+- `derive` and `underive` with two tags work only at the top level of a file, and only with keywords and symbols. See [Tags](#tags-that-are-a-kind-of-other-tags).
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.
 - `assoc` on a vector fails with `std.NotFound` if the place is not there.
 - EDN has no characters, tags or big numbers here.

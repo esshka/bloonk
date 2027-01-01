@@ -79,8 +79,14 @@ priv fn read_inside(s: std.meta.Schema, info: std.meta.DefInfo, sig: std.meta.Fn
     let more = if near.is_empty() { "" } else { " [${home} :refer [${std.text.join(near, " ")}]]" }
     let forms = [short_threads(mut w, f) for f in read("(ns bloonk.inside (:require [clojure.string :as str]${more}))\n${code}")?]
     check_brackets(forms, DEEPEST_CODE)?
-    for f in forms { refuse_files_only(f)? }
+    for f in forms { refuse_files_only(f)?; refuse_own_keys(f, "the text of a Blood function has none")? }
+    let used: Vec<str> = []
+    for f in forms { note_names(f, mut used) }
+    // A local of the user with this name wins.
+    let calls = [c.clone() for c in FACT_CALLS if !forms.any({ f => binds(f, c.0) })]
+    for word in ASKS { if used.contains(word) && calls.any({ c => c.0 == word }) { forms.insert(1, read("(defn ${word} ${ask_code(word)})")?[0].clone()) ?? () } }
     for i in 1..forms.len() { forms[i] = flat(mut w, forms[i])? }
+    refuse_facts(forms, calls)?
     let at = forms[std.num.min(1, forms.len() - 1)].at
     let names: Vec<Form> = []
     let params: Vec<Param> = []
@@ -96,7 +102,7 @@ priv fn read_inside(s: std.meta.Schema, info: std.meta.DefInfo, sig: std.meta.Fn
     let ready: Vec<Form> = [forms[0].clone(), whole]
     check_brackets(ready, DEEPEST_FLAT)?
     let m = analyze(ready)?
-    let .Fn(d) = m.items[0] else { fail problem(at, "there is no code here") }
+    let .Fn(d) = m.items[m.items.len() - 1] else { fail problem(at, "there is no code here") }
     Defn {
         params: move params, returns: move returns, needs: [std.meta.def_info(s, n).path.clone() for n in sig.needs],
         fails: [std.meta.def_info(s, f).path.clone() for f in sig.fails], ..d.clone()
@@ -109,7 +115,7 @@ priv fn refuse_files_only(f: Form) fails { Error } {
     match head {
         "quote" => return,
         "pmap" | "pvalues" | "race" | "with-timeout" | "sandbox" | "Thread/sleep" | "go" | "chan" | "atom" | "deref" | "swap!" | "reset!" | "ref" | "dosync" | "alter" | "commute"
-        | "ref-set" | "ensure" | "provide" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" | "instance?" | "satisfies?" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "deftest" =>
+        | "ref-set" | "ensure" | "provide" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" | "instance?" | "satisfies?" | "reify" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "deftest" =>
             fail problem(f.at, "`${if head == "deref" { "@" } else { head }}` works only in a `.bloonk` file, and not in the text of a Blood function"),
         _ => (),
     }
@@ -117,6 +123,32 @@ priv fn refuse_files_only(f: Form) fails { Error } {
         .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { refuse_files_only(x)? } },
         _ => (),
     }
+}
+
+/// The calls that need the facts of a file, with the number of their values.
+priv const FACT_CALLS: [(str, u64); 7] = [("isa?", 2), ("parents", 1), ("ancestors", 1), ("descendants", 1), ("derive", 2), ("underive", 2), ("prefer-method", 3)]
+
+/// Without a file, there are no facts: only a hierarchy that is a value works.
+priv fn refuse_facts(forms: Vec<Form>, calls: Vec<(str, u64)>) fails { Error } {
+    for (word, count) in calls {
+        for f in forms { if call_of(f, word, count) is .Some(at) { fail problem(at, "`${word}` with ${count} value${if count == 1 { "" } else { "s" }} works only in a `.bloonk` file, and not in the text of a Blood function") } }
+    }
+}
+
+/// The place of the first `(word ..)` with `count` values.
+priv fn call_of(f: Form, word: str, count: u64) -> Option<Pos> {
+    if is_quoted(f) { return .None }
+    let .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) = f.kind else { return .None }
+    if head_name(f) == word && xs.len() == count + 1 { return .Some(f.at) }
+    for x in xs { if call_of(x, word, count) is .Some(at) { return .Some(at) } }
+    .None
+}
+
+/// True when `f` can make a local with this name.
+priv fn binds(f: Form, word: str) -> bool {
+    let .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) = f.kind else { return false }
+    let head = head_name(f)
+    f.kind is .Vector(_) && xs.any({ x => is_sym(x, word) }) || (head == "defn" || head == "fn") && xs.len() > 1 && is_sym(xs[1], word) || xs.any({ x => binds(x, word) })
 }
 
 /// `(defn half [x] ..)` before the last form is a function only for this code. `first-name` can stand for `first_name`.

@@ -12,6 +12,19 @@ test "the last definition of a name counts" {
     assert shown(latest(read("(defn a [] 1) (bloonk-value b) (defn c [] 2) (defn b [] 3) (defn a [] 4) (+ 1 2)")?)) == "(defn c [] 2) (defn b [] 3) (defn a [] 4) (+ 1 2)"
 }
 
+test "a fact is a definition with no name, and a function of the user with the name `derive` wins" {
+    let start = "(ns a) (defmulti m :k) nil "
+    let (top, names, steps, is_extended) = split_steps(read("${start}(derive :a/b :a/c) (prefer-method m 1 2) (m 1)")?)
+    assert shown(top) == "(ns a) (defmulti m :k) (derive :a/b :a/c) (prefer-method m 1 2)" && names.is_empty() && shown(steps) == "(m 1)" && is_extended
+    let (_, _, calls, is_changed) = split_steps(read("(ns a) (defn derive [a b] a) nil (derive :a/b :a/c)")?)
+    assert shown(calls) == "(derive :a/b :a/c)" && !is_changed
+    // A fact of an earlier line is nothing new.
+    assert !split_steps(read("(ns a) (derive :a/b :a/c) nil (+ 1 2)")?).3
+    // `::a` is the same value as its full name, so the new method takes the place of the old one.
+    let forms = with_new(read("(ns a) (defmulti m :k) (defmethod m ::x [_] 1)")?, read("\n(defmethod m :a/x [_] 2)")?, "a")?
+    assert shown(forms) == "(ns a) (defmulti m :k) nil (defmethod m :a/x [_] 2)"
+}
+
 test "what a def runs, and what stays of it" {
     let forms = read("(def x 1) (def y :- User (f)) (def g (fn [a] a)) (def) (def z :- User)")?
     assert shown([without_def(f) for f in forms]) == "(bloonk-value x) (bloonk-value y :- User) (defn g [a] a) (def) (bloonk-value z)"

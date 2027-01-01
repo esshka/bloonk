@@ -66,3 +66,20 @@ test "methods live with the type" {
     assert method_path("std.Vec<Vec<str>>", "len") == "std.Vec.len"
     assert method_path("[u8]", "len") == "std.bytes.len"
 }
+
+test "the signatures in made code are the ones that Blood gives" {
+    let known: Map<str, str> = Map.new()
+    note_signatures(mut known, "a.b", "// Made by Bloonk\nnamespace a.b\n\npub fn one(x: Val) -> Val\n    needs { a.C }\n    fails { Bad }\n{\n    x\n}\n\npub fn r#type<T>(x: T) {\n    ()\n}\n")
+    assert known.lookup("a.b.one") == Option.Some("pub fn a.b.one(x: Val) -> Val needs { a.C } fails { Bad }")
+    assert known.lookup("a.b.r#type") == Option.Some("pub fn a.b.r#type<T>(x: T)")
+    let .Some(f) = read_signature("a.b.one", known.lookup("a.b.one") ?? "") else { assert false; return }
+    assert f.needs == ["a.C"] && f.fails == ["Bad"] && f.returns == "Val"
+    // Blood gets no question about a function that only Bloonk makes, and one about each other name.
+    assert is_missing(known, "a.b.bloonk_shared_x") && !is_missing(known, "a.b.helper") && !is_missing(known, "a.c.bloonk_shared_x")
+}
+
+test "a file with only its signatures cannot look like a program that does nothing" {
+    let m = analyze(read("(ns a.b) (defn f [x] (println x)) (defn g [n :- i64] :- i64 {:pre [(> n 0)]} n) (defservice S (h [] :- i64)) (deflayer L :- S (h [] 1))")?)?
+    let text = emit(outline(m), "b.bloonk").text
+    assert text.split("assert false").len() == 3 && !text.contains("println") && !text.contains("fn h() -> i64 {")
+}

@@ -35,7 +35,7 @@ pub fn keep(v: Val) -> Kept fails { Bad } {
         .Vector(xs) => .Vector([keep(x)? for x in xs]),
         .Set(xs) => .Set([keep(x)? for x in xs.items_view()]),
         .Map(m) => .Map(kept_entries(m)?),
-        .Record(r) => .Record(r.view().name.clone(), kept_entries(r.view().fields)?),
+        .Record(r) | .Reified(r) => .Record(r.view().name.clone(), kept_entries(r.view().fields)?),
         .Lazy(l) => {
             if is_for_machine(l) { fail bad("a lazy sequence cannot go to another task: use `vec` first") }
             .List([keep(x)? for x in whole_list(l)?])

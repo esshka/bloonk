@@ -157,7 +157,7 @@ priv fn ask_inside(ran: Ran, a: Asking, form: Form, most: u64) -> (str, bloonk.d
     (out, v)
 }
 
-priv fn path_of(t: Told, l: bloonk.data.Level) -> str { if l.code is .Some(n) && t.owners.lookup(n) is .Some(owner) { owner.path.clone() } else { "" } }
+priv fn path_of(t: Told, l: bloonk.data.Level) -> str { if l.code is .Some(n) && t.owners.lookup(n) is .Some(owner) { (try path(owner.path, Pos { line: 1, col: 1 })).ok() ?? "" } else { "" } }
 
 priv const AT_SHAPE: str = "write this as `(at NAME CODE)`, with a name from the lines that start with `at`, or `repl` for the line itself"
 
@@ -245,6 +245,16 @@ priv fn reply_waiting(mut all: Vec<Asking>, a: Asking, form: Form, most: u64) ->
     Reply { note, out: ran.out.clone(), value, failed, next }
 }
 
+/// The types of the `reify` forms in the `def` of `a`: its value needs them.
+priv fn line_types(a: Asking) -> str fails { Error } {
+    let mine = read(a.input)?
+    let all = read("${a.input}${a.session}")?
+    let old = [all[i].clone() for i in mine.len()..all.len()]
+    let group = line_parts(mine)[a.part].clone()
+    let (top, _, steps, _) = split_steps(expand_here(with_new(old, group, read_head(old)?.name)?)?)
+    kept_types(group, top, steps)?
+}
+
 /// What still has to run when the line of `a` has the value `v`: its `def`, and the forms after it. True for a `def`.
 priv fn after_line(a: Asking, v: bloonk.data.Val, at: Pos) -> (str, bool) fails { Error } {
     let parts = line_parts(read(a.input)?)
@@ -255,7 +265,7 @@ priv fn after_line(a: Asking, v: bloonk.data.Val, at: Pos) -> (str, bool) fails 
         if (try bloonk.data.keep(v)) is .Err(_) { fail problem(at, bloonk.data.not_kept(name, v).message) }
         is_def = true
         // As code, some values are not readable, such as a record.
-        out = "(def ${std.text.join([form_text(xs[i]) for i in 1..xs.len() - 1], " ")} (clojure.edn/read-string ${form_text(text_form(at, bloonk.data.edn(v)))}))\n"
+        out = "${line_types(a)?}(def ${std.text.join([form_text(xs[i]) for i in 1..xs.len() - 1], " ")} (clojure.edn/read-string ${form_text(text_form(at, bloonk.data.edn(v)))}))\n"
     }
     if a.part + 1 < parts.len() { out.push(cut(a.input, parts[a.part + 1][0].at, .None)) }
     (out, is_def)

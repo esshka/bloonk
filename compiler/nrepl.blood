@@ -67,7 +67,7 @@ priv enum Over {
 
 /// `live` is the file of `bloonk dev`, or empty.
 priv fn nrepl(live: str) -> u8
-    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let watcher = std.sys.Signals.open([.Int, .Term, .Hup])?
@@ -149,7 +149,7 @@ priv fn keep_tests(desk: std.sync.Mutex<Desk>, path: str, t: Tested) needs { std
 }
 
 /// Adds the news of the tests to the answer of a question.
-priv fn tell_tests(desk: std.sync.Mutex<Desk>, to: To) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+priv fn tell_tests(desk: std.sync.Mutex<Desk>, to: To) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
     let news: Vec<(str, Tested)> = []
     desk.with { mut d => {
         for path in std.Map.keys(d.tests) {
@@ -164,7 +164,7 @@ priv fn tell_tests(desk: std.sync.Mutex<Desk>, to: To) needs { std.sys.Fs, std.s
 
 /// `(run-tests)`: the tests of the file, as `bloonk test` runs them. A result for the same code is there already.
 priv fn answer_tests(desk: std.sync.Mutex<Desk>, job: Job, path: str) -> bool
-    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio }
+    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio }
     fails { std.Malformed, std.sys.IoError }
 {
     let shown = shown_path(path)?
@@ -203,7 +203,7 @@ priv fn wait_in_line(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, jo
 
 /// Gives each editor a task of its own.
 priv fn accept_all(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, listener: std.os.Fd)
-    needs { std.sys.Net, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
     scope {
         let editors = std.Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -218,7 +218,7 @@ priv fn accept_all(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, list
 }
 
 /// Reads the messages of one editor until it goes away.
-priv fn serve_client(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, raw: i32) needs { std.sys.Net, std.sys.Random, std.sys.Stdio } {
+priv fn serve_client(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, raw: i32) needs { std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Stdio } {
     let fd = std.os.from_raw(raw)
     let client = desk.with { mut d => {
         d.count += 1
@@ -241,7 +241,7 @@ priv fn serve_client(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, ra
 }
 
 // ponytail: one lock for all editors, so an editor that never reads stops the others. A lock for each connection solves that.
-priv fn reply(desk: std.sync.Mutex<Desk>, to: To, entries: Vec<Entry>) needs { std.sys.Net, std.sys.Stdio } {
+priv fn reply(desk: std.sync.Mutex<Desk>, to: To, entries: Vec<Entry>) needs { std.os.Libc, std.sys.Net, std.sys.Stdio } {
     if to.client == WATCHER {
         for e in entries { if (e.key == "err" || e.key == "out") && e.value is .Text(text) { let _ = try std.sys.Stdio.write_out(text) } }
         return
@@ -276,7 +276,7 @@ priv fn new_session() -> str needs { std.sys.Random } {
 priv const OPS: Vec<str> = ["clone", "close", "describe", "eval", "interrupt", "load-file", "ls-sessions"]
 
 /// Answers a message. A line and a file go to the task that runs them.
-priv fn receive(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, client: u64, m: Ben) needs { std.sys.Net, std.sys.Random, std.sys.Stdio } {
+priv fn receive(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, client: u64, m: Ben) needs { std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Stdio } {
     let to = To { client, session: text_at(m, "session"), id: value_at(m, "id") ?? .Text("unknown") }
     let session = to.session
     let op = text_at(m, "op")
@@ -351,7 +351,7 @@ priv fn go_to(desk: std.sync.Mutex<Desk>, session: str, ns: str) {
 
 /// Runs the lines of all editors, one after another.
 priv fn run_jobs(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, is_live: bool)
-    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
     let all: Vec<Running> = []
     loop {
@@ -372,7 +372,7 @@ priv fn run_jobs(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, is_liv
 
 /// Runs one line in the REPL of its file. True when it went well.
 priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job, is_live: bool) -> bool
-    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio }
 {
     let ns = if job.ns.is_empty() { desk.with { d => d.sessions.lookup(job.to.session) ?? "user" } } else { job.ns.clone() }
     // Editors send these two when they connect. Bloonk has no `doc` and `source` for the second one.
@@ -455,7 +455,7 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job, is_
 priv fn disk_text(path: str) -> str needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } { if path.is_empty() { "" } else { std.sys.Fs.read_text(path)? } }
 
 /// Gives the REPL a new text of its file. After a mistake, the REPL keeps the code from before.
-priv fn load(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, text: str, place: str) -> Over needs { std.sys.Net, std.sys.Process, std.sys.Stdio } {
+priv fn load(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, text: str, place: str) -> Over needs { std.os.Libc, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let over = send(desk, mut r, job, "load", text, place, !job.is_load)
     r.is_broken = !(over is .Done(true))
     if !r.is_broken { r.ns = ns_in(text) }
@@ -464,7 +464,7 @@ priv fn load(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, text: str, pl
 
 /// Sends `code` to a REPL that waits, and its answers to the editor.
 priv fn send(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, verb: str, code: str, place: str, is_quiet: bool) -> Over
-    needs { std.sys.Net, std.sys.Process, std.sys.Stdio }
+    needs { std.os.Libc, std.sys.Net, std.sys.Process, std.sys.Stdio }
 {
     let request = "${verb} ${code.len()} ${place}\n${code}"
     match (try std.sys.IoChild.write_all(mut r.child, std.bytes.of_str(request))) { .Ok(_) => hear(desk, mut r, job, is_quiet), .Err(_) => .Gone }
@@ -524,7 +524,7 @@ priv fn start_repl(path: str, shown: str, text: str, disk: str) -> Running needs
 }
 
 /// Sends all that the REPL says to the editor, until the line is over. With `is_quiet`, it leaves out the values.
-priv fn hear(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, is_quiet: bool) -> Over needs { std.sys.Net, std.sys.Process, std.sys.Stdio } {
+priv fn hear(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, is_quiet: bool) -> Over needs { std.os.Libc, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     let errors = std.bytes.Bytes.new()
     loop (round: u64 = 0) {
         let is_open = try { std.sys.IoChild.read_stdout_within(mut r.child, mut r.bytes, 10_000_000)? > 0 } catch {

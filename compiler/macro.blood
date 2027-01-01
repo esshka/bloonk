@@ -46,19 +46,6 @@ priv fn with_namespace(f: Form, head: Head, tops: Vec<str>) -> Form {
     }
 }
 
-/// The names that a file defines.
-priv fn top_names(forms: Vec<Form>) -> Vec<str> {
-    let out: Vec<str> = []
-    for f in forms {
-        if head_name(f).starts_with("def") && f.kind is .List(items) && items.len() > 1 && items[1].kind is .Sym(name) {
-            out.push(name.clone())
-            if head_name(f) == "defrecord" { out.append_move(["->${name}", "map->${name}"].to_vec()) }
-            if head_name(f) == "defprotocol" { for x in items { if !head_name(x).is_empty() { out.push(head_name(x)) } } }
-        }
-    }
-    out
-}
-
 /// The macros of a file under their own names.
 priv fn own_keys(forms: Vec<Form>) -> Vec<MacroKey> fails { Error } { [MacroKey { key: name.clone(), name: name.clone() } for name in macro_names(forms)?] }
 
@@ -92,6 +79,11 @@ pub fn macro_file(forms: Vec<Form>, keys: Vec<MacroKey>) -> Vec<Form> fails { Er
         }
         if is_done { break }
     }
+    // The methods and the questions need the facts.
+    let own = top_names(forms)
+    if ASKS.any({ word => used.contains(word) }) || (for i in 0..forms.len() { if is_in[i] && head_name(forms[i]) == "defmulti" { break true } } else { false }) {
+        for i in 1..forms.len() { if is_fact_in(own, forms[i]) && (head_name(forms[i]) != "prefer-method" || used.contains(multi_name(forms[i])?)) { is_in[i] = true } }
+    }
     let out: Vec<Form> = [forms[0].clone()]
     for i in 1..forms.len() { if is_in[i] { out.push(forms[i].clone()) } }
     out.push(list(at, [sym(at, "defn"), sym(at, TABLE), Form { at, kind: .Vector([]) }, move table]))
@@ -117,7 +109,7 @@ priv struct Part {
 }
 
 /// Expands all macros of `s`. When it has its own, or uses some of `sources`, this builds and runs their program.
-/// The program stays next to Blood's own build files, and is made again only when a macro changes.
+/// The program stays in the folder of the user, and is made again only when a macro changes.
 pub fn expand_file(s: Source, sources: Vec<Source>) -> Vec<Form>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
@@ -138,7 +130,7 @@ pub fn expand_file(s: Source, sources: Vec<Source>) -> Vec<Form>
     let state = expand_all(s.forms, names, known)?
     if parts.is_empty() { return state.forms }
     let path = std.path.join(s.folder, s.stem)
-    let home = std.path.join(package_root(s.folder)?, ".blood/bloonk/${std.text.fmt_hex_u64(std.hash.xxh64(std.bytes.of_str(path), 0), 16)}")
+    let home = std.path.join(own_folder(), "macros-${std.text.fmt_hex_u64(std.hash.xxh64(std.bytes.of_str(path), 0), 16)}")
     let program = build_macros(home, parts)?
     let rounds: u64 = 0
     while !state.asks.is_empty() {

@@ -176,10 +176,19 @@ test "a new value of the session is no change of the code" {
     let old = at_line("(def file (size \"a.txt\" 0))", DESK)
     let new = Asking { values: "{\"file\" 1}", ..at_line("(go-on)", DESK) }
     assert (changed_names(old, new) ?? ["?"]).is_empty()
+    // Code has no way to write the value of a record.
+    let record = Asking { values: "{\"file\" #user.File{:n 1}}", ..at_line("(go-on)", DESK) }
+    assert (changed_names(old, record) ?? ["?"]).is_empty()
     // `lines-in` has a local with this name, and nobody knows if it is one.
     let other = Asking { values: "{\"file\" 2}", ..at_line("(go-on)", DESK) }
     let names = changed_names(new, other) ?? []
     assert names.contains("file") && names.contains("lines-in") && names.contains("share") && !names.contains("size")
+}
+
+test "a new fact changes all that asks for tags" {
+    let code = "(ns desk.main) (derive :a/x :a/y) (defmulti pick :k) (defmethod pick :a/y [_] 1) (defn is-y [x] (isa? x :a/y)) (defn other [x] x)"
+    let names = changed_names(at_line("(pick 1)", code), at_line("(pick 1)", code.replace("(derive :a/x :a/y)", "(derive :a/z :a/y)"))) ?? []
+    assert names.contains("pick") && names.contains("is-y") && !names.contains("other")
 }
 
 test "which old answers can be wrong" {

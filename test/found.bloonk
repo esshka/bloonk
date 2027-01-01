@@ -149,6 +149,15 @@
     (is (= (update m :a add (:b (update m :b (partial * 3)))) {:a 31 :b 10}))
     (is (= (update m :a add (:b (update m :b add 5))) {:a 16 :b 10}))))
 
+; A type with some methods of a protocol does not get the others from `Object`.
+(defprotocol Sized (size [x]) (weight [x]))
+(defrecord Stone [kg] Sized (weight [_] kg))
+(extend-protocol Sized String (size [s] (count s)) Object (size [_] 1) (weight [_] 2))
+(deftest a-type-with-some-methods
+  (is (= [(size "abc") (size :a) (weight :a) (weight (->Stone 5))] [3 1 2 5]))
+  (is (thrown? Exception (weight "abc")))
+  (is (thrown? Exception (size (->Stone 5)))))
+
 ; The old struct is made before the new values of `assoc`.
 (defn said [n :- i64] :- i64 {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println n) n)
 (defn made [] :- Box {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (Box {:items [(said 1)]}))

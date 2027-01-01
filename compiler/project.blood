@@ -30,7 +30,9 @@ priv fn show_error(source: Source, at: Pos, message: str) -> Shown needs { std.s
 }
 
 priv fn read_source(shown: str, full: str, text: str) -> Source fails { Error } {
-    let forms = read(text)?
+    let whole = read(text)?
+    let head = read_head(whole)?
+    let forms = [with_own_keys(f, head)? for f in whole]
     let name = std.path.file_name(full) ?? shown.clone()
     Source {
         shown: shown.clone(), folder: std.path.parent(full) ?? "/", stem: name[..name.len() - ".bloonk".len()].clone(), text: text.clone(),
@@ -61,12 +63,14 @@ priv fn add_source(s: Source, root: str, mut files: Vec<str>, mut seen: Vec<str>
     for name in s.head.needed {
         if is_outside(name) || seen.contains(name) { continue }
         if files.is_empty() { list_files(root, ".bloonk", mut files)? }
-        if find_source(files, name)? is .Some(other) { add_source(other, root, mut files, mut seen, mut out)? }
+        if find_source(files, name)? is .Some(other) {
+            add_source(other, root, mut files, mut seen, mut out)?
+        } else if old_file(root, name)? is .Some(old) {
+            fail show_error(s, where_is(s.forms[0], name) ?? s.forms[0].at, "there is no `.bloonk` file with `(ns ${name})`. Only `${old}` is still here, which Bloonk made from one: remove it, or bring the other file back")
+        }
     }
     out.push(s.clone())
 }
-
-priv fn is_outside(name: str) -> bool { name.starts_with("std.") || name.starts_with("clojure.") }
 
 /// All files of the package whose names end with `end`. A folder with its own `package.blood` is another package.
 priv fn list_files(folder: str, end: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -115,10 +119,51 @@ priv fn find_source(files: Vec<str>, name: str) -> Option<Source>
     .None
 }
 
+/// The file that Bloonk made for the namespace `name`. Without its `.bloonk` file, Blood would use the old code.
+priv fn old_file(root: str, name: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let start = Pos { line: 1, col: 1 }
+    let space = "namespace ${(try path(name, start)).ok() ?? ""}"
+    let files: Vec<str> = []
+    list_files(root, ".blood", mut files)?
+    for path in files {
+        let lines = ((try std.sys.Fs.read_text(path)).ok() ?? continue).lines()
+        if lines.len() > 1 && lines[0].starts_with("${HEADER} from ") && lines[1] == space { return .Some(std.path.relative(root, path)) }
+    }
+    .None
+}
+
+/// What a file had before this command. `.None` when it was not there.
+priv struct Kept { path: str, text: Option<str> }
+
+priv fn kept_files(paths: Vec<str>) -> Vec<Kept> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    [Kept { path: path.clone(), text: if std.sys.Fs.exists(path)? { .Some(std.sys.Fs.read_text(path)?) } else { .None } } for path in paths]
+}
+
+priv fn put_back(files: Vec<Kept>) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    for f in files { if f.text is .Some(text) { write_changed(f.path, text)? } else if std.sys.Fs.exists(f.path)? { std.sys.Fs.remove(f.path)? } }
+}
+
+/// Translates all `sources`, and lets Blood check them. Gives the exit code of this check, and shows its messages.
+/// After a mistake, the last good files come back: nobody can take the unfinished ones for a program.
+pub fn make_files(sources: Vec<Source>, shows: Shows, has_threads: bool = true) -> (Vec<Translated>, u8)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { NotOurs, Shown, std.Malformed, std.sys.IoError }
+{
+    let old = kept_files([made_path(s) for s in sources])?
+    errdefer { let _: Option<()> = try put_back(old) }
+    let this = sources[sources.len() - 1]
+    let (all, is_complete) = translate(sources, has_threads)?
+    // `blood test` and `blood build` leave out the place of some errors, `blood check` gives them all.
+    let code = check_made(all, this.folder, if is_complete { shows } else { .Errors })?
+    if code == 0 && !is_complete { fail show_error(this, this.forms[0].at, "Blood did not give the signatures that this file needs") }
+    if code != 0 { put_back(old)? }
+    (move all, code)
+}
+
 /// Translates all `sources`, and writes the Blood files. Gives `false`, and files with only the signatures,
 /// when Blood cannot load the package.
 /// Without `has_threads`, functions that wait run in the machine.
-pub fn translate(sources: Vec<Source>, has_threads: bool = true) -> (Vec<Translated>, bool)
+priv fn translate(sources: Vec<Source>, has_threads: bool = true) -> (Vec<Translated>, bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
@@ -126,8 +171,7 @@ pub fn translate(sources: Vec<Source>, has_threads: bool = true) -> (Vec<Transla
     let lists: Vec<Lists> = []
     for s in sources {
         try {
-            expanded.push(expand_file(s, sources)?)
-            lists.append_move(lists_in(s.head, expanded[expanded.len() - 1])?)
+            expanded.push(lifted_types(expand_file(s, sources)?)?)
         } catch {
             Error { at, message } => fail show_error(s, at, message),
             _ => ?,
@@ -136,43 +180,38 @@ pub fn translate(sources: Vec<Source>, has_threads: bool = true) -> (Vec<Transla
         if s.stem == "package" || s.stem == "workspace" { fail NotOurs { path: move made } }
         if std.sys.Fs.exists(made)? && !std.sys.Fs.read_text(made)?.starts_with(HEADER) { fail NotOurs { path: move made } }
     }
+    let w = world_of(sources, expanded)?
+    for i in 0..sources.len() {
+        try {
+            expanded[i] = open_in(w, expanded[i])?
+            lists.append_move(lists_in(sources[i].head, expanded[i])?)
+        } catch { Error { at, message } => fail show_error(sources[i], at, message) }
+    }
     let modules: Vec<Module> = []
     for i in 0..sources.len() { modules.push(try { analyze(expanded[i], lists)? } catch { Error { at, message } => fail show_error(sources[i], at, message) }) }
     if names_data(package_root(sources[0].folder)?)? { write_runtime(sources[0].folder)? }
-    let is_circle = has_circle(sources)
-    if !is_circle {
-        let (done, is_complete) = generate_all(sources, modules, has_threads)?
-        if is_complete { return (move done, true) }
-    }
-    // An old Blood file can call a name that another file does not have any more. With only the new
+    // Blood answers only when all names in the package exist, and an old file can have a wrong one. With only the new
     // signatures in all of them, the package loads.
     let outlines = [outline_of(sources[i], modules[i]) for i in 0..sources.len()]
     if outlines.any({ t => t.emitted.text.contains("bloonk.data.") }) { write_runtime(sources[0].folder)? }
     for t in outlines { std.sys.Fs.write_atomic(t.made, t.emitted.text)? }
-    let (done, is_ok) = generate_all(sources, modules, has_threads)?
-    // In a circle, a function can fail because one in a later file can. Each round adds at least one such
-    // function, or it changes nothing, and then all files agree.
-    while is_ok && is_circle {
-        let (again, is_still_ok) = generate_all(sources, modules, has_threads)?
-        is_ok = is_still_ok
-        let is_same = is_ok && [t.emitted.text.clone() for t in done] == [t.emitted.text.clone() for t in again]
-        done = move again
-        if is_same { break }
+    let (done, is_complete) = try { generate_all(outlines, has_threads)? } catch {
+        Wrong { file, at, message } => fail show_error(sources[file], at, message),
+        _ => ?,
     }
-    if is_ok { return (move done, true) }
+    if is_complete { return (move done, true) }
     let own = [t.made.clone() for t in outlines]
     let (_, results, messages) = blood_said([], sources[0].folder, ["check", own[0].clone()])?
     if empties_old(sources[0].folder, "${results}${messages}", own)? { return translate(sources, has_threads)? }
-    for t in outlines { std.sys.Fs.write_atomic(t.made, t.emitted.text)? }
     (move outlines, false)
 }
 
-/// True when a file needs one that comes after it, because that one needs this file too.
-priv fn has_circle(sources: Vec<Source>) -> bool {
-    for i in 0..sources.len() {
-        for j in i + 1..sources.len() { if sources[i].head.needed.contains(sources[j].head.name) { return true } }
-    }
-    false
+/// `files` are the forms of `sources` with no macros. An error is on the screen already.
+priv fn world_of(sources: Vec<Source>, files: Vec<Vec<Form>>) -> World needs { std.sys.Stdio } fails { Shown } {
+    let w = new_world(true)
+    for i in 0..files.len() { try { add_names(mut w, files[i])? } catch { Error { at, message } => fail show_error(sources[i], at, message) } }
+    for i in 0..files.len() { try { add_methods(mut w, files[i])? } catch { Error { at, message } => fail show_error(sources[i], at, message) } }
+    w
 }
 
 priv fn outline_of(s: Source, m: Module) -> Translated {
@@ -180,25 +219,6 @@ priv fn outline_of(s: Source, m: Module) -> Translated {
 }
 
 priv fn made_path(s: Source) -> str { std.path.join(s.folder, "${s.stem}.blood") }
-
-priv fn generate_all(sources: Vec<Source>, modules: Vec<Module>, has_threads: bool) -> (Vec<Translated>, bool)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
-    fails { NotOurs, Shown, std.Malformed, std.sys.IoError }
-{
-    let out: Vec<Translated> = []
-    for i in 0..sources.len() {
-        let s = sources[i]
-        let made = made_path(s)
-        let (emitted, is_complete) = try { generate(s.folder, made, "${s.stem}.bloonk", modules[i], if has_threads { .None } else { .Some([t.module.name.clone() for t in out if t.emitted.text.contains("fn ${CODES}()")]) })? } catch {
-            Error { at, message } => fail show_error(s, at, message),
-            _ => ?,
-        }
-        std.sys.Fs.write_atomic(made, emitted.text)?
-        out.push(Translated { source: s.clone(), module: modules[i].clone(), made: move made, emitted: move emitted })
-        if !is_complete { return (move out, false) }
-    }
-    (move out, true)
-}
 
 pub fn origin_of(t: Translated) -> Origin {
     Origin { shown: t.source.shown.clone(), source: t.source.text.clone(), made: t.made.clone(), marks: t.emitted.marks.clone(), below: [] }

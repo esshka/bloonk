@@ -83,7 +83,7 @@ priv fn changed_names(before: Asking, now: Asking) -> Vec<str> fails { Error } {
     while !is_done {
         is_done = true
         for (name, text) in new.entries() {
-            if !out.contains(name) && words_in(text)?.any({ w => out.contains(w) }) {
+            if !out.contains(name) && words_in(text).any({ w => out.contains(w) }) {
                 out.push(name.clone())
                 is_done = false
             }
@@ -97,10 +97,14 @@ priv fn texts_by_name(a: Asking) -> Map<str, str> fails { Error } {
     let out: Map<str, str> = Map.new()
     let texts = [a.session.clone()].to_vec()
     for o in a.others { texts.push(o.text.clone()) }
+    let facts = ""
+    let askers = [word.clone() for word in ASKS]
     for text in texts {
         for f in read(text)? {
             let .List(xs) = f.kind else { continue }
             if xs.len() < 2 || !head_name(f).starts_with("def") && !is_extension(f) { continue }
+            if is_fact(f) { facts.push("${form_text(f)}\n") }
+            if head_name(f) == "defmulti" && xs[1].kind is .Sym(name) { askers.push(last_word(name)) }
             for i in 1..xs.len() {
                 // `(deflayer Memory "doc" [size :- i64] :- Notes ..)`
                 let is_named = i == 1 || head_name(f) == "deflayer" && i > 1 && xs[i - 1].kind is .Key(k) && k == "-"
@@ -108,6 +112,8 @@ priv fn texts_by_name(a: Asking) -> Map<str, str> fails { Error } {
             }
         }
     }
+    // A fact counts for all that asks for tags.
+    if !facts.is_empty() { for name in askers { out.insert(name.clone(), "${out.lookup(name) ?? ""}${facts}") } }
     for (name, text) in value_texts(a).entries() { out.insert(name.clone(), text.clone()) }
     out
 }
@@ -120,10 +126,10 @@ priv fn value_texts(a: Asking) -> Map<str, str> {
 
 priv fn last_word(name: str) -> str { if name.len() > 1 { last_part(name.replace("/", ".")) } else { name.clone() } }
 
-/// All parts of names in `text`: `Notes` and `find` for `Notes/find`.
-priv fn words_in(text: str) -> Vec<str> fails { Error } {
+/// All parts of names in `text`: `Notes` and `find` for `Notes/find`. The value of a record is no code, and has none.
+priv fn words_in(text: str) -> Vec<str> {
     let out: Vec<str> = []
-    for f in read(text)? { note_words(f, mut out) }
+    for f in (try read(text)).ok() ?? [] { note_words(f, mut out) }
     out
 }
 
@@ -150,32 +156,9 @@ priv fn noted_of(a: Asking, group: Vec<Form>) -> Option<Noted> {
     if made is .Ok(t) { .Some(Noted { homes: [p.head.name.clone() for p in t.pages], closed: closed_names(t) }) } else { .None }
 }
 
-/// Changes when `write_noted` has to run again.
+/// Changes when `make_needed` has to run again.
 priv fn noted_text(needed: Vec<Source>, noted: Option<Noted>) -> str {
     let parts = [x.text.clone() for x in needed]
     parts.push(if noted is .Some(n) { std.text.join(n.closed, " ") } else { "none" })
     std.text.join(parts, "\n")
-}
-
-/// Makes the other files of the session again in its folder, so that their functions write down their questions too. A file with such
-/// code that Blood does not take stays as it was: then the machine knows less, and the program is right all the same.
-priv fn write_noted(work: str, root: str, needed: Vec<Source>, ns: str, lists: Vec<Lists>, noted: Noted, mut known: Map<str, str>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
-    fails { std.Malformed, std.sys.IoError }
-{
-    let old: Vec<(str, str)> = []
-    let is_ok = true
-    for x in needed {
-        if x.head.name == ns || !is_ok { continue }
-        let folder = std.path.join(work, std.path.relative(root, x.folder))
-        let made = std.path.join(folder, "${x.stem}.blood")
-        old.push((made.clone(), std.sys.Fs.read_text(made)?))
-        is_ok = try {
-            let (emitted, is_complete) = generate_with(folder, made, "${x.stem}.bloonk", analyze(expand_file(x, needed)?, lists)?, mut known, .None, .Some(noted.clone()))?
-            std.sys.Fs.write_atomic(made, emitted.text)?
-            is_complete
-        } catch { _ => false }
-    }
-    if old.is_empty() || is_ok && blood_said([], work, ["check", old[old.len() - 1].0.clone()])?.0 == 0 { return }
-    for (made, text) in old { std.sys.Fs.write_atomic(made, text)? }
 }

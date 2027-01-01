@@ -136,20 +136,30 @@ priv fn told_code(before: Told, a: Asking, home: u64, group: Vec<Form>, params: 
     let pages: Vec<Page> = []
     let files: Vec<Vec<Form>> = []
     let line: Vec<Form> = []
+    let w = new_world(true)
     for i in 0..texts.len() {
         let all = read(texts[i].1)?
         let from = if i == 0 { mine } else { 0 }
         let old = [all[k].clone() for k in from..all.len()]
         let new: Vec<Form> = if i == home { group.clone() } else { [] }
         let forms = with_new(old, new, read_head(old)?.name)?
-        let (top, _, steps) = split_steps(expand_here(forms)?)
-        let (opened, ready) = opened_types(latest(top), steps)?
+        let (top, _, steps, _) = split_steps(expand_here(forms)?)
+        files.push(lifted_types(both(latest(top), [joined_list(top[0].at, [sym(top[0].at, "do")], steps)]))?)
+        add_names(mut w, files[i])?
+        pages.push(Page { shown: texts[i].0.clone(), below: if i == 0 { a.below.clone() } else { [] }, text: texts[i].1.clone(), head: read_head(forms)?, forms: move all })
+    }
+    // The session is the first text, but it loads after the others, so its methods win.
+    for i in 1..files.len() { add_methods(mut w, files[i])? }
+    add_methods(mut w, files[0])?
+    for i in 0..files.len() {
+        let opened = open_in(w, files[i])?
+        let last = opened.pop() ?? list(files[i][0].at, [])
+        let ready: Vec<Form> = if last.kind is .List(xs) { [xs[k].clone() for k in 1..xs.len()] } else { [] }
         if i == home {
             line.push(sym(opened[0].at, "do"))
             for s in ready { line.push(if head_name(s) == "bloonk_session/put" && s.kind is .List(xs) { xs[2].clone() } else { inline_main(s, opened) }) }
         }
-        pages.push(Page { shown: texts[i].0.clone(), below: if i == 0 { a.below.clone() } else { [] }, text: texts[i].1.clone(), head: read_head(forms)?, forms: move all })
-        files.push(move opened)
+        files[i] = move opened
     }
     let values: Map<str, bloonk.data.Val> = Map.new()
     if (try bloonk.data.read_edn(a.values)).ok() is .Some(.Map(all)) { for (k, v) in all.entries() { if k is .Text(name) { values.insert(name.clone(), v.clone()) } } }
@@ -165,9 +175,12 @@ priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home
             let .List(xs) = f.kind else { continue }
             if xs.len() < 3 { continue }
             let .Sym(name) = xs[1].kind else { continue }
+            let is_struct = head_name(f) == "defstruct" && derives_data(xs[xs.len() - 1])
+            if !is_struct && head_name(f) != "defn" { continue }
             let path = if i == 0 { name.clone() } else { "${pages[i].head.name}.${name}" }
-            if head_name(f) == "defn" { keys.insert(path.clone(), path.replace(".", ":")) }
-            if head_name(f) == "defstruct" && derives_data(xs[xs.len() - 1]) { structs.push(path.clone()) }
+            // Another file can call it by its full name, and a name from `:as` or `:refer` is in Blood's spelling or a part of it.
+            let ways = [path.clone(), "${pages[i].head.name}.${name}", "${pages[i].head.path}.${name}", "${pages[i].head.path}.${munge(name, f.at)?}"]
+            if is_struct { structs.append_move(ways.to_vec()) } else { for way in ways { keys.insert(way.clone(), path.replace(".", ":")) } }
         }
     }
     // The first round finds the functions that need more than plain data, and then each of them only says so.
@@ -434,6 +447,8 @@ priv const MOST_LEVELS: u64 = 8
 priv fn story(t: Told, s: bloonk.data.Stopped, outside: str) -> str {
     let g = t.g
     let is_outside = !outside.is_empty()
+    // The message of a `defmulti` says all, and its call is not from the user.
+    let is_told = !s.name.is_empty() && s.name != "method_number"
     // The code of a function that only asks for its whole answer.
     let from: u64 = if !s.levels.is_empty() && s.levels[0].code is .Some(n) && head_name(g.codes[n].body) == PERFORM { 1 } else { 0 }
     let call = "(${std.text.join(both([told_name(s.name)], [short(v) for v in told_args(g, s)]), " ")})"
@@ -450,14 +465,14 @@ priv fn story(t: Told, s: bloonk.data.Stopped, outside: str) -> str {
         }
         let .Some(notes) = g.notes.lookup(n) else { continue }
         let .Some((at, seen)) = notes.spots.get_cloned(l.at) else { continue }
-        if i == from && !is_outside && !s.name.is_empty() {
+        if i == from && !is_outside && is_told {
             let form = find_form(t.pages[owner.page].forms, at)
             out.push(if form is .Some(f) && form_text(f) != call && f.kind is .List(_) { "  ${cut_text(form_text(f))} is ${call}" } else { "  ${call}" })
         }
         let who = if g.codes[n].is_inner { "${g.codes[n].name}${if owner.name.is_empty() { "" } else { " in ${owner.name}" }}, " } else if owner.name.is_empty() { "" } else { "${owner.name}, " }
         levels.push("  at ${who}${place_in_page(t.pages[owner.page], at)}${told_locals(notes, l, seen)}")
     }
-    if out.is_empty() && !s.name.is_empty() { out.push("  ${call}") }
+    if out.is_empty() && is_told { out.push("  ${call}") }
     let n = levels.len()
     // The user sees this line already.
     if out.is_empty() && n == 1 && levels[0].starts_with("  at ${t.pages[0].shown}:") && !levels[0].contains("\n") { return "" }

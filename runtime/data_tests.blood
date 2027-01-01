@@ -75,6 +75,17 @@ test "each core function can be a value" {
     }
 }
 
+test "the number of the method for a value" {
+    let all = read_edn("[[:sq 1] [:shape 1] :shape nil]")?
+    let below = read_edn("{:circle #{:shape} :sq #{:shape}}")?
+    let cases: Vec<(str, i64)> = [("[:sq 1]", 0), ("[:circle 1]", 1), ("[:circle 2]", -1), ("(:circle 1)", -1), ("(:shape 1)", 1), (":circle", 2), ("nil", 3)]
+    for (v, want) in cases {
+        assert method_number("m", read_edn(v)?, all, read_edn(r#"["" "" "3" ""]"#)?, below)? == Val.Int(want)
+    }
+    let failed = (try method_number("m", read_edn(":sq")?, read_edn("[:shape :sq]")?, read_edn(r#"["1" ""]"#)?, below)).err()
+    assert failed is .Some(e) && e.message == "`m` has two methods for `:sq`: `:shape` and `:sq`. Say which one is better with `prefer-method`"
+}
+
 test "sets" {
     let s = read_edn("#{1 2}")?
     assert set_from([.Int(2), .Int(1), .Int(2)]) == s && disj(s, [.Int(1), .Int(9)])? == set_from([.Int(2)])

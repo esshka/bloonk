@@ -1,0 +1,29 @@
+(ns demo.main (:require [demo.my-shapes :as s :refer [total label]] [demo.squares :as q :refer [when-square]]))
+
+(defenum Kind Round Flat {:derive [Eq Data]})
+
+; The same values as in `demo.squares`: this file is the later one, so it wins.
+(defmethod s/name-of Kind/Round [_] :my-round)
+(defmethod s/area 'square [_] :my-symbol)
+; `demo.squares` does not need this file, and all the same this counts there.
+(derive ::my-square ::s/square)
+(prefer-method s/corners ::q/four ::s/shape)
+(defmethod s/area :line [x] 0)
+(extend-protocol s/Has-Label
+  nil (label [_] "nothing")
+  Object (label [x] (str "thing " x)))
+
+; A value with methods for the protocol of another file, which calls them there.
+(defn boxed [x]
+  (reify s/Has-Label (label [_] (str "a box with " (label x))) (greet [_ word] [word x])))
+
+(defn main []
+  (println (s/area {:shape :square :w 3}) (map s/area [{:shape [:a 1]} {:shape 'square}]) (map s/name-of [(q/round) Kind/Round Kind/Flat]))
+  (println (total [{:shape :circle :r 1} {:shape :pair :a {:shape :square :w 2} :b {:shape :line}}]))
+  (println (map label [(q/->Square-One 4) (s/->Dot 1) nil 7]) (s/greet (q/->Square-One 5)))
+  (s/show {:shape :square :w 6})
+  (println (map s/corners [::my-square ::s/shape [::my-square 1]]) (map s/is-shape [::my-square ::other]) (when-square ::s/square 1) (when-square ::my-square 1))
+  (println (instance? q/Square-One (q/->Square-One 1)) (instance? s/Dot 1) (satisfies? s/Has-Label 1))
+  (println (s/labels [(boxed 7) (q/boxed-too (boxed 1))]) (s/greet (q/boxed-too 5) "yo")))
+
+(deftest squares (is (= (s/area {:shape :square :w 3}) 9)))

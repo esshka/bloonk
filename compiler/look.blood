@@ -22,14 +22,11 @@ priv fn look_of(group: Vec<Form>, forms: Vec<Form>) -> Option<(str, str)> fails 
     fail problem(group[0].at, "write this as `(${word} name)`")
 }
 
-/// True when the code in `forms` has no function with this name.
-priv fn is_free_word(forms: Vec<Form>, word: str) -> bool fails { Error } { !top_names(forms).contains(word) && referred(read_head(forms)?.aliases, word) is .None }
-
 /// The answer. `pages[0]` is the session, and its names need no namespace.
 priv fn look(at: Pos, word: str, name: str, pages: Vec<Page>) -> str fails { Error } {
     let path = full_path(name, pages[0])
     let found: Option<(u64, Form)> = .None
-    for i in 0..pages.len() { for f in pages[i].forms { if found is .None && defines(f) is .Some(own) && "${pages[i].head.name}.${own}" == path { found = .Some((i, f.clone())) } } }
+    for i in 0..pages.len() { for f in pages[i].forms { if found is .None && head_name(f) != "defmethod" && !is_extension(f) && defines(f) is .Some(own) && full_path(own, pages[i]) == path { found = .Some((i, f.clone())) } } }
     let .Some((n, f)) = found else {
         fail problem(at, if is_core(name) { "`${name}` is from Clojure, and works as it does there" } else if name.contains(".") || name.contains("/") { "`${name}` is not in the `.bloonk` files here: for code of Blood, use `blood show ${unalias(pages[0].head.aliases, name)}`" } else { "`${name}` is not defined here" })
     }
@@ -38,7 +35,7 @@ priv fn look(at: Pos, word: str, name: str, pages: Vec<Page>) -> str fails { Err
     let out: Vec<str> = []
     for p in pages {
         for g in p.forms {
-            if g.at == f.at && p.shown == pages[n].shown { continue }
+            if g.at == f.at && p.shown == pages[n].shown || head_name(g) == REIFIED { continue }
             let hidden: Vec<str> = []
             note_locals(g, mut hidden)
             let uses: Vec<Form> = []
@@ -49,9 +46,10 @@ priv fn look(at: Pos, word: str, name: str, pages: Vec<Page>) -> str fails { Err
     if out.is_empty() { "nothing here uses `${name}`" } else { std.text.join(out, "\n") }
 }
 
+/// In the spelling of Blood.
 priv fn full_path(name: str, p: Page) -> str {
-    if referred(p.head.aliases, name) is .Some(path) { return path.clone() }
-    if name.contains("/") || name.contains(".") { unalias(p.head.aliases, name) } else { "${p.head.name}.${name}" }
+    let full = referred(p.head.aliases, name) ?? if name.contains("/") || name.contains(".") { unalias(p.head.aliases, name) } else { "${p.head.path}.${name}" }
+    (try path(full, Pos { line: 1, col: 1 })).ok() ?? full
 }
 
 /// The name that a form at the top gives to something, also for a test.

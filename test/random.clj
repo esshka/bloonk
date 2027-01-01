@@ -10,6 +10,7 @@
 
 (let [[bloonk seed total] *command-line-args*]
   (def bloonk (.getAbsolutePath (io/file bloonk)))
+  (def inside? (= bloonk "inside"))
   (def file (when-not (parse-long seed) (read-string (str "[" (slurp seed) "\n]"))))
   (def random (java.util.Random. (or (parse-long seed) 0)))
   (def total (if file (count file) (parse-long total))))
@@ -183,9 +184,21 @@
              (list 'cond-> (list 'same (m)) (expr :bool env (dec d)) (list 'assoc :b (expr :int env (dec d)))) (list 'into (m) [[:c (expr :int env (dec d))]])
              {(pick [:a :b]) (expr :int env (dec d)) :c (expr :int env (dec d))}))))
 
+(defn value-with-methods
+  "The answer of a method of a `reify`, whose code can use the locals around it."
+  [kind env d]
+  (let [other (pick [:int :str :bool :vec :map]) n (gensym "n") m (gensym "m") k (gensym "k") x #(expr kind % (dec d))]
+    (one-of (list 'area (list 'reify 'Shape (list 'area '[_] (x env))))
+            (list 'let [n (expr other env (dec d)) m (list 'reify 'Shape (list 'area '[_] (x (assoc env n other))))] (list 'area m))
+            (list 'area (list 'scale (list 'reify 'Shape (list 'scale ['_ n] (list 'reify 'Shape (list 'area '[_] (x (assoc env n other)))))) (expr other env (dec d))))
+            (list 'scale (list 'reify 'Shape (list 'scale [m n k] (list 'if (list '< n 1) k (list 'recur (list 'dec n) (x (assoc env n :int k kind))))) (list 'area [m] 1)) (.nextInt random 4) (x env))
+            (list 'scale (list 'reify 'Shape (list 'scale [m {:keys [n] :or {n (expr other env (dec d))}}] (x (assoc env n other)))) {})
+            (list 'first (list 'map 'area (list 'map (list 'fn [n] (list 'reify 'Shape (list 'area '[_] (x (assoc env n :int))))) (expr :vec env (dec d))))))))
+
 (defn any-kind [kind env d]
   (let [x #(expr kind env (dec d)) n (gensym "n") e (gensym "e") other (pick [:int :str :bool :vec :map])]
-    (one-of (list 'if (expr :bool env (dec d)) (x) (x))
+    (if (and (not inside?) (chance 12)) (value-with-methods kind env d)
+     (one-of (list 'if (expr :bool env (dec d)) (x) (x))
            (list 'let [n (expr other env (dec d))] (expr kind (assoc env n other) (dec d)))
            (let [a (gensym "a") b (gensym "b") m (gensym "m") inner (assoc env a :int b :int m :map)]
              (list 'let [(pick [{:keys [a b] :or {a (.nextInt random 9) b 1} :as m} {a :a b :b :or {b (.nextInt random 9) a 2} :as m}])
@@ -215,7 +228,7 @@
            (list 'doto (x) (list 'vector 1))
            (list 'try (x) (list 'catch 'Exception e (x)))
            (list 'try (list 'if (expr :bool env (dec d)) (list 'throw (list 'ex-info "no" {:n (expr :int env (dec d))})) (x))
-                 (list 'catch 'Exception e (x)) (list 'finally nil)))))
+                 (list 'catch 'Exception e (x)) (list 'finally nil))))))
 
 (defn expr [kind env d]
   (cond
@@ -233,7 +246,13 @@
 
 (def twice "A transducer of the user." "(defn twice [rf] (fn ([] (rf)) ([a] (rf a)) ([a x] (let [b (rf a x)] (if (reduced? b) b (rf b x))))))")
 
-(def exprs (or file (vec (repeatedly total #(expr :any {} (inc (.nextInt random 5)))))))
+(def shape "A protocol for `reify`." "(defprotocol Shape (area [this]) (scale [this n] [this n m]))")
+
+(def exprs (if file
+             ;; The text of a Blood function has no protocols.
+             (vec (if inside? (remove (fn [x] (some '#{area scale reify} (tree-seq coll? seq x))) file) file))
+             (vec (repeatedly total #(expr :any {} (inc (.nextInt random 5)))))))
+(def total (count exprs))
 
 (defn in-clojure [x]
   (binding [*ns* (create-ns 'random.clojure)]
@@ -241,8 +260,11 @@
     (require '[clojure.string :as str])
     (eval '(defn same [x] x))
     (eval (read-string twice))
+    (eval (read-string shape))
     (try (let [out (eval x)] (if (seq? out) (vec out) out))
-         (catch Exception _ :failed))))
+         (catch Exception _ :failed)
+         ;; A `reify` without the method.
+         (catch AbstractMethodError _ :failed))))
 
 (def folder (.toFile (java.nio.file.Files/createTempDirectory "bloonk-random" (make-array java.nio.file.attribute.FileAttribute 0))))
 
@@ -251,12 +273,12 @@
         code (map-indexed (fn [i x] (str "(defn e" i " []\n  " (pr-str x) ")\n")) xs)
         lines (map (fn [i] (str "  (println (pr-str (try (e" i ") (catch Exception _ :failed))))\n")) (range (count xs)))]
     (spit (io/file folder "package.blood") "Package { name: \"random\" }")
-    (spit file (str "(ns random.main (:require [clojure.string :as str]))\n(defn same [x] x)\n" twice "\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
+    (spit file (str "(ns random.main (:require [clojure.string :as str]))\n(defn same [x] x)\n" twice "\n" shape "\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
     (sh bloonk "run" (.getPath file))))
 
 (defn on-the-page [xs]
   (let [line (fn [x] (pr-str (list 'try x '(catch Exception _ :failed))))]
-    (update (sh bloonk "repl" :in (str/join "\n" (list* "(require '[clojure.string :as str])" "(defn same [x] x)" twice (map line xs)))) :out str/replace-first "nil\n#'user/same\n#'user/twice\n" "")))
+    (update (sh bloonk "repl" :in (str/join "\n" (list* "(require '[clojure.string :as str])" "(defn same [x] x)" twice shape (map line xs)))) :out str/replace-first "nil\n#'user/same\n#'user/twice\n#'user/Shape\n" "")))
 
 (def too-deep (atom #{}))
 
@@ -280,7 +302,7 @@
       (if (or (empty? deep) (seq @too-deep)) done
           (do (swap! too-deep into deep) (inside xs))))))
 
-(let [{:keys [exit out err]} ((cond (str/ends-with? bloonk "play.mjs") on-the-page (str/ends-with? bloonk "/inside") inside :else in-bloonk) exprs)
+(let [{:keys [exit out err]} ((cond (str/ends-with? bloonk "play.mjs") on-the-page inside? inside :else in-bloonk) exprs)
       want (mapv in-clojure exprs)
       got (if (zero? exit) (mapv edn/read-string (str/split-lines out)) [])
       wrong (when (zero? exit) (remove (fn [i] (or (@too-deep i) (= (want i) (get got i ::nothing)))) (range total)))]

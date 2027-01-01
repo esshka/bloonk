@@ -36,6 +36,20 @@
 
 (defn birthday [user] (update user :age inc))
 
+; A value with methods and no type of its own. Its code sees the locals around it.
+(defn ring [outer inner]
+  (let [size (fn [r] (* 3 r r))]
+    (reify Shape
+      (area [_] (- (size outer) (size inner)))
+      (scale [_ n] (ring (* n outer) (* n inner)))
+      Named
+      (label [_] (str "a ring from " inner " to " outer)))))
+
+; A `recur` in a method gives all values but the first one.
+(defrecord Halves [least]
+  Shape
+  (scale [_ n] (if (<= n least) n (recur (quot n 2)))))
+
 (deftest methods-by-type
   (is (= (area (->Rect 2 3)) 6))
   (is (= (area [(->Rect 2 3) (->Circle 1) "four" nil]) 13))
@@ -43,6 +57,14 @@
   (is (= (scale (->Rect 2 3) 1 5) (->Rect 2 15)))
   (is (= (map label [(->Circle 2) 5]) ["a circle of 2" "a thing: 5"]))
   (is (thrown? Exception (area :no-shape))))
+
+(deftest a-value-with-methods
+  (is (= (map area [(ring 3 1) (scale (ring 3 1) 2) "four"]) [24 96 4]))
+  (is (= (label (ring 3 1)) "a ring from 1 to 3"))
+  (is (satisfies? Shape (ring 3 1)))
+  (is (= [(map? (ring 3 1)) (:inner (ring 3 1))] [false nil]))
+  (is (= (scale (->Halves 3) 20) 2))
+  (is (thrown? Exception (count (ring 3 1)))))
 
 (deftest a-record-is-a-map
   (let [ann (->User "Ann" 41)]

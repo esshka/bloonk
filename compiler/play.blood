@@ -109,11 +109,12 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
     let whole = with_new(old, group, "user")?
     let aliases = read_head(whole)?.aliases
     for f in group { refuse(f, true, aliases)? }
-    let (top, names, steps) = split_steps(expand_here(whole)?)
+    let (top, names, steps, is_extended) = split_steps(expand_here(whole)?)
     let is_step = [false for _ in top]
     for s in steps { top.push(s.clone()); is_step.push(true) }
     let opened = with_effects(top, ["perform", "handle"])?
     steps = [opened[i].clone() for i in 0..opened.len() if is_step[i]]
+    let kept = kept_types(group, top, steps)?
     let (functions, ready_steps) = opened_types(latest([opened[i].clone() for i in 0..opened.len() if !is_step[i]]), steps)?
     top = functions
     steps = ready_steps
@@ -136,7 +137,7 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
             if i + 1 == steps.len() { out.push("${bloonk.data.edn(v)}\n") }
         }
     }
-    if !names.is_empty() || group.any({ f => head_name(f) == "def" || is_require(f) || is_extension(f) }) { session = "${session.trim_end()}\n${group_text(line, mine, group)}" }
+    if !names.is_empty() || is_extended || group.any({ f => head_name(f) == "def" || is_require(f) }) { session = "${session.trim_end()}\n${group_text(line, mine, group)}${kept}" }
     for name in names { out.push("#'user/${name}\n") }
     if names.is_empty() && steps.is_empty() { out.push("nil\n") }
     true
@@ -178,7 +179,8 @@ priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>, why: str = "needs the
             }
             if is_top && head == "defn" && items.len() > 1 && is_sym(items[1], "main") { fail problem(f.at, "`main` ${why}") }
             for i in 0..items.len() {
-                let x = items[i]
+                // The compiler reads `:hierarchy (atom h)`, and makes no atom.
+                let x = if head == "defmulti" && i > 3 && head_name(items[i]) == "atom" && items[i].kind is .List(parts) && parts.len() == 2 { parts[1] } else { items[i] }
                 // `{:needs [..]}` and `{:pre [..]}`. A map at the end is the value of the function.
                 if (head == "defn" || i > 0 && items[0].kind is .Vector(_)) && i + 1 < items.len() && x.kind is .Map(options) && !options.is_empty() && !is_tasks_option(options) { fail problem(x.at, "an option of a function ${why}") }
                 refuse(x, false, aliases, why)?

@@ -89,6 +89,45 @@ pub fn no_list(name: str, args: Val) -> Bad { wrong_count(if name.is_empty() { "
 /// The failure of a `defmulti` with no method for `kind`.
 pub fn no_method(name: str, kind: Val) -> Bad { bad("`${name}` has no method for `${edn(kind)}`") }
 
+/// The failure of a `defmulti` when two methods fit, and none of them is better.
+pub fn many_methods(name: str, kind: Val, both: str) -> Bad { bad("`${name}` has two methods for `${edn(kind)}`: ${both}. Say which one is better with `prefer-method`") }
+
+/// The place of the method for `v`, or -1. `all` has the values of the methods, the better ones first, and `rivals` the places of
+/// the later ones that are not worse than each of them, such as "2 5". `parents` has the tags right above a tag.
+pub fn method_number(name: str, v: Val, all: Val, rivals: Val, parents: Val) -> Val fails { Bad } {
+    let .Vector(values) = all else { return .Int(-1) }
+    let above: Map<Val, Set<Val>> = Map.new()
+    note_above(v, parents, mut above)
+    let found = for i in 0..values.len() { if fits(v, values[i], above) { break i } } else { return .Int(-1) }
+    if rivals is .Vector(lists) && lists[found] is .Text(places) {
+        for p in places.split(" ") {
+            let j = (try std.num.parse_u64(p)).ok() ?? continue
+            if fits(v, values[j], above) { fail many_methods(name, v, "`${edn(values[found])}` and `${edn(values[j])}`") }
+        }
+    }
+    .Int(found.to_i64())
+}
+
+/// Adds all that is above `v`, or above its parts.
+priv fn note_above(v: Val, parents: Val, mut above: Map<Val, Set<Val>>) {
+    if v is .Vector(xs) { for x in xs { note_above(x, parents, mut above) } }
+    let .Map(m) = parents else { return }
+    if above.contains(v) || !(m.get_view(v) is .Some(_)) { return }
+    let out: Set<Val> = Set.new()
+    let todo: Vec<Val> = [v.clone()]
+    while (try todo.pop()).ok() is .Some(x) {
+        if m.get_view(x) is .Some(.Set(tags)) { for tag in tags.items_view() { if out.insert(tag.clone()) { todo.push(tag.clone()) } } }
+    }
+    above.insert(v.clone(), move out)
+}
+
+/// As `isa?`: a list is equal to a vector, but it has no parts.
+priv fn fits(v: Val, value: Val, above: Map<Val, Set<Val>>) -> bool {
+    if v == value { return true }
+    if v is .Vector(xs) && value is .Vector(ys) { return xs.len() == ys.len() && !(for i in 0..xs.len() { if !fits(xs[i], ys[i], above) { break true } } else { false }) }
+    above.get_view(v) is .Some(tags) && tags.contains(value)
+}
+
 pub fn same(a: Val, b: Val) -> bool { a == b }
 
 priv fn wrong_count(name: str, count: u64) -> Bad { bad("`${name}` cannot take ${count} values") }

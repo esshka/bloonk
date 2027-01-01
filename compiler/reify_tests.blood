@@ -1,0 +1,103 @@
+namespace bloonk
+
+/// The methods of the types that `code` makes, one on each line. `P` is a protocol with `f`, `g` and `h`.
+priv fn lifted_code(code: str) -> str fails { Error } {
+    let forms = lifted_types(expand_all(read("(ns t.a) (defprotocol P (f [x]) (g [x a] [x a b])) ${code}")?, [], Map.new())?.forms)?
+    std.text.join([form_text(f) for f in forms if head_name(f) == REIFIED], "\n")
+}
+
+/// The locals that the first `reify` of `code` holds.
+priv fn held_by(code: str) -> str fails { Error } {
+    let text = lifted_code("(defn mk [a b] ${code})")?
+    text[text.find("[") ?? 0..(text.find("]") ?? 0) + 1].clone()
+}
+
+test "a reify becomes a type and a value" {
+    let forms = lifted_types(read("(ns my-app.x) (defprotocol P (f [x])) (defn mk [r n :- i64] [(reify P (f [_] (* r n))) (reify P (f [this] this))])")?)?
+    assert [form_text(forms[i]) for i in 2..forms.len()] == [
+        "(bloonk-reified mk/reify-1 [r n :- i64] P (f [_] (* r n)))", "(bloonk-reified mk/reify-2 [] P (f [this] this))",
+        "(defn mk [r n :- i64] [(bloonk.data/reified \"my_app.x.mk/reify-1\" {:r r :n n}) (bloonk.data/reified \"my_app.x.mk/reify-2\" {})])",
+    ]
+    let opened = std.text.join([form_text(f) for f in open_alone(forms)?], "\n")
+    assert opened.contains("(defn f-for-mk-reify-1 [bloonk-arg0] (let [r (bloonk.data/held_in bloonk-arg0 :r) n :- i64 (bloonk.data/held_in bloonk-arg0 :n)] (* r n)))")
+    assert opened.contains("(if (bloonk.data/has_type bloonk-arg1 \"my_app.x.mk/reify-1\") (f-for-mk-reify-1 bloonk-arg1)")
+    // Nothing is left to do for the forms that are open.
+    assert std.text.join([form_text(f) for f in lifted_types(forms)?], "\n") == std.text.join([form_text(f) for f in forms], "\n")
+}
+
+test "a reify holds the locals that its code uses" {
+    for (code, want) in [
+        ("(reify P (f [_] a))", "[a]"), ("(reify P (f [a] a))", "[]"), ("(reify P (f [_] '(a b)))", "[]"), ("(reify P (g [_ a] [a b]) (g [_ b c] a))", "[a b]"),
+        ("(reify P (f [_] (a b/c :a)))", "[a b]"), ("(reify P (f [_] (let [a b b 1] [a b])))", "[b]"), ("(reify P (f [_] (let [a a] a)))", "[a]"),
+        ("(reify P (f [_] (loop [a 1] (recur a))))", "[]"), ("(reify P (f [_] (fn [a & b] [a b])))", "[]"), ("(reify P (f [_] (fn a ([b] (a b)) ([b c] c))))", "[]"),
+        ("(reify P (f [_] (if-let [a b] a 1)))", "[b]"), ("(reify P (f [_] (if-let [a 1] a a)))", "[a]"), ("(reify P (f [_] (try 1 (catch E a a))))", "[]"),
+        ("(reify P (f [_] (match 1 {:x a} a (or 1 2) (or b 1) S/T b)))", "[b]"), ("(reify P (g [_ {:keys [a] :or {a b}}] a))", "[b]"), ("(reify P (g [_ {a b}] a))", "[b]"),
+        ("(reify P (g [_ [a :as b]] [a b]))", "[]"), ("(reify P (g [_ x :- a] x))", "[]"), ("(reify P (f [_] (a (reify P (g [_ a] b)))))", "[b]"),
+        ("(let [{:keys [c] d :d :or {c 1} :as e} a [i & j] b] (reify P (f [_] [c d e i j])))", "[c d e i j]"), ("(let [a 1 c :- i64 2] (reify P (f [_] (+ a c))))", "[a c :- i64]"),
+        ("(loop [i 0] (reify P (f [_] i)))", "[i]"), ("(match a {:k x} (reify P (f [_] [x b])))", "[b x]"), ("(fn go [x] (reify P (f [_] (go x))))", "[go x]"),
+        ("(sandbox a (:run [x] (reify P (f [_] [x a]))))", "[a x]"), ("(for [x a :let [y x]] (reify P (f [_] y)))", "[y]"),
+    ] { if held_by(code)? != want { assert "${code}: ${held_by(code)?}" == want } }
+}
+
+test "each form with a name for a value can have a reify" {
+    let text = lifted_code("(defmethod m :a [x] (reify P (f [_] x))) (defrecord R [w] P (f [_] (reify P (f [_] w)))) (extend-type String P (g [s {:keys [k]}] (reify P (f [_] [s k]))))
+        (deflayer L [n :- i64] :- S {:let [q 1]} (get [x] (reify P (f [_] [n q x])))) (defn two ([a] (reify P (f [_] a))) ([a b] (reify P (f [_] b)))) (deftest t (let [z 1] (reify P (f [_] z))))")?
+    let heads = [line[..(line.find("]") ?? 0) + 1].clone() for line in text.lines()]
+    assert heads.len() == 7
+    for (i, want) in [(0u64, "m/reify-1 [x]"), (1, "R/reify-1 [w]"), (3, "L/reify-1 [n :- i64 q x]"), (4, "two/reify-1 [a]"), (5, "two/reify-2 [b]"), (6, "t/reify-1 [z]")] { assert heads[i] == "(bloonk-reified ${want}" }
+    // Code with no name of its own gets one from what it does.
+    assert heads[2].starts_with("(bloonk-reified line/reify-") && heads[2].ends_with(" [s k]")
+}
+
+test "a reify in another one" {
+    assert lifted_code("(defn mk [a b] (reify P (f [this] (reify P (f [_] [a this])))))")?
+        == "(bloonk-reified mk/reify-2 [a this] P (f [_] [a this]))\n(bloonk-reified mk/reify-1 [a] P (f [this] (bloonk.data/reified \"t.a.mk/reify-2\" {:a a :this this})))"
+}
+
+test "a name of the user wins over the form" {
+    assert lifted_code("(defn reify [x y] x) (defn f [] (reify 1 2))")? == ""
+    assert lifted_code("(defn f [reify] (reify 1 2)) (defn h [] (let [reify inc] (reify 1)))")? == ""
+    assert lifted_code("(defn f [x] (let [reify (reify P (f [_] x))] (reify 1)))")? == "(bloonk-reified f/reify-1 [x] P (f [_] x))"
+    let forms = read("(ns t.a (:require [t.b :refer [reify]])) (defn f [] (reify P (f [_] 1)))")?
+    assert form_text(lifted_types(forms)?[1]) == form_text(forms[1])
+}
+
+test "recur in a record and in a reify does not give the first value" {
+    let text = std.text.join([form_text(f) for f in open_alone(read("(ns t.a) (defprotocol P (g [x a] [x a b])) (defrecord R [r] P (g [_ n] (if n r (recur 1))) (g [t {:keys [k] :or {k r}} n :- i64] (recur {} 2)))
+        (defn mk [r] (reify P (g [this n] (recur r)))) (extend-type String P (g [s n] (recur s n)))")?)?], "\n")
+    assert text.contains("(defn g-for-R ([bloonk-arg0 n] (let [r (:r bloonk-arg0)] (loop [n n] (if n r (recur 1))))) ([t bloonk-arg1 n :- i64] (let [r (:r t)] (loop [bloonk-arg1 bloonk-arg1 n :- i64 n] (let [{:keys [k] :or {k r}} bloonk-arg1] (recur {} 2))))))")
+    assert text.contains("(defn g-for-mk-reify-1 [this n] (let [r (bloonk.data/held_in this :r)] (loop [n n] (recur r))))") && text.contains("(defn g-for-String [s n] (recur s n))")
+}
+
+test "what a reify refuses" {
+    let start = "(defprotocol P (f [x]) (g [x a]))\n(defn h [a] "
+    assert refused("${start}(reify))").contains("write this as `(reify Protocol (method [this] ..))`")
+    assert refused("${start}(reify Q (f [_] 1)))").contains("there is no `(defprotocol Q ..)` in this file")
+    assert refused("${start}(reify P (k [_] 1)))").contains("the protocol `P` has no method `k`")
+    assert refused("${start}(reify P (f [_ x] 1)))").contains("`f` of `P` takes 1 values here, and not 2")
+    assert refused("${start}(reify P (f ([_] 1))))").contains("in a `reify`, each list of parameters stands alone: `(f [this] ..) (f [this x] ..)`")
+    assert refused("${start}(reify (f [_] 1)))").contains("the name of a protocol comes before its methods")
+    assert refused("${start}(reify Object (toString [_] \"\")))").contains("methods of `Object`")
+    assert refused("${start}(let [x (atom 1)] (reify P (f [_] @x))))").contains("a `reify` cannot hold the atom `x`: read it first, `(let [now @x] (reify ..))`")
+    assert refused("${start}(let [x (ref 1)] (reify P (f [_] @x))))").contains("a `reify` cannot hold the ref `x`")
+    assert refused("${start}(try 1 (catch Exception e (reify P (f [_] (ex-data e))))))").contains("a `reify` cannot hold the failure `e`: read it first, `(let [now (ex-data e)] (reify ..))`")
+    assert refused("(defprotocol P (f [x])) (defn h ([a] 1) ([x :- (Vec T) y] {:types [T]} (reify P (f [_] x))))").contains("a `reify` cannot hold `x`, a value of a type from `:types`, and here this is `T`")
+    // A user can have a function with this name.
+    assert lifted_code("(defn atom [x] x) (defn mk [] (let [a (atom 1)] (reify P (f [_] a))))")? == "(bloonk-reified mk/reify-1 [a] P (f [_] a))"
+}
+
+test "a session keeps the types of its values" {
+    let ns = read("(ns t.a) (defprotocol P (f [x]))")?
+    let group = read("(def b 1)")?
+    let kept = kept_types(group, ns, read("(let [k 5] (reify P (f [_] k)))")?)?
+    assert kept.starts_with("(bloonk-reified line/reify-") && kept.ends_with(" [k] P (f [_] k))\n")
+    // Other code has another name, and equal code has the same one.
+    assert kept_types(group, ns, read("(let [k 6] (reify P (f [_] k)))")?)? == kept && kept_types(group, ns, read("(let [k 5] (reify P (f [_] [k])))")?)? != kept
+    assert kept_types(read("(f 1)")?, ns, read("(reify P (f [_] 1))")?)? == "" && kept_types(group, both(ns, read("(bloonk-value reify)")?), read("(reify P (f [_] 1))")?)? == ""
+    assert is_definition(read(kept)?[0]) && is_extension(read(kept)?[0])
+}
+
+test "a short name of another file is no local" {
+    let forms = lifted_types(read("(ns t.a (:require [clojure.string :as str])) (defprotocol P (f [x])) (defn mk [x] (try x (catch Exception str (reify P (f [_] (str/trim x))))))")?)?
+    assert form_text(forms[2]) == "(bloonk-reified mk/reify-1 [x] P (f [_] (str/trim x)))"
+}

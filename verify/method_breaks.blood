@@ -1,0 +1,211 @@
+/// The breaks of `mutants.blood` for methods: in other files, for tags, and in a `reify`.
+namespace verified.mutants
+
+fn method_breaks() -> Vec<Break> { [
+    Break {
+        what: "a file calls a method of another file as its own", file: "compiler/open.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"{ return "${head.name}/${name}" }"#,
+        broken: r#"{ return name.clone() }"#,
+    },
+    Break {
+        what: "the first file with a method for a value wins", file: "compiler/multi.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"if places.lookup(m.key) is .Some(i) { all[i] = new }"#,
+        broken: r#"if places.lookup(m.key) is .Some(_) { () }"#,
+    },
+    Break {
+        what: "the first file with a method for a type wins", file: "compiler/record.blood", check: .Files(2),
+        right: r#"        t.last.insert("${e.protocol} ${e.ty}", i)
+"#,
+        broken: r#"        if !t.last.contains("${e.protocol} ${e.ty}") { t.last.insert("${e.protocol} ${e.ty}", i) }
+"#,
+    },
+    Break {
+        what: "a type gets a missing method from `Object`", file: "compiler/record.blood", check: .Files(1),
+        right: r#"{ missing.push(ty.clone()); continue }"#,
+        broken: r#"{ continue }"#,
+    },
+    Break {
+        what: "the first one of two equal values wins", file: "compiler/multi.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"            let m = others[i]
+"#,
+        broken: r#"            let m = others[others.len() - 1 - i]
+"#,
+    },
+    Break {
+        what: "a story takes the methods of other files before the ones of the session", file: "compiler/why.blood", check: .Laws("compiler/why_tests.blood"),
+        right: r#"    for i in 1..files.len() { add_methods(mut w, files[i])? }
+    add_methods(mut w, files[0])?
+"#,
+        broken: r#"    for f in files { add_methods(mut w, f)? }
+"#,
+    },
+    Break {
+        what: "the methods of the session are not in its other files", file: "compiler/session.blood", check: .Dev,
+        right: r#"std.text.join(forms_for_others(source.head, mine_opened, needed), "\n")"#,
+        broken: r#"forms_for_others(source.head, mine_opened, needed).len() * 0"#,
+    },
+    Break {
+        what: "a file does not get the signatures that another one has now", file: "compiler/circle.blood", check: .Files(1),
+        right: r#"            is_same = false
+            note_signatures("#,
+        broken: r#"            note_signatures("#,
+    },
+    Break {
+        what: "a wrong name of a record in another file is no mistake", file: "compiler/record.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"if !t.is_whole && !t.homes"#,
+        broken: r#"if true || !t.homes"#,
+    },
+    Break {
+        what: "of two methods for a tag, the worse one wins", file: "compiler/hierarchy.blood", check: .Laws("compiler/hierarchy_tests.blood"),
+        right: r#"if wins(t, said, methods[i], methods[best]) && !wins(t, said, methods[best], methods[i]) { best = i }"#,
+        broken: r#"if !wins(t, said, methods[i], methods[best]) && wins(t, said, methods[best], methods[i]) { best = i }"#,
+    },
+    Break {
+        what: "a worse method for a vector comes first", file: "compiler/hierarchy.blood", check: .Methods(1),
+        right: r#"if is_better && !is_worse { worse[i].push(j); waits[j] += 1 }"#,
+        broken: r#"if is_better && !is_worse { worse[j].push(i); waits[i] += 1 }"#,
+    },
+    Break {
+        what: "two methods that fit are no failure", file: "runtime/function.blood", check: .Methods(4),
+        right: r#"if fits(v, values[j], above) { fail"#,
+        broken: r#"if false && fits(v, values[j], above) { fail"#,
+    },
+    Break {
+        what: "nobody sees that two methods can meet", file: "compiler/hierarchy.blood", check: .Methods(4),
+        right: r#"is_tag(b) && have_child(t, tag_text(a)"#,
+        broken: r#"is_tag(b) && false && have_child(t, tag_text(a)"#,
+    },
+    Break {
+        what: "a preference does not hold for the children", file: "compiler/hierarchy.blood", check: .Laws("compiler/hierarchy_tests.blood"),
+        right: r#"(p.first == a || is_above(t, p.first, a))"#,
+        broken: r#"(p.first == a)"#,
+    },
+    Break {
+        what: "the method for `:default ::x` forgets its place in the hierarchy", file: "compiler/multi.blood", check: .Methods(4),
+        right: r#"if !is_default || is_in_tree(tree, x.value)"#,
+        broken: r#"if !is_default"#,
+    },
+    Break {
+        what: "the tags in a vector have nothing above them", file: "runtime/function.blood", check: .Laws("runtime/data_tests.blood"),
+        right: r#"for x in xs { note_above(x, parents, mut above) }"#,
+        broken: r#"for _ in xs { () }"#,
+    },
+    Break {
+        what: "`underive` forgets that a tag has another way up", file: "core/functions.blood", check: .Methods(5),
+        right: r#"bloonk.data.call(near, [x.clone()])?"#,
+        broken: r#"bloonk.data.Val.Nil"#,
+    },
+    Break {
+        what: "a tag has nothing above it that is not right above its parents", file: "compiler/hierarchy.blood", check: .Laws("compiler/hierarchy_tests.blood"),
+        right: r#"out.above[i][k] |= out.above[p][k]"#,
+        broken: r#"out.above[i][k] |= 0"#,
+    },
+    Break {
+        what: "`isa?` writes all that is above each tag", file: "compiler/hierarchy.blood", check: .Laws("compiler/hierarchy_tests.blood"),
+        right: r#"else { t.tags.parents.lookup(x) }) ?? []"#,
+        broken: r#"else { Option.Some(ancestors_of(t.tags, x).items()) }) ?? []"#,
+    },
+    Break {
+        what: "a sandbox starts code with any number of facts", file: "compiler/guest.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"for n in sizes.values() { work += n * n }"#,
+        broken: r#"for _ in sizes.values() { work += 1 }"#,
+    },
+    Break {
+        what: "two methods for functions of other files get one name", file: "compiler/multi.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"counts.insert(start.clone(), count)"#,
+        broken: r#"counts.insert(multi.clone(), count)"#,
+    },
+    Break {
+        what: "two methods for protocols of other files get one name", file: "compiler/record.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"if !names.any({ x => taken.contains(x) }) {"#,
+        broken: r#"if !names.any({ x => taken.contains(x) && false }) {"#,
+    },
+    Break {
+        what: "a method of the session for its own function makes the other files again", file: "compiler/session.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"kind_name(name) is .None && is_name_of_other(head, name) { return true }"#,
+        broken: r#"kind_name(name) is .None { return true }"#,
+    },
+    Break {
+        what: "the other files of a session call a function that its lines do not have", file: "compiler/session.blood", check: .Dev,
+        right: r#"is_sym(xs[1], NAMES)))], empty_line)"#,
+        broken: r#"is_sym(xs[1], NAMES)))], [])"#,
+    },
+    Break {
+        what: "the other files of a session do not know how its methods fail now", file: "compiler/session.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"if !names.any({ n => used.contains(n) }) { continue }"#,
+        broken: r#"if !names.is_empty() { continue }"#,
+    },
+    Break {
+        what: "the file of a dead command does nothing, and looks right", file: "compiler/signature.blood", check: .Laws("compiler/signature_tests.blood"),
+        right: r#".Code("assert false")"#,
+        broken: r#".Unit"#,
+    },
+    Break {
+        what: "after a mistake, the last good files do not come back", file: "compiler/project.blood", check: .Dev,
+        right: r#"if code != 0 { put_back(old)? }"#,
+        broken: r#"if code > 1 { put_back(old)? }"#,
+    },
+    Break {
+        what: "a fact of another file does not count", file: "compiler/hierarchy.blood", check: .Files(1),
+        right: r#"            add_fact(mut w.tags, f, false)?
+"#,
+        broken: r#"            if w.scopes[w.scopes.len() - 1].0.path == head.path { add_fact(mut w.tags, f, false)? }
+"#,
+    },
+    Break {
+        what: "a fact from a line of a REPL gets lost", file: "compiler/session.blood", check: .Session(2),
+        right: r#"is_extended = is_extended || is_after && is_extension(f)"#,
+        broken: r#"is_extended = is_extended && is_extension(f)"#,
+    },
+    Break {
+        what: "a value of a `reify` gets the code of a later line", file: "compiler/reify.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"if l.owner == NO_OWNER { std"#,
+        broken: r#"if l.owner == NO_OWNER && l.count == 0 { std"#,
+    },
+    Break {
+        what: "the page forgets the types of its values", file: "compiler/play.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"group_text(line, mine, group)}${kept}""#,
+        broken: r#"group_text(line, mine, group)}""#,
+    },
+    Break {
+        what: "a local that a `reify` does not hold is nil", file: "runtime/record.blood", check: .Laws("runtime/lazy_tests.blood"),
+        right: r#"found ?? fail bad("this value is from a `reify` that has changed: make it again")"#,
+        broken: r#"found ?? .Nil"#,
+    },
+    Break {
+        what: "in a transaction, everybody sees what a `reify` holds", file: "runtime/held.blood", check: .Laws("runtime/held_tests.blood"),
+        right: r#".Reified(r) => Held.Reified("#,
+        broken: r#".Reified(r) => Held.Record("#,
+    },
+    Break {
+        what: "`recur` in a method gives the first value again", file: "compiler/record.blood", check: .Laws("compiler/reify_tests.blood"),
+        right: r#"if k > 0 { add_binding(mut again"#,
+        broken: r#"if k >= 0 { add_binding(mut again"#,
+    },
+    Break {
+        what: "the last part of an `if-let` sees its name", file: "compiler/reify.blood", check: .Laws("compiler/reify_tests.blood"),
+        right: r#"if word == "if-let" && i > 2 { seen }"#,
+        broken: r#"if word == "if-let" && i > 3 { seen }"#,
+    },
+    Break {
+        what: "a `reify` does not hold what an inner one needs", file: "compiler/reify.blood", check: .Laws("compiler/reify_tests.blood"),
+        right: r#"for i in s.level..l.held.len() {"#,
+        broken: r#"for i in l.held.len() - 1..l.held.len() {"#,
+    },
+    Break {
+        what: "the form `reify` wins over a function of the user", file: "compiler/reify.blood", check: .Laws("compiler/reify_tests.blood"),
+        right: r#"|| has_own(forms, "reify")? {"#,
+        broken: r#"|| forms.is_empty() {"#,
+    },
+    Break {
+        what: "the value of a `reify` leaves its sandbox", file: "compiler/guest.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"if bloonk.data.has_reified(v) { .Err"#,
+        broken: r#"if bloonk.data.has_reified(v) && r is .Err(_) { .Err"#,
+    },
+    Break {
+        what: "all values of one `reify` have the same hash", file: "runtime/data.blood", check: .Laws("runtime/lazy_tests.blood"),
+        right: r#".Record(r) | .Reified(r) => mix(r.view().name.hash(), entries_hash(r.view().fields)),"#,
+        broken: r#".Record(r) => mix(r.view().name.hash(), entries_hash(r.view().fields)),
+            .Reified(r) => r.view().name.hash(),"#,
+    },
+] }

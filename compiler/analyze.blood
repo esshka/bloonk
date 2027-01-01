@@ -37,7 +37,7 @@ priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.c
 /// `others` are the functions with more than one list of parameters in the other files.
 pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = []) -> Module fails { Error } {
     let head = read_head(whole)?
-    let (forms, lists) = split_lists(head.path, open_multis(open_records(whole)?)?)?
+    let (forms, lists) = split_lists(head.path, open_alone(whole)?)?
     let top: Vec<Bound> = []
     for i in 1..forms.len() {
         let bound = top_name(forms[i])?
@@ -153,7 +153,7 @@ priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
 
 /// The name that a top-level form defines. A Blood test keeps its name as plain text.
 priv fn top_name(f: Form) -> Bound fails { Error } {
-    let only = "only `defn`, `defmulti`, `defmethod`, `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `defproperty` and `defmodel` can be at the top level for now"
+    let only = "only `defn`, `defmulti`, `defmethod`, `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `derive`, `underive`, `prefer-method`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `defproperty` and `defmodel` can be at the top level for now"
     let .List(parts) = f.kind else { fail problem(f.at, only) }
     if parts.is_empty() { fail problem(f.at, only) }
     let .Sym(kind) = parts[0].kind else { fail problem(f.at, only) }
@@ -442,7 +442,7 @@ priv fn is_core(name: str) -> bool { bloonk.data.is_core(name) }
 
 /// The Blood function for a name of `core/functions.bloonk`.
 priv fn core_path(name: str) -> Option<str> {
-    if name.contains(".") || name.contains("/") || name.ends_with("'") { return .None }
+    if name.contains(".") || name.contains("/") || is_hidden(name) { return .None }
     let path = "bloonk.data.core_${(try munge(name, Pos { line: 1, col: 1 })).ok() ?? return .None}"
     if runtime_signature(path).is_empty() { .None } else { .Some(path) }
 }
