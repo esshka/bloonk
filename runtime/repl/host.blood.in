@@ -10,6 +10,7 @@ extern service Load {
     fn forget() = "host_forget";
     fn line(prompt: std.ffi.CStr, mut out: [u8]) -> i64 = "host_line";
     fn detach() = "host_detach";
+    fn names(bloonk: std.ffi.CStr, work: std.ffi.CStr) = "host_names";
     fn text(mut out: [u8]) -> i32 = "host_text";
 }
 
@@ -42,6 +43,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
         if !mark.is_empty() { Load.detach() }
         // With a table from the start, the first simple line is fast too.
         if args[3] == "first" { let _ = compile(mut r, "nil", "table", "")? }
+        if mark.is_empty() { Load.names(std.ffi.CStr.from_str(args[0])?, std.ffi.CStr.from_str(work)?) }
         if mark.is_empty() { talk(mut r, args[2])? } else { serve(mut r, mark)? }
     }
     0

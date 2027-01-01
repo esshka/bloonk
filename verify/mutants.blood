@@ -19,6 +19,8 @@ enum Check {
     Forms,
     /// The same for code in the text of Blood functions.
     Inside(u64),
+    /// The same for `pprint` with random data.
+    Prints(u64),
     /// The same for random transactions.
     Refs(u64),
     /// The same for random programs with channels.
@@ -53,6 +55,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     let all = breaks()
     all.append_move(method_breaks())
     all.append_move(flow_breaks())
+    all.append_move(library_breaks())
     let answers = provide { std.tasks.PoolTasks } {
         std.tasks.for_n_bounded(all.len(), AT_ONCE) { i =>
             let copy = "${temp}-${i}"
@@ -86,7 +89,7 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
     let code = std.sys.Fs.read_text(path)?
     if code.split(b.right).len() != 2 { return "NOT FOUND, the code for this break changed" }
     std.sys.Fs.write_atomic(path, code.replace(b.right, b.broken))?
-    if b.file.starts_with("runtime") || b.file == "core/functions.blood" { let _ = run(copy, ["sh", "runtime/embed.sh"], 0)? }
+    if b.file.starts_with("runtime") || b.file == "core/functions.blood" || b.file == "core/libraries.blood" { let _ = run(copy, ["sh", "runtime/embed.sh"], 0)? }
     if b.check is .Laws(laws) {
         let (is_ok, said) = try { run(copy, [blood.clone(), "test", laws.clone()], LAWS_TIME)? } catch {
             std.sys.IoError { kind: .TimedOut, .. } => return "found, it never ends",
@@ -95,7 +98,7 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
         // A copy that does not compile says nothing about the laws. Blood also refuses a test that uses too much memory, and
         // a break can make a loop that never ends.
         let compiles = said.contains("refused=0") || said.contains("byte cap spent") || said.contains("stopped without a verdict")
-        return if !is_ok && !said.contains("failed=0") && compiles { "found" } else { "NOT FOUND" }
+        return if !is_ok && (!said.contains("failed=0") || said.contains("stopped without a verdict")) && compiles { "found" } else { "NOT FOUND" }
     }
     let (is_built, _) = run(copy, [blood.clone(), "build", "bloonk.main", "-o", "bloonk"], 0)?
     if !is_built { return "NOT FOUND, this copy does not compile" }
@@ -105,6 +108,7 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
         .Inside(seed) => ["clojure", "-M", "test/random.clj", "inside", "${seed}", "60"],
         .Files(seed) => ["clojure", "-M", "test/files.clj", "./bloonk", "${seed}", "4"],
         .Methods(seed) => ["clojure", "-M", "test/methods.clj", "./bloonk", "${seed}", "20"],
+        .Prints(seed) => ["clojure", "-M", "test/pprint.clj", "./bloonk", "${seed}", "200"],
         .Refs(seed) => ["clojure", "-M", "test/refs.clj", "./bloonk", "${seed}", "25"],
         .Channels(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "34"],
         .Wasm(seed) => ["clojure", "-Sdeps", "{:deps {org.clojure/core.async {:mvn/version \"1.6.681\"}}}", "-M", "test/channels.clj", "./bloonk", "${seed}", "34", "wasm"],
@@ -115,7 +119,7 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
     let (is_ok, said) = run(copy, words, 0)?
     // Here a break can also make code that Blood refuses.
     if b.check is .Refs(_) | .Dev { return if is_ok { "NOT FOUND" } else { "found" } }
-    if said.contains("DIFFERENT") || b.check is .Forms | .Inside(_) | .Methods(_) && said.contains(" are different") && !said.contains(", 0 are different") { "found" } else { "NOT FOUND" }
+    if said.contains("DIFFERENT") || b.check is .Forms | .Inside(_) | .Methods(_) | .Prints(_) && said.contains(" are different") && !said.contains(", 0 are different") { "found" } else { "NOT FOUND" }
 }
 
 fn breaks() -> Vec<Break> { [
@@ -358,7 +362,7 @@ fn breaks() -> Vec<Break> { [
         broken: r#"if is_fixed(out[k]) && i > 99 { out[k] = named_form(mut w, out[k]) }"#,
     },
     Break {
-        what: "filter keeps all inside of a Blood function", file: "compiler/plan.blood", check: .Inside(3),
+        what: "filter keeps all inside of a Blood function", file: "compiler/plan.blood", check: .Inside(1),
         right: r#"if !(keep.expr is .Bool(true)) {"#,
         broken: r#"if keep.expr is .Unit {"#,
     },
@@ -457,7 +461,7 @@ fn breaks() -> Vec<Break> { [
         broken: r#""#,
     },
     Break {
-        what: "a call goes to the list with a `&` when another one fits too", file: "compiler/lists.blood", check: .Programs(1),
+        what: "a call goes to the list with a `&` when another one fits too", file: "compiler/lists.blood", check: .Programs(2),
         right: r#"list_name(l, if l.counts.contains(n) {"#,
         broken: r#"list_name(l, if l.counts.contains(n) && !fits_more {"#,
     },
@@ -469,7 +473,7 @@ fn breaks() -> Vec<Break> { [
     for l in lists { if count_params(l)?.1"#,
     },
     Break {
-        what: "a method for all other values is forgotten", file: "compiler/multi.blood", check: .Programs(1),
+        what: "a method for all other values is forgotten", file: "compiler/multi.blood", check: .Programs(2),
         right: r#"{ code = call_with(first, sym(x.at, x.name), args) }"#,
         broken: r#"{ () }"#,
     },

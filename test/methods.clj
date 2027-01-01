@@ -1,7 +1,8 @@
 ;; Random facts and methods must mean the same in Bloonk and in real Clojure: `derive`, `underive`, `isa?`, `prefer-method`, and the
-;; options of `defmulti`. In some cases, the answer of Clojure depends on the hidden order of its table. Then each of its answers is right.
+;; options of `defmulti`. A value can be a set that a library makes. In some cases, the answer of Clojure depends on the hidden order of its table. Then each of its answers is right.
 ;; Usage: clojure -M test/methods.clj BLOONK SEED COUNT, or test/play.mjs in place of BLOONK for the REPL of the web page
 (require '[clojure.edn :as edn]
+         '[clojure.set :as set]
          '[clojure.java.io :as io]
          '[clojure.java.shell :refer [sh]]
          '[clojure.string :as str])
@@ -19,7 +20,7 @@
 
 (defn quoted [x] (if (symbol? x) (list 'quote x) x))
 
-(defn code "`x` as code that gives it." [x] (if (vector? x) (mapv code x) (quoted x)))
+(defn code "`x` as code that gives it." [x] (cond (vector? x) (mapv code x) (set? x) (list 'set/union #{(first x)} (set (rest x))) :else (quoted x)))
 
 (defn doubled? "True when a parent of a tag is above another one too." [h] (some (fn [[_ ps]] (some (fn [p] (some #(isa? h % p) (disj ps p))) ps)) (:parents h)))
 
@@ -36,7 +37,7 @@
 
 (defn value [tags d]
   (cond (and (< d 2) (chance 2)) (vec (repeatedly (inc (below 2)) #(value tags (inc d))))
-        (chance 8) (pick [1 "a" nil :plain -2])
+        (chance 8) (pick [1 "a" nil :plain -2 #{1 :a}])
         :else (pick tags)))
 
 (defn orders [xs] (if (empty? xs) [[]] (for [i (range (count xs)) more (orders (concat (take i xs) (drop (inc i) xs)))] (cons (nth xs i) more))))
@@ -45,7 +46,7 @@
   "All that `MultiFn` can answer for `x`: the number of a method, or :two, or :none."
   [h prefers methods default x]
   (let [up (fn [a] (conj (set (ancestors h a)) a))
-        wins (fn [a b] (or (isa? h a b) (some (fn [[p q]] (and ((up a) p) ((up b) q))) prefers)))
+        wins (fn [a b] (or (isa? h a b) (some (fn [[p q]] (and (contains? (up a) p) (contains? (up b) q))) prefers)))
         fits (filter (fn [[v _]] (isa? h x v)) methods)]
     (if (empty? fits)
       #{(get (into {} methods) default :none)}
@@ -68,7 +69,7 @@
         ;; Clojure refuses the second one of two that are against each other.
         prefers (reduce (fn [out [a b]]
                           (let [up (fn [x] (conj (set (ancestors h x)) x))]
-                            (if (or (= a b) (some (fn [[p q]] (and ((up b) p) ((up a) q))) out)) out (conj out [a b]))))
+                            (if (or (= a b) (some (fn [[p q]] (and (contains? (up b) p) (contains? (up a) q))) out)) out (conj out [a b]))))
                         [] (let [side #(if (chance 2) (pick tags) (first (pick methods)))] (repeatedly (below 4) #(vector (side) (side)))))
         hierarchy (reduce (fn [f [word a b]] (list word f (code a) (code b))) '(make-hierarchy) changes)
         in-function? (chance 2)
@@ -99,7 +100,7 @@
 (def in-clojure
   (binding [*ns* (create-ns 'random.methods)]
     (refer-clojure)
-    (require '[clojure.string :as str])
+    (require '[clojure.string :as str] '[clojure.set :as set])
     (doseq [f (cons helper (mapcat :forms families))] (eval f))
     (mapv (fn [[ask _]] (eval ask)) asks)))
 
@@ -107,10 +108,10 @@
   (let [forms (cons helper (mapcat :forms families))
         {:keys [exit out err]}
         (if page?
-          (sh bloonk :in (str/join "\n" (concat ["(require '[clojure.string :as str])"] (map pr-str forms) [":the-answers"] (map (comp pr-str first) asks))))
+          (sh bloonk :in (str/join "\n" (concat ["(require '[clojure.string :as str] '[clojure.set :as set])"] (map pr-str forms) [":the-answers"] (map (comp pr-str first) asks))))
           (do (spit (io/file folder "package.blood") "Package { name: \"random\" }")
               (spit (io/file folder "random.bloonk")
-                    (str "(ns random.methods (:require [clojure.string :as str]))\n" (str/join "\n" (map pr-str forms)) "\n"
+                    (str "(ns random.methods (:require [clojure.string :as str] [clojure.set :as set]))\n" (str/join "\n" (map pr-str forms)) "\n"
                          (str/join (map-indexed (fn [i [ask _]] (str "(defn ask" i " [] " (pr-str ask) ")\n")) asks))
                          "(defn main []\n" (str/join (map (fn [i] (str "  (println (pr-str (ask" i ")))\n")) (range (count asks)))) ")\n"))
               (sh bloonk "run" (str (io/file folder "random.bloonk")))))

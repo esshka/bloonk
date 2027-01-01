@@ -1,0 +1,59 @@
+/// The names of Blood code: `blood map` and `blood show` tell them.
+namespace bloonk
+
+/// All public names in the namespace or the service `space`. This takes some tenths of a second.
+priv fn blood_names(blood_path: str, root: str, space: str, limit: u64) -> Vec<Named> needs { std.sys.Process } fails { std.sys.IoError } {
+    let listed = ask_blood(blood_path, root, ["--json", "map", "--all", "--docs", "${space}.*"], limit / 3 * 2)?
+    let shown = ask_blood(blood_path, root, ["--json", "show", space.clone()], limit / 3)?
+    let text = (try { std.json.Cursor.new(shown).field("text")?.as_str()? }).ok() ?? ""
+    both((try mapped_names(space, listed)).ok() ?? [], service_names(space, text))
+}
+
+priv fn ask_blood(blood_path: str, root: str, args: Vec<str>, limit: u64) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(blood_path)
+    c.args = args.clone()
+    c.cwd = root.clone()
+    c.timeout_ns = limit
+    std.sys.Process.run_status(c)?.stdout
+}
+
+/// The names in the output of `blood --json map`. It has the names of the namespaces below `space` too.
+priv fn mapped_names(space: str, listed: str) -> Vec<Named> fails { std.json.Bad } {
+    let out: Vec<Named> = []
+    if !listed.starts_with("[") { return out }
+    let items = std.json.Cursor.new(listed)
+    while items.next_elem()? is .Some(e) {
+        let full = e.field("name")?.as_str()?
+        let kind = e.field("kind")?.as_str()?
+        let sig = e.field("sig")?.as_str()?
+        let is_shown = match kind { "fn" | "struct" | "enum" | "refined" | "service" | "layer" | "const" | "alias" => true, _ => false }
+        if !is_shown || full.len() <= space.len() + 1 || full[space.len() + 1..].contains(".") || sig.starts_with("priv ") { continue }
+        out.push(blood_named(space, full[space.len() + 1..], kind, sig, (try { e.field("doc")?.as_str()? }).ok() ?? ""))
+    }
+    out
+}
+
+/// The functions of a service. Only its text has them.
+priv fn service_names(space: str, text: str) -> Vec<Named> {
+    let out: Vec<Named> = []
+    let doc = ""
+    for l in text.lines() {
+        let t = l.trim()
+        if t.starts_with("///") { doc.push("${t[3..].trim()}\n"); continue }
+        if l.starts_with("    fn ") && (try t.find("(")).ok() is .Some(end) { out.push(blood_named(space, t[3..end], "fn", t.replace(";", ""), doc)) }
+        doc = ""
+    }
+    out
+}
+
+priv fn blood_named(space: str, name: str, kind: str, sig: str, doc: str) -> Named {
+    let own = if kind == "fn" { "function" } else if kind == "const" { "var" } else { "class" }
+    Named { ns: space.clone(), lists: if kind == "fn" { [blood_list(sig)] } else { [] }, doc: "${sig}\n${doc.trim()}", ..plain_name(name, own) }
+}
+
+/// `[path text]` for `pub fn std.sys.Fs.write_atomic(path: str, text: str) needs ..`
+priv fn blood_list(sig: str) -> str {
+    let from = sig.find("(") ?? return "[]"
+    let names = [p[..p.find(":") ?? p.len()].trim().replace("mut ", "").replace("move ", "") for p in split_top(sig[from + 1..closing(sig, from)])]
+    "[${std.text.join([n.clone() for n in names if !n.is_empty()], " ")}]"
+}

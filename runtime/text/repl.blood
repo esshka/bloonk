@@ -236,6 +236,7 @@ extern service Load {
     fn forget() = "host_forget";
     fn line(prompt: std.ffi.CStr, mut out: [u8]) -> i64 = "host_line";
     fn detach() = "host_detach";
+    fn names(bloonk: std.ffi.CStr, work: std.ffi.CStr) = "host_names";
     fn text(mut out: [u8]) -> i32 = "host_text";
 }
 
@@ -268,6 +269,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
         if !mark.is_empty() { Load.detach() }
         // With a table from the start, the first simple line is fast too.
         if args[3] == "first" { let _ = compile(mut r, "nil", "table", "")? }
+        if mark.is_empty() { Load.names(std.ffi.CStr.from_str(args[0])?, std.ffi.CStr.from_str(work)?) }
         if mark.is_empty() { talk(mut r, args[2])? } else { serve(mut r, mark)? }
     }
     0
@@ -537,6 +539,68 @@ int64_t host_line(const char *prompt, uint8_t *out, size_t size) {
     signal(SIGINT, stop);
     return n;
 }
+
+#ifdef __APPLE__
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+static char *bloonk, *work, *same;
+static FILE *names;
+
+// The Tab key: `bloonk repl --names WORK PART` tells what stands there next, and then a name on each line.
+static char *next_line(void) {
+    char *line = 0;
+    size_t room = 0;
+    ssize_t n = getline(&line, &room, names);
+    if (n > 0) { line[n - 1] = 0; return line; }
+    free(line);
+    return 0;
+}
+
+static char *next_name(const char *part, int state) {
+    static pid_t pid;
+    if (state == 0) {
+        int ends[2];
+        if (pipe(ends)) return 0;
+        posix_spawn_file_actions_t to;
+        posix_spawn_file_actions_init(&to);
+        posix_spawn_file_actions_adddup2(&to, ends[1], 1);
+        posix_spawn_file_actions_addclose(&to, ends[0]);
+        posix_spawn_file_actions_addopen(&to, 2, "/dev/null", O_WRONLY, 0);
+        char *argv[] = {bloonk, "repl", "--names", work, (char *)part, 0};
+        int failed = posix_spawnp(&pid, bloonk, &to, 0, argv, environ);
+        posix_spawn_file_actions_destroy(&to);
+        close(ends[1]);
+        if (failed) { close(ends[0]); return 0; }
+        names = fdopen(ends[0], "r");
+        free(same);
+        same = next_line();
+    }
+    char *line = next_line();
+    if (line) return line;
+    fclose(names);
+    waitpid(pid, 0, 0);
+    return 0;
+}
+
+static char **complete(const char *part, int start, int end) {
+    (void)start; (void)end;
+    rl_attempted_completion_over = 1;
+    char **all = rl_completion_matches(part, next_name);
+    // The library puts in what the names share, also when that is less than `part`.
+    if (all) { free(all[0]); all[0] = strdup(same); }
+    return all;
+}
+
+void host_names(const char *path, const char *folder) {
+    bloonk = strdup(path);
+    work = strdup(folder);
+    rl_attempted_completion_function = complete;
+    rl_completer_word_break_characters = " \t\n()[]{}\"`~^;,";
+}
+#else
+void host_names(const char *path, const char *folder) { (void)path; (void)folder; }
+#endif
 
 static int64_t read_line(const char *prompt, uint8_t *out, size_t size) {
 #ifdef __APPLE__

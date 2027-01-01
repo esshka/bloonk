@@ -54,6 +54,7 @@ pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = []) -> Module fails { Erro
     // A type `Ref` of the user wins, so old programs keep their meaning.
     if !top.any({ b => b.name == "Ref" }) && referred(head.aliases, "Ref") is .None { head.aliases.push(Alias { name: "Ref", out: REF, is_name: true }) }
     let macros = macro_names(forms)?
+    for a in head.aliases { if a.is_name && !library_macro(head.aliases, a.name).is_empty() { macros.push(a.name.clone()) } }
     let values = [top[i - 1].name.clone() for i in 1..forms.len() if head_name(forms[i]) == VALUE]
     let items: Vec<Item> = []
     for i in 1..forms.len() {
@@ -77,76 +78,6 @@ pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = []) -> Module fails { Erro
         }
     }
     Module { at: forms[0].at, name: head.path.clone(), items: move items }
-}
-
-/// What the `ns` form says.
-pub struct Head {
-    pub name: str
-    /// `name` in Blood.
-    pub path: str
-    pub aliases: Vec<Alias>
-    /// The full names in `:require`.
-    pub needed: Vec<str>
-}
-
-priv fn read_head(forms: Vec<Form>) -> Head fails { Error } {
-    if forms.is_empty() { fail problem(Pos { line: 1, col: 1 }, "the file is empty: start it with `(ns your.name)`") }
-    let ns = forms[0]
-    if head_name(ns) != "ns" { fail problem(ns.at, "start the file with `(ns your.name)`") }
-    let .List(parts) = ns.kind else { fail problem(ns.at, "start the file with `(ns your.name)`") }
-    if parts.len() < 2 { fail problem(ns.at, "`ns` needs a name") }
-    let .Sym(name) = parts[1].kind else { fail problem(parts[1].at, "`ns` needs a name") }
-    let out = Head { name: name.clone(), path: path(name, parts[1].at)?, aliases: [], needed: [] }
-    for i in 2..parts.len() { read_require(mut out, parts[i])? }
-    out
-}
-
-/// Reads `(:require [std.text :as t :refer [trim]])`.
-priv fn read_require(mut head: Head, f: Form) fails { Error } {
-    let .List(parts) = f.kind else { fail problem(f.at, "expected `(:require ..)` here") }
-    if parts.is_empty() || !(parts[0].kind is .Key(k) && k == "require") {
-        fail problem(f.at, "`ns` takes only `(:require ..)` for now")
-    }
-    for i in 1..parts.len() {
-        let at = parts[i].at
-        let shape = "write this as `[some.name :as short]` or `[some.name :refer [a b]]`"
-        let .Vector(xs) = parts[i].kind else { fail problem(at, shape) }
-        if xs.len() % 2 != 1 { fail problem(at, shape) }
-        let .Sym(full) = xs[0].kind else { fail problem(at, shape) }
-        if full == "clojure.test" {
-            // Its names are built in, so a test file of Clojure can keep this line.
-            let is_known = xs.len() == 3 && xs[1].kind is .Key(k) && k == "refer" && xs[2].kind is .Vector(names) && names.all({ n => is_sym(n, "deftest") || is_sym(n, "is") })
-            if !is_known { fail problem(at, "Bloonk has only `deftest` and `is` of `clojure.test`: write `[clojure.test :refer [deftest is]]`") }
-            continue
-        }
-        if full.starts_with("clojure.") && full != "clojure.string" && full != "clojure.edn" && full != ASYNC {
-            fail problem(xs[0].at, "`${full}` is not in Bloonk yet: it has `clojure.string`, `clojure.edn`, `clojure.core.async` and `clojure.test`")
-        }
-        let out = path(full, xs[0].at)?
-        head.needed.push(full.clone())
-        for j in 0..xs.len() / 2 {
-            let value = xs[j * 2 + 2]
-            if xs[j * 2 + 1].kind is .Key(k) && k == "as" && value.kind is .Sym(short) {
-                add_alias(mut head, value.at, short, out, false)?
-            } else if xs[j * 2 + 1].kind is .Key(k) && k == "refer" && value.kind is .Vector(names) {
-                for n in names {
-                    let .Sym(name) = n.kind else { fail problem(n.at, "this must be a name") }
-                    if full == ASYNC { check_async(n.at, name)? }
-                    add_alias(mut head, n.at, name, if full == ASYNC { "${out}.${name}" } else { string_home("${out}.${munge(name, n.at)?}") }, true)?
-                }
-            } else {
-                fail problem(at, shape)
-            }
-        }
-    }
-}
-
-priv fn add_alias(mut head: Head, at: Pos, name: str, out: str, is_name: bool) fails { Error } {
-    if is_name && is_form(name) { fail problem(at, "`${name}` is a built-in form: use it with a short name, `:as`") }
-    for a in head.aliases {
-        if a.name == name && a.is_name == is_name { fail problem(at, "the short name `${name}` is here twice") }
-    }
-    head.aliases.push(Alias { name: name.clone(), out: out.clone(), is_name })
 }
 
 priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
@@ -353,8 +284,9 @@ priv fn resolve(s: Scope, name: str, at: Pos) -> str fails { Error } {
     if find_local(s, name) is .Some(out) { return out }
     if name.len() > 1 && (name.contains(".") || name.contains("/")) {
         if name.starts_with(".") { fail problem(at, "`${name}` must be the first name in a call") }
+        check_library(at, plain_path(s.aliases, name))?
+        if name.starts_with("clojure.test/") { fail problem(at, "write `${name["clojure.test/".len()..]}` with no `clojure.test/` before it") }
         let full = path(unalias(s.aliases, name), at)?
-        if full.starts_with(STRING_HOME) && runtime_signature(full).is_empty() { fail problem(at, "`clojure.string` has no `${name[(name.find("/") ?? 0) + 1..]}` in Bloonk yet") }
         for b in s.locals {
             if full.starts_with("${b.out}.") {
                 fail problem(at, "`${b.name}` is a local name here, so `${name}` is not clear")
@@ -400,6 +332,10 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
         .Text(t) => .Text(t.clone()),
         .Sym(name) => {
             if is_form(name) { fail problem(at, "`${name}` is a form, not a value") }
+            if find_local(s, name) is .None {
+                check_value(at, s.aliases, name)?
+                if is_number_name(s.aliases, name) { return call(at, resolve(s, name, at)?, []) }
+            }
             if s.macros.contains(name) { fail problem(at, "`${name}` is a macro, not a value") }
             if find_local(s, name) is .None && !is_known(s, name) {
                 if name == "and" || name == "or" { fail problem(at, "`${name}` is a form, not a value") }
@@ -512,6 +448,10 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         "instance?" | "satisfies?" => fail problem(at, "`${head}` takes the name of a type and a value"),
         "&" => fail problem(at, "`&` is not a function"),
         _ if head.starts_with("bloonk.data/pull") => return pulled(mut s, at, head, items)?,
+        _ if head == PRINTLN => if operator(mut s, at, "println", items)? is .Some(print) { return print },
+        _ if find_local(s, head) is .None && is_number_name(s.aliases, head) => fail problem(at, "`${head}` is a number, not a function"),
+        // `(map pprint xs)` becomes such a call.
+        _ if find_local(s, head) is .None && !library_macro(s.aliases, head).is_empty() => check_value(at, s.aliases, head)?,
         _ if is_core_macro(head) || s.macros.contains(head) => fail problem(at, "`${head}` is a macro, not a value"),
         _ => (),
     }
@@ -682,6 +622,8 @@ priv fn operator(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
 priv fn negated(number: str) -> str { if number.starts_with("-") { number[1..].clone() } else { "-${number}" } }
 
 priv const PRINT: str = "std.sys.Stdio.write_out"
+/// `println` from a macro: a name of the user cannot hide it.
+priv const PRINTLN: str = "bloonk.data/println"
 
 /// `println` puts a blank between its values and shows `nil`, where `str` shows nothing.
 priv fn print_parts(at: Pos, args: Vec<Node>) -> Vec<Node> {

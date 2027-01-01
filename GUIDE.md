@@ -52,13 +52,38 @@ How it works: a simple line, such as `(older ann)` or `(map six [1 2])`, runs at
 - These need the compiler: `let`, `fn`, macros, names such as `t/trim`, functions with `:needs`, `:fails` or `:types`, a new name for `def`, and the first line after a change of your code.
 - A simple line works on plain data, so wrong data is a failure when it runs. A compiled line with types can be refused before it runs.
 
-**Ask about the code** with `(source f)`, `(doc f)` and `(callers f)`. These answer at once, and know all files of the package:
+**Ask what a name does** with `(doc name)`. It knows your functions, the names of Clojure with its [libraries](#other-libraries-of-clojure), the names of Bloonk, and the code of Blood:
+
+```text
+app.main=> (doc reduce)
+clojure.core/reduce
+([f xs])
+([f start xs])
+  Goes through the items and keeps one value: `f` gets the value so far and the next item, and gives the new value. `reduced` ends it early.
+  (reduce + 0 [1 2 3]) => 6
+nil
+app.main=> (apropos "sort")
+(clojure.core/sort clojure.core/sort-by)
+```
+
+| Line | Answer |
+|---|---|
+| `(doc f)`, `(doc t/half)`, `(doc clojure.set/union)`, `(doc std.sys.Fs/read_text)` | the parameters with their types, the text, and an example or the place |
+| `(apropos "sort")` | all names with this text in them |
+| `(find-doc "lazy")` | the `doc` of each name that has this text in its name or its description |
+| `(dir t)`, `(dir clojure.set)` | the names in a namespace |
+| `(source f)` | the code of your function. For a function of a protocol, the `defprotocol` |
+| `(callers f)` | each use of your function, in all files of the package. For a `defmulti` or a function of a protocol, its methods too |
 
 ```text
 app.main=> (callers price)
 main.bloonk:7  report  (map price items)
 main.bloonk:19  prices  (price {:total 6 :count 2})
 ```
+
+These lines need no compiler, so they answer at once. Only names of Blood take some tenths of a second. When you have a function `dir` of your own, `(dir x)` calls it.
+
+In a terminal on macOS, and on the website, the Tab key completes a name: `(map-` becomes `(map-indexed`, and `m-i` is short for it. With more than one name, it shows all of them.
 
 Limits:
 
@@ -178,7 +203,20 @@ All code for the [REPL](#the-repl) works here too. These things are special:
 - After a failure, the rest of the text does not run. Clojure goes on with the next form.
 - A program that reads its input finds nothing there.
 - Only programs on your computer can connect. Each of them can run code with your rights, as with all nREPL servers.
-- The server does not complete names and does not show documentation yet.
+
+**Names and documentation.** The server completes names, shows what a function takes and does, and knows where it is. It reads the text of your files for that, so it answers at once, also while your code runs, and also when a file has a mistake.
+
+- It knows the names of your files, of Clojure and of Bloonk, the names of a library after an alias such as `set/` or from a `:refer`, the names of Blood after one such as `fs/`, your keywords, also as `::circle` and `::s/circle`, and the `let` names and parameters around the cursor.
+- What you defined in the REPL is there too, and a text that you loaded and did not save.
+- The files of another package are there after you loaded one of them, or ran code from it.
+- A name of Clojure has a short text and an example. It has no place to jump to.
+- A function that a macro makes is not there, because the text of the file does not have it.
+
+| Editor | How |
+|---|---|
+| VS Code with Calva | as above. Completion, the text under the mouse, and the parameters while you write. It can jump to a function in another file |
+| Vim with [fireplace](https://github.com/tpope/vim-fireplace) | put `autocmd BufRead,BufNewFile *.bloonk set ft=clojure` into your `.vimrc`. `Ctrl-X Ctrl-O` completes, `K` shows the text, and `[Ctrl-D` jumps. `K` runs `(doc name)` in the REPL of the file, so it waits for code that runs, and it needs a file with no mistake |
+| Emacs with CIDER, Neovim with Conjure | should work: the server answers the messages that they send, but nobody tried it yet. Conjure runs `(doc name)` as Vim does |
 
 ## WebAssembly
 
@@ -198,7 +236,7 @@ const { out, err, code } = await run(program, "text for the program")
 - A function that waits runs as steps, and not as Blood code. This is slower, so put long calculations into functions with no channel. Such a function cannot have `(mut x)`, `:pre`, `:post`, a ref, a `provide` around a wait, or a `catch` for one type of failure. Bloonk tells you when you need a function of its own for this.
 - It needs `wasm-ld`: `brew install lld`, or a new Rust, which has one too.
 
-The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like this. It has no compiler, so it runs plain data only: `defn`, `let`, `loop`, `fn`, `try`, macros, patterns and [channels](#channels), but no types and no Blood code. Write `(require '[clojure.core.async :refer [chan go >! <!]])` first. A `go` ends with its line, or with its function. A line can take 5 seconds, and calls can be 10,000 deep.
+The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like this. It has no compiler, so it runs plain data only: `defn`, `let`, `loop`, `fn`, `try`, macros, patterns, the [libraries of Clojure](#other-libraries-of-clojure) and [channels](#channels), but no types, no tests and no Blood code. For channels, write `(require '[clojure.core.async :refer [chan go >! <!]])` first. A `go` ends with its line, or with its function. A line can take 5 seconds, and calls can be 10,000 deep.
 
 ## What works now
 
@@ -207,6 +245,9 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 - `+ - * / quot rem mod inc dec`, `= not= < > <= >=`, `and or not`, `str`
 - `:pre`, `:post`, `:needs`, `:fails`
 - `try`, `catch`, `finally`, `throw`, `ex-info`, `ex-message`, `ex-data`
+- [methods](#methods): `defmulti`, `defmethod`, `derive`, `isa?`, `prefer-method`
+- [protocols and records](#protocols-and-records): `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `reify`
+- [libraries](#other-libraries-of-clojure): `clojure.string`, `clojure.set`, `clojure.walk`, `clojure.pprint` and more
 - `defservice`, `deflayer`, `provide`, `defer`, `errdefer`
 - `pmap`, `pvalues`, `race`, `with-timeout`, `Thread/sleep`
 - [channels](#channels): `chan`, `go`, `>!`, `<!`, `alts!`, `timeout`, `merge`, `pipeline`
@@ -469,7 +510,7 @@ A parameter or a result with no type is a `Val`: its kind is known only when the
 - Keywords, `nil`, `{:a 1}` and mixed vectors such as `[1 "a" :b]` are plain data. `[1 2]` and `{"a" 1}` have types, until they meet plain data.
 - `(:a m default)` works too. There are about 170 [functions of Clojure](#functions-and-macros-of-clojure) for plain data. In a test, only `nil` and `false` are false. `or` and `and` give a value.
 - Sets: `#{1 2}`, `(set xs)`, `(disj s 1)`, `(set? x)`, `conj`, `contains?`, and `(filter #{:a :b} xs)`. A set keeps the order in which its items came.
-- `(pr-str x)` writes EDN. `clojure.edn/read-string` reads it.
+- `(pr-str x)` writes EDN. `clojure.edn/read-string` reads it. `(edn/read-string {:eof x} text)` gives `x` for a text with no value.
 - `match` works too: `nil`, `:red`, `1`, `"a"`, `(or 1 2)`, `(Val/Int n)`, `(Val/Text s)`, `(Val/Vector xs)`, and `:else` at the end.
 
 **Functions are plain data too.** You can store them, pass them and return them.
@@ -516,11 +557,11 @@ These work as in Clojure, on plain data and on typed values:
 | a new list | `range`, `repeat`, `repeatedly`, `iterate`, `cycle`, `doall`, `dorun`, `list`, `list*`, `vector`, `vec`, `cons`, `conj`, `concat`, `into`, `interleave`, `interpose`, `flatten`, `replace` |
 | order and groups | `sort`, `sort-by`, `reverse`, `distinct`, `dedupe`, `group-by`, `partition`, `partition-all`, `partition-by`, `frequencies`, `max-key`, `min-key` |
 | maps and sets | `get`, `get-in`, `assoc`, `assoc-in`, `update`, `update-in`, `update-vals`, `update-keys`, `dissoc`, `merge`, `merge-with`, `select-keys`, `zipmap`, `reduce-kv`, `find`, `key`, `val`, `keys`, `vals`, `hash-map`, `hash-set`, `set`, `disj` |
-| questions | `some`, `every?`, `not-any?`, `not-every?`, `contains?`, `empty?`, `seq`, `not-empty`, `empty`, `count`, `nil?`, `some?`, `true?`, `false?`, `number?`, `int?`, `integer?`, `float?`, `string?`, `keyword?`, `symbol?`, `map?`, `vector?`, `set?`, `seq?`, `coll?`, `record?`, `sequential?`, `fn?`, `ifn?` |
+| questions | `some`, `every?`, `not-any?`, `not-every?`, `contains?`, `empty?`, `seq`, `not-empty`, `empty`, `count`, `nil?`, `some?`, `true?`, `false?`, `number?`, `int?`, `integer?`, `float?`, `string?`, `keyword?`, `symbol?`, `map?`, `vector?`, `list?`, `set?`, `seq?`, `coll?`, `record?`, `sequential?`, `fn?`, `ifn?` |
 | numbers | `max`, `min`, `abs`, `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `==`, `compare`, `int`, `long`, `double`, `parse-long`, `parse-double`, `bit-and`, `bit-or`, `bit-xor`, `bit-not`, `bit-shift-left`, `bit-shift-right` |
 | functions | `apply`, `partial`, `comp`, `complement`, `constantly`, `identity`, `juxt`, `fnil`, `every-pred`, `some-fn` |
 | [transducers](#transducers) | `transduce`, `sequence`, `eduction`, `completing`, `cat`, `halt-when`, `reduced?`, `unreduced`, `ensure-reduced` |
-| names and text | `str`, `pr-str`, `subs`, `format`, `name`, `keyword`, `symbol`, `boolean` |
+| names and text | `str`, `pr-str`, `subs`, `format`, `name`, `namespace`, `keyword`, `symbol`, `boolean` |
 
 The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `cond`, `condp`, `case`, `for`, `doseq`, `dotimes`, `->`, `->>`, `as->`, `some->`, `some->>`, `cond->`, `cond->>`, `doto`, `letfn`, `lazy-seq`, `lazy-cat`, `comment`.
 
@@ -618,8 +659,52 @@ The full example is `examples/transducers.bloonk`.
 - The results have types: `split` gives a `(Vec str)`, and `blank?` a `bool`.
 - A pattern such as `#"[a-z]+"` can have characters, `.`, `\s`, `\d`, `\w`, `\S`, `\D`, `\W`, `[a-c]`, `[^a-c]`, `*`, `+`, `?`, `*?`, `+?`, `??`, `^`, `$` and `|`. Groups `( )` and `{2}` are refused when Bloonk reads the file.
 - `split` and `replace` also take a plain string where Clojure wants a pattern. The new text of `replace` is always a string, and not a function.
-- `(re-find ..)` and its family are not here yet, and `clojure.set` and other libraries neither. `[clojure.test :refer [deftest is]]` is accepted, so a test file can also run on Clojure.
+- `(re-find ..)` and its family are not here yet.
 - `upper-case` and `lower-case` change one letter into one letter, except `ß`. Java makes two letters from a few rare ones, such as `ŉ`.
+
+## Other libraries of Clojure
+
+```clojure
+(ns app.main
+  (:require [clojure.set :as set]
+            [clojure.walk :as walk]
+            [clojure.math :refer [sqrt PI]]
+            [clojure.pprint :as pp]))
+
+(set/union #{1 2} #{2 3})                      ; #{1 2 3}
+(set/join orders items {:item :id})            ; each order with its item
+(walk/keywordize-keys {"a" {"b" 1}})           ; {:a {:b 1}}
+(* PI (sqrt 4))                                ; 6.283185307179586
+(pp/print-table [{:name "tea" :cents 300}])
+```
+
+| Library | What it has |
+|---|---|
+| `clojure.set` | all: `union`, `intersection`, `difference`, `subset?`, `superset?`, `select`, `join`, `project`, `rename`, `rename-keys`, `index`, `map-invert` |
+| `clojure.walk` | `walk`, `postwalk`, `prewalk`, `postwalk-replace`, `prewalk-replace`, `keywordize-keys`, `stringify-keys` |
+| `clojure.data` | `diff` |
+| `clojure.math` | `PI`, `E`, `sqrt`, `cbrt`, `pow`, `hypot`, `exp`, `expm1`, `log`, `log10`, `log1p`, `floor`, `ceil`, `round`, `rint`, `signum`, `floor-div`, `floor-mod`, `to-degrees`, `to-radians`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh` |
+| `clojure.pprint` | `pprint`, `print-table` |
+| `clojure.edn` | `read-string` |
+| `clojure.test` | `deftest`, `is`, `testing`, `are` |
+
+[`clojure.string`](#text) and [`clojure.core.async`](#channels) have their own parts in this guide. `(doc set/join)` in the REPL says what a function does, with an example.
+
+- `:as`, `:refer [a b]` and `:refer :all` work, and `(:require clojure.set)` with the full names in the code. `:refer :all` is only for the libraries of this table and `clojure.string`, and `(:use ..)` is refused. `math/PI` and `math/E` are numbers, so `(math/PI)` is refused.
+- The functions are values: `(reduce set/union sets)`, `(map walk/keywordize-keys rows)`. `pprint` and `print-table` print, so they are not: call them.
+- They work on plain data. A typed value goes in, and the result is checked in a place with a type: `(let [s :- (Set i64) (set/union a b)] ..)`.
+- `(apply set/union sets)` is much faster than `(reduce set/union sets)` when there are many sets, because each step of the `reduce` copies the sum.
+- A set keeps the order of its items, and Clojure has another one. You see it in `pprint` and `print-table` of a set, and in a `set/join` with no names: it takes the keys of the first map of each side.
+- Records and values of a `reify` work in all of them. `walk/postwalk` gives a record of the same type, `pprint` shows a record as a map, and no library looks into a value of a `reify`.
+- A function for `walk` cannot print, as each function value. In a map, it gets each entry as `[k v]`.
+- `pprint` prints the same lines as Clojure, but `(pprint (map inc [1 2]))` shows `[2 3]`, because `map` gives a vector here.
+- The last digit of `sin`, `exp`, `log`, `pow` and similar functions can be another one than in Java. `math/floor-div` and `math/floor-mod` refuse a number with a point, and `(math/floor-div x -1)` fails for the smallest number.
+- A function for `walk` is copied for each part, with all values that it uses. For many replacements, `walk/postwalk-replace` with a map is faster.
+- `(testing "text" ..)` runs its body, and also what stands in place of the text. A failed test shows the line of its `is`, and not the text. For `(are [x y] (= (inc x) y) 1 2, 5 6)`, it shows the line of the `are` and both values.
+- Write `[clojure.test :refer [deftest is testing are]]`: `:as` is refused there. A test file can then run on Clojure too.
+- Not here yet: `clojure.zip`, `clojure.data.json`, `cl-format`, `use-fixtures`. There is no Java, so there is no `clojure.java.io`: use `std.sys.Fs`.
+
+The full example is `examples/libraries.bloonk`.
 
 ## Macros
 
@@ -915,7 +1000,7 @@ The rules are [proved in a model](verify/refs.bloonk). The full example is `exam
 
 **Limits.** The code has at most `:steps` steps. Without this option it has 10,000,000, which is less than a second. Each part of a value that a step makes or copies counts as a step. All data of the code at the same time can have 500,000 parts, which is about 300 MB. The code cannot catch the end of its steps or of its memory. The text can have 100,000 characters, and many facts of `derive` next to many methods are refused: 400 facts can have about 90 functions from `defmulti`. In a `deftest`, use a small number of steps, because Blood runs tests more slowly.
 
-**The code is plain data only,** as on the [website](https://esshka.github.io/bloonk/#repl): `defn`, `defmulti`, records, protocols and `reify`, `let`, `loop`, `fn`, `try`, the macros of Clojure, patterns and `clojure.string`. It has no types, no `def`, no `defmacro`, no channels and no Blood code.
+**The code is plain data only,** as on the [website](https://esshka.github.io/bloonk/#repl): `defn`, `defmulti`, records, protocols and `reify`, `let`, `loop`, `fn`, `try`, the macros of Clojure, patterns, and the [libraries of Clojure](#other-libraries-of-clojure) but `clojure.core.async` and the tests of `clojure.test`. `pprint` there is the effect `:println`. It has no types, no `def`, no `defmacro`, no channels and no Blood code.
 
 **What a sandbox does not do:**
 
@@ -1031,7 +1116,7 @@ pub fn fib(n: u64) -> u64 { fib_code(n) }
 - The code starts at the first line with a `(`. The lines before it are normal text.
 - The types come from the Blood function: numbers, `str`, `bool`, `Vec`, `Map`, `Option`, your structs and enums, and `bloonk.data.Val` for plain data. A struct that becomes plain data needs `@derive(bloonk.data.Data)`.
 - Work on plain data can fail. Then `adults_code` fails with `bloonk.data.Bad`, so write `?` after it, and `fails` in the row of the function.
-- All functions and macros of Clojure from this guide work, and `clojure.string` has the short name `str`. A `first_name` of Blood is `first-name` or `first_name` in the code. `(defn half [x] ..)` before the last form is a function for this code only.
+- All functions and macros of Clojure from this guide work, and the libraries of Clojure have the short names `str`, `set`, `walk`, `data`, `edn`, `math` and `pp`. A `first_name` of Blood is `first-name` or `first_name` in the code. `(defn half [x] ..)` before the last form is a function for this code only.
 
 **Calls of Blood code.** The code can call its own function, and each service in the `needs` of the function: `(Prices/with-tax cents)`. To call your own functions, list them once in a trait of your own, and use it in place of `bloonk.Code`:
 
@@ -1068,6 +1153,7 @@ The full example is [`test/inside/shop.blood`](test/inside/shop.blood).
 - `derive` and `underive` with two tags work only at the top level of a file, and only with keywords and symbols. See [Tags](#tags-that-are-a-kind-of-other-tags).
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.
 - `assoc` on a vector fails with `std.NotFound` if the place is not there.
+- `(list? (rest xs))` is true, also for a vector `xs`: a part of a collection is a list here, and a sequence in Clojure.
 - EDN has no characters, tags or big numbers here.
 - `a-b` and `a_b` cannot be used together: they have the same name in Blood.
 

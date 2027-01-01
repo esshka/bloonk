@@ -97,7 +97,11 @@ const refused = String.raw`(defn- f [x] x)
 (re-seq #"a" "a")
 (re-matches #"a" "a")
 (str/split "ab" #"(a)")
-(require '[clojure.set :as set])
+(require '[clojure.zip :as zip])
+(require '[clojure.data.json :as json])
+(require '[clojure.java.io :as io])
+(require '[clojure.test :as t])
+(run! clojure.pprint/pprint [1])
 (slurp "main.bloonk")
 (spit "a.txt" "a")
 (rand-int 5)
@@ -112,7 +116,7 @@ const refused = String.raw`(defn- f [x] x)
 const works = [
   ['(into [] (comp (map (fn [p] (std.sys.Fs/read_text p))) (map count) (map pos?) (take 1)) ["main.bloonk" "none"])', "[true]"], ["(transduce (map inc) + 0 [1 2])", "5"], ["[(into [] (halt-when neg?) [1 -2 3]) (sequence (halt-when neg?) [1 -2 3])]", "[-2 (1)]"],
   ['(->> [1 2] (map inc) (reduce + 0))', "5"], ['(for [x (take-while (fn [x] (< x 2)) [1 2])] x)', "[1]"], ['(first (for [x [1 2] y (range) :while (< y 9)] [x y]))', "[1 0]"], ['(str/split "abc" #"")', '["a" "b" "c"]'],
-  ['(let [a #{1 2} b #{2 3}] [(into a b) (set (filter a b)) (set (remove b a))])', "[#{1 2 3} #{2} #{1}]"], ['(count (std.sys.Fs/read_text "main.bloonk"))', ""],
+  ['(let [a #{1 2} b #{2 3}] [(into a b) (set (filter a b)) (set (remove b a))])', "[#{1 2 3} #{2} #{1}]"], ["(clojure.set/union #{1} #{2})", "#{1 2}"], ["(doseq [x [1]] (clojure.pprint/pprint x))", "1"], ['(count (std.sys.Fs/read_text "main.bloonk"))', ""],
   ['(count (std.sys.Random/bytes 2))', "2"], ['(> (std.sys.Clock/now) 0)', "true"], ["[(quot 7 2) (/ 7.0 2)]", "[3 3.5]"], ["(conj (map inc [1 2]) 9)", "[2 3 9]"],
   ['(println (pr-str "a"))', '"a"'],
   ['(for [[k v] (seq {"a" 1 "b" 9}) :when (< v 5)] k)', '["a"]'], ['(for [[k v] {:a 1}] k)', "[:a]"], ['[(parse-long "7") (parse-long "x")]', "[7 nil]"], ["[#{3 1 2} (sort #{3 1 2})]", "[#{3 1 2} [1 2 3]]"],

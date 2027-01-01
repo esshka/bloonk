@@ -1,0 +1,39 @@
+/// `clojure.math`. The last digit can be another one than in Java, whose functions have other code.
+namespace bloonk.data
+
+/// `(math/sqrt x)` is `math("sqrt", x, nil)`.
+pub fn math(name: str, a: Val, b: Val) -> Val fails { Bad } {
+    if name == "floor-div" || name == "floor-mod" {
+        let x = whole(a, std.i64.MIN, std.i64.MAX)?
+        let y = whole(b, std.i64.MIN, std.i64.MAX)?
+        let left = mod(.Int(x), .Int(y))?
+        if name == "floor-mod" { return left }
+        if x == std.i64.MIN && y == -1 { fail bad(TOO_BIG) }
+        return .Int(std.i64.div_floor(x, y))
+    }
+    let x = real(a)?
+    .Float(match name {
+        "sin" => std.f64.sin(x), "cos" => std.f64.cos(x), "tan" => std.f64.tan(x), "asin" => std.f64.asin(x), "acos" => std.f64.acos(x), "atan" => std.f64.atan(x),
+        "sinh" => std.f64.sinh(x), "cosh" => std.f64.cosh(x), "tanh" => std.f64.tanh(x), "exp" => std.f64.exp(x), "expm1" => std.f64.expm1(x),
+        "log" => std.f64.ln(x), "log10" => std.f64.log10(x), "log1p" => std.f64.log1p(x), "sqrt" => std.f64.sqrt(x), "cbrt" => std.f64.cbrt(x),
+        "ceil" => std.f64.ceil(x), "floor" => std.f64.floor(x), "rint" => std.f64.round_ties_even(x),
+        "to-radians" => x * (std.f64.PI / 180.0), "to-degrees" => x * (180.0 / std.f64.PI),
+        "signum" => if x == 0.0 || std.f64.is_nan(x) { x } else { std.f64.signum(x) },
+        "round" => return .Int(nearest(x)),
+        "atan2" => std.f64.atan2(x, real(b)?), "pow" => power(x, real(b)?), "hypot" => std.f64.hypot(x, real(b)?),
+        _ => fail bad("`clojure.math` has no `${name}`"),
+    })
+}
+
+priv fn real(v: Val) -> f64 fails { Bad } { match v { .Int(x) => x.to_f64(), .Float(x) => x, _ => fail wrong("a number", v) } }
+
+/// As in Java, `1` to the power of an endless number is no number.
+priv fn power(x: f64, y: f64) -> f64 { if std.f64.abs(x) == 1.0 && std.f64.is_infinite(y) || std.f64.is_nan(y) { std.f64.NAN } else { std.f64.pow(x, y) } }
+
+/// The nearest whole number, and the upper one of two. What is too big becomes the biggest one.
+priv fn nearest(x: f64) -> i64 {
+    if std.f64.is_nan(x) { return 0 }
+    let low = std.f64.floor(x)
+    let near = if x - low >= 0.5 { low + 1.0 } else { low }
+    if near >= 9223372036854775807.0 { std.i64.MAX } else if near <= -9223372036854775808.0 { std.i64.MIN } else { near.to_i64() }
+}

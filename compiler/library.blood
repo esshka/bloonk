@@ -1,0 +1,142 @@
+/// The libraries of Clojure. `core/libraries.bloonk` has the code of most of them: `clojure.set/union` is `set-union'` there.
+/// A name with a `'` at the end is private, so it cannot meet a name of the user.
+namespace bloonk
+
+/// Each library, its usual short name, and the names that a user can write.
+priv const LIBRARIES: [(str, str, str); 8] = [
+    ("clojure.string", "str", "blank? capitalize ends-with? includes? index-of join last-index-of lower-case replace replace-first reverse split split-lines starts-with? trim trim-newline triml trimr upper-case"),
+    ("clojure.set", "set", "difference index intersection join map-invert project rename rename-keys select subset? superset? union"),
+    ("clojure.walk", "walk", "keywordize-keys postwalk postwalk-replace prewalk prewalk-replace stringify-keys walk"),
+    ("clojure.data", "data", "diff"),
+    ("clojure.edn", "edn", "read-string"),
+    ("clojure.math", "math", "E PI acos asin atan atan2 cbrt ceil cos cosh exp expm1 floor floor-div floor-mod hypot log log10 log1p pow rint round signum sin sinh sqrt tan tanh to-degrees to-radians"),
+    ("clojure.pprint", "pp", "pprint print-table"),
+    ("clojure.test", "", "are deftest is testing"),
+]
+
+priv const LIBRARY_HOME: str = "bloonk.data.core_"
+priv const LIBRARY_END: str = "_SINGLEQUOTE_"
+
+/// The names of the library `ns`. Empty when there is no such library.
+priv fn library_names(ns: str) -> Vec<str> {
+    for (name, _, all) in LIBRARIES { if name == ns { return all.split(" ") } }
+    []
+}
+
+priv fn no_library(ns: str) -> str {
+    if ns.starts_with("clojure.java.") { return "`${ns}` is not in Bloonk, because there is no Java here: `std.sys.Fs` has files, and `std.sys.Process` has other programs" }
+    "`${ns}` is not in Bloonk yet: it has ${std.text.join(["`${name}`" for (name, _, _) in LIBRARIES], ", ")} and `${ASYNC}`"
+}
+
+/// Refuses a name that its library does not have. The macros of a library use private names, such as `clojure.pprint/text'`.
+priv fn check_library(at: Pos, path: str) fails { Error } {
+    if !path.starts_with("clojure.") { return }
+    for (ns, _, all) in LIBRARIES {
+        if !path.starts_with("${ns}.") { continue }
+        let name = path[ns.len() + 1..]
+        let names = all.split(" ")
+        if names.any({ x => x == name }) || name.ends_with("'") && !runtime_signature(library_home(path)).is_empty() { return }
+        fail problem(at, "`${ns}` has no `${name}` in Bloonk: it has `${std.text.join(names, "`, `")}`")
+    }
+}
+
+/// `bloonk.data.core_set_union_SINGLEQUOTE_` for `clojure.set.union`, and `bloonk.data.string_join` for `clojure.string.join`.
+priv fn library_home(path: str) -> str {
+    if !path.starts_with("clojure.") { return path.clone() }
+    for (ns, _, _) in LIBRARIES {
+        if !path.starts_with("${ns}.") { continue }
+        let name = path[ns.len() + 1..].clone()
+        let (home, code): (str, str) = if path.starts_with(STRING) { (STRING_HOME, move name) } else { (LIBRARY_HOME, library_code("${ns}/${name}")) }
+        return "${home}${(try munge(code, Pos { line: 1, col: 1 })).ok() ?? ""}"
+    }
+    path.clone()
+}
+
+/// `set-union'` for `clojure.set/union`, and `pprint-text'` for `clojure.pprint/text'`.
+priv fn library_code(word: str) -> str { "${word["clojure.".len()..].clone().replace("/", "-").replace("'", "")}'" }
+
+/// `clojure.set/union` for `set-union'`.
+priv fn library_of(code: str) -> Option<str> {
+    let at = code.find("-") ?? return .None
+    if !code.ends_with("'") || library_names("clojure.${code[..at]}").is_empty() { return .None }
+    .Some("clojure.${code[..at]}/${code[at + 1..code.len() - 1]}")
+}
+
+/// How a function value of Clojure shows itself: `clojure.set/union`, `map-indexed` and `clojure.string/join`.
+priv fn value_name(path: str) -> str {
+    if path.starts_with(STRING_HOME) { return "clojure.string/${bloonk.data.clojure_name(path[STRING_HOME.len()..].clone())}" }
+    if !path.starts_with(LIBRARY_HOME) { return path.clone() }
+    let code = bloonk.data.clojure_name(path[LIBRARY_HOME.len()..].clone())
+    library_of(code) ?? code
+}
+
+/// `clojure.set/union` for `set/union`, and for `union` after a `:refer`. `.None` for a name of no library, and of `clojure.string`.
+priv fn library_word(aliases: Vec<Alias>, name: str) -> Option<str> {
+    let is_path = name.contains("/") || name.contains(".")
+    let path = referred(aliases, name) ?? if is_path { plain_path(aliases, name) } else { return .None }
+    if path.starts_with(LIBRARY_HOME) && path.ends_with(LIBRARY_END) {
+        let code = bloonk.data.clojure_name(path[LIBRARY_HOME.len()..].clone())
+        return library_of(code)
+    }
+    if !path.starts_with("clojure.") || path.starts_with(STRING) { return .None }
+    for (ns, _, _) in LIBRARIES { if path.starts_with("${ns}.") { return .Some("${ns}/${path[ns.len() + 1..]}") } }
+    .None
+}
+
+/// Adds the functions of `core/libraries.bloonk` that the code of `f` names.
+priv fn note_libraries(f: Form, aliases: Vec<Alias>, mut out: Vec<str>) {
+    if is_quoted(f) { return }
+    match f.kind {
+        .Sym(name) => if library_word(aliases, name) is .Some(word) && !out.contains(library_code(word)) { out.push(library_code(word)) },
+        .List(items) | .Vector(items) | .Map(items) | .Set(items) => { for x in items { note_libraries(x, aliases, mut out) } },
+        _ => (),
+    }
+}
+
+/// `pprint'` for `pp/pprint`: the name of its macro in `core/macros.bloonk`. Empty for all other names.
+priv fn library_macro(aliases: Vec<Alias>, name: str) -> str {
+    match library_word(aliases, name) ?? "" {
+        "clojure.pprint/pprint" => "pprint'", "clojure.pprint/print-table" => "print-table'", "clojure.test/are" => "are'", "clojure.test/testing" => "testing'",
+        _ => "",
+    }
+}
+
+/// What a call of such a macro becomes. `.None` for all other forms.
+priv fn library_call(core: bloonk.data.Val, aliases: Vec<Alias>, f: Form) -> Option<Form> fails { Error } {
+    let .List(items) = f.kind else { return .None }
+    let name = library_macro(aliases, head_name(f))
+    if name.is_empty() { return .None }
+    let call = joined_list(f.at, [sym(items[0].at, name)], [copied(items[i]) for i in 1..items.len()])
+    // The user does not know the `'`.
+    .Some(try { expand_core(core, call)? } catch { Error { at, message } => fail problem(at, message.replace("`${name}`", "`${head_name(f)}`")) })
+}
+
+/// Why `pp/pprint` cannot be a value.
+priv fn check_value(at: Pos, aliases: Vec<Alias>, name: str) fails { Error } {
+    match library_macro(aliases, name) {
+        "" => (),
+        "are'" | "testing'" => fail problem(at, "`${name}` is a macro, not a value"),
+        _ => fail problem(at, "`${name}` needs the outside world, so it cannot be a value: call it"),
+    }
+}
+
+/// `math/PI` is a call of `math-PI'`. As a number in the code, `(* 2 math/PI)` would have two types.
+priv fn is_number_name(aliases: Vec<Alias>, name: str) -> bool {
+    let word = library_word(aliases, name) ?? ""
+    word == "clojure.math/PI" || word == "clojure.math/E"
+}
+
+/// `[clojure.set :as set]` for `set/union`, when the usual name of a library stands for nothing. Empty for all other names.
+priv fn missing_library(name: str) -> str {
+    let slash = name.find("/") ?? return ""
+    for (ns, short, all) in LIBRARIES { if short == name[..slash] && all.split(" ").any({ x => x == name[slash + 1..] }) { return "[${ns} :as ${short}]" } }
+    ""
+}
+
+/// `target` is a name that Bloonk did not find. When Blood does not have it too, `(set/union ..)` needs a line in the `:require`.
+priv fn check_missing(mut a: Adapter, at: Pos, target: str) {
+    if !(a.known.get_view(target) is .Some(text) && text.is_empty()) { return }
+    let name = bloonk.data.clojure_name(target).replace(".", "/")
+    let missing = missing_library(name)
+    if !missing.is_empty() { fault(mut a, at, "`${name}` needs a library: add `${missing}` to the `:require`") }
+}

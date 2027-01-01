@@ -49,6 +49,9 @@
   (is (= (caught "(") ["line 1, column 1: this bracket is never closed" nil]))
   (is (= [(choose true "(perform :x)") (try (choose false "(reduce + (range 100))") (catch Exception _ :stopped))] [1 :stopped])))
 
+(deftest libraries-and-methods
+  (is (= (plain "(require '[clojure.set :as set]) (defprotocol P (f [x])) (defmulti m identity) (defmethod m (set/union #{1} #{2}) [_] :set) [(m #{2 1}) (f (let [r 4] (reify P (f [_] (set/union #{r} #{1})))))]") [:set #{4 1}])))
+
 ; A sandbox can be in a layer and in a task.
 (defservice Agents (ask [code :- str]))
 (deflayer Counting :- Agents

@@ -12,7 +12,7 @@ priv const WHOLE: str = "whole'"
 /// These look into each part of their values.
 priv fn looks_inside(name: str) -> bool {
     match name {
-        "=" | "not=" | "str" | "pr-str" | "same" | "println" | "shown" | "list_of" | "vector_of" | "map_of" | "set_of" | "flatten" => true,
+        "=" | "not=" | "str" | "pr-str" | "same" | "println" | "shown" | "pprint_text" | "list_of" | "vector_of" | "map_of" | "set_of" | "flatten" => true,
         _ => false,
     }
 }
@@ -84,7 +84,7 @@ priv fn step_grow(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64) fails
         }
         t.calls[k].code = 2
         let v = t.calls[k].items[i].clone()
-        return begin_call(codes, mut t, find_code(codes, WHOLE), [v])?
+        return begin_call(codes, mut t, find_core(codes, WHOLE), [v])?
     }
     if !(t.calls[k].items[i] is .Lazy(_)) {
         t.calls[k].at = i + 1
@@ -119,7 +119,7 @@ priv fn grown_name(f: Val) -> str { match f { .Fn(it) => it.name.clone(), .Sym(n
 
 /// Calls `f` for a value that leaves the machine, so each sequence in it must be whole.
 priv fn begin_whole(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>) fails { Bad } {
-    let whole = find_code(codes, WHOLE)
+    let whole = find_core(codes, WHOLE)
     if whole is .Fn(_) {
         let c = no_call(.Comp)
         c.items = [move whole]

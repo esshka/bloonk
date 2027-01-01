@@ -7,10 +7,10 @@ set -eu
 cd "$(dirname "$0")"
 out=$1
 mkdir -p "$out/compiler" "$out/runtime" "$out/core"
-for name in adapt analyze channel collection dynamic effect emit expand failure flat flow hierarchy infer inside lambda lazy lists literal multi names node noted open outside part pattern plan plan_pattern proof quote read record ref reify sandbox service signature task types; do
+for name in adapt analyze channel collection dynamic effect emit expand failure flat flow hierarchy infer inside lambda lazy library lists literal multi names node noted open outside part pattern plan plan_pattern proof quote read record ref reify require sandbox service signature task types; do
     cp "compiler/$name.blood" "$out/compiler/"
 done
-for name in atom core data derive edn flow format function grow heap held held_core lazy pattern record refs string table trie text/definitions text/signatures; do cp "runtime/$name.blood" "$out/runtime/"; done
+for name in atom core data derive edn flow format function grow heap held held_core lazy math pattern pprint record refs string table trie text/definitions text/signatures; do cp "runtime/$name.blood" "$out/runtime/"; done
 cp core/*.blood "$out/core/"
 cp LICENSE "$out/"
 version=$(sed -n 's/.*version: "\(.*\)".*/\1/p' package.blood)

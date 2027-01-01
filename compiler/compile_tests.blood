@@ -84,13 +84,6 @@ test "a local can have the name of an operator" {
     assert out.contains("(inc + 1)")
 }
 
-test "libraries of Clojure" {
-    for (lib, wrong) in [("[clojure.set :as s]", "`clojure.set` is not in Bloonk yet"), ("[clojure.test :refer [testing]]", "only `deftest` and `is`"), ("[clojure.test :as t]", "only `deftest` and `is`")] {
-        assert (try read_head(read("(ns a (:require ${lib}))")?)) is .Err(e) && e.message.contains(wrong)
-    }
-    assert read_head(read("(ns a (:require [clojure.test :refer [deftest is]] [clojure.string :refer [join]]))")?)?.aliases[0].out == "bloonk.data.string_join"
-}
-
 test "refusals name the place" {
     assert refusal("(defn f [n :-] n)") == "2:12 expected a type after `:-`"
     assert refusal("(defn f [] :-)") == "2:12 expected a type after `:-`"

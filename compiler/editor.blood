@@ -1,0 +1,251 @@
+/// What an editor asks about names: `completions` and `lookup` of nREPL, and `complete`, `info`, `eldoc`, `ns-list` and `classpath` of cider-nrepl.
+///
+/// The task of the editor's connection answers these, from the text of the files. So an answer never waits for code that runs,
+/// and a file with a mistake still has its names.
+namespace bloonk
+
+/// The names of all files, kept from one question to the next.
+priv struct Index {
+    /// The folders of the packages, and each file that is in none.
+    roots: Vec<str>
+    /// The `blood` program. A task cannot look for it, because the variables of the system are not safe there.
+    blood_path: str
+    names: Names
+    /// The number of each file when it was read. The key is the path.
+    stamps: Map<str, u64>
+    /// Texts that an editor sent and maybe did not save, with the stamp of the file at that time.
+    texts: Map<str, (u64, str)>
+    /// The stamp of the `.blood` files that people wrote.
+    blood_stamp: u64
+    /// The namespaces that Blood must tell. The first one comes next.
+    wanted: Vec<str>
+}
+
+priv const NAME_OPS: Vec<str> = ["completions", "lookup", "complete", "info", "eldoc", "ns-list", "classpath"]
+
+/// How long Blood can think about a namespace: for a Tab, and for a line that asks. A question of an editor waits for 3 seconds of it.
+priv const SOON: u64 = 3_000_000_000
+priv const LATER: u64 = 60_000_000_000
+
+priv fn new_index(root: str, blood_path: str) -> Index { Index { roots: [root.clone()], blood_path: blood_path.clone(), names: new_names(), stamps: Map.new(), texts: Map.new(), blood_stamp: 0, wanted: [] } }
+
+priv fn file_stamp(path: str) -> u64 needs { std.sys.Fs } {
+    let .Some(s) = (try std.sys.Fs.stat(path)).ok() else { return 0 }
+    std.hash.xxh64(std.bytes.of_str("${s.len} ${s.modified.ns}"), 1)
+}
+
+/// Reads the files again that are not as they were, and wants the namespaces of Blood that they need.
+// ponytail: one `stat` for each file at each question, 12 ms for 1000 files. For more, look only some times a second.
+priv fn refresh(mut x: Index) needs { std.sys.Fs } {
+    let all: Vec<str> = []
+    for root in x.roots { if root.ends_with(".bloonk") { all.push(root.clone()) } else { let _: Option<()> = try { list_files(root, "", mut all)? } } }
+    let files: std.Set<str> = std.Set.new()
+    for path in all { if path.ends_with(".bloonk") { let _ = files.insert(path.clone()) } }
+    for path in std.Map.keys(x.stamps) {
+        if files.contains(path) { continue }
+        let _ = x.stamps.remove(path)
+        let _ = x.names.files.remove(path)
+    }
+    let needed: Vec<str> = []
+    let own: u64 = 1
+    for path in all {
+        // The file that Bloonk made from a `.bloonk` file says nothing new.
+        if path.ends_with(".blood") && !files.contains(path.replace(".blood", ".bloonk")) { own = std.hash.xxh64(std.bytes.of_str("${path} ${file_stamp(path)}"), own) }
+        if !path.ends_with(".bloonk") { continue }
+        let disk = file_stamp(path)
+        let sent: Option<str> = if x.texts.lookup(path) is .Some((at, text)) && at == disk { Option.Some(text) } else { .None }
+        if sent is .None { let _ = x.texts.remove(path) }
+        let key = if sent is .Some(t) { std.hash.xxh64(std.bytes.of_str(t), disk) } else { disk }
+        if x.stamps.lookup(path) == .Some(key) { continue }
+        let text: str = if sent is .Some(t) { t.clone() } else { (try std.sys.Fs.read_text(path)).ok() ?? "" }
+        let new = names_in(path, text, x.names.files.lookup(path))
+        needed.append_move(new.uses.clone())
+        x.names.files.insert(path.clone(), new)
+        x.stamps.insert(path.clone(), key)
+    }
+    if own != x.blood_stamp {
+        x.blood_stamp = own
+        for space in std.Map.keys(x.names.blood) {
+            // Blood knows nothing at all where a `package.blood` is missing.
+            if space.starts_with("std.") && !(x.names.blood.lookup(space) ?? []).is_empty() { continue }
+            let _ = x.names.blood.remove(space)
+            needed.push(space.clone())
+        }
+    }
+    for space in needed { if is_unknown_blood(x.names, space) && !x.wanted.contains(space) { x.wanted.push(space.clone()) } }
+}
+
+/// Asks Blood for all namespaces that somebody wants, one after another. The files are read at the start, so nobody waits for the
+/// names behind an alias. The lock is open while Blood works, and `bell` rings when there is more.
+priv fn ask_early(index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>) needs { std.sys.Fs, std.sys.Process } {
+    index.with { mut x => refresh(mut x) }
+    let blood_path = index.with { x => x.blood_path.clone() }
+    let _: Option<()> = try {
+        loop {
+            let next: Option<str> = index.with { mut x => (try x.wanted.remove(0)).ok() }
+            if next is .Some(space) {
+                // It can come twice, when a question wants it while Blood works on it.
+                if !index.with({ x => is_unknown_blood(x.names, space) }) { continue }
+                let names: Option<Vec<Named>> = .None
+                for root in index.with({ x => x.roots.clone() }) {
+                    if names is .Some(all) && !all.is_empty() { break }
+                    let told: Option<Vec<Named>> = try blood_names(blood_path, root, space, LATER)
+                    if told is .Some(_) { names = told }
+                }
+                if names is .Some(all) { index.with { mut x => { x.names.blood.insert(space.clone(), all.clone()) } } }
+            } else { bell.recv()? }
+            continue
+        }
+    }
+}
+
+/// Answers a question about names. `ns` is the namespace of the session.
+priv fn answer_op(index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>, op: str, m: Ben, ns: str) -> Vec<Entry> needs { std.sys.Fs, std.tasks.Tasks } {
+    let here: str = if !text_at(m, "ns").is_empty() { text_at(m, "ns") } else if ns == "user" { "" } else { ns.clone() }
+    let missing = index.with { mut x => {
+        refresh(mut x)
+        let missing = missing_blood(x.names, here, asked_name(op, m))
+        if missing is .Some(space) {
+            x.wanted = [w.clone() for w in x.wanted if w != space]
+            let _ = try x.wanted.insert(0, space.clone())
+        }
+        if !x.wanted.is_empty() { let _ = bell.send(()) }
+        missing
+    } }
+    let _: Option<()> = try {
+        for _ in 0..300 {
+            if index.with({ x => missing is .None || missing is .Some(space) && x.names.blood.contains(space) }) { break }
+            std.tasks.sleep(std.time.millis(10))?
+        }
+    }
+    index.with { x => answer_names(x.names, x.roots, op, m, here) }
+}
+
+/// What ran well in the REPL of the file `path`: a line, or a new text of the file.
+priv fn note_run(index: std.sync.Mutex<Index>, path: str, code: str, is_file: bool) {
+    index.with { mut x => {
+        let kept = x.names.lines.lookup(path) ?? []
+        x.names.lines.insert(path.clone(), if is_file { without_names(kept, code) } else { with_line(kept, code) })
+    } }
+}
+
+/// The names of a file outside of the server's package count from the first code of it.
+priv fn note_package(index: std.sync.Mutex<Index>, file: str) needs { std.sys.Fs } {
+    let _: Option<()> = try {
+        let path = std.path.resolve(file)?
+        let root = package_root(std.path.parent(path) ?? "/")?
+        // With no package, its folder can be the home of somebody, with a million files.
+        if !std.sys.Fs.exists(std.path.join(root, "package.blood"))? { root = path.clone() }
+        index.with { mut x => { if !x.stamps.contains(path) && !x.roots.contains(root) { x.roots.push(root.clone()) } } }
+    }
+}
+
+/// Keeps the text of the editor, which counts until the file on the disk changes.
+priv fn note_text(index: std.sync.Mutex<Index>, file: str, text: str) needs { std.sys.Fs } {
+    let .Some(path) = (try std.path.resolve(file)).ok() else { return }
+    index.with { mut x => { x.texts.insert(path.clone(), (file_stamp(path), text.clone())) } }
+}
+
+/// The name in a message. Each editor has its own key for it.
+priv fn asked_name(op: str, m: Ben) -> str {
+    let key = if op == "completions" || op == "complete" { "prefix" } else { "sym" }
+    if value_at(m, key) is .None { text_at(m, "symbol") } else { text_at(m, key) }
+}
+
+priv fn answer_names(x: Names, roots: Vec<str>, op: str, m: Ben, ns: str) -> Vec<Entry> {
+    let name = asked_name(op, m)
+    match op {
+        // Calva waits for an `in-ns` when its namespace is not in the list.
+        "ns-list" => [Entry { key: "ns-list", value: ben_texts(both(all_spaces(x), ["user"])) }, status(["done"])],
+        "classpath" => [Entry { key: "classpath", value: ben_texts([r.clone() for r in roots if !r.ends_with(".bloonk")]) }, status(["done"])],
+        "completions" | "complete" => {
+            if op == "completions" && value_at(m, "prefix") is .None { return [status(["done", "completion-error"])] }
+            let options = if op == "complete" { m.clone() } else { value_at(m, "options") ?? .Dict([]) }
+            let extra: Vec<Ben> = if value_at(options, "extra-metadata") is .Some(.List(words)) { words.clone() } else { [] }
+            let all: Vec<Ben> = [.Dict([entry("candidate", l), entry("type", "local")]) for l in locals_in(text_at(m, "context")) if fits(name, l)]
+            for n in offers(x, ns, name, false) { all.push(candidate(n, extra)) }
+            [Entry { key: "completions", value: .List(all) }, status(["done"])]
+        },
+        "lookup" => {
+            if name.is_empty() { return [status(["done", "lookup-error"])] }
+            [Entry { key: "info", value: if find_named(x, ns, name) is .Some(n) { .Dict(info_of(n, false)) } else { .List([]) } }, status(["done"])]
+        },
+        "info" => {
+            let .Some(n) = find_named(x, ns, name) else { return [status(["done", "no-info"])] }
+            both(info_of(n, true), [status(["done"])])
+        },
+        _ => {
+            let .Some(n) = find_named(x, ns, name) else { return [status(["done", "no-eldoc"])] }
+            let kind: str = if n.kind == "macro" || n.kind == "special-form" { n.kind.clone() } else if n.lists.is_empty() { "variable" } else { "function" }
+            [entry("ns", n.ns), entry("name", n.name), entry("type", kind), Entry { key: "eldoc", value: .List([list_ben(l) for l in n.lists]) }, entry("docstring", doc_of(n)), status(["done"])]
+        },
+    }
+}
+
+/// The locals of the form around the word. The editor puts `__prefix__` in the place of the word.
+priv fn locals_in(context: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in (try read(closed(context, false))).ok() ?? [] { note_locals(f, mut out) }
+    let seen: std.Set<str> = std.Set.new()
+    [l.clone() for l in out if l != "__prefix__" && l != "&" && seen.insert(l.clone())]
+}
+
+priv fn candidate(n: Named, extra: Vec<Ben>) -> Ben {
+    let out = [entry("candidate", n.name), entry("type", n.kind)].to_vec()
+    if !n.ns.is_empty() && n.kind != "special-form" { out.push(entry("ns", n.ns)) }
+    if extra.contains(.Text("arglists")) && !n.lists.is_empty() { out.push(Entry { key: "arglists", value: ben_texts(n.lists) }) }
+    if extra.contains(.Text("doc")) && !doc_of(n).is_empty() { out.push(entry("doc", doc_of(n))) }
+    .Dict(out)
+}
+
+/// `file:/a%20b.bloonk`: Calva takes only a URL, and the other editors take one too.
+priv fn file_url(path: str) -> str {
+    let out = "file:"
+    std.enc.push_percent(mut out, path, .Path)
+    out
+}
+
+/// The answer for `lookup` and `info`, which write the lists of parameters in two ways.
+priv fn info_of(n: Named, is_info: bool) -> Vec<Entry> {
+    let out = [entry("ns", n.ns), entry("name", n.name)].to_vec()
+    if !doc_of(n).is_empty() { out.push(entry("doc", doc_of(n))) }
+    if n.kind == "macro" { out.push(entry("macro", "true")) }
+    let is_special = n.kind == "special-form"
+    if is_special {
+        out.push(entry("special-form", "true"))
+        let forms = ["(${n.name}${if l.len() > 2 { " ${l[1..l.len() - 1]}" } else { "" }})" for l in n.lists]
+        out.push(if is_info { entry("forms-str", std.text.join(forms, "\n")) } else { Entry { key: "forms", value: .List([list_ben(f) for f in forms]) } })
+    }
+    if is_info { if !n.lists.is_empty() && !is_special { out.push(entry("arglists-str", std.text.join(n.lists, "\n"))) } } else {
+        let all: str = if n.lists.is_empty() || is_special { "" } else { "(${std.text.join(n.lists, " ")})" }
+        out.push(entry("arglists-str", all))
+        if !all.is_empty() { out.push(entry("arglists", all)) }
+    }
+    if !n.file.is_empty() {
+        out.push(entry("file", file_url(n.file)))
+        out.push(Entry { key: "line", value: .Int(n.line.to_i64()) })
+        out.push(Entry { key: "column", value: .Int(n.column.to_i64()) })
+    }
+    out
+}
+
+/// `["f" "xs"]` for `[f xs]`.
+priv fn list_ben(l: str) -> Ben {
+    let forms = (try read(l)).ok() ?? []
+    if !forms.is_empty() && forms[0].kind is .Vector(xs) | .List(xs) { ben_texts([form_text(x) for x in xs]) } else { .List([]) }
+}
+
+/// `bloonk repl --names WORK PART`: the `tab_lines` for a terminal.
+priv fn tell_names(work: str, part: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let s = read_session(work)?
+    let x = new_index(s.root, find_blood()?)
+    refresh(mut x)
+    // The session has the text of the file and all lines after it.
+    let path = std.path.join(s.root, std.path.join(s.folder, "${s.stem}.bloonk"))
+    let own = names_in(path, std.sys.Fs.read_text(std.path.join(work, "session"))?, .None)
+    let ns = own.head.name.clone()
+    x.names.files.insert(path, own)
+    if missing_blood(x.names, ns, part) is .Some(space) { x.names.blood.insert(space.clone(), (try blood_names(x.blood_path, s.root, space, SOON)).ok() ?? []) }
+    for l in tab_lines(part, [n.name.clone() for n in offers(x.names, ns, part, true)]) { std.sys.Stdio.write_out("${l}\n")? }
+    0
+}

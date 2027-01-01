@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// No text can break the program behind the REPL of the web page. Sends COUNT random lines to it, which are mostly wrong code.
+// No text can break the program behind the REPL of the web page. Sends COUNT random lines to it, which are mostly wrong code,
+// and asks for the names that the Tab key offers after them.
 // Usage: node test/page_lines.mjs SEED COUNT
 import { readFileSync } from "node:fs"
 import { answer } from "../docs/play.js"
@@ -21,7 +22,8 @@ for (let i = 0; i < count; i++) {
     const said = await answer(program, { session, values: '{"x" 1}', line })
     // The next line works in each case.
     const next = await answer(program, { session: said.session, values: said.values, line: "[1 (count [1 2])]" })
-    if (next.out === "[1 2]\n") continue
+    const names = await answer(program, { part: parts[below(parts.length)], session: `${session}${line}` })
+    if (next.out === "[1 2]\n" && Array.isArray(names)) continue
     console.log("the line after this one is wrong:", JSON.stringify(line), next.out)
   } catch (error) {
     console.log("this line breaks the program:", JSON.stringify(line), error.message)

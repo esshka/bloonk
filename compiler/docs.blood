@@ -1,0 +1,48 @@
+/// The texts of `core/docs.clj`: what each name does that every Bloonk file has.
+namespace bloonk
+
+/// A name that an editor can offer. `name` is `map`, or `Notes/save` for a function of a service.
+priv struct Named {
+    ns: str
+    name: str
+    /// `function`, `macro`, `special-form`, `class`, `type` or `var`: the words of nREPL.
+    kind: str
+    /// Each `[a b]`, with no types.
+    lists: Vec<str>
+    doc: str
+    /// Code that shows how to use it, or empty.
+    code: str
+    /// The full path, or empty for a name with no file here.
+    file: str
+    line: u64
+    column: u64
+}
+
+/// One name for each line. The keys stand in this order: `:name`, `:ns`, `:kind`, `:in`, `:doc`, and then the code.
+priv fn read_docs(text: str) -> Vec<Named> {
+    let out: Vec<Named> = []
+    for l in text.lines() {
+        let quote = l.find(" :doc \"") ?? continue
+        let end = l.find_from("\" :try ", quote) ?? (l.find_from("\" :use ", quote) ?? continue)
+        let forms = (try read("${l[..end]}\"}")).ok() ?? continue
+        let .Map(xs) = forms[0].kind else { continue }
+        let n = Named { ns: "clojure.core", name: "", kind: "function", lists: [], doc: "", code: "", file: "", line: 0, column: 0 }
+        for i in 0..xs.len() / 2 {
+            let .Key(k) = xs[i * 2].kind else { continue }
+            let x = xs[i * 2 + 1]
+            match k {
+                "name" => n.name = form_text(x),
+                "ns" => n.ns = form_text(x),
+                "kind" => n.kind = form_text(x),
+                "in" => n.lists = if x.kind is .Vector(ys) { [form_text(y) for y in ys] } else { [] },
+                _ => n.doc = if x.kind is .Text(s) { s.clone() } else { "" },
+            }
+        }
+        n.code = l[end + "\" :try ".len()..l.len() - 1].clone().replace(" :gives ", " => ")
+        out.push(move n)
+    }
+    out
+}
+
+/// True for a name that needs no `:require`. In `clojure.test`, only `testing` and `are` need one.
+priv fn is_everywhere(n: Named) -> bool { n.ns == "clojure.core" || n.ns == "bloonk.core" || n.ns == "clojure.test" && library_macro([], "clojure.test/${n.name}").is_empty() }

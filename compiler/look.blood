@@ -1,4 +1,5 @@
-/// What a REPL tells about the code itself: `(source f)`, `(doc f)` and `(callers f)`. This needs no compiler, so it is fast.
+/// What a REPL tells about the code itself: `(source f)`, `(doc f)`, `(callers f)`, `(dir ns)`, `(apropos "part")` and `(find-doc "text")`.
+/// This needs no compiler, so it is fast.
 namespace bloonk
 
 /// A file of the package, or the text of a session.
@@ -10,25 +11,42 @@ priv struct Page {
     head: Head
 }
 
-/// The word and the name in `(source f)`, when `forms` do not have a function of their own with this word.
+/// The word and the name in `(source f)`, when `forms` do not have a function of their own with this word. A full name is never theirs.
 priv fn look_of(group: Vec<Form>, forms: Vec<Form>) -> Option<(str, str)> fails { Error } {
     if group.len() != 1 { return .None }
-    let word = head_name(group[0])
-    if !["source", "doc", "callers"].any({ w => w == word }) || !is_free_word(forms, word)? { return .None }
+    let head = head_name(group[0])
+    let word: str = if head.starts_with("clojure.repl/") { head["clojure.repl/".len()..].clone() } else { head }
+    if !["source", "doc", "callers", "dir", "apropos", "find-doc"].any({ w => w == word }) || word == head && !is_free_word(forms, word)? { return .None }
+    let is_search = word == "apropos" || word == "find-doc"
     if group[0].kind is .List(xs) && xs.len() == 2 {
         let name = if is_quoted(xs[1]) && xs[1].kind is .List(ys) && ys.len() == 2 { ys[1].clone() } else { xs[1].clone() }
         if name.kind is .Sym(n) { return .Some((word, n.clone())) }
+        if is_search && name.kind is .Text(part) { return .Some((word, part.clone())) }
+        // An editor sends `(clojure.repl/find-doc #"text")`.
+        if is_search && head_name(name) == "bloonk.data/pattern_of" { return .Some((word, form_text(name))) }
     }
-    fail problem(group[0].at, "write this as `(${word} name)`")
+    fail problem(group[0].at, if is_search { "write this as `(${word} \"text\")`" } else { "write this as `(${word} name)`" })
 }
 
-/// The answer. `pages[0]` is the session, and its names need no namespace.
-priv fn look(at: Pos, word: str, name: str, pages: Vec<Page>) -> str fails { Error } {
+/// The answer. `pages[0]` is the session, and its names need no namespace. `blood` has what `needed_blood` asks for.
+priv fn look(at: Pos, word: str, name: str, pages: Vec<Page>, blood: Map<str, Vec<Named>>) -> str fails { Error } {
+    if word == "dir" || word == "apropos" || word == "find-doc" { return listed(at, word, name, pages, blood)? }
     let path = full_path(name, pages[0])
     let found: Option<(u64, Form)> = .None
     for i in 0..pages.len() { for f in pages[i].forms { if found is .None && head_name(f) != "defmethod" && !is_extension(f) && defines(f) is .Some(own) && full_path(own, pages[i]) == path { found = .Some((i, f.clone())) } } }
+    // A function of a protocol, or `->Circle`: its code is in the form of another name.
+    if word != "doc" { for i in 0..pages.len() { for f in pages[i].forms { if found is .None && names_of(f).any({ n => full_path(n.name, pages[i]) == path }) { found = .Some((i, f.clone())) } } } }
     let .Some((n, f)) = found else {
-        fail problem(at, if is_core(name) { "`${name}` is from Clojure, and works as it does there" } else if name.contains(".") || name.contains("/") { "`${name}` is not in the `.bloonk` files here: for code of Blood, use `blood show ${unalias(pages[0].head.aliases, name)}`" } else { "`${name}` is not defined here" })
+        let x = names_in_pages(pages, blood)
+        let known = find_named(x, pages[0].head.name, name)
+        // An editor can ask here for a name of a file, and not say which file.
+        if known is .None && pages[0].head.name == "user" { known = find_named(x, "", name) }
+        // Code cannot call the words of a REPL, but a person can ask what they do.
+        if known is .None { for n in x.core { if is_repl_ns(n.ns) && n.name == name { known = .Some(n.clone()) } } }
+        if known is .Some(k) && word == "doc" { return named_text(k, pages) }
+        if known is .Some(k) && k.ns.starts_with("clojure.") { fail problem(at, "`${name}` is from Clojure, and works as it does there: `(doc ${name})` says what it does") }
+        if known is .Some(k) && k.ns.starts_with("bloonk.") { fail problem(at, "`${name}` is a part of Bloonk: `(doc ${name})` says what it does") }
+        fail problem(at, not_found(name, pages[0].head.aliases, x.core))
     }
     if word == "source" { return "; ${place_in_page(pages[n], f.at)}\n${source_text(pages[n], f)}" }
     if word == "doc" { return doc_text(pages[n], f) }
@@ -40,10 +58,22 @@ priv fn look(at: Pos, word: str, name: str, pages: Vec<Page>) -> str fails { Err
             note_locals(g, mut hidden)
             let uses: Vec<Form> = []
             note_uses(g, g, path, p, hidden, mut uses)
-            for u in uses { out.push("${place_in_page(p, u.at)}  ${defines(g) ?? "ns"}  ${cut_text(form_text(u))}") }
+            // The reader takes a template apart, so its line says more.
+            for u in uses { out.push("${place_in_page(p, u.at)}  ${defines(g) ?? "ns"}  ${cut_text(if head_name(u) == "bloonk-quote" { p.text.split("\n")[u.at.line.to_u64() - 1].trim() } else { form_text(u) })}") }
         }
     }
     if out.is_empty() { "nothing here uses `${name}`" } else { std.text.join(out, "\n") }
+}
+
+/// What to do about a name that nothing here has.
+priv fn not_found(name: str, aliases: Vec<Alias>, core: Vec<Named>) -> str {
+    if last_cut(name) == name.len() { return "`${name}` is not defined here: `(apropos \"${name}\")` looks for it" }
+    let full = plain_path(aliases, name)
+    let space = full[..last_cut(full)].clone()
+    if full == name.replace("/", ".") && !missing_library(name).is_empty() { return "`${name}` needs `(require '${missing_library(name)})` before it" }
+    if core.any({ n => n.ns == space }) { return "`${space}` has no `${full[space.len() + 1..]}` in Bloonk: `(dir ${space})` shows its names" }
+    if full.starts_with("clojure.") { return no_library(if name.contains("/") { space } else { full }) }
+    "`${name}` is not in the `.bloonk` files here: for code of Blood, use `blood show ${full}`"
 }
 
 /// In the spelling of Blood.
@@ -103,7 +133,82 @@ priv fn head_text(xs: Vec<Form>, from: u64) -> str {
 priv fn note_uses(f: Form, around: Form, path: str, p: Page, hidden: Vec<str>, mut out: Vec<Form>) {
     match f.kind {
         .Sym(name) => if !hidden.contains(name) && full_path(name, p) == path && !out.any({ u => u.at == around.at }) { out.push(around.clone()) },
+        .List(xs) if has_methods(f) => {
+            let home = ""
+            for i in 0..xs.len() {
+                // `extend-protocol` has the types after the protocol.
+                if xs[i].kind is .Sym(name) && i > 0 && (i == 1 || head_name(f) != "extend-protocol") { home = full_path(name, p) }
+                if home.is_empty() || head_name(xs[i]).is_empty() { note_uses(xs[i], f, path, p, hidden, mut out); continue }
+                // A method has the name from the file of its protocol.
+                let .List(ys) = xs[i].kind else { continue }
+                if "${home[..last_cut(home)]}.${blood_space(head_name(xs[i]))}" == path { out.push(xs[i].clone()) }
+                for k in 1..ys.len() { note_uses(ys[k], xs[i], path, p, hidden, mut out) }
+            }
+        },
         .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { note_uses(x, if f.kind is .List(_) { f } else { around }, path, p, hidden, mut out) } },
         _ => (),
     }
+}
+
+/// True for a form with methods of protocols, such as `(extend-type Circle Shape (area [c] ..))`.
+priv fn has_methods(f: Form) -> bool { match head_name(f) { "defrecord" | "extend-type" | "extend-protocol" | "reify" => true, _ => false } }
+
+/// All names that a REPL knows.
+priv fn names_in_pages(pages: Vec<Page>, blood: Map<str, Vec<Named>>) -> Names {
+    let files: Map<str, FileNames> = Map.new()
+    for p in pages { files.insert(p.shown.clone(), file_names(p.shown, p.forms, p.head)) }
+    Names { files, blood: blood.clone(), ..new_names() }
+}
+
+/// The namespace of Blood that the answer needs, if there is one.
+priv fn needed_blood(word: str, name: str, pages: Vec<Page>) -> Option<str> {
+    if word != "doc" && word != "dir" { return .None }
+    let x = names_in_pages(pages, Map.new())
+    let full = if word == "dir" { "${name}/x" } else { name }
+    if missing_blood(x, pages[0].head.name, full) is .Some(space) { return .Some(space) }
+    if word == "doc" && pages[0].head.name == "user" { missing_blood(x, "", full) } else { .None }
+}
+
+/// The name, its lists of parameters, the text, the example, and the place. The text of code with types has the lists already.
+priv fn named_text(n: Named, pages: Vec<Page>) -> str {
+    let out: Vec<str> = [if n.kind == "namespace" { n.name.clone() } else { "${n.ns}/${n.name}" }]
+    if !n.doc.starts_with("([") && (!n.file.is_empty() || !n.code.is_empty()) { for l in n.lists { out.push("(${l})") } }
+    if n.kind == "macro" || n.kind == "special-form" || n.kind == "type" { out.push("  ${n.kind.replace("-", " ")}") }
+    if !n.doc.is_empty() { out.push("  ${n.doc.trim().replace("\n", "\n  ")}") }
+    if !n.code.is_empty() { out.push("  ${n.code}") }
+    for p in pages { if n.line > 0 && p.shown == n.file { out.push("  ${place_in_page(p, Pos { line: n.line.to_u32(), col: 1 })}") } }
+    std.text.join(out, "\n")
+}
+
+/// True when `text` has `part` in it, or something that fits the pattern in `part`.
+priv fn has_part(text: str, part: str) -> bool fails { Error } {
+    let forms = if part.starts_with("(bloonk.data/pattern_of ") { read(part)? } else { return text.contains(part) }
+    let .List(xs) = forms[0].kind else { return false }
+    let pattern = if xs[1].kind is .Text(source) { source.clone() } else { "" }
+    // A pattern can fit an empty part, so there must be something new in its place.
+    let found = try bloonk.data.string_replace(text, bloonk.data.pattern_of(pattern), "\u{1}")
+    match found { .Ok(rest) => rest != text, .Err(e) => fail problem(xs[0].at, e.message) }
+}
+
+/// `(dir ns)`, `(apropos "part")` and `(find-doc "text")`.
+priv fn listed(at: Pos, word: str, name: str, pages: Vec<Page>, blood: Map<str, Vec<Named>>) -> str fails { Error } {
+    let x = names_in_pages(pages, blood)
+    if word == "dir" {
+        let full = clojure_path(names_here(x, pages[0].head.name).head.aliases, "${name}/x")
+        let names = [n.name.clone() for n in names_in_space(x, full[..full.len() - 2])]
+        if names.is_empty() { fail problem(at, if name.starts_with("clojure.") { no_library(name) } else { "there is no namespace `${name}` here" }) }
+        names.sort()
+        return std.text.join(names, "\n")
+    }
+    let all = x.core.clone()
+    for f in x.files.values_view() { all.append_move(f.names.clone()) }
+    if word == "apropos" {
+        let names = ["${n.ns}/${n.name}" for n in all if has_part(n.name, name)?]
+        names.sort()
+        return "(${std.text.join(names, " ")})"
+    }
+    let is_text = !name.starts_with("(")
+    let part: str = if is_text { std.text.lower(name) } else { name.clone() }
+    let texts = [named_text(n, pages) for n in all if has_part(if is_text { std.text.lower("${n.name} ${n.doc}") } else { "${n.name} ${n.doc}" }, part)?]
+    if texts.is_empty() { "nothing here has this text" } else { std.text.join(texts, "\n\n") }
 }

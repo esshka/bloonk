@@ -1,4 +1,4 @@
-(ns demo.squares (:require [demo.my-shapes :as s :refer [Has-Label labelled]] [clojure.string :as str]))
+(ns demo.squares (:require [demo.my-shapes :as s :refer [Has-Label labelled]] [clojure.set :refer :all] [clojure.string :as str]))
 
 (defenum Kind Round Flat {:derive [Eq Data]})
 
@@ -16,7 +16,10 @@
 (defmethod s/area [:a 1] [_] :a-vector)
 (defmethod s/area 'square [_] :a-symbol)
 (defmethod s/name-of Kind/Round [_] :round)
-(defmethod s/name-of Kind/Flat [_] :flat) (defmethod s/name-of (str/upper-case "a") [_] :text)
+(defmethod s/name-of Kind/Flat [_] :flat)
+; The names of libraries mean the same in the file of the `defmulti`, which does not require them.
+(defmethod s/name-of (union #{1} #{2}) [x] (difference x #{1}))
+(defmethod s/name-of (str/upper-case "a") [_] :text)
 (defmethod s/show :square [x] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println "a square of" (side x)))
 
 (defrecord Square-One [w]

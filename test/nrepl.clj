@@ -3,6 +3,7 @@
 ;; Usage: clojure -J-Djdk.attach.allowAttachSelf -Sdeps '{:deps {nrepl/nrepl {:mvn/version "1.3.1"}}}' -M test/nrepl.clj BLOONK
 (require '[clojure.java.io :as io]
          '[clojure.java.shell :refer [sh]]
+         '[clojure.set :as set]
          '[clojure.string :as str]
          '[nrepl.core :as nrepl]
          '[nrepl.server :as server])
@@ -25,7 +26,12 @@
 (defn ask
   "All that a server says to one message, in a form that does not depend on time."
   [client message]
-  (let [all (nrepl/message client message)
+  (let [id (:id message (str (random-uuid)))
+        ;; Another thread can read the answer before this one looks, so take the place in the stream before the question.
+        seen (client)
+        _ (client (assoc message :id id))
+        [start end] (split-with #(not (some #{"done"} (:status %))) (filter #(= id (:id %)) seen))
+        all (vec (concat start (take 1 end)))
         text (fn [k] (apply str (keep k all)))]
     {:values (vec (keep :value all))
      :out (text :out)
@@ -42,7 +48,7 @@
   "What one server says to an editor from start to end."
   [client]
   (let [out (atom [])
-        note (fn [what answer] (swap! out conj [what (-> (dissoc answer :all :new-session) (update :err (complement empty?)))]))
+        note (fn [what answer] (swap! out conj [what (if (contains? answer :all) (-> (dissoc answer :all :new-session) (update :err (complement empty?))) answer)]))
         session (:new-session (ask client {:op "clone"}))
         run (fn [code & more] (let [a (ask client (into {:op "eval" :session session :code code} (map vec (partition 2 more))))] (note code a) a))]
     (doseq [code ["(+ 1 2)" "(println \"é\") :a (println 2) \"b\"" "(def x 5)" "(+ x 1)" "(defn f [a] (* a x)) (f 2)" "(f 3)" "(def x 6) (f 3)"
@@ -61,6 +67,31 @@
         (note "stop" (ask client (cond-> {:op "interrupt" :session session} id (assoc :interrupt-id id))))
         (note "a line that is stopped" (assoc @answer :err ""))
         (run "[x (f 1)]")))
+    ;; Names. Clojure has more of them, and other texts.
+    (run "(defn six \"Six.\" ([] 6) ([a & more] a))")
+    (run "(defmacro mac [x] x)")
+    ;; Bloonk gives another value for this one.
+    (ask client {:op "eval" :session session :code "(defrecord User [name age])"})
+    (run "(require '[clojure.string :as str])")
+    (run "(require '[clojure.set :as set :refer [map-invert]] '[clojure.test :refer [testing]])")
+    (run "(set/union #{1} (set (keys (map-invert {:a 2}))))")
+    (let [ours #(sort-by :candidate (filter (fn [c] (or (= "user" (:ns c)) (#{"map" "map-indexed" "if" "if-let" "str/join" "clojure.string/join" "set/union" "clojure.set/union" "map-invert" "testing" "'map"} (:candidate c)))) (:completions (last (:all %)))))
+          more {:extra-metadata ["arglists" "doc"]}]
+      (doseq [part ["si" "ma" "m-i" "if" "str/jo" "clojure.string/jo" "set/un" "clojure.set/un" "map-inv" "testi" "->U" "zzz" "nope/x" "'ma" "'si"]]
+        (note (str "names from " part) {:names (ours (ask client {:op "completions" :session session :ns "user" :prefix part}))}))
+      ;; Which names a short part finds. Clojure has more of them.
+      (let [known (set (map second (re-seq #"(?m)^\{:name (\S+) (?!:ns|:kind class)" (slurp "core/docs.clj"))))]
+        (doseq [part ["mi" "ne" "ifn" "ls" "m-" "ma" "s-b" "so" "wn" "not-" "e" "c-" "->" "bs" "kv"]]
+          (note (str "all names from " part) {:names (sort (filter known (map :candidate (:completions (last (:all (ask client {:op "completions" :session session :ns "user" :prefix part})))))))})))
+      (run "(defn tags [] [::mine-one :user/mine-two ::set/mine-three])")
+      (doseq [part ["::mi" "::set/mi" ":user/mi" ":clojure.set/mi" "::nope/mi" "::se"]]
+        (note (str "keywords from " part) {:names (filter #(or (str/includes? (:candidate %) "mine") (= "::set" (:candidate %))) (:completions (last (:all (ask client {:op "completions" :session session :ns "user" :prefix part})))))}))
+      (note "names with more" {:names (filter #(= "user" (:ns %)) (:completions (last (:all (ask client {:op "completions" :session session :ns "user" :prefix "si" :options more})))))})
+      (note "no prefix" {:status (disj (:status (ask client {:op "completions" :session session})) "namespace-not-found")})
+      (doseq [sym ["six" "mac" "map" "str/join" "set/union" "map-invert" "clojure.set/join" "testing" "set/union'" "set/nope" "when" "if" "->User" "user/six" "nope" "no.such/x"]]
+        (let [{:keys [info status]} (last (:all (ask client {:op "lookup" :session session :ns "user" :sym sym})))]
+          (note (str "lookup " sym) {:status status :info (if (map? info) (merge (select-keys info [:ns :name :macro :special-form]) (when (= "user" (:ns info)) (select-keys info [:arglists :arglists-str]))) info)})))
+      (doseq [m [{} {:sym ""}]] (note "lookup of nothing" (update (ask client (into {:op "lookup" :session session} m)) :status disj "namespace-not-found"))))
     (check "a session is in the list" true (boolean (some #{session} (:sessions (first (:all (ask client {:op "ls-sessions"})))))))
     (note "close" (ask client {:op "close" :session session}))
     (note "after the end" (ask client {:op "eval" :session session :code "1"}))
@@ -110,6 +141,87 @@
 (check "after a file with a mistake" ["77"] (:values (in "(only-in-the-editor)" :ns "app.main")))
 (check "a value of another file after a change there" ["8"]
        (do (spit tools (str (slurp tools) "\n(defn eight [] 8)\n")) (:values (in "(t/eight)" :ns "app.main"))))
+
+;; Names, for a file that has a mistake now. No editor and no code can make these wait.
+(def broken (str/replace changed "(* 2 (six))" "(* 2 (six"))
+(ask client {:op "load-file" :session session :file (str broken "\n(defn only-here [a b] (+ a (tr") :file-path main})
+(defn ask-last [message] (last (:all (ask client message))))
+(defn about [op & more] (dissoc (ask-last (into {:op op :session session :ns "app.main"} (map vec (partition 2 more)))) :id :session))
+(defn offered [& more] (map :candidate (:completions (apply about "completions" more))))
+(defn url [path] (str "file:" (str/replace path " " "%20")))
+(def real-main (.getCanonicalPath (io/file main)))
+(check "a function in a file with a mistake" ["only-here" "only-in-the-editor"] (offered :prefix "only"))
+(check "a name behind an alias" ["t/triple"] (offered :prefix "t/tr"))
+(check "locals" {:candidate "limit" :type "local"} (first (:completions (about "complete" :symbol "li" :context "(defn total [items limit] (map __prefix__"))))
+(check "a place" {:file (url real-main) :line 9 :column 1 :name "six" :ns "app.main" :arglists-str "[]" :status ["done"]} (about "info" :symbol "six"))
+(check "a place in another file" [(url (.getCanonicalPath (io/file tools))) 4] ((juxt :file :line) (about "info" :sym "t/triple")))
+(check "a namespace" [(url (.getCanonicalPath (io/file tools))) 1] ((juxt :file :line) (:info (about "lookup" :sym "t"))))
+(check "parameters on lines of their own" "[f]\n[f xs]\n[f xs & more]" (:arglists-str (about "info" :symbol "map")))
+(check "a special form" ["(if test then else?)" "true" nil] ((juxt :forms-str :special-form :arglists-str) (about "info" :symbol "if")))
+(check "eldoc" [["f"] ["f" "xs"] ["f" "xs" "&" "more"]] (:eldoc (about "eldoc" :sym "map")))
+(check "no answer" [["done" "no-info"] ["done" "no-eldoc"]] [(:status (about "info" :sym "nope")) (:status (about "eldoc" :sym "nope"))])
+(check "the namespaces" true (set/subset? #{"app.main" "app.lib.tools" "clojure.string"} (set (:ns-list (about "ns-list" :filter-regexps [])))))
+(check "the class path" [(.getCanonicalPath folder)] (:classpath (about "classpath")))
+(check "a function of Blood" ["[path]" true] ((juxt :arglists-str #(str/includes? (str (:doc %)) "fn read_text(path: str) -> str")) (about "info" :sym "std.sys.Fs/read_text")))
+(check "names of Blood" true (boolean (some #{"std.sys.Fs/write_atomic"} (offered :prefix "std.sys.Fs/write_a"))))
+(spit (io/file folder "own_blood.blood") "namespace app.own_blood\n\n/// Two times.\npub fn twice_it(n: i64) -> i64 { n * 2 }\n")
+;; One question waits 3 seconds for Blood, and a busy computer needs more.
+(check "a function of Blood in a namespace with a `-`" "[n]" (some (fn [_] (:arglists-str (about "info" :sym "app.own-blood/twice_it"))) (range 20)))
+;; A method in another file than its `defmulti` or its protocol.
+(def shapes (io/file folder "lib/shapes.bloonk"))
+(def squares (io/file folder "lib/squares.bloonk"))
+(spit shapes "(ns app.lib.shapes)\n(defmulti area :shape)\n(defprotocol Named\n  (label [x]))\n(defmethod area ::round [_] 0)\n")
+(spit squares "(ns app.lib.squares (:require [app.lib.shapes :as s]))\n(derive ::four ::s/round)\n(defmulti corners identity)\n(defmethod s/area :square [x] (:w x))\n(prefer-method corners ::four ::s/round)\n(defn boxed [zed] (reify s/Named (label [_] zed)))\n")
+(defn in-squares [op & more] (apply about op :ns "app.lib.squares" more))
+(check "a `defmulti` of another file" [["s/area"] [(url (.getCanonicalPath shapes)) 2] "app.lib.shapes"]
+       [(map :candidate (:completions (in-squares "completions" :prefix "s/ar"))) ((juxt :file :line) (in-squares "info" :sym "s/area")) (:ns (in-squares "info" :sym "s/area"))])
+(check "a method gives no name" [["done" "no-info"] [(url (.getCanonicalPath squares)) 3]] [(:status (in-squares "info" :sym "area")) ((juxt :file :line) (in-squares "info" :sym "corners"))])
+(check "tags" [["::s/round"] ["::four"] [] [":app.lib.squares/four"]]
+       (map #(map :candidate (:completions (in-squares "completions" :prefix %))) ["::s/ro" "::fo" "::ro" ":app.lib.squares/f"]))
+(check "locals of a `reify`" ["zed" "zip"] (map :candidate (filter #(= "local" (:type %)) (:completions (in-squares "complete" :symbol "z" :context "(defn boxed [zed] (reify s/Named (label [zip] __prefix__)))")))))
+(check "the source of a function of a protocol" true (str/includes? (:out (in "(clojure.repl/source s/label)" :ns "app.lib.squares")) "lib/shapes.bloonk:3\n(defprotocol Named\n"))
+(check "a refused method" #{"eval-error" "done"} (:status (in "(defmethod s/area :bad [_] (println 1))" :ns "app.lib.squares")))
+(check "a line after a refused one" ["2"] (:values (in "(s/area {:shape :square :w 2})" :ns "app.lib.squares")))
+(check "a method in a line" ["#'app.lib.shapes/area" "9"] (:values (in "(defmethod s/area :nine [_] 9) (s/area {:shape :nine})" :ns "app.lib.squares")))
+(.delete squares)
+(.delete shapes)
+;; Half of a form, as an editor with brackets in pairs writes it.
+(def half (io/file folder "lib/half.bloonk"))
+(spit half "(ns app.lib.half)\n(defn whole [] 1)\n(defprotocol Later\n  ())\n")
+(check "a protocol with nothing in it" ["app.lib.half/whole"] (offered :prefix "app.lib.half/wh"))
+;; A mistake in a big file does not make the answer slow.
+(let [text (apply str "(ns app.lib.half)\n" (map #(str "(defn g" % " [a b] (+ a b))\n") (range 40000)))
+      seconds (fn [t] (spit half t) (let [start (System/nanoTime) n (count (offered :prefix "app.lib.half/g3999"))] (check "names of a big file" 11 n) (/ (- (System/nanoTime) start) 1e9)))
+      fine (seconds text)
+      broken (seconds (str text "(defn last [a"))]
+  (check "a big file with a mistake is as fast" [] (if (< broken (+ 1 (* 5 fine))) [] [fine broken])))
+(.delete half)
+(check "with no ns, the names of all files" ["triple"] (map :candidate (:completions (ask-last {:op "complete" :symbol "trip"}))))
+(let [answer (future (ask client {:op "eval" :session session :id "long" :code endless :ns "app.main"}))
+      _ (Thread/sleep 1000)
+      start (System/nanoTime)]
+  (check "a name while a line runs" ["t/triple"] (offered :prefix "t/tr"))
+  (check "the answer does not wait for the line" [true false] [(< (- (System/nanoTime) start) 1000000000) (realized? answer)])
+  (ask client {:op "interrupt" :session session :interrupt-id "long"})
+  @answer)
+(check "a line that ran is a name" ["later-one"] (do (in "(def later-one 1)" :ns "app.main") (offered :prefix "later")))
+(check "the words before `doc`" ["nil"] (:values (in "(require 'clojure.repl)" :ns "app.main")))
+(check "`doc` in an editor" true (str/includes? (:out (in "(clojure.repl/doc map)" :ns "app.main")) "([f xs])"))
+(check "`apropos` gives a list" ["(clojure.core/sort clojure.core/sort-by)"] (:values (in "(apropos \"sort\")" :ns "app.main")))
+(ask client {:op "load-file" :session session :file changed :file-path main})
+
+;; A file of a package below the folder of the server.
+(def other (io/file folder "other/main.bloonk"))
+(io/make-parents other)
+(spit (io/file folder "other/package.blood") "Package { name: \"other\" }")
+(spit other "(ns other.main)\n(defn seven \"Seven.\" [] 7)\n")
+(check "another package before its first line" [] (:completions (ask-last {:op "completions" :session session :ns "other.main" :prefix "seve"})))
+(ask client {:op "load-file" :session session :file (slurp other) :file-path (str other)})
+(check "a line in another package" ["7"] (:values (in "(seven)" :ns "other.main" :file (str other))))
+(check "names of another package" [["seven"] [(url (.getCanonicalPath other)) 2] true]
+       [(map :candidate (:completions (ask-last {:op "completions" :session session :ns "other.main" :prefix "seve"})))
+        ((juxt :file :line) (ask-last {:op "info" :session session :ns "other.main" :symbol "seven"}))
+        (contains? (set (:ns-list (about "ns-list"))) "other.main")])
 
 ;; Two editors, and one of them goes away in the middle of an endless line.
 (with-open [other (nrepl/connect :port port)]

@@ -1,0 +1,136 @@
+/// Tests for the names that can stand at a place.
+namespace bloonk
+
+priv fn offer_names() -> Names {
+    let x = new_names()
+    let texts = [
+        ("/main.bloonk", "(ns app.main (:require [app.lib.tools :as t :refer [half Notes]] [clojure.string :as str :refer [blank?]] [std.sys.Fs :as fs] [http :as h] [clojure.core.async :as a]))\n(defn total [items] {:sum-of items})\n(defn map [x] x)\n(defservice Mail (send [to]))"),
+        ("/lib/tools.bloonk", "(ns app.lib.tools)\n(defn half [n] n)\n(defn half-of [n] {:part (std.text/trim n)})\n(defservice Notes (save-all [x]))\n(defmacro mac [x] x)"),
+    ]
+    for (path, text) in texts { x.files.insert(path.clone(), names_in(path, text, .None)) }
+    x.blood.insert("std.sys.Fs", service_names("std.sys.Fs", "    fn read_text(path: str) -> str;\n    fn write_atomic(path: str, text: str);"))
+    x
+}
+
+priv fn offered(ns: str, part: str) -> str { std.text.join(["${n.kind} ${n.ns}/${n.name}" for n in offers(offer_names(), ns, part, false)], ", ") }
+
+priv fn found_at(ns: str, name: str) -> str { if find_named(offer_names(), ns, name) is .Some(n) { "${n.kind} ${n.ns}/${n.name} ${n.file}:${n.line}" } else { "" } }
+
+test "names of the file, of an alias and of `:refer`" {
+    assert offered("app.main", "tot") == "function app.main/total"
+    assert offered("app.main", "t/ha") == "function app.lib.tools/t/half, function app.lib.tools/t/half-of"
+    assert offered("app.main", "half") == "function app.lib.tools/half"
+    assert offered("app.main", "Notes/") == "function app.lib.tools/Notes/save-all"
+    assert offered("app.main", "Mail/s") == "function app.main/Mail/send"
+    assert offered("app.main", "blan") == "function clojure.string/blank?"
+    assert offered("app.main", "str/jo") == "function clojure.string/str/join" && offered("nope", "clojure.string/jo") == "function clojure.string/clojure.string/join"
+    assert offered("app.main", "fs/r") == "function std.sys.Fs/fs/read_text"
+}
+
+priv fn names_offered(x: Names, ns: str, part: str) -> str { std.text.join([n.name.clone() for n in offers(x, ns, part, false)], " ") }
+
+test "completion of the libraries of Clojure" {
+    let x = new_names()
+    x.files.insert("/a.bloonk", names_in("/a.bloonk", "(ns a (:require [clojure.set :as s :refer [union]] [clojure.math :refer :all] [clojure.edn :refer [read-string]] [clojure.test :refer [deftest is are]]))", .None))
+    x.files.insert("/b.bloonk", names_in("/b.bloonk", "(ns b)", .None))
+    for (part, want) in [("s/un", "s/union"), ("unio", "union"), ("floor-", "floor-div floor-mod"), ("PI", "PI"), ("read-s", "read-string"), ("clojure.walk/keyw", "clojure.walk/keywordize-keys"), ("are", "are"), ("testi", ""), ("clojure.test/", "clojure.test/are clojure.test/testing"), ("clojure.p", "clojure.pprint")] {
+        assert "${part}: ${names_offered(x, "a", part)}" == "${part}: ${want}"
+    }
+    assert names_offered(x, "b", "unio") == "" && names_offered(x, "b", "floor-") == "" && names_offered(x, "b", "are") == "" && names_offered(x, "b", "deft") == "deftest deftype"
+    // No private name comes out, from any place.
+    for part in ["", "s/", "clojure.set/", "clojure.pprint/", "clojure.edn/", "bloonk.data/", "bloonk."] { for n in offers(x, "a", part, true) { assert !n.name.ends_with("'") && !n.name.contains("bloonk.data") } }
+    for name in ["s/union", "union", "clojure.set/union", "clojure.set.union"] { assert find_named(x, "a", name) is .Some(n) && n.ns == "clojure.set" && n.name == "union" && n.lists.len() == 4 }
+    assert find_named(x, "a", "union'") is .None && find_named(x, "a", "s/union'") is .None && find_named(x, "b", "union") is .None
+    assert find_named(x, "a", "s") is .Some(n) && n.ns == "clojure.set" && n.kind == "namespace"
+}
+
+test "`Chan` has no namespace in code" {
+    assert offered("app.main", "Cha") == "type clojure.core.async/Chan" && offered("app.main", "a/Cha") == "" && offered("app.main", "a/cha").starts_with("function clojure.core.async/a/chan, ")
+    assert found_at("app.main", "Chan") == "type clojure.core.async/Chan :0" && found_at("app.lib.tools", "Chan") == "" && offered("app.lib.tools", "Cha") == ""
+}
+
+test "a namespace of Blood with a `-`" {
+    let x = offer_names()
+    assert missing_blood(x, "app.main", "my-app.own-blood/twice_it") == .Some("my_app.own_blood")
+    x.blood.insert("my_app.own_blood", [Named { ns: "my_app.own_blood", ..plain_name("twice_it", "function") }])
+    assert find_named(x, "app.main", "my-app.own-blood/twice-it") is .Some(n) && n.name == "twice_it"
+    assert [n.name.clone() for n in offers(x, "app.main", "my-app.own-blood/", false)] == ["my-app.own-blood/twice_it"]
+    assert missing_blood(x, "app.main", "my-app.own-blood/x") is .None
+}
+
+test "the Tab key takes nothing away" {
+    for (part, names, want) in [("m-", "map-indexed max-key", "m-"), ("ma", "map mapv", "map"), ("m-i", "map-indexed", "map-indexed"), ("m-i", "map-in map-into", "map-in"), ("m-s", "map-ab-s map-ac-s", "m-s"), ("n", "né nè", "n")] {
+        assert std.text.join(tab_lines(part, names.split(" ")), " ") == "${want} ${names}"
+    }
+    assert tab_lines("zzz", []) == []
+}
+
+test "keywords with a namespace" {
+    let x = new_names()
+    for (path, text) in [("/main.bloonk", "(ns app.main (:require [app.my-shapes :as s] [clojure.set :as set]))\n(derive ::circle ::s/shape)"), ("/shapes.bloonk", "(ns app.my-shapes)\n(defmethod area ::square [_] {:size 1})")] { x.files.insert(path.clone(), names_in(path, text, .None)) }
+    for (ns, part, want) in [("app.main", "::c", "::circle"), ("app.main", "::s", "::s ::set"), ("app.main", "::s/", "::s/shape ::s/square"), ("app.main", ":s", ":size"), ("app.main", ":app.my-shapes/sh", ":app.my-shapes/shape"), ("app.main", "::set/", ""),
+        ("app.my-shapes", "::", "::shape ::square"), ("app.my-shapes", ":app.main/", ":app.main/circle"), ("app.my-shapes", "::c", "")] {
+        assert "${part}: ${names_offered(x, ns, part)}" == "${part}: ${want}"
+    }
+    // A `require` in a REPL gives a short name too.
+    x.lines.insert("/shapes.bloonk", with_line([], "(require '[app.main :as m])"))
+    assert names_offered(x, "app.my-shapes", "::m/") == "::m/circle"
+}
+
+test "an own name wins over one of Clojure" {
+    assert offered("app.main", "map") == "function app.main/map, function clojure.core/map-indexed, function clojure.core/map?, function clojure.core/mapcat, function clojure.core/mapv"
+    assert found_at("app.main", "map") == "function app.main/map /main.bloonk:3" && found_at("app.lib.tools", "map").starts_with("function clojure.core/map ")
+}
+
+test "signs, keywords and namespaces" {
+    assert offered("app.main", "'tot") == "function app.main/'total" && offered("app.main", "#'t/half") == "function app.lib.tools/#'t/half, function app.lib.tools/#'t/half-of"
+    assert offered("app.main", ":p") == "keyword /:part" && offered("app.main", ":s-o") == "keyword /:sum-of"
+    assert offered("app.main", "app.") == "namespace /app.lib.tools, namespace /app.main"
+    assert offered("app.main", "st") == "namespace /str, function clojure.core/string?"
+}
+
+test "what code cannot call is not there" {
+    assert offered("app.main", "clojure.core/ma") == "" && offered("app.main", "apropo") == "" && offered("app.main", "zzz/x") == ""
+    assert offers(offer_names(), "app.main", "apropo", true).len() == 1
+}
+
+test "with no namespace, the names of all files" {
+    assert offered("", "tot") == "function app.main/total" && offered("", "mac") == "macro app.lib.tools/mac"
+    assert offered("", "t/half-") == "function app.lib.tools/t/half-of"
+    assert offered("no.such.file", "tot") == "" && offered("no.such.file", "mapv") == "function clojure.core/mapv"
+}
+
+test "what a name means" {
+    for name in ["t/half", "half", "'half", "app.lib.tools/half", "app.lib.tools.half"] { assert found_at("app.main", name) == "function app.lib.tools/half /lib/tools.bloonk:2" }
+    for name in ["Notes/save-all", "t/Notes.save-all", "app.lib.tools.Notes.save_all"] { assert found_at("app.main", name) == "function app.lib.tools/Notes/save-all /lib/tools.bloonk:4" }
+    for name in ["t", "app.lib.tools"] { assert found_at("app.main", name) == "namespace app.lib.tools/app.lib.tools /lib/tools.bloonk:1" }
+    assert found_at("app.main", "blank?") == "function clojure.string/blank? :0" && found_at("app.main", "str/blank?") == "function clojure.string/blank? :0"
+    assert found_at("app.main", "fs/write-atomic") == "function std.sys.Fs/write_atomic :0"
+    for name in ["", "/x", "t/", "nope", "t/nope", "nope/half", ".", "..", "a..b"] { assert found_at("app.main", name) == "" }
+    assert found_at("app.main", "/") == "function clojure.core// :0" && found_at("app.main", "Thread/sleep") == "function clojure.core/Thread/sleep :0"
+}
+
+test "Blood hears only questions about its own names" {
+    let x = offer_names()
+    for (word, want) in [("std.text/trim", "std.text"), ("std.text.tr", "std.text"), ("h/ser", "http"), ("lib.other/x", "lib.other"), ("fs/read_text", ""), ("app.lib.tools/x", ""), ("app.lib.tools.Notes/x", ""), ("Mail/x", ""), ("item.name", ""), ("map", ""), ("clojure.core/map", ""), ("std", ""), ("--help.a/x", "__help.a"), ("a b.c/x", "")] {
+        let got = "${word}: ${missing_blood(x, "app.main", word) ?? ""}"
+        assert got == "${word}: ${want}"
+    }
+    let uses = names_in("/a.bloonk", "(ns a (:require [std.sys.Fs :as fs] [std.text :refer [trim]]))\n(defn f [] (std.time/millis 1) (fs/read_text x.y))", .None).uses
+    uses.sort()
+    assert uses == ["std.sys.Fs", "std.text", "std.time"]
+}
+
+test "the lines of a REPL" {
+    let x = offer_names()
+    let kept = with_line(with_line(with_line([], "(defn total [x y] x) (+ 1 2) (def mine 1)"), "(require '[app.lib.tools :as tools])"), "(defn mine [a] a)")
+    assert kept.len() == 3
+    kept = with_line(kept, "(require '[app.lib.tools :as tools])")
+    assert kept.len() == 3
+    x.lines.insert("/main.bloonk", kept.clone())
+    // The file has a place for `total`.
+    assert find_named(x, "app.main", "total") is .Some(n) && n.lists == ["[items]"] && n.line == 2
+    assert find_named(x, "app.main", "mine") is .Some(n) && n.lists == ["[a]"] && n.file == ""
+    assert find_named(x, "app.main", "tools/half") is .Some(_) && find_named(x, "app.lib.tools", "mine") is .None
+    assert without_names(kept, "(ns app.main)\n(def mine 5)\n(defn broken [").len() == 2
+}

@@ -298,8 +298,15 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
 
     if look_of(group, old)? is .Some((word, name)) {
         let session = Page { shown: s.shown.clone(), below: below(s, ""), text: text.clone(), forms: latest(read(text)?), head: read_head(with_new(old, [], ns)?)? }
-        std.sys.Stdio.write_out("${look(group[0].at, word, name, both([session].to_vec(), pages_of(s)?))?}\n")?
-        tell(s, "nil")?
+        let pages = both([session].to_vec(), pages_of(s)?)
+        let blood: Map<str, Vec<Named>> = Map.new()
+        if needed_blood(word, name, pages) is .Some(space) { blood.insert(space.clone(), (try blood_names(find_blood()?, s.root, space, LATER)).ok() ?? []) }
+        let said = look(group[0].at, word, name, pages, blood)?
+        // `apropos` gives a list, and the others print.
+        if word == "apropos" { tell(s, said)? } else {
+            std.sys.Stdio.write_out("${said}\n")?
+            tell(s, "nil")?
+        }
         return SAME
     }
     if !group.is_empty() && is_for_stopped(group, old)? { return answer_stopped(work, s, asking_of(work, s, text, input, part)?, group[0])? }

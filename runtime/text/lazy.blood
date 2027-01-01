@@ -184,7 +184,7 @@ priv fn wants(name: str, args: [view Val], i: u64) -> u64 {
         "assoc" => if i % 2 == 0 { 0 } else { ALL_ITEMS },
         "hash-map" => if i % 2 == 1 { 0 } else { ALL_ITEMS },
         "reduced" | "unreduced" | "ensure-reduced" | "remember" | "memory" | "passed" | "below" | "emptied" | "halted" | "is_halted" | "unhalted" | "is_flow" | "goes_to_chan"
-        | "later" | "followed" | "ending" | "is_quiet" | "ready" | "after_ready" | "is_lazy" | "is_endless" | "has_type" | "no_type" | "record_from" | "ex-info" => 0,
+        | "later" | "followed" | "ending" | "is_quiet" | "ready" | "after_ready" | "is_lazy" | "is_endless" | "has_type" | "no_type" | "record_from" | "ex-info" | "math" => 0,
         "even?" | "odd?" => ALL_ITEMS,
         _ => if name.ends_with("?") { 0 } else { ALL_ITEMS },
     }
@@ -363,17 +363,17 @@ priv fn grow_for_a_comparison(v: Val, n: u64) -> Val {
 }
 
 /// The text of `l`. With no end, it has only the first items.
-priv fn write_lazy(mut out: str, l: Lazy, is_quoted: bool) {
+priv fn write_lazy(mut out: str, l: Lazy, style: Style) {
     let shown: Result<Val, Bad> = if is_for_machine(l) { .Ok(.Lazy(l.clone())) } else { try grow(l.clone(), SHOWN_ITEMS) }
     // A part of it can have no end, and only the walk finds out.
     while !is_for_machine(l) && shown is .Ok(.Lazy(part)) && !part.is_endless && part.ready.len() < MOST_ITEMS {
         shown = try grow(part.clone(), std.num.min(part.ready.len() * 2, MOST_ITEMS))
     }
     match shown {
-        .Ok(.List(xs)) => write_all(mut out, "(", xs, ")", is_quoted),
+        .Ok(.List(xs)) => write_all(mut out, "(", xs, ")", style),
         .Ok(.Lazy(part)) => {
             let xs = part.ready[..std.num.min(part.ready.len(), if part.is_endless { SHOWN_ITEMS } else { MOST_ITEMS })]
-            write_all(mut out, "(", xs, if xs.is_empty() { "...)" } else { " ...)" }, is_quoted)
+            write_all(mut out, "(", xs, if xs.is_empty() { "...)" } else { " ...)" }, style)
         },
         .Ok(_) => (),
         .Err(e) => out.push("#<failed: ${e.message}>"),

@@ -80,10 +80,38 @@ priv fn made_by(name: str, args: Vec<Val>) -> u64 fails { Bad } {
         "format" if n > 0 => if args[0] is .Text(s) { format_size(s, 1 + weights(args, 0)?) } else { 0 },
         "replace" | "interpose" if n == 2 => times(weight(args[0])?, parts_of(args[1])),
         "partition" | "partition-all" if n > 1 => times(weights(args, 0)?, 1 + size_of(args[0]) / std.num.max(size_of(args[if n == 2 { 0u64 } else { 1u64 }]), 1)),
+        "read_edn" | "read_edn_with" if n > 0 => parts_of(args[n - 1]),
+        // Each level of a collection can start its lines two columns more to the right.
+        "pprint_text" if n == 1 => times(weight(args[0])?, 2 + depth_of(args[0]) / 8),
         "clojure.string/join" if n == 2 => times(weight(args[0])?, parts_of(args[1])),
         "clojure.string/replace" if n == 3 => times(parts_of(args[0]) + 1, weight(args[2])?),
         _ => 0,
     }
+}
+
+/// What one of `call_plain` makes, when that is much more than its values. `give` takes the rest of what it costs.
+priv fn pay_plain(mut t: Thread, name: str, args: Vec<Val>) fails { Bad } {
+    if t.left is .None { return }
+    let made = made_by(name, args)?
+    if made > MOST_DATA { stop(mut t, NO_ROOM)? }
+    // The layout looks at all parts of a collection again for each level.
+    pay(mut t, if name == "pprint_text" { times(made, depth_of(args[0])) } else { made })?
+}
+
+priv fn depth_of(v: Val) -> u64 {
+    match v {
+        .List(xs) | .Vector(xs) => deepest(xs),
+        .Set(xs) => deepest(xs.items_view()),
+        .Map(m) => std.num.max(deepest(m.keys_view()), deepest(m.values_view())),
+        .Record(r) => { let m = r.view(); std.num.max(deepest(m.fields.keys_view()), deepest(m.fields.values_view())) },
+        _ => 1,
+    }
+}
+
+priv fn deepest(xs: [Val]) -> u64 {
+    let out: u64 = 0
+    for x in xs { out = std.num.max(out, depth_of(x)) }
+    out + 1
 }
 
 /// What a function of the runtime costs with these values, before it runs. Most of them look at each part once.

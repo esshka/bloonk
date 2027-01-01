@@ -1,0 +1,74 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_PPRINT: str = r###"
+
+/// A line ends before this column.
+priv const MARGIN: u64 = 72
+
+/// What `pprint` prints. When a collection is too long for its line, each of its items goes on a line of its own.
+pub fn pprint_text(v: Val) -> str {
+    let out = ""
+    lay(mut out, v, 0, 0)
+    out
+}
+
+/// Adds `v` at the column `col`. `after` is how much comes after it until the next place for a new line.
+priv fn lay(mut out: str, v: Val, col: u64, after: u64) {
+    let line = written(v, .Pretty)
+    if col + line.char_count() + after <= MARGIN { return out.push(line) }
+    match v {
+        .List(xs) => {
+            let mark = reader_mark(xs)
+            if mark.is_empty() { return lay_all(mut out, "(", xs, ")", col, after) }
+            out.push(mark)
+            lay(mut out, xs[1], col + mark.len(), after)
+        },
+        .Vector(xs) => lay_all(mut out, "[", xs, "]", col, after),
+        .Set(xs) => lay_all(mut out, "#{", xs.items_view(), "}", col, after),
+        .Map(entries) => lay_entries(mut out, entries, col, after),
+        .Record(r) => lay_entries(mut out, r.view().fields, col, after),
+        .Lazy(l) => if (try whole_list(l)) is .Ok(xs) { lay_all(mut out, "(", xs, ")", col, after) } else { out.push(line) },
+        _ => out.push(line),
+    }
+}
+
+priv fn lay_all(mut out: str, open: str, xs: [Val], close: str, col: u64, after: u64) {
+    out.push(open)
+    let start = col + open.len()
+    for i in 0..xs.len() {
+        if i > 0 { new_line(mut out, start) }
+        lay(mut out, xs[i], start, if i + 1 == xs.len() { after + 1 } else { 1 })
+    }
+    out.push(close)
+}
+
+/// A value that has no room next to its key stands below it.
+priv fn lay_entries(mut out: str, entries: Map<Val, Val>, col: u64, after: u64) {
+    out.push("{")
+    let start = col + 1
+    let ks = entries.keys_view()
+    let xs = entries.values_view()
+    for i in 0..ks.len() {
+        if i > 0 {
+            out.push(",")
+            new_line(mut out, start)
+        }
+        let line = "${written(ks[i], .Pretty)} ${written(xs[i], .Pretty)}"
+        let after = if i + 1 == ks.len() { after + 1 } else { 2 }
+        if start + line.char_count() + after <= MARGIN {
+            out.push(line)
+            continue
+        }
+        lay(mut out, ks[i], start, 1)
+        new_line(mut out, start)
+        lay(mut out, xs[i], start, after)
+    }
+    out.push("}")
+}
+
+priv fn new_line(mut out: str, col: u64) {
+    out.push("\n")
+    for _ in 0..col { out.push(" ") }
+}
+"###;

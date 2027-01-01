@@ -1,0 +1,155 @@
+/// Tests for the names of the libraries. `test/forms.clj` and `test/pprint.clj` compare what they do with real Clojure.
+namespace bloonk
+
+/// The answer of Blood is that it knows no other name.
+priv fn with_library(ns: str, code: str) -> str {
+    try {
+        let module = analyze(expand_all(read("(ns t.a ${ns})\n${code}")?, [], Map.new())?.forms)?
+        let known: Map<str, str> = Map.new()
+        let out = adapt(module, known)
+        while !out.asks.is_empty() {
+            for name in out.asks { known.insert(name.clone(), "") }
+            out = adapt(module, known)
+        }
+        if out.problem is .Some(e) { fail e.clone() }
+        emit(out.module, "a").text
+    } catch {
+        Error { at, message } => "${at.line}:${at.col} ${message}",
+    }
+}
+
+test "each name of a library has its code" {
+    for (ns, _, _) in LIBRARIES {
+        for name in library_names(ns) {
+            let has_code = ns == "clojure.test" && is_form(name) || !library_macro([], "${ns}/${name}").is_empty() || !runtime_signature(library_home("${ns}.${name}")).is_empty()
+            if !has_code { fail problem(Pos { line: 1, col: 1 }, "${ns}/${name}") }
+        }
+    }
+}
+
+test "each way to a name of a library" {
+    let union = "bloonk.data.core_set_union_SINGLEQUOTE_("
+    for (ns, code) in [
+        ("(:require [clojure.set :as s])", "(s/union a a)"), ("(:require [clojure.set :refer [union]])", "(union a a)"), ("(:require [clojure.set :as s :refer [union]])", "(s/union a a)"),
+        ("(:require [clojure.set :refer :all])", "(union a a)"), ("(:require clojure.set)", "(clojure.set/union a a)"), ("(:require [clojure.set])", "(clojure.set/union a a)"),
+        ("", "(clojure.set/union a a)"), ("(:require [clojure.set :as s] [clojure.set :as t])", "(t/union a a)"), ("(:require [clojure.set :as s] [clojure.set :as s :refer [union]])", "(union a a)"),
+    ] { assert with_library(ns, "(defn f [a] ${code})").contains(union) }
+    assert with_library("(:require [clojure.string :refer :all])", "(defn f [a] (blank? a))").contains("bloonk.data.string_blank_QMARK_(a)?")
+    // A local hides a name from `:refer`.
+    assert with_library("(:require [clojure.set :refer [index]])", "(defn f [index] (inc index))").contains("add(index")
+    assert with_library("(:require [clojure.math :refer [E]])", "(defn f [E] (inc E))").contains("add(E")
+    assert with_library("(:require [clojure.set :refer :all])", "(defn union [a] a)") == "2:1 `union` is in the `:refer` of this file already"
+    let words = read_head(read("(ns a (:require [clojure.set :as s :refer [map-invert]] [clojure.edn :refer [read-string]] [clojure.string :refer [join]]))")?)?.aliases
+    assert library_word(words, "s/subset?") == Option.Some("clojure.set/subset?") && library_word(words, "map-invert") == Option.Some("clojure.set/map-invert") && library_word(words, "read-string") == Option.Some("clojure.edn/read-string")
+    assert library_word(words, "join") is .None && library_word(words, "bloonk.data.core_map_later_SINGLEQUOTE_") is .None && library_word(words, "union") is .None
+    assert library_of("set-map-invert'") == Option.Some("clojure.set/map-invert") && library_of("map-later'") is .None
+}
+
+test "what a library does not have" {
+    for (ns, wrong) in [
+        ("(:require [clojure.zip :as z])", "1:20 `clojure.zip` is not in Bloonk yet: it has `clojure.string`, `clojure.set`, "),
+        ("(:require [clojure.java.io :as io])", "`std.sys.Fs` has files"), ("(:use clojure.set)", "write `(:require [clojure.set :refer :all])`"),
+        ("(:use clojure.test)", "write `(:require [clojure.test :refer :all])`"), ("(:use [clojure.walk :only [walk]])", "[clojure.walk :refer :all]"), ("(:use my.file)", "[some.name :refer [a b]]"),
+        ("(:require [clojure.set :refer [unoin]])", "1:40 `clojure.set` has no `unoin` in Bloonk: it has `difference`, `index`, "), ("(:require [clojure.string :refer [escape]])", "`clojure.string` has no `escape` in Bloonk"),
+        ("(:require [clojure.test :as t])", "write `[clojure.test :refer [deftest is testing are]]`"), ("(:require [clojure.test :refer [use-fixtures]])", "`clojure.test` has no `use-fixtures`"),
+        ("(:require [my.file :refer :all])", "write this as `[some.name :as short]`"), ("(:require [clojure.set :refer [union]] [my.file :refer [union]])", "the short name `union` is here twice"),
+    ] { assert with_library(ns, "(defn f [] 1)").contains(wrong) }
+    assert with_library("", "(deftest a (clojure.test/is true))") == "2:13 write `is` with no `clojure.test/` before it"
+    assert with_library("(:require [clojure.set :as s])", "(defn f [a] (s/unoin a))").starts_with("2:14 `clojure.set` has no `unoin` in Bloonk")
+    assert with_library("(:require [clojure.set :as s])", "(defn f [a] (s/unoin' a))").starts_with("2:14 `clojure.set` has no `unoin'` in Bloonk")
+}
+
+test "a library with no line in the `:require`" {
+    assert with_library("", "(defn f [a] (set/union a a))") == "2:13 `set/union` needs a library: add `[clojure.set :as set]` to the `:require`"
+    assert with_library("", "(defn f [a] (count (str/join a)))").contains("add `[clojure.string :as str]`") && with_library("", "(defn f [a] (map math/sqrt a))").contains("add `[clojure.math :as math]`")
+    assert with_library("", "(defn f [] (* 2 math/PI))") == "2:17 `math/PI` needs a library: add `[clojure.math :as math]` to the `:require`"
+    assert !with_library("", "(defn f [a] (set/other a))").contains("clojure.set") && !with_library("", "(defn f [a] (my/union a))").contains("clojure.set")
+}
+
+test "a number of a library is no function" {
+    let math = "(:require [clojure.math :as math :refer [E]])"
+    assert with_library(math, "(defn f [] (math/PI))") == "2:12 `math/PI` is a number, not a function" && with_library(math, "(defn f [] (E 1))").contains("`E` is a number")
+    assert with_library(math, "(defn f [E] (E 1))").contains("bloonk.data.call(E")
+}
+
+test "a function value of Clojure has the name that people know" {
+    let all = with_library("(:require [clojure.set :as s] [clojure.string :as str])", "(defn f [] [s/map-invert map-indexed str/blank?])")
+    for name in ["clojure.set/map-invert", "map-indexed", "clojure.string/blank?"] { assert all.contains("bloonk.data.function(\"${name}\"") }
+}
+
+test "a print has the value `nil`" {
+    let all = with_library("(:require [clojure.pprint :as pp])", "(defn f [x] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println (pp/print-table x)) (str \"a\" (if x (println 1))))")
+    assert all.contains("let bloonk_0 = bloonk.data.print({") && all.contains("let bloonk_1 = bloonk.data.val(if ")
+}
+
+test "the macros of a library" {
+    let all = "(:require [clojure.pprint :as pp :refer [pprint]] [clojure.test :refer [testing are]])"
+    // `println` is a local here, and the macro prints all the same.
+    let printed = with_library(all, "(defn f [println nil?] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (pprint println) (pp/print-table nil?))")
+    assert printed.split("${PRINT}(").len() == 3 && !printed.contains("bloonk.data.call(println")
+    assert with_library(all, "(defn f [xs] (run! pp/pprint xs))") == "2:20 `pp/pprint` needs the outside world, so it cannot be a value: call it"
+    assert with_library(all, "(defn f [xs] (map pprint xs))").contains("`pprint` needs the outside world") && with_library(all, "(defn f [] testing)").contains("`testing` is a macro, not a value")
+    assert with_library(all, "(defn f [] (pp/pprint 1 2))") == "2:12 `pp/pprint` cannot take 2 values"
+    assert with_library(all, "(deftest a (are [x y] (= x y) 1))").contains("`are` needs the values for its names") && with_library(all, "(deftest a (are [] 1))").contains("`are` needs the values")
+    assert with_library(all, "(defn f [] (pp/print-table [:a] [] 3))") == "2:12 `pp/print-table` cannot take 3 values" && with_library(all, "(deftest a (testing))").contains("`testing` cannot take 0 values")
+    // What is no text runs, as in Clojure.
+    assert with_library(all, "(deftest a (testing (is (= 1 2))))").contains("assert ") && with_library(all, "(defn g [] 1) (deftest a (testing (str (g)) (is (= 1 2))))").contains("g()")
+    let table = with_library(all, "(deftest a (testing \"text\" (are [x y] (= (inc x) y) 1 2, 5 6)))")
+    assert table.split("assert ").len() == 3
+    // A name of the user with a `'` is no macro of Bloonk.
+    let own = with_library("", "(defn pprint' [x] x) (defn f [] (pprint' 5))")
+    assert own.contains("{\n    pprint_SINGLEQUOTE_(") && !own.contains("${PRINT}")
+}
+
+test "code inside of a Blood function has the macros too" {
+    let w = Flat { names: [], made: 0, core: bloonk.core.bloonk_table(), aliases: [Alias { name: "pp", out: "clojure.pprint", is_name: false }] }
+    assert form_text(flat(mut w, read("(do (pp/pprint x))")?[0])?) == "(do (bloonk.data/println (clojure.pprint/text' x)))"
+}
+
+test "libraries on the page" {
+    assert on_page(["(require '[clojure.set :as set :refer [union]] 'clojure.walk)", "(union #{1} #{2})", "(map set/map-invert [{:a 1}])", "(clojure.walk/postwalk (fn [x] (if (int? x) (inc x) x)) [1 [2]])"]) == "nil\n#{1 2}\n[{1 :a}]\n[2 [3]]\n"
+    assert on_page(["(require '[clojure.set :refer :all])", "(defn subset [a] (select even? a))", "(subset #{1 2})"]) == "nil\n#'user/subset\n#{2}\n"
+    assert on_page(["(require '[clojure.math :as math :refer [PI]])", "[(= PI math/PI) (let [PI 3] PI) (math/floor math/E) (map math/sqrt [4])]"]) == "nil\n[true 3 2.0 [2.0]]\n"
+    assert on_page(["(require '[clojure.edn :as edn])", "[(edn/read-string \"[1]\") (edn/read-string {:eof 5} \"\")]"]) == "nil\n[[1] 5]\n"
+    assert on_page(["(require '[clojure.pprint :as pp])", "(let [println 1] (pp/pprint {:a println}))", "(pp/print-table [])"]) == "nil\n{:a 1}\nnil\nnil\n"
+    assert on_page(["(require '[clojure.set :as set])", "[set/union (set/union 5)]", "(set/intersection)", "(set/join [] [] {} 5)"]) == "nil\n[#<clojure.set/union> 5]\nfailed: `clojure.set/intersection` cannot take 0 values\nfailed: `clojure.set/join` cannot take 4 values\n"
+    assert on_page(["(set/union 1 2)"]).contains("`set/union` needs `(require '[clojure.set :as set])` before it")
+    assert on_page(["(require '[clojure.set :as s])", "(s/unon 1)"]).contains("`clojure.set` has no `unon` in Bloonk: it has `difference`")
+}
+
+test "a function of the user with a name of Bloonk" {
+    assert in_sandbox("(defn set-union' [a b] :mine) [(clojure.set/union #{1} #{2}) (set-union' 1 2)]") == "[#{1 2} :mine]"
+    assert in_sandbox("(defn whole' [x] 1) (+ 1 2)") == "3" && in_sandbox("(defn map-later' [& x] 5) (vec (take 2 (map inc (range))))") == "[1 2]"
+    assert in_sandbox("(defn reduce-first' [f x] 9) (defn sort-with' [f x] 9) (defn map-many' [f x] 9) [(reduce + [1 2]) (sort > [1 2]) (map + [1] [2])]") == "[3 [2 1] [3]]"
+}
+
+test "what a sandbox makes of a small text" {
+    let big = std.text.join(["1" for _ in 0..2000], " ")
+    for code in ["(ns user (:require [clojure.test :refer [are]])) (are [x] (= x (+ ${big})) ${big})", "(-> [x] (clojure.test/are (= x 1) 1))", "(clojure.test/are [x] (= x 1) 1)"] { assert in_sandbox(code).contains("are` cannot be used in a sandbox") }
+    // The function comes again for each test.
+    let condp = "(condp (fn [a b] (= a (+ b ${std.text.join(["1" for _ in 0..200], " ")}))) 7 ${std.text.join(["1 2" for _ in 0..40], " ")} 3)"
+    assert (try expand_all(read(condp)?, [], Map.new(), .Some(10_000))) is .Err(e) && e.message == "this code has too many macros for a sandbox"
+    assert (try expand_all(read(condp)?, [], Map.new(), .Some(1_000_000))) is .Ok(_)
+    assert in_sandbox("(condp = 3 1 2 3 4)") == "4"
+}
+
+/// What `pprint` prints there.
+priv fn printed_in_sandbox(value: str, steps: i64) -> str {
+    let out = try run_guest("(clojure.pprint/pprint ${value})", steps, [("println", 1)]) { _, _, args => .Ok(args[0].clone()) }
+    match out { .Ok(v) => "${v}", .Err(e) => "failed: ${e.message}" }
+}
+
+test "`pprint` in a sandbox" {
+    assert printed_in_sandbox("(vec (range 4000))", 200_000).split("\n").len() == 4000
+    // As deep as other data.
+    assert printed_in_sandbox("(loop [x 1 n 180] (if (= n 0) x (recur {:a x} (dec n))))", 10_000_000).contains("\n   {:a")
+    assert printed_in_sandbox("(vec (range 4000))", 10_000).contains("more steps than it can have")
+}
+
+test "libraries in a sandbox" {
+    assert in_sandbox("(require '[clojure.set :as s]) (reduce s/union [#{1} #{2}])") == "#{1 2}"
+    assert in_sandbox("(set/union 1 2)").contains("`set/union` needs `(require '[clojure.set :as set])`")
+    // It prints only when the program lets it.
+    assert in_sandbox("(let [println 1] (clojure.pprint/pprint println))").contains("does not allow `:println`")
+    assert in_sandbox("(clojure.edn/read-string (apply str (repeat 30000 \"1 \")))", 20_000).contains("more steps than it can have")
+}

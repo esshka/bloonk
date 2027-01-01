@@ -97,6 +97,30 @@ test "sets" {
 /// `split` with the pattern `p`.
 priv fn split_by(p: str, text: str) -> str fails { Bad } { edn(val(string_split(text, pattern_of(p), .Nil)?)) }
 
+test "a typed set is data too" {
+    let s: Set<i64> = to<Set<i64>>(read_edn("#{1 2}")?)?
+    assert s.len() == 2 && val(s) == read_edn("#{2 1}")? && (try to<Set<i64>>(read_edn("[1]")?)) is .Err(_) && (try to<Set<i64>>(read_edn("#{:a}")?)) is .Err(_)
+}
+
+test "the biggest numbers" {
+    let least = Val.Int(std.i64.MIN)
+    assert rem(least, .Int(-1))? == .Int(0) && mod(least, .Int(-1))? == .Int(0) && math("floor-mod", least, .Int(-1))? == .Int(0)
+    assert math("floor-div", .Int(std.i64.MAX), .Int(-2))? == .Int(-4611686018427387904) && math("floor-div", least, .Int(std.i64.MAX))? == .Int(-2)
+    assert (try math("floor-div", least, .Int(-1))) is .Err(_) && (try quot(least, .Int(-1))) is .Err(_) && (try rem(least, .Int(0))) is .Err(_)
+}
+
+test "the signs of the reader in `pprint`" {
+    assert pprint_text(read_edn("[(quote [1 2]) (var foo) (clojure.core/deref x) (clojure.core/unquote (quote y)) (quote) (var a b)]")?) == "['[1 2] #'foo @x ~'y (quote) (var a b)]"
+    let long = "a".repeat(66)
+    assert pprint_text(read_edn("(var [${long} b])")?) == "#'[${long} b]" && pprint_text(read_edn("(var [${long} bc])")?) == "#'[${long}\n   bc]"
+}
+
+test "a text with no value, and an option" {
+    assert read_edn_with(read_edn("{:eof 7}")?, " ; no value")? == .Int(7) && read_edn_with(.Nil, "[1]")? == read_edn("[1]")? && read_edn_with(read_edn("{:eof nil}")?, "")? == .Nil
+    assert (try read_edn_with(.Nil, "")) is .Err(e) && e.message.contains("there is no `:eof`")
+    assert (try read_edn_with(read_edn("{:readers {}}")?, "1")) is .Err(e) && e.message == "`read-string` knows only the option `:eof`, and not `:readers`"
+}
+
 test "text with patterns" {
     assert split_by(",", "a,b,,c,,")? == "[\"a\" \"b\" \"\" \"c\"]" && split_by(",", "")? == "[\"\"]" && split_by("", "ab")? == "[\"a\" \"b\"]"
     assert string_replace("<b>x</b>", pattern_of("<.*?>"), "")? == "x" && string_replace("<b>x</b>", pattern_of("<.*>"), "")? == ""

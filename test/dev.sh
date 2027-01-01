@@ -92,6 +92,11 @@ expect '(source share)' 0 '; main.bloonk:2
 (defn share [x n]
   (/ x n))'
 expect '(callers t/g)' 0 'main.bloonk:6  halves  (t/g 1)'
+expect '(doc reduce)' 0 'clojure.core/reduce'
+expect '(doc nope)' 1 '`nope` is not defined here: `(apropos "nope")` looks for it'
+expect '(apropos "sort-")' 0 '(clojure.core/sort-by)'
+expect '(dir t)' 0 'g
+nil'
 expect '(doc half)' 0 '([n :- i64]) :- i64 {:pre [(> n 0)]}'
 
 # The program waits at a failure, also while the files change. Then the `def` and the form after it get their values.

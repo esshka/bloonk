@@ -1,0 +1,154 @@
+/// The breaks of `mutants.blood` for the libraries of Clojure, and for names and documentation in the editor.
+namespace verified.mutants
+
+fn library_breaks() -> Vec<Break> { [
+    // The other libraries of Clojure
+    Break { what: "a union puts the bigger set into the smaller one", file: "core/libraries.blood", check: .Forms,
+        right: r#"if (bloonk.data.count(a)? < bloonk.data.count(b)?) {"#, broken: r#"if (bloonk.data.count(a)? > bloonk.data.count(b)?) {"# },
+    Break { what: "`pprint` makes a line that is one letter too long", file: "runtime/pprint.blood", check: .Prints(1),
+        right: r#"if col + line.char_count() + after <= MARGIN"#, broken: r#"if col + line.char_count() + after <= MARGIN + 1"# },
+    Break { what: "`name` gives the namespace too", file: "runtime/function.blood", check: .Forms,
+        right: r#"whole[at + 1..].clone())"#, broken: r#"whole.clone())"# },
+    Break { what: "each private name of a library is accepted", file: "compiler/library.blood", check: .Laws("compiler/library_tests.blood"),
+        right: r#"name.ends_with("'") && !runtime_signature(library_home(path)).is_empty()"#, broken: r#"name.ends_with("'")"# },
+    Break { what: "a local with the name `println` hides the one of `pprint`", file: "core/macros.blood", check: .Laws("compiler/library_tests.blood"),
+        right: r#"Sym("bloonk.data/println"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("clojure.pprint/text'")"#, broken: r#"Sym("println"), bloonk.data.list_of([bloonk.data.Val.Vector([bloonk.data.Val.Sym("clojure.pprint/text'")"# },
+    Break { what: "a function with a `'` of the user is a macro of Bloonk", file: "compiler/expand.blood", check: .Laws("compiler/library_tests.blood"),
+        right: r#"&& !name.ends_with("'") && bloonk"#, broken: r#"&& bloonk"# },
+    Break { what: "a library is missing, and nobody says so", file: "compiler/library.blood", check: .Laws("compiler/library_tests.blood"),
+        right: r#"if !missing.is_empty() { fault"#, broken: r#"if missing.contains("?") { fault"# },
+    Break { what: "the story does not know the functions that a `fn` calls", file: "compiler/why.blood", check: .Laws("compiler/why_tests.blood"),
+        right: r#"for i in first..g.codes.len() { used.push"#, broken: r#"for i in n..n + 1 { used.push"# },
+    Break { what: "the first one of three equal sets comes first", file: "core/libraries.blood", check: .Forms,
+        right: r#"let at = (bloonk.data.count(sets)? - 1 - "#, broken: r#"let at = 0 * (bloonk.data.count(sets)? - 1 - "# },
+    Break { what: "`are` fills the program around a sandbox", file: "compiler/play.blood", check: .Laws("compiler/library_tests.blood"),
+        right: r#"library_macro(aliases, name) == "are'""#, broken: r#"library_macro(aliases, name) == "?""# },
+    Break { what: "the function of a `condp` fills the program around a sandbox", file: "compiler/expand.blood", check: .Laws("compiler/library_tests.blood"),
+        right: r#"form_text(f).len() + again"#, broken: r#"form_text(f).len() + again / 1000"# },
+    Break { what: "the page takes a function of the user for one of Bloonk", file: "runtime/codes.blood", check: .Laws("compiler/library_tests.blood"),
+        right: r#"codes[i].is_core && codes[i].name == name"#, broken: r#"codes[i].name == name"# },
+    Break { what: "a library is missing when the user has the name of its function", file: "compiler/play.blood", check: .Laws("compiler/library_tests.blood"),
+        right: r#"let has_library = !libraries.is_empty()"#, broken: r#"let has_library = libraries.any({ x => !used.contains(x) })"# },
+    Break { what: "the rest of the smallest number by -1 is too big", file: "runtime/data.blood", check: .Laws("runtime/data_tests.blood"),
+        right: r#"if y == -1 { 0 } else { std.i64.rem_floor(x, y) }"#, broken: r#"if y == -1 { x } else { std.i64.rem_floor(x, y) }"# },
+    Break { what: "a print in a print shows `()`", file: "compiler/dynamic.blood", check: .Laws("compiler/library_tests.blood"),
+        right: r#"shows_as_data(a, ty) || ty == UNIT)"#, broken: r#"shows_as_data(a, ty))"# },
+    Break {
+        what: "a mistake hides a function of the file", file: "compiler/named.blood", check: .Laws("compiler/named_tests.blood"),
+        right: r#"if open.is_empty() || is_head && b == ']' && open.len() == 1 {"#,
+        broken: r#"if open.is_empty() {"#,
+    },
+    Break {
+        what: "a short part finds only names that start with it", file: "compiler/named.blood", check: .Laws("compiler/named_tests.blood"),
+        right: r#"else if !skips && b == part.byte(i) { i += 1 } else { skips = true }"#,
+        broken: r#"else if !skips && b == part.byte(i) { i += 1 } else { return false }"#,
+    },
+    Break {
+        what: "a line of the REPL wins over the file", file: "compiler/offer.blood", check: .Laws("compiler/offer_tests.blood"),
+        right: r#"if !out.names.any({ o => o.name == n.name }) { out.names.push(n.clone()) }"#,
+        broken: r#"out.names = both([n.clone()], out.names)"#,
+    },
+    Break {
+        what: "an editor gets all lists of parameters in one line", file: "compiler/editor.blood", check: .Editor,
+        right: r#"entry("arglists-str", std.text.join(n.lists, "\n"))"#,
+        broken: r#"entry("arglists-str", std.text.join(n.lists, " "))"#,
+    },
+    Break {
+        what: "a text that is not saved has no names", file: "compiler/editor.blood", check: .Editor,
+        right: r#"is .Some((at, text)) && at == disk"#,
+        broken: r#"is .Some((at, text)) && at != disk"#,
+    },
+    Break {
+        what: "`()` in a protocol stops the server of the editors", file: "compiler/named.blood", check: .Laws("compiler/named_tests.blood"),
+        right: r#"                if head_name(xs[i]).is_empty() { continue }
+"#,
+        broken: "",
+    },
+    Break {
+        what: "the Tab key takes away what a person wrote", file: "compiler/offer.blood", check: .Laws("compiler/offer_tests.blood"),
+        right: r#"if fits(part, same) { same } else { part.clone() }"#,
+        broken: r#"same"#,
+    },
+    Break {
+        what: "a namespace of Blood with a `-` has no names", file: "compiler/offer.blood", check: .Laws("compiler/offer_tests.blood"),
+        right: r#"{ .Some(blood_space(space)) }"#,
+        broken: r#"{ .Some(space) }"#,
+    },
+    Break {
+        what: "an editor offers `are` where the file does not ask for it", file: "compiler/docs.blood", check: .Laws("compiler/offer_tests.blood"),
+        right: r#"n.ns == "clojure.test" && library_macro([], "clojure.test/${n.name}").is_empty()"#,
+        broken: r#"n.ns == "clojure.test""#,
+    },
+    Break {
+        what: "a name from the `:refer` of a library has no text", file: "compiler/offer.blood", check: .Laws("compiler/offer_tests.blood"),
+        right: r#"value_name(referred(aliases, word) ?? plain_path(aliases, word))"#,
+        broken: r#"(referred(aliases, word) ?? plain_path(aliases, word))"#,
+    },
+    Break {
+        what: "a text shows a private name of a library", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),
+        right: r#"let full = plain_path(aliases, name)"#,
+        broken: r#"let full = unalias(aliases, name)"#,
+    },
+    Break {
+        what: "the names of a `for` are no locals", file: "compiler/why.blood", check: .Laws("compiler/editor_tests.blood"),
+        right: r#""when-some" | "for" | "doseq""#,
+        broken: r#""when-some" | "doseq""#,
+    },
+    Break {
+        what: "a file of another package has no names", file: "compiler/editor.blood", check: .Editor,
+        right: r#"if !x.stamps.contains(path) && !x.roots.contains(root) { x.roots.push(root.clone()) }"#,
+        broken: r#"if x.stamps.contains(path) && !x.roots.contains(root) { x.roots.push(root.clone()) }"#,
+    },
+    Break {
+        what: "a wrong answer of Blood stays for ever", file: "compiler/editor.blood", check: .Laws("compiler/editor_tests.blood"),
+        right: r#"if space.starts_with("std.") && !(x.names.blood.lookup(space) ?? []).is_empty() { continue }"#,
+        broken: r#"if space.starts_with("std.") { continue }"#,
+    },
+    Break {
+        what: "a user's `doc` hides `clojure.repl/doc`", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),
+        right: r#"word == head && !is_free_word(forms, word)?"#,
+        broken: r#"!is_free_word(forms, word)?"#,
+    },
+    // These names next to methods in other files
+    Break {
+        what: "a name of a library is unknown in the file of the `defmulti`", file: "compiler/open.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"else { value_name(referred(head.aliases, name)"#,
+        broken: r#"else { (referred(head.aliases, name)"#,
+    },
+    Break {
+        what: "a method belongs to the function with its name in its own file", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),
+        right: r#"if "${home[..last_cut(home)]}.${blood_space"#,
+        broken: r#"if "${p.head.path}.${blood_space"#,
+    },
+    Break {
+        what: "`prefer-method` takes the place of a `defmulti` in the names", file: "compiler/named.blood", check: .Laws("compiler/named_tests.blood"),
+        right: r#"    if is_extension(f) { return [] }
+"#,
+        broken: "",
+    },
+    Break {
+        what: "an editor offers the `::circle` of another file", file: "compiler/offer.blood", check: .Laws("compiler/offer_tests.blood"),
+        right: r#"if space == head.name { offer"#,
+        broken: r#"if !space.is_empty() { offer"#,
+    },
+    Break {
+        what: "the locals of a `reify` have no names", file: "compiler/why.blood", check: .Laws("compiler/editor_tests.blood"),
+        right: r#""extend-protocol" | "reify" | "deflayer""#,
+        broken: r#""extend-protocol" | "deflayer""#,
+    },
+    Break {
+        what: "a `reify` holds a local that has the short name of a library", file: "compiler/reify.blood", check: .Laws("compiler/reify_tests.blood"),
+        right: r#"if first.len() < name.len() && l.shorts.contains(first) { return }"#,
+        broken: "",
+    },
+    Break {
+        what: "after a refused line, the other files of a session have no code", file: "compiler/session.blood", check: .Editor,
+        right: r#"if std.sys.Fs.exists(noted_path)? { std.sys.Fs.remove(noted_path)? }"#,
+        broken: "",
+    },
+    Break {
+        what: "the other files of a session ask for a version that it does not have", file: "compiler/session.blood", check: .Editor,
+        right: r#"analyze(both(plain, read("(defn ${LINE} [] :- i32 0)")?), lists)?"#,
+        broken: r#"analyze(plain, lists)?"#,
+    },
+] }

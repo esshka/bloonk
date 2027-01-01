@@ -1,0 +1,237 @@
+/// Which names can stand at a place, and what a name means there: one answer for editors, the Tab key, `(doc x)` and the web page.
+namespace bloonk
+
+/// All names that are known.
+priv struct Names {
+    /// What every file has, from `core/docs.clj`.
+    core: Vec<Named>
+    /// The key is the path.
+    files: Map<str, FileNames>
+    /// The definitions and the `require`s that ran well in the REPL of each file. The path is empty for the one with no file.
+    lines: Map<str, Vec<Form>>
+    /// The names in each namespace of Blood that somebody needed.
+    blood: Map<str, Vec<Named>>
+}
+
+priv fn new_names() -> Names { Names { core: read_docs(DOCS), files: Map.new(), lines: Map.new(), blood: Map.new() } }
+
+/// `kept` after a line that ran well.
+priv fn with_line(kept: Vec<Form>, code: str) -> Vec<Form> {
+    let out = kept.clone()
+    for f in (try read(code)).ok() ?? [] {
+        if !is_require(f) && names_of(f).is_empty() { continue }
+        out = [o.clone() for o in out if if is_require(f) { form_text(o) != form_text(f) } else { defines(o) != defines(f) }]
+        out.push(f.clone())
+    }
+    out
+}
+
+/// `kept` after the file has the new `text`: what the file defines is not a line any more.
+priv fn without_names(kept: Vec<Form>, text: str) -> Vec<Form> {
+    let own = [defines(f) for f in read_loose(text)]
+    [f.clone() for f in kept if is_require(f) || !own.contains(defines(f))]
+}
+
+/// The path of the file with the namespace `space`, as Bloonk or as Blood writes it.
+priv fn file_of(x: Names, space: str) -> Option<str> {
+    if space.is_empty() { return .None }
+    for path in x.files.keys_view() { if x.files.get_view(path) is .Some(f) && (f.head.name == space || f.head.path == space) { return .Some(path.clone()) } }
+    .None
+}
+
+/// What the namespace `ns` has of its own, with the lines of its REPL. A name in the file wins, because it has a place.
+/// With an empty `ns`, the names of all files: vim-fireplace never says in which file somebody writes.
+priv fn names_here(x: Names, ns: str) -> FileNames {
+    let path = file_of(x, ns)
+    let out = FileNames { head: blank_head(if ns.is_empty() { "user" } else { ns }), names: [], keys: [], uses: [] }
+    if path is .Some(p) && x.files.get_view(p) is .Some(f) { out = f.to_owned() } else if ns.is_empty() {
+        for f in x.files.values_view() {
+            out.names.append_move(f.names.clone())
+            for a in f.head.aliases { if !out.head.aliases.any({ o => o.name == a.name }) { out.head.aliases.push(a.clone()) } }
+        }
+    } else if ns != "user" { return out }
+    let lines = file_names("", x.lines.lookup(path ?? "") ?? [], out.head)
+    out.head.aliases = lines.head.aliases.clone()
+    for n in lines.names { if !out.names.any({ o => o.name == n.name }) { out.names.push(n.clone()) } }
+    out.keys.append_move(lines.keys.clone())
+    out
+}
+
+/// `(sign, name)` for `'map`, `#'map` and `@map`.
+priv fn without_sign(name: str) -> (str, str) {
+    for sign in ["#'", "'", "@"] { if name.starts_with(sign) { return (sign.clone(), name[sign.len()..].clone()) } }
+    ("", name.clone())
+}
+
+/// Where the last `/` or `.` of a full name is, or its length. The name `/` has none.
+priv fn last_cut(name: str) -> u64 {
+    let signs: Vec<u8> = ['/', '.']
+    for sign in signs { for k in 1..std.num.max(name.len(), 1) { if name.byte(name.len() - k) == sign { return name.len() - k } } }
+    name.len()
+}
+
+/// `app.tools.half` for `t/half`. The names of Clojure are as in `core/docs.clj`.
+priv fn clojure_path(aliases: Vec<Alias>, word: str) -> str {
+    value_name(referred(aliases, word) ?? plain_path(aliases, word)).replace("/", ".")
+}
+
+/// A name of Blood has Blood's spelling: `my_app.tools` for `my-app.tools`.
+priv fn blood_space(space: str) -> str { (try path(space, Pos { line: 1, col: 1 })).ok() ?? space.clone() }
+
+/// The namespace that `word` names before its last `/` or `.`. A word such as `a.b` can be the name of a value, so it counts only with an alias or a `/`.
+priv fn space_of(aliases: Vec<Alias>, word: str) -> Option<str> {
+    let full = clojure_path(aliases, word)
+    let space = full[..last_cut(full)].clone()
+    let is_known = full != word.replace("/", ".")
+    if space.len() < full.len() && (is_known || space.contains(".") && (word.contains("/") || full.starts_with("std."))) { .Some(blood_space(space)) } else { .None }
+}
+
+/// True when only Blood can say what `space` has, and nobody asked for it before.
+priv fn is_unknown_blood(x: Names, space: str) -> bool {
+    !space.is_empty() && is_word(space.byte(0)) && std.bytes.of_str(space).all({ b => is_word(b) || b == '.' || b == '#' }) && !x.blood.contains(space)
+        && !space.starts_with("clojure.") && !space.starts_with("bloonk.") && file_of(x, space) is .None
+}
+
+/// The namespace that Blood must tell before `offers` and `find_named` can know `word`.
+priv fn missing_blood(x: Names, ns: str, word: str) -> Option<str> {
+    let (_, name) = without_sign(word)
+    if last_cut(name) == name.len() && !names_here(x, ns).head.aliases.any({ a => a.is_name && a.name == name }) { return .None }
+    let space = space_of(names_here(x, ns).head.aliases, name) ?? return .None
+    // `app.main.Notes.save` is in `app.main`.
+    let is_own = file_of(x, space[..last_cut(space)]) is .Some(_)
+    if !is_own && is_unknown_blood(x, space) { .Some(space) } else { .None }
+}
+
+/// All names of a namespace.
+priv fn names_in_space(x: Names, space: str) -> Vec<Named> {
+    if space == "user" || file_of(x, space) is .Some(_) { return names_here(x, space).names.clone() }
+    let own = [n.clone() for n in x.core if n.ns == space]
+    if own.is_empty() { x.blood.lookup(blood_space(space)) ?? [] } else { own }
+}
+
+/// What can stand where somebody wrote `part` in the namespace `ns`. The name of each one is all of the word.
+/// `clojure.repl` is there only in a REPL.
+priv fn offers(x: Names, ns: str, part: str, is_repl: bool) -> Vec<Named> {
+    let (sign, word) = without_sign(part)
+    let here = names_here(x, ns)
+    let out: Vec<Named> = []
+    let seen: std.Set<str> = std.Set.new()
+    if word.starts_with(":") {
+        for f in x.files.values_view() { for k in f.keys { offer_key(mut out, mut seen, word, here.head, k) } }
+        for k in here.keys { offer_key(mut out, mut seen, word, here.head, k) }
+        if word.starts_with("::") { for a in here.head.aliases { if !a.is_name { offer(mut out, mut seen, word, plain_name("::${a.name}", "keyword")) } } }
+        return sorted(out)
+    }
+    for n in here.names { offer(mut out, mut seen, word, n) }
+    let cut = last_cut(word)
+    if cut < word.len() {
+        let before = word[..cut + 1].clone()
+        let full = clojure_path(here.head.aliases, "${word[..cut]}/x")
+        let space = full[..full.len() - 2].clone()
+        if !is_repl_ns(space) {
+            let all = names_in_space(x, space)
+            // A service from `:refer` can be before the `/` too.
+            let top = last_cut(space)
+            if all.is_empty() && top < space.len() {
+                let owner = "${space[top + 1..]}/"
+                all = [Named { name: n.name[owner.len()..].clone(), ..n.clone() } for n in names_in_space(x, space[..top]) if n.name.starts_with(owner)]
+            }
+            // Code cannot call `map` by a full name, and a type of a library has no namespace in code.
+            for n in all { if n.kind != "type" && !is_everywhere(n) { offer(mut out, mut seen, word, Named { name: "${before}${n.name}", ..n.clone() }) } }
+        }
+    } else {
+        for a in here.head.aliases {
+            if !fits(word, a.name) { continue }
+            if !a.is_name { offer(mut out, mut seen, word, plain_name(a.name, "namespace")) } else if find_named(x, ns, a.name) is .Some(n) { offer(mut out, mut seen, word, Named { name: a.name.clone(), ..n.clone() }) }
+        }
+        for n in x.core { if needs_no_ns(n, here.head.aliases) || is_repl && is_repl_ns(n.ns) { offer(mut out, mut seen, word, n) } }
+    }
+    for name in all_spaces(x) { if !word.is_empty() && name.starts_with(word) { offer(mut out, mut seen, word, plain_name(name, "namespace")) } }
+    if !sign.is_empty() { out = [Named { name: "${sign}${n.name}", ..n.clone() } for n in out] }
+    sorted(out)
+}
+
+/// `:app.main/circle`, or `::circle` and `::s/circle` when `word` has two `:`.
+priv fn offer_key(mut out: Vec<Named>, mut seen: std.Set<str>, word: str, head: Head, key: str) {
+    if !word.starts_with("::") {
+        // `:s` is not short for `:my-shapes/circle`.
+        if !key.contains("/") || ":${key}".starts_with(word) { offer(mut out, mut seen, word, plain_name(":${key}", "keyword")) }
+        return
+    }
+    let slash = key.find("/") ?? return
+    let space = key[..slash].clone()
+    if space == head.name { offer(mut out, mut seen, word, plain_name("::${key[slash + 1..]}", "keyword")) }
+    for a in head.aliases { if word.contains("/") && !a.is_name && a.out == blood_space(space) { offer(mut out, mut seen, word, plain_name("::${a.name}${key[slash..]}", "keyword")) } }
+}
+
+priv fn offer(mut out: Vec<Named>, mut seen: std.Set<str>, word: str, n: Named) { if fits(word, n.name) && seen.insert(n.name.clone()) { out.push(n.clone()) } }
+
+/// True for a name that needs no namespace here. `Chan` is one when the file requires channels, see `unalias`.
+priv fn needs_no_ns(n: Named, aliases: Vec<Alias>) -> bool { is_everywhere(n) || n.name == "Chan" && aliases.any({ a => a.out.starts_with(ASYNC) }) }
+
+/// What the Tab key puts in the place of `part`, and then the names that it shows.
+priv fn tab_lines(part: str, names: Vec<str>) -> Vec<str> {
+    if names.is_empty() { return [] }
+    let n = names[0].len()
+    for name in names {
+        let k: u64 = 0
+        while k < n && k < name.len() && name.byte(k) == names[0].byte(k) { k += 1 }
+        n = k
+    }
+    while n < names[0].len() && (names[0].byte(n) & 0xC0) == 0x80 { n -= 1 }
+    let same = names[0][..n].clone()
+    // `map-indexed` and `max-key` share only `m`, and that is less than the `m-` that somebody wrote.
+    both([if fits(part, same) { same } else { part.clone() }], names)
+}
+
+priv fn plain_name(name: str, kind: str) -> Named { Named { ns: "", name: name.clone(), kind: kind.clone(), lists: [], doc: "", code: "", file: "", line: 0, column: 0 } }
+
+priv fn is_repl_ns(ns: str) -> bool { ns.ends_with(".repl") && (ns.starts_with("clojure.") || ns.starts_with("bloonk.")) }
+
+priv fn sorted(all: Vec<Named>) -> Vec<Named> {
+    let out = all.clone()
+    out.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+    out
+}
+
+/// The namespaces of the files, and what a file can `:require` of Clojure.
+priv fn all_spaces(x: Names) -> Vec<str> {
+    let out = [f.head.name.clone() for f in x.files.values_view() if !f.head.name.is_empty()]
+    for (name, _, _) in LIBRARIES { out.push(name.clone()) }
+    out.push(ASYNC.clone())
+    out
+}
+
+/// What `name` means in the namespace `ns`.
+priv fn find_named(x: Names, ns: str, name: str) -> Option<Named> {
+    let (_, word) = without_sign(name)
+    let here = names_here(x, ns)
+    let aliases = here.head.aliases
+    for n in here.names { if n.name == word { return .Some(n.clone()) } }
+    if referred(aliases, word) is .None { for n in x.core { if needs_no_ns(n, aliases) && n.name == word { return .Some(n.clone()) } } }
+    let target = word.clone()
+    for a in aliases { if !a.is_name && a.name == word { target = a.out.clone() } }
+    if file_of(x, target) is .Some(path) && x.files.get_view(path) is .Some(f) {
+        return .Some(Named { ns: f.head.name.clone(), file: path.clone(), line: 1, column: 1, ..plain_name(f.head.name, "namespace") })
+    }
+    if target == ASYNC || !library_names(target).is_empty() { return .Some(Named { ns: target.clone(), doc: "A library of Clojure: `(dir ${target})` shows its names.", ..plain_name(target, "namespace") }) }
+    let full = clojure_path(aliases, word)
+    let end = full.len()
+    // The longest namespace wins: `app.main.Notes.save` is `Notes/save` in `app.main`.
+    while end > 1 {
+        end -= 1
+        if full.byte(end) != '.' { continue }
+        let last = full[end + 1..].clone()
+        for n in names_in_space(x, full[..end]) { if is_same_name(n.name, last) { return .Some(n.clone()) } }
+    }
+    .None
+}
+
+/// True for `Notes/save-all` and `Notes.save_all`: a part from an alias has Blood's spelling.
+priv fn is_same_name(a: str, b: str) -> bool {
+    let at = Pos { line: 1, col: 1 }
+    a == b || (try path(a, at)).ok() is .Some(p) && (try path(b, at)).ok() == .Some(p.clone())
+}
+
+/// The text for a name, with its example.
+priv fn doc_of(n: Named) -> str { if n.code.is_empty() { n.doc.trim() } else { "${n.doc}\n\n${n.code}" } }

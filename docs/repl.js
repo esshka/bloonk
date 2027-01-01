@@ -21,8 +21,8 @@ function show(text, kind) {
   log.scrollTop = log.scrollHeight
 }
 
-// The answer for `text`, or a crash when it takes too long.
-const answer = (text) => new Promise((done) => {
+// The answer of the program, or a crash when it takes too long.
+const answer = (asked) => new Promise((done) => {
   const own = start()
   const end = (said) => {
     clearTimeout(limit)
@@ -43,12 +43,12 @@ const answer = (text) => new Promise((done) => {
     else end(data)
   }
   own.onerror = () => give_up("the program did not load")
-  own.postMessage({ session, values, line: text })
+  own.postMessage(asked)
 })
 
 async function run(text) {
   if (!text.trim()) return
-  const said = await answer(text)
+  const said = await answer({ session, values, line: text })
   if (said.is_open) return true
   show("user=> ")
   show(`${text}\n`, "code")
@@ -70,12 +70,30 @@ function send(text) {
   })
 }
 
+// The word before the cursor, and the field after a Tab that changed nothing. The next Tab leaves the field, as everywhere.
+const word = () => line.value.slice(0, line.selectionStart).match(/[^\s()[\]{}"`~^;,]*$/)[0]
+let stuck
+
+// Puts in what all names have in common, and shows the names when that is nothing new.
+async function complete() {
+  const part = word(), text = line.value, end = line.selectionStart
+  const [same, ...names] = await answer({ part, session })
+  if (line.value !== text || line.selectionStart !== end) return
+  if (names.length && same !== part) line.setRangeText(same, end - part.length, end, "end")
+  else if (names.length > 1) show(`${names.join("  ")}\n`)
+  if (line.value === text) stuck = text
+}
+
 ask.addEventListener("submit", (event) => { event.preventDefault(); send(line.value) })
 line.addEventListener("focus", start, { once: true })
 line.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
     send(line.value)
+  }
+  if (event.key === "Tab" && !event.shiftKey && word() && line.value !== stuck) {
+    event.preventDefault()
+    waits = waits.then(complete)
   }
   const step = { ArrowUp: -1, ArrowDown: 1 }[event.key]
   if (!step || line.value.includes("\n") || !(past + step >= 0 && past + step <= history.length)) return

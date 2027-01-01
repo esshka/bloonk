@@ -182,3 +182,22 @@
 
 (defmacro lazy-cat [& colls]
   `(concat ~@(map (fn [xs] `(lazy-seq ~xs)) colls)))
+
+; The next ones are macros of a library: `print-table'` is `clojure.pprint/print-table`, see `compiler/library.blood`.
+
+(defmacro pprint' [x] `(bloonk.data/println (clojure.pprint/text' ~x)))
+
+(defn print-table-code [& tables]
+  `(if-let [text# (clojure.pprint/table-text' ~@tables)] (bloonk.data/println text#) nil))
+
+(defmacro print-table'
+  ([rows] (print-table-code rows))
+  ([ks rows] (print-table-code ks rows)))
+
+; A text alone does nothing, and Clojure runs all else that stands in its place.
+(defmacro testing' [text & body] (if (string? text) `(do ~@body) `(do ~text ~@body)))
+
+(defmacro are' [names test & values]
+  (if (or (empty? names) (empty? values) (not= 0 (rem (count values) (count names))))
+    (throw (ex-info "`are` needs the values for its names, such as `(are [x y] (= (inc x) y) 1 2, 5 6)`" {})))
+  `(do ~@(map (fn [row] (list 'is (clojure.walk/postwalk-replace (zipmap names row) test))) (partition (count names) values))))

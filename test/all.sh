@@ -93,6 +93,17 @@ core_file() {
     ./bloonk macros "$folder/$1.bloonk" && diff "$folder/$1.blood" "core/$1.blood"
 }
 
+# When Blood cannot load the package, the file stays, and the command fails.
+core_stays() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    echo 'Package { name: "m" }' >"$folder/package.blood"
+    echo '(ns bloonk.data) (defn f [s] (my.lib/trim s))' >"$folder/tools.bloonk"
+    ./bloonk macros "$folder/tools.bloonk" && cp "$folder/tools.blood" "$folder/kept" || return 1
+    printf 'namespace m.wrong\nfn f() { nope() }\n' >"$folder/wrong.blood"
+    if ./bloonk macros "$folder/tools.bloonk"; then echo "this was accepted"; return 1; fi
+    diff "$folder/kept" "$folder/tools.blood"
+}
+
 # A changed macro runs in its new form, and not from the program that was built before.
 changed_macro() {
     folder=$(own_folder examples/macros.bloonk)
@@ -129,7 +140,7 @@ open_files() {
     folder=$(mktemp -d "$logs/XXXXXX")
     cp -R test/open_files/. "$folder/"
     bloonk="$PWD/bloonk"
-    want='9 [:a-vector :my-symbol] [:my-round :my-round :flat]
+    want='9 [:a-vector :my-symbol] [:my-round :my-round :flat #{2} :text]
 7
 [square 4 a dot nothing thing 7] hi 5
 a square of 6
@@ -300,7 +311,12 @@ inside() {
 3 9
 end 4
 end -4
--1' ]
+-1
+
+| :name | :count |
+|-------+--------|
+|   tea |      2 |
+{:rows 1, :size 3.0}' ]
 }
 
 # Each `wants:` line of the file is in what Blood says about it.
@@ -366,8 +382,8 @@ attacks() {
     folder=$(own_folder test/attacks.bloonk)
     ./bloonk build "$folder/attacks.bloonk" -o "$folder/attacks" || return 1
     got=$("$folder/attacks" 2>&1)
-    [ "$got" = '187 functions: {:ok 182, the code needs more memory than it can have 5}
-187 functions with no end' ] || { echo "$got"; return 1; }
+    [ "$got" = '213 functions: {:ok 208, the code needs more memory than it can have 5}
+213 functions with no end' ] || { echo "$got"; return 1; }
 }
 
 # Transactions mean the same as in Clojure.
@@ -385,8 +401,8 @@ page_program() { docs/build.sh "$logs/play.wasm" && cmp "$logs/play.wasm" docs/p
 as_wasm() {
     folder=$(mktemp -d "$logs/XXXXXX")
     echo 'Package { name: "examples" }' >"$folder/package.blood"
-    for name in daily failures services channels agent tasks lines; do cp "examples/$name.bloonk" "$folder/"; done
-    for name in daily failures services channels agent; do
+    for name in daily failures services channels agent libraries tasks lines; do cp "examples/$name.bloonk" "$folder/"; done
+    for name in daily failures services channels agent libraries; do
         ./bloonk build "$folder/$name.bloonk" --target wasm -o "$folder/$name.wasm" || return 1
         got=$(node test/wasm.mjs "$folder/$name.wasm" </dev/null 2>&1)
         [ "$got" = "$(./bloonk run "$folder/$name.bloonk" 2>/dev/null </dev/null)" ] || { echo "$name: $got"; return 1; }
@@ -415,6 +431,7 @@ page_expressions() { clojure -M test/random.clj test/play.mjs "$1" 300; }
 # Random programs mean the same in Bloonk and in real Clojure. Each seed is a new set of programs.
 random_expressions() { clojure -M test/random.clj ./bloonk "$1" 80; }
 random_formats() { clojure -M test/format.clj ./bloonk "$1" 1500; }
+random_prints() { clojure -M test/pprint.clj "$1" "$2" 200; }
 random_programs() { clojure -M test/programs.clj ./bloonk "$1" 12; }
 
 # What the random programs found once stays right.
@@ -439,7 +456,7 @@ job embedded embedded
 job unit-tests blood test
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
-for name in sum numbers collections edn functions macros daily failures tasks text orders refs methods records lazy transducers; do
+for name in sum numbers collections edn functions macros daily failures tasks text orders refs methods records lazy transducers libraries; do
     job "clojure-$name" clojure -M test/clojure.clj "examples/$name.bloonk"
 done
 job clojure-channels clojure -Sdeps "$core_async" -M test/clojure.clj examples/channels.bloonk
@@ -470,6 +487,8 @@ job tasks example tasks '[1 4 9 16]
 :too-late'
 job core-macros core_file macros
 job core-functions core_file functions
+job core-libraries core_file libraries
+job core-stays core_stays
 job changed-macro changed_macro
 job macros example macros 'a macro made this'
 job strange-project strange_project
@@ -494,6 +513,12 @@ job lazy example lazy '[2 3 5 7 11 13 17 19 23 29]
 steps from 27: 111'
 job transducers example transducers '{ann 8, bo 2}
 [ann bo]'
+job libraries example libraries '
+| :name | :cents | :count |
+|-------+--------+--------|
+| bread |    200 |      1 |
+|   tea |    300 |      2 |
+{:never #{3}, :settings {:name "A shop with a long name", :open [8 20]}}'
 job text-example example text 'art-text
 Hi, friend Ann! You gave us 1 facts.'
 job users example users
@@ -517,6 +542,8 @@ job channels example channels '4950 [1 4 9]
 :answer :too-late'
 job editor editor
 job dev test/dev.sh ./bloonk
+job tab test/tab.sh ./bloonk
+job docs clojure -Sdeps "$core_async" -M test/docs.clj ./bloonk
 job skills node test/skills.mjs ./bloonk
 job repl repl_session
 job page-program page_program
@@ -532,6 +559,8 @@ for seed in ${SEEDS:-1 2 3}; do
     job "expressions-$seed" random_expressions "$seed"
     job "programs-$seed" random_programs "$seed"
     job "formats-$seed" random_formats "$seed"
+    job "prints-$seed" random_prints ./bloonk "$seed"
+    job "page-prints-$seed" random_prints test/play.mjs "$seed"
     job "session-$seed" random_session "$seed"
     job "methods-$seed" random_methods "$seed"
     job "page-methods-$seed" page_methods "$seed"

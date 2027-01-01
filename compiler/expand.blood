@@ -15,6 +15,8 @@ priv struct Expander {
     asks: Vec<Form>
     /// How many letters all calls of macros can still have, for code that nobody trusts. `.None` is no limit.
     left: Option<u64>
+    /// What the `ns` form of the file says.
+    aliases: Vec<Alias>
 }
 
 /// Many parts in one call can become as many forms inside of each other, and these could overflow the stack.
@@ -27,7 +29,8 @@ pub struct Expanded {
 
 /// Expands the forms of a file. The result is complete when `asks` is empty.
 pub fn expand_all(forms: Vec<Form>, names: Vec<str>, known: Map<str, Form>, limit: Option<u64> = .None) -> Expanded fails { Error } {
-    let x = Expander { core: bloonk.core.bloonk_table(), names: names.clone(), known: known.clone(), asks: [], left: limit }
+    let aliases = if !forms.is_empty() && head_name(forms[0]) == "ns" { read_head(forms)?.aliases } else { [] }
+    let x = Expander { core: bloonk.core.bloonk_table(), names: names.clone(), known: known.clone(), asks: [], left: limit, aliases: move aliases }
     let out: Vec<Form> = []
     for f in forms {
         // As the last form of a file, for a REPL.
@@ -48,7 +51,7 @@ priv fn push_top(mut out: Vec<Form>, f: Form) {
 
 /// Expands only the macros of `core/macros.bloonk`.
 pub fn expand(f: Form) -> Form fails { Error } {
-    let x = Expander { core: bloonk.core.bloonk_table(), names: [], known: Map.new(), asks: [], left: .None }
+    let x = Expander { core: bloonk.core.bloonk_table(), names: [], known: Map.new(), asks: [], left: .None, aliases: [] }
     expand_form(mut x, f, 0)?
 }
 
@@ -60,9 +63,12 @@ priv fn expand_form(mut x: Expander, f: Form, depth: u64) -> Form fails { Error 
         let found = x.known.get_cloned(form_text(f))
         if found is .None { x.asks.push(f.clone()) }
         found
-    } else if !name.is_empty() && bloonk.data.get(x.core, .Text(name.clone())) is .Fn(_) {
+    } else if !name.is_empty() && !name.ends_with("'") && bloonk.data.get(x.core, .Text(name.clone())) is .Fn(_) {
         check_size(mut x, f)?
         .Some(expand_core(x.core, f)?)
+    } else if !library_macro(x.aliases, name).is_empty() {
+        check_size(mut x, f)?
+        library_call(x.core, x.aliases, f)?
     } else {
         .None
     }
@@ -82,7 +88,9 @@ priv fn expand_form(mut x: Expander, f: Form, depth: u64) -> Form fails { Error 
 priv fn check_size(mut x: Expander, f: Form) fails { Error } {
     let .Some(left) = x.left else { return }
     let .List(items) = f.kind else { return }
-    let size = form_text(f).len()
+    // The function of a `condp` comes again for each of its tests.
+    let again = if items.len() > 1 && items[0].kind is .Sym(name) && name == "condp" { form_text(items[1]).len() * items.len() / 2 } else { 0 }
+    let size = form_text(f).len() + again
     if items.len() > MAX_PARTS || items.any({ i => i.kind is .Vector(xs) && xs.len() > MAX_PARTS }) { fail problem(f.at, "this `${head_name(f)}` has more than ${MAX_PARTS} parts, which is too many for a sandbox") }
     if size > left { fail problem(f.at, "this code has too many macros for a sandbox") }
     x.left = .Some(left - size)

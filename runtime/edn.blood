@@ -2,59 +2,73 @@
 namespace bloonk.data
 
 /// What `pr-str` gives: `read_edn` makes the same value from it.
-pub fn edn(v: Val) -> str {
-    let out = ""
-    write(mut out, v, true)
-    out
-}
+pub fn edn(v: Val) -> str { written(v, .Edn) }
 
 /// What `println` shows: strings have no quotes, also inside a collection.
-pub fn print(v: Val) -> str {
+pub fn print(v: Val) -> str { written(v, .Plain) }
+
+/// `.Pretty` is one line of `pprint`: as `.Edn`, but a record has no name, and `(quote x)` is `'x`.
+@derive(Copy)
+priv enum Style { Plain, Edn, Pretty }
+
+priv fn written(v: Val, style: Style) -> str {
     let out = ""
-    write(mut out, v, false)
+    write(mut out, v, style)
     out
 }
 
-priv fn write(mut out: str, v: Val, is_quoted: bool) {
+priv fn write(mut out: str, v: Val, style: Style) {
     match v {
         .Nil => out.push("nil"),
         .Bool(x) => out.push("${x}"),
         .Int(x) => out.push("${x}"),
         .Float(x) => out.push(if x.is_nan() { "##NaN" } else if x.is_infinite() { if x > 0.0 { "##Inf" } else { "##-Inf" } } else { "${x}" }),
-        .Text(x) => if is_quoted { write_text(mut out, x) } else { out.push(x) },
+        .Text(x) => if style is .Plain { out.push(x) } else { write_text(mut out, x) },
         .Key(x) => out.push(":${x}"),
         .Sym(x) => out.push(x),
         .Fn(f) => out.push("#<${f.name}>"),
-        .List(xs) => write_all(mut out, "(", xs, ")", is_quoted),
-        .Vector(xs) => write_all(mut out, "[", xs, "]", is_quoted),
-        .Set(xs) => write_all(mut out, "#{", xs.items_view(), "}", is_quoted),
-        .Map(entries) => write_entries(mut out, entries, is_quoted),
-        .Record(r) | .Reified(r) => {
-            out.push("#${r.view().name}")
-            write_entries(mut out, r.view().fields, is_quoted)
+        .List(xs) => {
+            let mark = if style is .Pretty { reader_mark(xs) } else { "" }
+            if mark.is_empty() { return write_all(mut out, "(", xs, ")", style) }
+            out.push(mark)
+            write(mut out, xs[1], style)
         },
-        .Lazy(l) => write_lazy(mut out, l, is_quoted),
+        .Vector(xs) => write_all(mut out, "[", xs, "]", style),
+        .Set(xs) => write_all(mut out, "#{", xs.items_view(), "}", style),
+        .Map(entries) => write_entries(mut out, entries, style),
+        .Record(r) | .Reified(r) => {
+            if !(style is .Pretty) || v is .Reified(_) { out.push("#${r.view().name}") }
+            write_entries(mut out, r.view().fields, style)
+        },
+        .Lazy(l) => write_lazy(mut out, l, style),
     }
 }
 
-priv fn write_entries(mut out: str, entries: Map<Val, Val>, is_quoted: bool) {
+/// `'` for the items of `(quote x)`, and the same for the other signs of the reader.
+priv fn reader_mark(xs: Vec<Val>) -> str {
+    if xs.len() != 2 { return "" }
+    let .Sym(name) = xs[0] else { return "" }
+    match name { "quote" => "'", "var" => "#'", "clojure.core/deref" => "@", "clojure.core/unquote" => "~", _ => "" }
+}
+
+priv fn write_entries(mut out: str, entries: Map<Val, Val>, style: Style) {
     out.push("{")
     let ks = entries.keys_view()
     let xs = entries.values_view()
     for i in 0..ks.len() {
         if i > 0 { out.push(", ") }
-        write(mut out, ks[i], is_quoted)
+        write(mut out, ks[i], style)
         out.push(" ")
-        write(mut out, xs[i], is_quoted)
+        write(mut out, xs[i], style)
     }
     out.push("}")
 }
 
-priv fn write_all(mut out: str, open: str, xs: [Val], close: str, is_quoted: bool) {
+priv fn write_all(mut out: str, open: str, xs: [Val], close: str, style: Style) {
     out.push(open)
     for i in 0..xs.len() {
         if i > 0 { out.push(" ") }
-        write(mut out, xs[i], is_quoted)
+        write(mut out, xs[i], style)
     }
     out.push(close)
 }
@@ -91,6 +105,15 @@ pub fn read_edn(text: str) -> Val fails { Bad } {
     skip_blank(mut r)?
     if r.i >= r.text.len() { return .Nil }
     read_value(mut r)?
+}
+
+/// The same with `options` such as `{:eof x}`: `x` stands for the value of a text that has none.
+pub fn read_edn_with(options: Val, text: str) -> Val fails { Bad } {
+    for k in keys(options)? { if k != Val.Key("eof") { fail bad("`read-string` knows only the option `:eof`, and not `${edn(k)}`") } }
+    let r = Reader { text: text.clone(), i: 0, depth: 0 }
+    skip_blank(mut r)?
+    if r.i < r.text.len() { return read_value(mut r)? }
+    find(options, .Key("eof")) ?? fail bad("EDN: this text has no value, and there is no `:eof`")
 }
 
 priv fn bad_at(r: Reader, at: u64, message: str) -> Bad {

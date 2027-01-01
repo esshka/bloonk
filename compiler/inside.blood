@@ -73,11 +73,14 @@ priv fn plan_function(s: std.meta.Schema, info: std.meta.DefInfo, sig: std.meta.
 
 /// The function as `analyze` gives it, with the types of the Blood function.
 priv fn read_inside(s: std.meta.Schema, info: std.meta.DefInfo, sig: std.meta.FnSig, home: str, code: str) -> Defn fails { Error } {
-    let w = Flat { names: [], made: 0, core: bloonk.core.bloonk_table() }
+    let w = Flat { names: [], made: 0, core: bloonk.core.bloonk_table(), aliases: [] }
     // The functions of the same namespace have short names.
     let near = [bloonk.data.clojure_name(std.meta.def_info(s, x).name) for x in s.uses if std.meta.def_info(s, x).path == "${home}.${std.meta.def_info(s, x).name}"]
     let more = if near.is_empty() { "" } else { " [${home} :refer [${std.text.join(near, " ")}]]" }
-    let forms = [short_threads(mut w, f) for f in read("(ns bloonk.inside (:require [clojure.string :as str]${more}))\n${code}")?]
+    // A package can have a namespace `math` of its own.
+    let short = [" [${ns} :as ${word}]" for (ns, word, _) in LIBRARIES if !word.is_empty() && !s.uses.any({ x => std.meta.def_info(s, x).path.starts_with("${word}.") })]
+    let forms = [short_threads(mut w, f) for f in read("(ns bloonk.inside (:require${std.text.join(short, "")}${more}))\n${code}")?]
+    w.aliases = read_head(forms)?.aliases
     check_brackets(forms, DEEPEST_CODE)?
     for f in forms { refuse_files_only(f)?; refuse_own_keys(f, "the text of a Blood function has none")? }
     let used: Vec<str> = []

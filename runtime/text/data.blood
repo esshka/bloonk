@@ -123,7 +123,7 @@ impl std.Show for Val {
         match x {
             .Nil => (),
             .Text(t) => s.push(t),
-            _ => write(mut s, x, true),
+            _ => write(mut s, x, .Edn),
         }
     }
 }
@@ -220,6 +220,16 @@ impl<T: Data> Data for Vec<T> {
             .Lazy(l) => [Data.from_val<T>(x)? for x in whole_list(l)?],
             _ => fail wrong("a vector", v),
         }
+    }
+}
+
+impl<T: Data + std.Eq + std.Hash> Data for Set<T> {
+    fn to_val(x: Set<T>) -> Val { set_from([Data.to_val(item) for item in x.items_view()]) }
+    fn from_val(v: Val) -> Set<T> fails { Bad } {
+        let .Set(xs) = v else { fail wrong("a set", v) }
+        let out: Set<T> = Set.new()
+        for x in xs.items_view() { let _ = out.insert(Data.from_val<T>(x)?) }
+        out
     }
 }
 
@@ -464,16 +474,16 @@ pub fn mul(a: Val, b: Val) -> Val fails { Bad } {
     }
 }
 
+priv fn check_zero(p: Pair) fails { Bad } {
+    if match p { .Whole { b, .. } => b == 0, .Real { b, .. } => b == 0.0 } { fail bad("a number cannot be divided by zero") }
+}
+
 /// Refuses zero, and the one whole division whose result is too big.
 priv fn check_divide(p: Pair, is_exact: bool) fails { Bad } {
-    match p {
-        .Whole { a, b } => {
-            if b == 0 { fail bad("a number cannot be divided by zero") }
-            if a == std.i64.MIN && b == -1 { fail bad(TOO_BIG) }
-            if is_exact && a % b != 0 { fail bad("`${a}` divided by `${b}` is not a whole number: use `quot`, or a float") }
-        },
-        .Real { b, .. } => { if b == 0.0 && !is_exact { fail bad("a number cannot be divided by zero") } },
-    }
+    if p is .Whole { .. } || !is_exact { check_zero(p)? }
+    let .Whole { a, b } = p else { return }
+    if a == std.i64.MIN && b == -1 { fail bad(TOO_BIG) }
+    if is_exact && a % b != 0 { fail bad("`${a}` divided by `${b}` is not a whole number: use `quot`, or a float") }
 }
 
 /// `/`. Clojure makes a ratio when the result is not whole, and Bloonk has no ratios.
@@ -495,14 +505,14 @@ pub fn quot(a: Val, b: Val) -> Val fails { Bad } {
 
 pub fn rem(a: Val, b: Val) -> Val fails { Bad } {
     let p = pair(a, b)?
-    check_divide(p, false)?
-    match p { .Whole { a: x, b: y } => .Int(x % y), .Real { a: x, b: y } => .Float(x - y * std.f64.trunc(x / y)) }
+    check_zero(p)?
+    match p { .Whole { a: x, b: y } => .Int(if y == -1 { 0 } else { x % y }), .Real { a: x, b: y } => .Float(x - y * std.f64.trunc(x / y)) }
 }
 
 pub fn mod(a: Val, b: Val) -> Val fails { Bad } {
     let p = pair(a, b)?
-    check_divide(p, false)?
-    match p { .Whole { a: x, b: y } => .Int(std.i64.rem_floor(x, y)), .Real { a: x, b: y } => .Float(x - y * std.f64.floor(x / y)) }
+    check_zero(p)?
+    match p { .Whole { a: x, b: y } => .Int(if y == -1 { 0 } else { std.i64.rem_floor(x, y) }), .Real { a: x, b: y } => .Float(x - y * std.f64.floor(x / y)) }
 }
 
 pub fn less(a: Val, b: Val) -> bool fails { Bad } {

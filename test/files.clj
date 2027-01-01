@@ -1,5 +1,6 @@
 ;; Random programs of more than one file must mean the same in Bloonk and in real Clojure: a method can be in another file than its
 ;; `defmulti` or its `defprotocol`. All programs are in one package, and only the files that a program needs count for it.
+;; Some files use libraries of Clojure, also in the value of a method.
 ;; Usage: clojure -M test/files.clj BLOONK SEED COUNT, and `wasm` after it for WebAssembly
 (require '[clojure.java.io :as io]
          '[clojure.java.shell :refer [sh]]
@@ -31,7 +32,16 @@
 (defn called "How `file` writes the name `x` of the file `home`." [file home x]
   (if (or (= home (:name file)) (some #{x} (referred file home))) x (symbol (str "to-" home) (str x))))
 
+(def union "Each way to write `clojure.set/union`, and what its file needs."
+  '{set/union [clojure.set :as set] union [clojure.set :refer :all] clojure.set/union clojure.set, set/union' [clojure.set :as set :refer [select]]})
+(defn plain-name [x] (if (= x 'set/union') 'set/union x))
+
 (defn body [i] (pick [(list 'here i 'x) i [(keyword (str "k" i)) (list 'here i 'x)] (list 'str i "-" (list 'here 0 'x))]))
+
+(defn body-of [file i]
+  (if-let [u (when (zero? (.nextInt other 3)) (plain-name (:union file)))]
+    (other-of [(list 'count (list u #{'x} #{i})) (list u #{i} #{i}) '(walk/postwalk (fn [y] (if (number? y) (inc y) y)) x) (list 'walk/postwalk-replace {1 i} '[x])])
+    (body i)))
 
 (defn apart "In a record, each list of parameters stands alone." [[name & code :as method]] (if (vector? (first code)) [method] (map #(cons name %) code)))
 
@@ -41,12 +51,13 @@
   (let [needs (if (empty? before) [] (vec (distinct (cons (pick before) (some-of 3 #(pick before))))))
         file {:name name :needs (map :name needs) :refers (set (filter (fn [_] (chance 3)) (map :name (take 1 needs)))) :of (zipmap (map :name needs) needs)}
         homes (conj needs file)
+        file (assoc file :union (other-of (conj (vec (keys union)) nil nil)))
         multi (when-not (chance 4) 'pick)
         protocol (when-not (chance 4) 'Named)
         file (assoc file :multi multi :protocol protocol :record (when-not (chance 3) 'Rec))
         homes (conj needs file)
         types (fn [] (let [with (filter :record homes)] (if (and (seq with) (chance 2)) (pick with) (pick kinds))))
-        impls (fn [] (into [(list 'label '[x] (body (below 9)))] (when-not (chance 3) [(if (chance 2) (list 'both '[x y] [(below 9) 'y]) (list 'both (list '[x] (below 9)) (list '[x y] ['y (below 9)])))])))
+        impls (fn [] (into [(list 'label '[x] (body-of file (below 9)))] (when-not (chance 3) [(if (chance 2) (list 'both '[x y] [(below 9) 'y]) (list 'both (list '[x] (below 9)) (list '[x y] ['y (below 9)])))])))
         with-multi (filter :multi homes)
         with-protocol (filter :protocol homes)
         ;; Clojure refuses a second group of methods for a protocol that is in the `defrecord` already.
@@ -54,7 +65,7 @@
         inline-of (fn [h] (if (= (:name h) (:name file)) (:name inline) (:inline h)))
         methods (when (seq with-multi)
                   (for [[h v] (distinct (some-of 6 #(vector (pick with-multi) (if (chance 6) :default (pick (concat values parents-of-tags parents-of-tags))))))]
-                    (list 'defmethod (called file (:name h) 'pick) v '[x] (body (below 9)))))
+                    (list 'defmethod (called file (:name h) 'pick) (if (and (:union file) (= v :none)) (list (plain-name (:union file)) #{1} #{:s}) v) '[x] (body-of file (below 9)))))
         extensions (when (seq with-protocol)
                      (for [[h t] (distinct (some-of 5 #(vector (pick with-protocol) (types)))) :when (not (and (map? t) (= (inline-of t) (:name h))))]
                        (let [code (list* (called file (:name h) 'Named) (impls))]
@@ -72,7 +83,8 @@
                    extensions
                    (when (seq with-protocol)
                      [(list 'defn 'made '[k] (list* 'reify (called file (:name (other-of (vec with-protocol))) 'Named)
-                                                    (other-of ['[(label [_] (here 1 k)) (both [_ y] [k y])] '[(both [this] [(map? this) k]) (label [_] k)] '[(both [_ {:keys [y] :or {y k}}] [y k])] '[(label [x] (here 2 x))] '[(label [_] [(isa? k :r/p0) (isa? k :r/p1)])]])))])))))
+                                                    (other-of ['[(label [_] (here 1 k)) (both [_ y] [k y])] '[(both [this] [(map? this) k]) (label [_] k)] '[(both [_ {:keys [y] :or {y k}}] [y k])] '[(label [x] (here 2 x))] '[(label [_] [(isa? k :r/p0) (isa? k :r/p1)])]
+                                                              [(list 'label '[_] (if (:union file) (list 'count (list (plain-name (:union file)) #{'k} #{1})) 'k))]])))])))))
 
 (defn all-needed [file] (distinct (concat (mapcat all-needed (vals (:of file))) [file])))
 
@@ -84,7 +96,7 @@
                     [])
         records (for [h all :when (and (:record h) (or (= (:name h) (:name file)) ((:of file) (:name h))))] (list (called file (:name h) '->Rec) (pick values)))
         made (for [h all :when (and (:made h) (or (= (:name h) (:name file)) ((:of file) (:name h))))] (list (called file (:name h) 'made) (other-of [1 2 3 :r/t0])))
-        things (vec (concat values tags records [1.5 {}] made))
+        things (vec (concat values tags records [1.5 {} #{1 :s} {:k #{1 :s}}] made))
         ;; A call with no method is a failure in both. The texts differ.
         asked (fn [call] (list 'try call '(catch Throwable e :failed)))]
     (assoc file :forms
@@ -97,16 +109,20 @@
                                               (list 'println (list 'mapv (list 'fn '[x] (list 'satisfies? (called file (:name h) 'Named) 'x)) things))))))]))))
 
 (defn head [{:keys [name needs refers] :as file}]
-  (list 'ns (symbol (str "r." name))
-        (cons :require (for [n needs]
-                         (into [(symbol (str "r." n)) :as (symbol (str "to-" n))]
-                               (when (refers n) [:refer (vec (referred file n))]))))))
+  (let [parts (concat (for [n needs]
+                        (into [(symbol (str "r." n)) :as (symbol (str "to-" n))]
+                              (when (refers n) [:refer (vec (referred file n))])))
+                      (when (:union file) [(union (:union file)) '[clojure.walk :as walk]]))]
+    (concat (list 'ns (symbol (str "r." name))) (when (seq parts) [(cons :require parts)]))))
 
 (def files (reduce (fn [out name] (conj out (new-file name out))) [] names))
 (def mains (mapv #(new-main % files) (range total)))
 (def folder (.toFile (java.nio.file.Files/createTempDirectory "bloonk-files" (make-array java.nio.file.attribute.FileAttribute 0))))
 
-(defn plain "The text of a `reify` is not the same in both." [text] (str/replace text #"#object\[\S+ \S+ \\*\"[^\"]*\"\]|#r\.\S+/reify-\d+\{[^{}]*\}" "a-reify"))
+(defn plain "The text of a `reify` is not the same in both, and the order in a set neither."
+  [text]
+  (str/replace (str/replace text #"#\{([^{}]*)\}" (fn [[_ items]] (str "#{" (str/join " " (sort (str/split items #" "))) "}")))
+               #"#object\[\S+ \S+ \\*\"[^\"]*\"\]|#r\.\S+/reify-\d+\{[^{}]*\}" "a-reify"))
 
 (defn in-clojure [main]
   (alter-var-root #'clojure.core/global-hierarchy (constantly (make-hierarchy)))
@@ -115,14 +131,14 @@
     (dosync (commute @#'clojure.core/*loaded-libs* conj (symbol (str "r." (:name f)))))
     (binding [*ns* (create-ns (symbol (str "r." (:name f))))]
       (refer-clojure)
-      (when (seq (:needs f)) (eval (head f)))
+      (when (> (count (head f)) 2) (eval (head f)))
       (doseq [form (:forms f)] (eval (or (:clojure (meta form)) form)))))
   (with-out-str ((ns-resolve (symbol (str "r." (:name main))) 'main))))
 
 (spit (io/file folder "package.blood") "Package { name: \"r\" }\n")
 (.mkdir (io/file folder "lib"))
 (doseq [f (concat files mains)]
-  (spit (io/file folder (if (some #{f} files) "lib" ".") (str (:name f) ".bloonk")) (str/join "\n" (map pr-str (cons (if (seq (:needs f)) (head f) (take 2 (head f))) (:forms f))))))
+  (spit (io/file folder (if (some #{f} files) "lib" ".") (str (:name f) ".bloonk")) (str/join "\n" (map pr-str (cons (head f) (:forms f))))))
 
 (let [results (doall (for [m mains
                            :let [file (str (:name m) ".bloonk")

@@ -128,6 +128,7 @@ So check data from outside with `if` and `throw`, and not with `:pre`. For numbe
 ```
 
 - Catch the failure that you can answer. `(catch Exception _ nil)` hides mistakes too.
+- The same test for many values: `(are [x y] (= (half x) y) 4 2, 6 3)`, with `(:require [clojure.test :refer [are]])`.
 - Test each failure that you throw, and the values at each limit: 0, 1, the last good one, the first bad one, empty, `nil`.
 
 ## Tests with no real world

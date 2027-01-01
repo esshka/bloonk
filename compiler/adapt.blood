@@ -347,6 +347,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         .Call { target, args } => {
             if quick_name(target, args) is .Some(name) && args[1].expr is .Vector(xs) && ref_part(mut a, at, name, xs) is .Some(new) { return own(mut a, new, want, live) }
             let f = find_function(mut a, target, a.ns)
+            if f is .None { check_missing(mut a, at, target) }
             if f is .Some(found) && found.has_rest { return own_call(mut a, at, target, packed(found, at, args), f, want, live) }
             return own_call(mut a, at, target, args, f, want, live)
         },

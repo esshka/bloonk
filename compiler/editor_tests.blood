@@ -1,0 +1,94 @@
+/// Tests for the answers to editors. `test/nrepl.clj` compares them with the real server.
+namespace bloonk
+
+priv fn told_names(ns: str, op: str, m: Vec<Entry>) -> str {
+    let out = std.bytes.Bytes.new()
+    write_ben(mut out, .Dict(answer_names(offer_names(), ["/root", "/home/x.bloonk"], op, .Dict(m.clone()), ns)))
+    out.to_str() ?? "no text"
+}
+
+test "`lookup` and `info` write a function in two ways" {
+    let n = Named { ns: "a", lists: ["[f]", "[f xs]"], doc: "Text.", code: "(f 1) => 2", ..plain_name("f", "function") }
+    let first = [entry("ns", "a"), entry("name", "f"), entry("doc", "Text.\n\n(f 1) => 2")].to_vec()
+    assert info_of(n, false) == both(first, [entry("arglists-str", "([f] [f xs])"), entry("arglists", "([f] [f xs])")])
+    assert info_of(n, true) == both(first, [entry("arglists-str", "[f]\n[f xs]")])
+}
+
+test "a macro, a special form and a place" {
+    let n = Named { ns: "a", lists: ["[x]"], file: "/a b/c.bloonk", line: 3, column: 1, ..plain_name("m", "macro") }
+    assert info_of(n, true) == [entry("ns", "a"), entry("name", "m"), entry("macro", "true"), entry("arglists-str", "[x]"), entry("file", "file:/a%20b/c.bloonk"), Entry { key: "line", value: .Int(3) }, Entry { key: "column", value: .Int(1) }]
+    let f = Named { ns: "a", lists: ["[test then]", "[]"], ..plain_name("if", "special-form") }
+    assert info_of(f, true).contains(entry("forms-str", "(if test then)\n(if)")) && !info_of(f, true).any({ e => e.key == "arglists-str" })
+    assert info_of(f, false).contains(Entry { key: "forms", value: .List([ben_texts(["if", "test", "then"]), ben_texts(["if"])]) }) && info_of(f, false).contains(entry("arglists-str", ""))
+}
+
+test "each editor has its own key for the name" {
+    let want = told_names("app.main", "complete", [entry("symbol", "tot")])
+    assert want.contains("5:total") && want == told_names("app.main", "complete", [entry("prefix", "tot")]) && want == told_names("app.main", "completions", [entry("prefix", "tot")])
+    assert told_names("app.main", "info", [entry("symbol", "total")]) == told_names("app.main", "info", [entry("sym", "total")])
+    assert told_names("app.main", "eldoc", [entry("sym", "t/half")]).contains("5:eldocll1:nee")
+}
+
+test "nothing found" {
+    for (op, want) in [("completions", "completion-error"), ("lookup", "lookup-error"), ("info", "no-info"), ("eldoc", "no-eldoc")] { assert told_names("app.main", op, []).contains(want) }
+    assert told_names("app.main", "lookup", [entry("sym", "nope")]).contains("4:infole")
+}
+
+test "locals come first, and once" {
+    let m = [entry("symbol", "li"), entry("context", "(defn total [items limit & more] (let [limit 1 {:keys [lift]} x] (map __prefix__ (g ")].to_vec()
+    assert told_names("app.main", "complete", m).starts_with("d11:completionsld9:candidate5:limit4:type5:localed9:candidate4:lift4:type5:localed9:candidate4:list")
+    assert locals_in("") == [] && locals_in("nil") == [] && locals_in(")(") == []
+}
+
+test "each form that gives names to its values" {
+    for context in ["(defmethod ar :x [zqa zqb] __prefix__)", "(defmethod ar [:x other] [zqa zqb] __prefix__)", "(defrecord R [zqa] P (m [zqb] __prefix__))", "(extend-type String P (m [zqa zqb] __prefix__))", "(extend-protocol P String (m [zqa] __prefix__) nil (m [zqb] 1))",
+        "(deflayer M [zqa] :- Notes (save [zqb] __prefix__))", "(deflayer M :- Notes {:let [zqa (atom 1)]} (save [zqb] __prefix__))", "(for [zqa x :let [zqb 1] :when other] __prefix__)", "(doseq [zqa x zqb zqa] __prefix__", "(when-let [zqa x] (when-some [zqb 1] __prefix__))",
+        "(if-some [zqa x] (dotimes [zqb 3] __prefix__))", "(letfn [(zqa [zqb] __prefix__)] 1)", "(as-> 1 zqa (a/go-loop [zqb 0] __prefix__))", "(handle (f [other]) (:ask [zqa zqb] __prefix__))", "(sandbox code {} (:read [zqa zqb] __prefix__))",
+        "(defproperty p [zqa :- other :in [0 9] zqb :- (Vec other)] __prefix__)", "(defmodel m [zqa] (step [zqb :- other] __prefix__))", "(reify s/P (m [zqa] __prefix__) (k [{:keys [zqb]}] 1))", "(defn f [zqa] (reify P (m [zqb] __prefix__", "(defn f [zqa :- other zqb] __prefix__)"] {
+        let names = locals_in(context)
+        assert "${context}: ${std.text.join(names, " ")}" == "${context}: zqa zqb"
+    }
+}
+
+test "the namespaces of a package that got its `package.blood` late" {
+    provide { std.sys.MemFs } {
+        let x = new_index("/app", "blood")
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.Fs.write_atomic("/app/main.bloonk", "(ns app.main (:require [std.sys.Fs :as fs]))")?
+        refresh(mut x)
+        assert x.wanted == ["std.sys.Fs"]
+        // Blood had no answer.
+        x.wanted = []
+        x.names.blood.insert("std.sys.Fs", [])
+        x.names.blood.insert("std.text", service_names("std.text", "    fn trim(s: str) -> str;"))
+        refresh(mut x)
+        assert x.wanted.is_empty()
+        std.sys.Fs.write_atomic("/app/package.blood", "Package { name: \"app\" }")?
+        refresh(mut x)
+        assert x.wanted == ["std.sys.Fs"] && x.names.blood.contains("std.text")
+    }
+}
+
+test "a file of another package, and one in no package" {
+    provide { std.sys.MemFs } {
+        for (path, text) in [("/work/app/package.blood", ""), ("/work/app/main.bloonk", "(ns app.main)\n(defn six [] 6)"), ("/work/app/lib/more.bloonk", "(ns app.lib.more)"), ("/home/one.bloonk", "(ns one)"), ("/home/two.bloonk", "(ns two)")] {
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+            std.sys.Fs.write_atomic(path, text)?
+        }
+        let index = std.sync.Mutex.new(new_index("/work", "blood"))
+        for path in ["/work/app/main.bloonk", "/home/one.bloonk"] { note_package(index, path) }
+        let x = std.sync.Mutex.into_inner(move index)
+        refresh(mut x)
+        let spaces = [f.head.name.clone() for f in x.names.files.values_view()]
+        spaces.sort()
+        assert spaces == ["app.lib.more", "app.main", "one"] && find_named(x.names, "app.main", "six") is .Some(_)
+    }
+}
+
+test "the names of Blood" {
+    let listed = r#"[{"name":"a.b.half","kind":"fn","sig":"pub fn a.b.half<T: std.Show>(mut n: Map<str, (T, T)>, move x: T) -> T","doc":"Half."},{"name":"a.b.none","kind":"fn","sig":"pub fn a.b.none()"},{"name":"a.b.C.d","kind":"fn","sig":"pub fn a.b.C.d()"},{"name":"a.b.C","kind":"struct","sig":"pub struct a.b.C"},{"name":"a.b.own","kind":"fn","sig":"priv fn a.b.own()"},{"name":"a.b.x","kind":"impl","sig":"impl"}]"#
+    let all = mapped_names("a.b", listed) ?? []
+    assert ["${n.kind} ${n.name} ${std.text.join(n.lists, " ")}" for n in all] == ["function half [n x]", "function none []", "class C "]
+    assert all[0].doc == "pub fn a.b.half<T: std.Show>(mut n: Map<str, (T, T)>, move x: T) -> T\nHalf."
+    assert (mapped_names("a.b", "error: no such thing") ?? all).is_empty() && service_names("a.b", "").is_empty()
+}

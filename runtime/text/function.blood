@@ -176,12 +176,12 @@ pub fn after(v: Val, i: u64) -> Val fails { Bad } {
 }
 
 /// Clojure's functions that can be a value, such as `+` in `(partial + 1)`.
-pub const CORE: [str; 53] = [
+pub const CORE: [str; 55] = [
     "+", "-", "*", "/", "quot", "rem", "mod", "inc", "dec", "=", "not=", "<", ">", "<=", ">=", "not", "str", "pr-str",
     "count", "get", "contains?", "assoc", "dissoc", "conj", "keys", "vals", "nil?", "map", "filter", "reduce",
     "partial", "comp", "apply", "list", "first", "second", "rest", "next", "cons", "concat", "empty?", "vec", "symbol", "name",
     "seq?", "vector?", "map?", "symbol?", "keyword?", "string?",
-    "set", "disj", "set?",
+    "set", "disj", "set?", "list?", "namespace",
 ]
 
 pub fn is_core(name: str) -> bool { CORE.any({ x => x == name }) || MORE.any({ x => x == name }) }
@@ -274,7 +274,12 @@ priv fn run_plain(name: str, args: [view Val]) -> Val fails { Bad } {
         "empty?" if n == 1 => .Bool(count(args[0])? == 0),
         "vec" if n == 1 => .Vector(items(args[0])?),
         "symbol" if n == 1 => .Sym(name_of(args[0])?),
-        "name" if n == 1 => .Text(name_of(args[0])?),
+        "name" if n == 1 => if args[0] is .Text(_) { args[0].to_owned() } else { .Text(name_parts(args[0])?.1) },
+        "namespace" if n == 1 => {
+            if args[0] is .Text(_) { fail wrong("a keyword or a symbol", args[0]) }
+            if name_parts(args[0])?.0 is .Some(ns) { .Text(ns.clone()) } else { .Nil }
+        },
+        "list?" if n == 1 => .Bool(args[0] is .List(_)),
         "seq?" if n == 1 => .Bool(args[0] is .List(_) | .Lazy(_)),
         "vector?" if n == 1 => .Bool(args[0] is .Vector(_)),
         "map?" if n == 1 => .Bool(args[0] is .Map(_) | .Record(_)),
@@ -290,6 +295,13 @@ priv fn run_plain(name: str, args: [view Val]) -> Val fails { Bad } {
 
 priv fn name_of(v: Val) -> str fails { Bad } {
     match v { .Text(x) | .Key(x) | .Sym(x) => x.clone(), _ => fail wrong("a name", v) }
+}
+
+/// `.Some("a")` and `"b"` for `:a/b`. The name `/` has no namespace.
+priv fn name_parts(v: Val) -> (Option<str>, str) fails { Bad } {
+    let whole = name_of(v)?
+    let at = whole.find("/") ?? 0
+    if at == 0 { (.None, move whole) } else { (.Some(whole[..at].clone()), whole[at + 1..].clone()) }
 }
 
 /// One list from the items of all `parts`. A `` ` `` in the code becomes this call, or one of the next three.

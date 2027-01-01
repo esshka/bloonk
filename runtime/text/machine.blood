@@ -15,6 +15,8 @@ pub struct Code {
     /// Code in a `map` or a loop of another function: its channels and tasks belong to that one.
     pub is_part: bool
     pub steps: Vec<Step>
+    /// Code of Bloonk itself. A function of the user can have the same name.
+    pub is_core: bool = false
     /// The number of the code that came in place of this one while the program waited, see `trace.blood`.
     pub newer: Option<u64> = .None
 }
@@ -383,7 +385,7 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
     }
     let other = lazy_name(it.name, lent(args))
     if !other.is_empty() {
-        let code = find_code(codes, other)
+        let code = find_core(codes, other)
         // A compiled program has these functions as code of Blood.
         return if code is .Fn(_) { begin_call(codes, mut t, code, move args)? } else { give_call(mut t, it.name, f, move args)? }
     }
@@ -400,9 +402,9 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
             begin_call(codes, mut t, args[0], move all)?
         },
         // These are code in `core/functions.bloonk`.
-        "map" if n > 2 => begin_call(codes, mut t, find_code(codes, "map-many'"), [args[0].clone(), .List([args[i].clone() for i in 1..n])])?,
-        "reduce" if n == 2 => begin_call(codes, mut t, find_code(codes, "reduce-first'"), move args)?,
-        "sort" if n == 2 => begin_call(codes, mut t, find_code(codes, "sort-with'"), move args)?,
+        "map" if n > 2 => begin_call(codes, mut t, find_core(codes, "map-many'"), [args[0].clone(), .List([args[i].clone() for i in 1..n])])?,
+        "reduce" if n == 2 => begin_call(codes, mut t, find_core(codes, "reduce-first'"), move args)?,
+        "sort" if n == 2 => begin_call(codes, mut t, find_core(codes, "sort-with'"), move args)?,
         _ => give_call(mut t, it.name, f, move args)?,
     }
 }
@@ -584,7 +586,10 @@ priv fn step_plain(codes: Vec<Code>, mut m: Machine, mut t: Thread, name: str, m
         if m.is_loud.is_empty() { m.is_loud = who_acts(codes) }
         return t.stack.push(.Bool(args.all({ x => is_quiet_value(m.is_loud, x) })))
     }
-    if name != "println" { return give(mut t, call_plain(name, move args)?)? }
+    if name != "println" {
+        pay_plain(mut t, name, args)?
+        return give(mut t, call_plain(name, move args)?)?
+    }
     m.out.push("${std.text.join([print(v) for v in args], " ")}\n")
     t.stack.push(.Nil)
 }

@@ -36,6 +36,11 @@ test "the head of a method has full names in the other file" {
     assert out[0].contains("(bloonk.data/same bloonk-arg my_app.sq.Kind/Round)") && out[0].contains("(bloonk.data/same bloonk-arg (quote [Kind]))")
 }
 
+test "a name of a library is the same in the other file" {
+    let out = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s] [clojure.set :refer :all] [clojure.string :as str] [clojure.edn :refer [read-string]])) (defmethod s/area (union #{1}) [_] 1) (defmethod s/area (str/trim (read-string \"1\")) [_] 2)"])?
+    assert out[0].contains("(bloonk.data/same bloonk-arg (clojure.set/union #{1}))") && out[0].contains("(bloonk.data/same bloonk-arg (clojure.string/trim (clojure.edn/read-string \"1\")))")
+}
+
 test "the file that loads later wins" {
     let one = "(ns my-app.one (:require [my-app.shapes :as s])) (defmethod s/area :a [_] 1) (defmethod s/area :b [_] 1) (extend-type String s/Named (label [_] 1)) (extend-type s/Dot-One s/Named (label [_] 1))"
     let two = "(ns my-app.two (:require [my-app.shapes :refer [area Named]])) (defmethod area :a [_] 2) (extend-type String Named (label [_] 2))"

@@ -92,8 +92,8 @@ test "a mistake shows its place" {
 
 test "text on the page" {
     assert on_page(["(require '[clojure.string :as str :refer [join]])", "(str/split \"a, b\" #\", *\")", "(join \"-\" (map str/upper-case [\"a\" \"b\"]))", "(clojure.string/trim \" a \")", "(defmacro shout [x] (str/upper-case (str x)))", "(shout a)"]) == "nil\n[\"a\" \"b\"]\n\"A-B\"\n\"a\"\n#'user/shout\n\"A\"\n"
-    assert on_page(["(require '[clojure.set :as s])"]).contains("is not in Bloonk yet") && on_page(["(require '[std.text :as s])"]).contains("needs the compiler")
-    assert on_page(["(require '[clojure.string :as str])", "(str/nope 1)"]).contains("no `nope` in Bloonk yet")
+    assert on_page(["(require '[clojure.zip :as z])"]).contains("is not in Bloonk yet") && on_page(["(require '[std.text :as s])"]).contains("needs the compiler")
+    assert on_page(["(require '[clojure.string :as str])", "(str/nope 1)"]).contains("`clojure.string` has no `nope` in Bloonk: it has `blank?`")
 }
 
 test "what needs the compiler says so" {
@@ -184,4 +184,20 @@ test "transducers on the page" {
     assert on_page(["(reduce (fn [a x] (if (> x 2) (reduced a) (+ a x))) 0 [1 2 3 4])", "(reduce (fn [a x] (if (> x 9) (reduced a) (+ a x))) (range))"]) == "3\n45\n"
     // `filter` as a value makes a step too.
     assert on_page(["(into [] (apply comp (map filter [odd? pos?])) [-1 1 2 3])"]) == "[1 3]\n"
+}
+
+priv fn tabbed(part: str, session: str) -> str { std.text.join(page_names(Word { part: part.clone(), session: session.clone() }), " ") }
+
+test "the Tab key on the page" {
+    let session = "(ns user)\n(require '[clojure.string :as str])\n(defn maximum [xs] (reduce max xs))"
+    assert tabbed("ma", session) == "ma make-hierarchy map map-indexed map? mapcat mapv match max max-key maximum" && tabbed("str/jo", session) == "str/join str/join" && tabbed("str/jo", "") == ""
+    // The page cannot run these. In a REPL, `apropos` and the others are there.
+    assert tabbed("ato", "") == "" && tabbed("defst", "") == "" && tabbed("apro", "") == "apropos apropos" && tabbed("requ", "") == "require require"
+    assert (answer_text("{\"part\":\"mapc\",\"session\":\"(((\"}") ?? "") == "[\"mapcat\",\"mapcat\"]"
+}
+
+test "what a name does, on the page" {
+    assert on_page(["(defn half \"Half.\" [n] (quot n 2))", "(doc half)", "(apropos \"sort-\")"]) == "#'user/half\nuser/half\n([n])\n  Half.\n  an earlier line:2\nnil\n(clojure.core/sort-by)\n"
+    assert on_page(["(doc when)", "(clojure.repl/dir clojure.edn)"]).ends_with(":b\nnil\nread-string\nnil\n") && on_page(["(doc nope)"]).contains("`(apropos \"nope\")` looks for it")
+    assert on_page(["(defn doc [x] x)", "(clojure.repl/doc inc)", "(doc 1)"]).ends_with("(inc 4) => 5\nnil\n1\n")
 }

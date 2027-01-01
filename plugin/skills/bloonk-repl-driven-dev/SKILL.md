@@ -149,6 +149,13 @@ bloonk eval main.bloonk '(go-on 600)'                                    # 600
 
 **Before you change a function, ask who uses it**: `(callers price)` gives each use in all files, with its line. `(source t/price)` and `(doc price)` show the code and the parameters.
 
+**Before you use a function of Clojure, ask what it does here**: `(doc reduce)` has its parameters and an example, and `(apropos "sort")` finds names. It is faster than a guess that fails:
+
+```sh
+bloonk eval main.bloonk '(doc group-by)'                                 # clojure.core/group-by
+bloonk eval main.bloonk '(apropos "group")'                              # (clojure.core/group-by)
+```
+
 **A wrong value with no failure** needs questions:
 
 1. Call the function with the data that goes wrong. `def` this data.
@@ -170,7 +177,7 @@ A call then says `failed: look {:sums [600], :order ..}`. The next save of the f
 | ``failed: wanted a number, found `"a"` `` | a failure when it ran, as an exception in Clojure |
 | `[check] rejected ..`, `[bloonk] ..` | the code was refused, and this form did not run |
 | `unreachable_catch_arm` next to another message | skip it: it comes from the code around your line, and goes away with the other one |
-| `unbound_name: re_find` | Bloonk does not have this function. `bloonk-language` has a table with other ways |
+| `unbound_name: re_find` | Bloonk does not have this function. Look for another one with `(apropos "part")`. `bloonk-language` has a table with other ways |
 | `blood trap: .. at main.blood:23` | the program stopped, and starts again. The line is one of a copy, and not of your file. The lines under it have the right place |
 
 `another command works on this package, so this one waits` is no mistake: `bloonk dev` compiles your last save, and your command goes on after it.

@@ -32,7 +32,7 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Net, s
         std.sys.Stdio.eprintln("bloonk: cannot read `${file}` as text")
         return 1
     }
-    try { if args[0] == "nrepl" || args[0] == "dev" { provide { std.tasks.PoolTasks } { nrepl(if args[0] == "dev" { file } else { "" })? } } else if args[0] == "eval" { provide { std.tasks.PoolTasks } { ask(args)? } } else if !is_repl { run(args)? } else if args.len() == 7 { repl_line(args)? } else if args.len() > 2 && args[1] == "--why" {
+    try { if args[0] == "nrepl" || args[0] == "dev" { provide { std.tasks.PoolTasks } { nrepl(if args[0] == "dev" { file } else { "" })? } } else if args[0] == "eval" { provide { std.tasks.PoolTasks } { ask(args)? } } else if !is_repl { run(args)? } else if args.len() == 7 { repl_line(args)? } else if args.len() == 4 && args[1] == "--names" { tell_names(args[2], args[3])? } else if args.len() > 2 && args[1] == "--why" {
         // No reason is better than a second mistake.
         let _: Option<()> = try tell_why(args[2], args.len() > 3)
         0
@@ -61,7 +61,7 @@ priv fn is_usage_ok(args: Vec<str>) -> bool {
     if args.is_empty() { return false }
     if args[0] == "nrepl" { return args.len() == 1 }
     // `--line` is for the program that `bloonk repl` starts, and `--serve` for `bloonk nrepl`.
-    if args[0] == "repl" && (args.len() == 1 || args.len() == 7 && args[1].starts_with("--") || args.len() > 2 && args[1] == "--why") { return true }
+    if args[0] == "repl" && (args.len() == 1 || args.len() == 7 && args[1].starts_with("--") || args.len() > 2 && args[1] == "--why" || args.len() == 4 && args[1] == "--names") { return true }
     if args.len() > 2 && args[0] == "repl" && args[1] == "--serve" { return args.len() < 5 }
     if args.len() < 2 || !args[1].ends_with(".bloonk") { return false }
     match args[0] {
@@ -245,14 +245,14 @@ priv fn refuse_threads(s: Source, f: Form) needs { std.sys.Stdio } fails { Shown
     if f.kind is .List(items) | .Vector(items) | .Map(items) | .Set(items) { for x in items { refuse_threads(s, x)? } }
 }
 
-/// Makes `core/macros.blood` from `core/macros.bloonk`, and `core/functions.blood` in the same way.
+/// Makes `core/macros.blood` from `core/macros.bloonk`, and the other two files of `core/` in the same way.
 priv fn make_core(file: str, source: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { Error, NotOurs, std.Malformed, std.sys.IoError }
 {
     let s = read_source(file, std.path.resolve(file)?, source)?
     if s.head.name == "bloonk.data" {
-        let module = analyze(expand_all(core_functions(s.forms), [], Map.new())?.forms)?
+        let module = analyze(expand_all(core_functions(s.forms, s.stem == "functions"), [], Map.new())?.forms)?
         write_core(s, module)?
         return 0
     }
@@ -270,16 +270,18 @@ priv fn write_core(s: Source, module: Module)
     errdefer { let _: Option<()> = try put_back(old) }
     let (emitted, is_complete) = generate(s.folder, made_path(s), "${s.stem}.bloonk", module)?
     if !is_complete { fail problem(s.forms[0].at, "Blood did not give the signatures that this file needs: run `runtime/embed.sh`, and build Bloonk first") }
-    std.sys.Fs.write_atomic(made_path(s), emitted.text)?
+    // The functions of `core/functions.bloonk` and `core/libraries.bloonk` stand in one namespace.
+    std.sys.Fs.write_atomic(made_path(s), if s.stem == "libraries" { emitted.text.replace("bloonk_fn_", "library_fn_") } else { emitted.text })?
 }
 
 /// The functions with `core-` before their names, because the runtime has functions such as `keep` already. At the end
 /// comes a function that gives each one by its name.
-priv fn core_functions(forms: Vec<Form>) -> Vec<Form> {
+priv fn core_functions(forms: Vec<Form>, has_table: bool) -> Vec<Form> {
     let names = top_names(forms)
     let at = forms[0].at
     let out = [forms[0].clone()].to_vec()
     for i in 1..forms.len() { out.push(core_named(forms[i], names)) }
+    if !has_table { return out }
     let entries: Vec<Form> = []
     for n in names {
         if n.ends_with("'") { continue }
@@ -347,7 +349,7 @@ priv fn generate_with(folder: str, made: str, source_name: str, m: Module, mut k
     let done = emit(adapted.module, source_name)
     if done.text.contains("bloonk.data.") {
         write_runtime(folder, false, done.text.contains("${RUN_GUEST}("))?
-        check_library(folder, m.at, done.text)?
+        check_parts(folder, m.at, done.text)?
     }
     (move done, true)
 }
@@ -382,7 +384,7 @@ priv fn answer_asks(folder: str, asks: Vec<str>, mut known: Map<str, str>) -> bo
 }
 
 /// `text` is a file that Bloonk made. The library `bloonk` has only a part of the runtime.
-priv fn check_library(folder: str, at: Pos, text: str) needs { std.sys.Fs } fails { Error, std.Malformed, std.sys.IoError } {
+priv fn check_parts(folder: str, at: Pos, text: str) needs { std.sys.Fs } fails { Error, std.Malformed, std.sys.IoError } {
     let is_too_much = text.contains("${RUN_GUEST}(") || ["Chan", "hub(", "sleep("].any({ x => text.contains("bloonk.data.${x}") })
     if is_too_much && uses_library(package_root(folder)?)? {
         fail problem(at, "channels, `sandbox` and `Thread/sleep` do not work in a package that has `bloonk` in its `deps`: move this file to a package of its own")
@@ -404,7 +406,7 @@ priv const RUNTIME_HEAD: str = "${HEADER}. This is what values with no type can 
 
 priv const GUEST_HEAD: str = "${HEADER}. This runs the code in a `sandbox`. Do not change it.\n"
 
-pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_RECORD}${RUNTIME_LAZY}${RUNTIME_FLOW}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_CORE}${RUNTIME_FORMAT}${RUNTIME_CHANNEL}${RUNTIME_MULT}${RUNTIME_CHAN_FLOW}${RUNTIME_HELD}${RUNTIME_HEAP}${RUNTIME_TRIE}${RUNTIME_TABLE}${RUNTIME_GROW}${RUNTIME_HELD_CORE}${RUNTIME_REFS}${RUNTIME_FUNCTIONS}" }
+pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_RECORD}${RUNTIME_LAZY}${RUNTIME_FLOW}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_MATH}${RUNTIME_PPRINT}${RUNTIME_CORE}${RUNTIME_FORMAT}${RUNTIME_CHANNEL}${RUNTIME_MULT}${RUNTIME_CHAN_FLOW}${RUNTIME_HELD}${RUNTIME_HEAP}${RUNTIME_TRIE}${RUNTIME_TABLE}${RUNTIME_GROW}${RUNTIME_HELD_CORE}${RUNTIME_REFS}${RUNTIME_FUNCTIONS}" }
 
 /// Puts the code behind `Val` next to `package.blood`, so that the package has it once. Only a program for WebAssembly or with a
 /// `sandbox` needs the machine, which has a file of its own. The code in a sandbox needs a part of the compiler too.

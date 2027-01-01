@@ -67,7 +67,7 @@ priv enum Over {
 
 /// `live` is the file of `bloonk dev`, or empty.
 priv fn nrepl(live: str) -> u8
-    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
     let watcher = std.sys.Signals.open([.Int, .Term, .Hup])?
@@ -80,20 +80,27 @@ priv fn nrepl(live: str) -> u8
     std.sys.Fs.write_atomic(".nrepl-port", port)?
     defer { if (try std.sys.Fs.read_text(".nrepl-port")).ok() is .Some(p) && p == port { remove_quiet(".nrepl-port") } }
     std.sys.Stdio.write_out("nREPL server started on port ${port} on host localhost - nrepl://localhost:${port}\n")?
+    let root = package_root(if live.is_empty() { std.path.resolve(".")? } else { std.path.parent(std.path.resolve(live)?) ?? "/" })?
+    let index = std.sync.Mutex.new(new_index(root, find_blood()?))
     let desk = std.sync.Mutex.new(Desk { clients: Map.new(), sessions: Map.new(), turns: [], count: 0, tests: Map.new(), is_testing: false })
+    let bell: std.sync.Channel<()> = std.sync.Channel.unbounded()
     let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
     scope {
-        let runner = fork { run_jobs(desk, jobs, !live.is_empty()) }
-        let door = fork { accept_all(desk, jobs, listener) }
+        let runner = fork { run_jobs(desk, index, jobs, !live.is_empty()) }
+        let door = fork { accept_all(desk, index, bell, jobs, listener) }
+        let learner = fork { ask_early(index, bell) }
         let eye = fork { watch(desk, jobs, live) }
         let _: Option<Option<std.sys.Signal>> = try std.sys.Signals.wait(watcher, .None)
         std.tasks.scope_token().cancel()
         std.tasks.Task.join_ok(move runner)
         std.tasks.Task.join_ok(move door)
+        std.tasks.Task.join_ok(move learner)
         std.tasks.Task.join_ok(move eye)
     }
     std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move bell)
     let _ = std.sync.Mutex.into_inner(move desk)
+    let _ = std.sync.Mutex.into_inner(move index)
     0
 }
 
@@ -202,15 +209,15 @@ priv fn wait_in_line(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, jo
 }
 
 /// Gives each editor a task of its own.
-priv fn accept_all(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, listener: std.os.Fd)
-    needs { std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+priv fn accept_all(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>, jobs: std.sync.Channel<Job>, listener: std.os.Fd)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
     scope {
         let editors = std.Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         loop {
             let .Some(client) = (try std.sys.Net.accept(listener)).ok() else { break }
             let raw = std.os.into_raw(move client)
-            editors.push_linear(fork { serve_client(desk, jobs, raw) })
+            editors.push_linear(fork { serve_client(desk, index, bell, jobs, raw) })
             continue
         }
         editors.drain_with { move t => std.tasks.Task.join_ok(move t) }
@@ -218,7 +225,7 @@ priv fn accept_all(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, list
 }
 
 /// Reads the messages of one editor until it goes away.
-priv fn serve_client(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, raw: i32) needs { std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Stdio } {
+priv fn serve_client(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>, jobs: std.sync.Channel<Job>, raw: i32) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     let fd = std.os.from_raw(raw)
     let client = desk.with { mut d => {
         d.count += 1
@@ -229,7 +236,7 @@ priv fn serve_client(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, ra
     // What is no message ends the connection.
     let _: Option<()> = try {
         while std.sys.Net.recv_upto(fd, mut bytes, 65536)? > 0 {
-            while take_message(mut bytes)? is .Some(m) { receive(desk, jobs, client, m) }
+            while take_message(mut bytes)? is .Some(m) { receive(desk, index, bell, jobs, client, m) }
         }
     }
     desk.with { mut d => {
@@ -276,7 +283,7 @@ priv fn new_session() -> str needs { std.sys.Random } {
 priv const OPS: Vec<str> = ["clone", "close", "describe", "eval", "interrupt", "load-file", "ls-sessions"]
 
 /// Answers a message. A line and a file go to the task that runs them.
-priv fn receive(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, client: u64, m: Ben) needs { std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Stdio } {
+priv fn receive(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>, jobs: std.sync.Channel<Job>, client: u64, m: Ben) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
     let to = To { client, session: text_at(m, "session"), id: value_at(m, "id") ?? .Text("unknown") }
     let session = to.session
     let op = text_at(m, "op")
@@ -301,7 +308,7 @@ priv fn receive(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, client:
             reply(desk, to, [status(["session-closed", "done"])])
         },
         "describe" => reply(desk, to, [
-            Entry { key: "ops", value: .Dict([Entry { key: name.clone(), value: .Dict([]) } for name in OPS]) },
+            Entry { key: "ops", value: .Dict([Entry { key: name.clone(), value: .Dict([]) } for name in both(OPS, NAME_OPS)]) },
             Entry { key: "versions", value: .Dict([Entry { key: "bloonk", value: .Dict([]) }]) },
             Entry { key: "aux", value: .Dict([]) },
             status(["done"]),
@@ -320,7 +327,13 @@ priv fn receive(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, client:
                 to: move own, is_load, code: text_at(m, if is_load { "file" } else { "code" }), ns: text_at(m, "ns"),
                 file: text_at(m, if is_load { "file-path" } else { "file" }), line: number_at(m, "line"), column: number_at(m, "column"),
             }
+            if job.file.ends_with(".bloonk") { note_package(index, job.file) }
+            if is_load { note_text(index, job.file, job.code) }
             wait_in_line(desk, jobs, job)
+        },
+        _ if NAME_OPS.contains(op) => {
+            let ns = desk.with { d => d.sessions.lookup(session) ?? "user" }
+            reply(desk, to, answer_op(index, bell, op, m, ns))
         },
         _ => reply(desk, to, [status(["error", "unknown-op", "done"]), entry("op", op)]),
     }
@@ -350,7 +363,7 @@ priv fn go_to(desk: std.sync.Mutex<Desk>, session: str, ns: str) {
 }
 
 /// Runs the lines of all editors, one after another.
-priv fn run_jobs(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, is_live: bool)
+priv fn run_jobs(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, jobs: std.sync.Channel<Job>, is_live: bool)
     needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
     let all: Vec<Running> = []
@@ -358,7 +371,7 @@ priv fn run_jobs(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, is_liv
         let .Some(job) = (try jobs.recv()).ok() else { break }
         // Tests hold the lock of the package, and they end when they see this question.
         while desk.with({ d => d.is_testing }) { let _ = try std.tasks.sleep(std.time.millis(1)) }
-        let is_ok = !is_stopped(desk) && run_job(desk, mut all, job, is_live)
+        let is_ok = !is_stopped(desk) && run_job(desk, index, mut all, job, is_live)
         let was_stopped = !is_ok && is_stopped(desk)
         if !is_ok && !was_stopped { reply(desk, job.to, [status(["eval-error"]), entry("ex", "bloonk"), entry("root-ex", "bloonk")]) }
         desk.with { mut d => { let _ = try d.turns.remove(0) } }
@@ -371,12 +384,12 @@ priv fn run_jobs(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, is_liv
 }
 
 /// Runs one line in the REPL of its file. True when it went well.
-priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job, is_live: bool) -> bool
+priv fn run_job(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, mut all: Vec<Running>, job: Job, is_live: bool) -> bool
     needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio }
 {
     let ns = if job.ns.is_empty() { desk.with { d => d.sessions.lookup(job.to.session) ?? "user" } } else { job.ns.clone() }
-    // Editors send these two when they connect. Bloonk has no `doc` and `source` for the second one.
-    if job.code.trim() == "*ns*" || job.code.contains("clojure.main/repl-requires") {
+    // Editors send these when they connect, and before a `doc`. A REPL has the words of `clojure.repl` already.
+    if job.code.trim() == "*ns*" || job.code.trim() == "(require 'clojure.repl)" || job.code.contains("clojure.main/repl-requires") {
         reply(desk, job.to, [entry("value", if job.code.trim() == "*ns*" { ns.clone() } else { "nil" }), entry("ns", ns)])
         return true
     }
@@ -403,6 +416,7 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job, is_
         let shown = shown_path(path)?
         let is_new = i == all.len()
         if is_new {
+            index.with { mut x => { let _ = x.names.lines.remove(path) } }
             // The editor can have changes that are not saved yet.
             let disk = disk_text(path)?
             all.push(start_repl(path, shown, if job.is_load { job.code } else { disk }, disk)?)
@@ -426,6 +440,7 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job, is_
                 load(desk, mut all[i], job, text, shown)
             }
             if over is .Done(true) {
+                if !is_fresh { note_run(index, path, all[i].disk, true) }
                 over = if job.is_load { load(desk, mut all[i], job, code, place) } else { send(desk, mut all[i], job, "eval", code, place, job.to.client == WATCHER) }
             } else if over is .Done(false) && job.to.client != WATCHER {
                 reply(desk, job.to, [entry("err", "bloonk: the code did not run, because `${shown}` has a mistake\n")])
@@ -436,6 +451,7 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, mut all: Vec<Running>, job: Job, is_
                 return false
             }
             is_ok = over is .Done(true)
+            if is_ok { note_run(index, path, job.code, job.is_load) }
         }
         go_to(desk, job.to.session, all[i].ns)
         is_ok

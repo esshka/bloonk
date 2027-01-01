@@ -1,0 +1,105 @@
+/// Tests for the names in a file.
+namespace bloonk
+
+priv const WRITTEN: str = """
+    (ns shop.main (:require [shop.tools :as t]))
+
+    (defn price "What one costs." [item :- Item] :- i64 (/ (:total item) (:count item)))
+    (defn half [x] (quot (price x)
+    (defn many ([a] a) ([a b] [a b)
+    (defrecord Circle [r])
+    (defservice Notes (save [k :- str v]) (all []))
+    (defn odd-map [{:keys [a]}] {:a})
+    (defmacro unless [test & body] `(if ~test nil (do ~@body)))
+    """
+
+priv fn shown_names(text: str) -> str { std.text.join(["${n.kind} ${n.name} ${std.text.join(n.lists, " ")} ${n.line}" for n in names_in("/a.bloonk", text, .None).names], "\n") }
+
+test "a mistake hides no other name of the file" {
+    assert shown_names(WRITTEN) == """
+        function price [item] 3
+        function half [x] 4
+        function many [a] [a b] 5
+        class Circle  6
+        function ->Circle [r] 6
+        function map->Circle [m] 6
+        class Notes  7
+        function Notes/save [k v] 7
+        function Notes/all [] 7
+        function odd-map [{:keys [a]}] 8
+        macro unless [test & body] 9
+        """.trim_end()
+}
+
+test "a list with nothing in it" {
+    assert shown_names("(ns a)\n(defprotocol Shape ())\n(defenum E ())\n(defservice S ())\n(defn f [] 6)") == "var Shape  2\nclass E  3\nclass S  4\nfunction f [] 5"
+    // An editor writes the second bracket by itself.
+    assert shown_names("(ns a)\n(defn f [] 6)\n(defprotocol Later\n  (") == "function f [] 2\nvar Later  3"
+}
+
+test "a short part of a name" {
+    for (part, name, want) in [("m-i", "map-indexed", true), ("ma", "map", true), ("map", "map", true), ("mi", "map-indexed", true), ("ls", "lazy-seq", true), ("ne", "not-empty", true), ("ifn", "if-not", true), ("mi", "map", false), ("m-", "map", false), ("mx", "map-indexed", false), ("a", "b-a", false), ("", "a", true), ("a", "", false), ("mapv", "map", false)] { assert fits(part, name) == want }
+}
+
+test "each kind of definition" {
+    let text = """
+        (ns a.b)
+        (defmulti area (fn [s] (:kind s)))
+        (defmethod area :dot [_] 0)
+        (defmulti more kind-of)
+        (defprotocol Shape "A shape." (size [this] [this n] "How big.") (name-of [this]))
+        (extend-type Circle Shape (size [_] 1))
+        (defstruct User [name :- str age :- i64])
+        (defenum Kind Empty (Round [r :- f64]))
+        (deflayer Memory :- Notes (save [x] x))
+        (deftype Age :- i64 (> it 0))
+        (def x 1)
+        (def f (fn [a] a))
+        (deftest works (is true))
+        """
+    assert shown_names(text) == """
+        function area [s] 2
+        function more [x & more] 4
+        var Shape  5
+        function size [this] [this n] 5
+        function name-of [this] 5
+        class User [{:keys [name age]}] 7
+        class Kind  8
+        var Kind/Empty  8
+        function Kind/Round [r] 8
+        class Memory  9
+        class Age  10
+        var x  11
+        function f [a] 12
+        var works  13
+        """.trim_end()
+}
+
+test "types and rules stand in the text of a function" {
+    let all = names_in("/a.bloonk", "(ns a)\n(defn half \"Half of it.\" [n :- i64] :- i64 {:pre [(> n 0)]} (quot n 2))", .None).names
+    assert all[0].lists == ["[n]"] && all[0].doc == "([n :- i64]) :- i64 {:pre [(> n 0)]}\nHalf of it."
+}
+
+test "a text or a note with a bracket in it, and a text with no end" {
+    assert shown_names("(ns a)\n(defn f [x] ; ) [\n  (g \"(]\" x)\n(defn g [y] \"no end\n(defn h [z] z)") == "function f [x] 2\nfunction g [y] 4\nfunction h [z] 5"
+    assert closed("(a [b \"c", false) == "(a [b \"c\"])" && closed("(a) b", false) == "(a)\n"
+}
+
+test "an `ns` with a mistake" {
+    let before = names_in("/a.bloonk", "(ns app.main (:require [app.tools :as t]))", .None)
+    let broken = "(ns app.main (:require [app.tools :as]))\n(defn f [] 1)"
+    assert names_in("/a.bloonk", broken, .Some(before)).head.aliases.len() == 1
+    assert names_in("/a.bloonk", broken, .None).head.name == "app.main" && shown_names(broken) == "function f [] 2"
+}
+
+test "a name that is there two times" { assert shown_names("(ns a)\n(defn f [a] a)\n(defn f [a b] a)") == "function f [a b] 3" }
+
+test "facts and methods for another file give no name" {
+    assert shown_names("(ns a.b (:require [a.s :as s]))\n(defmulti area :k)\n(defmethod s/area :x [_] 1)\n(prefer-method area ::x ::y)\n(derive ::x ::s/y)\n(underive ::x ::y)\n(extend-type s/Dot s/Named (label [_] 1))\n(defn f [x] (reify s/Named (label [_] x)))") == "function area [x & more] 2\nfunction f [x] 8"
+}
+
+test "keywords have the namespace of their file" {
+    let keys = names_in("/a.bloonk", "(ns a.b (:require [a.s-t :as s]))\n(derive ::x ::s/y)\n(defn f [] [:z ::nope/w])", .None).keys
+    keys.sort()
+    assert keys == ["a.b/x", "a.s-t/y", "z"]
+}

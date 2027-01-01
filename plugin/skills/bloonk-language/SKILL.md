@@ -15,6 +15,18 @@ bloonk eval main.bloonk '(reductions + [1 2])'             # unbound_name
 
 So Bloonk has `partition-by`, and it has no `reductions`.
 
+**Not sure what a name does here, or how it is called?** Ask for its text. This needs no compiler, so it takes 0.02 seconds:
+
+```sh
+bloonk eval main.bloonk '(doc reduce)'                     # ([f start xs])
+bloonk eval main.bloonk '(apropos "sort")'                 # (clojure.core/sort clojure.core/sort-by)
+bloonk eval main.bloonk '(dir clojure.set)'                # union
+bloonk eval main.bloonk '(doc clojure.walk/postwalk)'      # ([f form])
+bloonk eval main.bloonk '(doc std.sys.Fs/read_text)'       # fn read_text(path: str) -> str
+```
+
+`(doc name)` has the parameters, one or two sentences and an example. An example with `=>` is true in Bloonk. `(apropos "part")` gives all names with this text, and `(find-doc "text")` looks into the descriptions too. A function or a macro of Clojure or of its libraries that `apropos` does not find is not in Bloonk.
+
 All forms are in the guide: https://raw.githubusercontent.com/esshka/bloonk/main/GUIDE.md. Where somebody built `bloonk` from its repository, `GUIDE.md` is next to the program. It is long: list its parts with `grep -n '^##'`, and read the one that you need.
 
 When this skill and the compiler do not agree, the compiler is right: Bloonk changes fast.
@@ -88,7 +100,9 @@ Bloonk refuses these. Write the other form at once:
 | `(first "abc")`, `(seq "abc")` | `subs`, or `(str/split "abc" #"")` |
 | `re-find`, `re-seq`, `re-matches`, groups `( )` | `str/split`, `str/includes?`, `str/index-of`. To check a text: `(and (not= s "") (= "" (str/replace s #"^[a-z]+$" "")))`. For numbers: `parse-long` |
 | `(Long/parseLong s)` | `(parse-long s)`. It gives `nil` for a wrong text, and does not fail |
-| `clojure.set` | `(into a b)`, `(set (filter a b))`, `(set (remove b a))` |
+| `clojure.zip`, `clojure.data.json`, `clojure.java.io` | `clojure.walk/postwalk` for a tree, `std.json` and `std.sys.Fs` of Blood. These libraries are there: `clojure.string`, `clojure.set`, `clojure.walk`, `clojure.data`, `clojure.math`, `clojure.edn`, `clojure.pprint`, `clojure.core.async` |
+| `[clojure.test :as t]`, `(:use clojure.test)` | `[clojure.test :refer [deftest is testing are]]` |
+| `(run! pprint xs)`, `(map pprint xs)` | `(doseq [x xs] (pprint x))` |
 | `slurp`, `spit` | `(std.sys.Fs/read_text path)`, `(std.sys.Fs/write_atomic path text)` |
 | `(rand-int n)`, `(System/currentTimeMillis)`, `(.toUpperCase s)` | functions of Blood, such as `(std.sys.Random/bytes 2)` and `(std.sys.Clock/now)`, or `clojure.string`. There is no Java |
 | `proxy`, `(reify Object (toString [_] ..))` | a protocol of your own, with `reify` or `defrecord`, or a layer |
@@ -191,7 +205,9 @@ A function that prints, reads files or uses a clock says so. Plain calculations 
 |---|---|
 | patterns, `& more`, `:or` | Parameters and patterns |
 | `defstruct`, `defenum`, `match`, `deftype` | Data and types |
-| records and protocols, or `defmulti` | Protocols and records, Methods |
+| records, protocols and `reify`, or `defmulti` and `derive` | Protocols and records, Methods |
+| a method in another file than its `defmulti` or its protocol | More than one file |
+| `clojure.set`, `clojure.walk`, `pprint` and the other libraries | Other libraries of Clojure |
 | which functions of Clojure are there | Functions and macros of Clojure |
 | `(into [] (map f) xs)`, `transduce`, `reduced` | Transducers |
 | `defmacro` | Macros |

@@ -31,6 +31,10 @@ const PROGRAMS: str = r#"
 (defn daily [m & xs] (doseq [[k v] m :when (= k 1) :let [z v]] (println k v z)) (case (:a m) 1 "one" (2 3) "few" :k "key" "else") (if-let [x (:a m)] x (when-let [y 1] y)))
 (defproperty twice [n :- i64 :in [0 9]] {:trials 5} (= n n))
 (defmodel air [on] (start (User {:name "a" :age 1})) (actions Shape/Dot) (step [s :- User a :- Shape] (Option/Some s)) (never "x" [s] on) {:deadlock true})
+(defprotocol Sized "Doc." (size-of [this] [this n] "How big.") (name-of [this]))
+(defrecord Box [w h :- i64] Sized (size-of [_] (* w h)) (name-of [this] "box"))
+(extend-type String Sized (size-of [s n] (for [x (range n) :let [y (dec x)]] [s y])))
+(defmethod kind-of :default [_ & more] (letfn [(go-on [n] (as-> n m (dec m)))] (dotimes [i 3] (go-on i))))
 (deftest a-test (is (= (area Shape/Dot) 0)) (is (thrown? Exception (risky 1))) (is (= '(a [b] {c 1}) nil)))
 (defn main [& args] (println (count args) 0xFF -1.5e3 "x\n\"$y"))
 "#
@@ -152,6 +156,30 @@ test "law: the reader takes any text and never crashes" {
         try { let _ = read(text)? } catch {
             Error { at, message } => { assert at.line >= 1 && at.line.to_u64() <= text.split("\n").len() && at.col >= 1 && !message.is_empty() }
         }
+    }
+}
+
+test "law: nothing that somebody writes stops the server of the editors" {
+    let forms = read(PROGRAMS)?
+    let pool: Vec<Form> = []
+    for f in forms { all_parts(f, mut pool) }
+    let bits = ["(", ")", "[", "]", "{", "}", "\"", "\\", ";", "'", "#", "`", "/", ".", ":", "-", "é", "\n", " ", "\n(defprotocol", "\n(defenum E", "\n(defservice", "\n(ns", "\n(let [", "()"]
+    let names = offer_names()
+    for round in 0..ROUNDS {
+        let random = std.tape.fresh(round)
+        let chance = 6 + random.pick(300)
+        let program = [form_text(broken(forms[random.pick(forms.len())], pool, chance, mut random)) for _ in 0..1 + random.pick(3)]
+        let text = std.text.join(program, "\n")
+        let whole = names_in("/main.bloonk", text, .None)
+        for n in whole.names { assert !n.name.is_empty() && n.line >= 1 }
+        // A person writes in the middle of it.
+        let at = random.pick(text.len())
+        while (text.byte(at) & 0xC0) == 0x80 { at -= 1 }
+        let half = "${text[..at]}${bits[random.pick(bits.len())]}"
+        let _ = locals_in(half)
+        let part = "${bits[random.pick(bits.len())]}${["map", "t/", "", "a.b", "é"][random.pick(5)]}${bits[random.pick(bits.len())]}"
+        names.files.insert("/main.bloonk", names_in("/main.bloonk", "${half}${text[at..]}", .Some(whole)))
+        let _ = (tab_lines(part, [n.name.clone() for n in offers(names, "app.main", part, true)]), find_named(names, "app.main", part), missing_blood(names, "app.main", part))
     }
 }
 

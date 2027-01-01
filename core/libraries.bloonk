@@ -1,0 +1,207 @@
+(ns bloonk.data)
+
+; The other libraries of Clojure. `set-union'` is `clojure.set/union`: `compiler/library.blood` says which names a user can write.
+; After a change: ./bloonk macros core/libraries.bloonk, runtime/embed.sh, and build again.
+
+; `clojure.set`
+
+; For three or more sets: the last one with the best count comes first.
+(defn set-lead' [best sets]
+  (let [at (- (count sets) 1 (count (take-while (fn [xs] (not= (count xs) best)) (reverse sets))))]
+    (cons (nth sets at) (concat (take at sets) (drop (inc at) sets)))))
+
+; The biggest one gets the items of the others, so that `(union nil #{1})` is a set and `(union nil nil)` is `nil`.
+(defn set-union' [& sets]
+  (let [[a b & more] sets]
+    (cond (empty? sets) #{}
+          (nil? (next sets)) a
+          (nil? more) (if (< (count a) (count b)) (into b a) (into a b))
+          :else (let [all (set-lead' (reduce max (map count sets)) sets)] (reduce into (first all) (rest all))))))
+
+; One pass with the test in its place: a `disj` for each item would copy the set each time, and a function value that holds `b`
+; would copy `b`. What is no set goes the way of Clojure, where `nil` stays `nil`.
+(defn set-intersection-two' [a b]
+  (cond (< (count b) (count a)) (set-intersection-two' b a)
+        (set? a) (set (filter (fn [x] (contains? b x)) a))
+        :else (reduce (fn [out x] (if (contains? b x) out (disj out x))) a a)))
+
+(defn set-intersection' [a & more]
+  (if (next more)
+    (let [sets (cons a more)
+          all (set-lead' (reduce min (map count sets)) sets)]
+      (reduce set-intersection-two' (first all) (rest all)))
+    (reduce set-intersection-two' a more)))
+
+; As in Clojure, a vector that is longer than `a` is asked for its places, and a shorter one for its items.
+(defn set-difference-two' [a b]
+  (let [is-short (< (count a) (count b))
+        gone (if is-short b (set b))]
+    (cond (set? a) (set (remove (fn [x] (contains? gone x)) a))
+          is-short (reduce (fn [out x] (if (contains? gone x) (disj out x) out)) a a)
+          :else (reduce disj a b))))
+
+(defn set-difference' [a & more] (reduce set-difference-two' a more))
+
+(defn set-select' [f xs] (if (set? xs) (set (filter f xs)) (reduce (fn [out x] (if (f x) out (disj out x))) xs xs)))
+
+(defn set-subset?' [a b]
+  (and (<= (count a) (count b)) (empty? (remove (fn [x] (contains? b x)) a))))
+
+(defn set-superset?' [a b] (set-subset?' b a))
+
+(defn set-map-invert' [m] (reduce-kv (fn [out k v] (assoc out v k)) {} m))
+
+; All old names go first, so that two names can change places.
+(defn set-rename-keys' [m names]
+  (let [gone (set (keys names))]
+    (reduce (fn [out [old new]] (if (contains? m old) (assoc out new (get m old)) out))
+            ; A `dissoc` of many keys moves the ones after it each time.
+            (if (and (map? m) (not (record? m))) (into {} (remove (fn [[k _]] (contains? gone k)) m)) (apply dissoc m gone))
+            names)))
+
+(defn set-project' [maps ks] (set (map (fn [m] (select-keys m ks)) maps)))
+
+(defn set-rename' [maps names] (set (map (fn [m] (set-rename-keys' m names)) maps)))
+
+(defn set-index' [maps ks] (update-vals (group-by (fn [m] (select-keys m ks)) maps) set))
+
+; Each of `more` with the maps of `few` that have the same key. A value of `more` wins.
+(defn set-joined' [few more few-keys key-of]
+  (let [found (set-index' few few-keys)]
+    (reduce (fn [out m] (reduce (fn [out other] (conj out (merge other m))) out (get found (key-of m)))) #{} more)))
+
+(defn set-join' [a b & more-names]
+  (if (next more-names) (throw (bloonk.data/no_list "clojure.set/join" (concat [a b] more-names))))
+  (let [names (first more-names)
+        a-is-few (<= (count a) (count b))
+        few (if a-is-few a b)
+        more (if a-is-few b a)]
+    (cond names (let [names (if a-is-few (set-map-invert' names) names)]
+                  (set-joined' few more (vals names) (fn [m] (set-rename-keys' (select-keys m (keys names)) names))))
+          (or (empty? a) (empty? b)) #{}
+          :else (let [ks (set-intersection' (set (keys (first a))) (set (keys (first b))))]
+                  (set-joined' few more ks (fn [m] (select-keys m ks)))))))
+
+; `clojure.walk`
+
+(defn walk-walk' [inner outer form]
+  (outer (cond (seq? form) (apply list (map inner form))
+               (record? form) (reduce (fn [out x] (conj out (inner x))) form form)
+               (coll? form) (into (empty form) (map inner form))
+               :else form)))
+
+(defn walk-postwalk' [f form] (walk-walk' (fn [x] (walk-postwalk' f x)) f form))
+(defn walk-prewalk' [f form] (walk-walk' (fn [x] (walk-prewalk' f x)) identity (f form)))
+
+(defn walk-keys' [f form]
+  (walk-postwalk' (fn [x] (if (map? x) (into {} (map (fn [[k v]] [(f k) v]) x)) x)) form))
+
+(defn walk-keywordize-keys' [m] (walk-keys' (fn [k] (if (string? k) (keyword k) k)) m))
+(defn walk-stringify-keys' [m] (walk-keys' (fn [k] (if (keyword? k) (name k) k)) m))
+
+; These are not `walk-postwalk'` with a function value: it would copy `forms` for each part.
+(defn walk-new-form' [forms x] (if (contains? forms x) (get forms x) x))
+(defn walk-new-parts' [forms is-before form]
+  (cond (seq? form) (apply list (map (fn [x] (walk-replace' forms is-before x)) form))
+        (record? form) (reduce (fn [out x] (conj out (walk-replace' forms is-before x))) form form)
+        (coll? form) (into (empty form) (map (fn [x] (walk-replace' forms is-before x)) form))
+        :else form))
+(defn walk-replace' [forms is-before form]
+  (if is-before
+    (walk-new-parts' forms is-before (walk-new-form' forms form))
+    (walk-new-form' forms (walk-new-parts' forms is-before form))))
+(defn walk-postwalk-replace' [forms form] (walk-replace' forms false form))
+(defn walk-prewalk-replace' [forms form] (walk-replace' forms true form))
+
+; `clojure.data`
+
+(defn data-kind-of' [x]
+  (cond (set? x) :set (map? x) :map (sequential? x) :sequential :else :atom))
+
+(defn data-no-empty' [xs] (if (empty? xs) nil xs))
+
+; What is only in `a`, only in `b` and in both at the key `k`: each one a map with this key, or `nil`.
+(defn data-diff-key' [a b k]
+  (let [x (get a k)
+        y (get b k)
+        [only-x only-y both] (data-diff' x y)
+        in-a (contains? a k)
+        in-b (contains? b k)
+        same (and in-a in-b (or (some? both) (and (nil? x) (nil? y))))]
+    [(if (and in-a (or (some? only-x) (not same))) {k only-x} nil)
+     (if (and in-b (or (some? only-y) (not same))) {k only-y} nil)
+     (if same {k both} nil)]))
+
+(defn data-diff-keys' [a b ks]
+  (let [all (mapv (fn [k] (data-diff-key' a b k)) ks)]
+    (mapv (fn [i] (apply merge (map (fn [parts] (nth parts i)) all))) [0 1 2])))
+
+; `{0 :a 2 :b}` is `[:a nil :b]`.
+(defn data-as-vector' [m]
+  (if (empty? m) nil (mapv (fn [i] (get m i)) (range (inc (apply max (keys m)))))))
+
+(defn data-diff' [a b]
+  (let [kind (data-kind-of' a)]
+    (cond (= a b) [nil nil a]
+          (or (= kind :atom) (not= kind (data-kind-of' b))) [a b nil]
+          (= kind :set) [(data-no-empty' (set-difference' a b)) (data-no-empty' (set-difference' b a)) (data-no-empty' (set-intersection' a b))]
+          ; A list, as in Clojure. All others are vectors.
+          (= kind :map) (apply list (data-diff-keys' a b (distinct (concat (keys a) (keys b)))))
+          :else (mapv data-as-vector' (data-diff-keys' (vec a) (vec b) (range (max (count a) (count b))))))))
+
+; `clojure.edn`
+
+(defn edn-read-string' [options-or-text & more]
+  (if (next more) (throw (bloonk.data/no_list "clojure.edn/read-string" (cons options-or-text more))))
+  (let [text (if more (first more) options-or-text)]
+    (cond (nil? text) nil
+          more (bloonk.data/read_edn_with options-or-text text)
+          :else (bloonk.data/read_edn text))))
+
+; `clojure.pprint`
+
+(defn pprint-text' [x] (bloonk.data/pprint_text x))
+
+; The lines of a table, or `nil` when there are no rows. Without `ks`, the first row has them.
+(defn pprint-table-text' [ks-or-rows & more]
+  (let [rows (if more (first more) ks-or-rows)
+        ks (if more ks-or-rows (keys (first rows)))
+        widths (mapv (fn [k] (reduce max (count (str k)) (map (fn [row] (count (str (get row k)))) rows))) ks)
+        cell (fn [i text] (str (apply str (repeat (- (nth widths i) (count text)) " ")) text))
+        line (fn [texts] (str "| " (apply str (interpose " | " (map-indexed cell texts))) " |"))
+        ruler (str "|-" (apply str (interpose "-+-" (map (fn [n] (apply str (repeat n "-"))) widths))) "-|")
+        lines (map (fn [row] (line (mapv (fn [k] (str (get row k))) ks))) rows)]
+    (if (empty? rows) nil (apply str (interpose "\n" (concat ["" (line (mapv str ks)) ruler] lines))))))
+
+; `clojure.math`
+
+(defn math-PI' [] 3.141592653589793)
+(defn math-E' [] 2.718281828459045)
+(defn math-acos' [x] (bloonk.data/math "acos" x nil))
+(defn math-asin' [x] (bloonk.data/math "asin" x nil))
+(defn math-atan' [x] (bloonk.data/math "atan" x nil))
+(defn math-cbrt' [x] (bloonk.data/math "cbrt" x nil))
+(defn math-ceil' [x] (bloonk.data/math "ceil" x nil))
+(defn math-cos' [x] (bloonk.data/math "cos" x nil))
+(defn math-cosh' [x] (bloonk.data/math "cosh" x nil))
+(defn math-exp' [x] (bloonk.data/math "exp" x nil))
+(defn math-expm1' [x] (bloonk.data/math "expm1" x nil))
+(defn math-floor' [x] (bloonk.data/math "floor" x nil))
+(defn math-log' [x] (bloonk.data/math "log" x nil))
+(defn math-log10' [x] (bloonk.data/math "log10" x nil))
+(defn math-log1p' [x] (bloonk.data/math "log1p" x nil))
+(defn math-rint' [x] (bloonk.data/math "rint" x nil))
+(defn math-round' [x] (bloonk.data/math "round" x nil))
+(defn math-signum' [x] (bloonk.data/math "signum" x nil))
+(defn math-sin' [x] (bloonk.data/math "sin" x nil))
+(defn math-sinh' [x] (bloonk.data/math "sinh" x nil))
+(defn math-sqrt' [x] (bloonk.data/math "sqrt" x nil))
+(defn math-tan' [x] (bloonk.data/math "tan" x nil))
+(defn math-tanh' [x] (bloonk.data/math "tanh" x nil))
+(defn math-to-degrees' [x] (bloonk.data/math "to-degrees" x nil))
+(defn math-to-radians' [x] (bloonk.data/math "to-radians" x nil))
+(defn math-atan2' [x y] (bloonk.data/math "atan2" x y))
+(defn math-floor-div' [x y] (bloonk.data/math "floor-div" x y))
+(defn math-floor-mod' [x y] (bloonk.data/math "floor-mod" x y))
+(defn math-hypot' [x y] (bloonk.data/math "hypot" x y))
+(defn math-pow' [x y] (bloonk.data/math "pow" x y))

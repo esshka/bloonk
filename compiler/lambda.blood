@@ -63,8 +63,13 @@ priv fn call_value(at: Pos, f: Node, args: Vec<Node>) -> Node {
 
 /// A function of this file, of another file or of Blood, as a function value. `.None` when `path` is not a function.
 priv fn named_function(mut a: Adapter, at: Pos, path: str) -> Option<Node> {
+    // `math.PI` looks like a type.
+    if is_type_path(path) && !missing_library(path.replace(".", "/")).is_empty() && find_function(mut a, path, a.ns) is .None { check_missing(mut a, at, path) }
     if is_type_path(path) || path.starts_with("bloonk_") || path == "_" || path == "self" { return .None }
-    let .Some(f) = find_function(mut a, path, a.ns) else { return .None }
+    let .Some(f) = find_function(mut a, path, a.ns) else {
+        check_missing(mut a, at, path)
+        return .None
+    }
     let named = if f.has_rest { f.types.len() - 1 } else { f.types.len() }
     let params = [Param { at, name: "bloonk_a${i}", ty: VAL, mode: .Borrow } for i in 0..named]
     let args = [name_node(at, p.name) for p in params]
@@ -115,7 +120,7 @@ priv fn own_lambda(mut a: Adapter, n: Node, live: Vec<str>) -> Expr {
     if old.is_empty() { a.lifted.push(Lifted { held: held.clone(), item: move item }) } else { code = old[0].clone() }
     let slots: Vec<Option<str>> = [.Some(VAL) for _ in held]
     let values = own_parts(mut a, [name_node(at, x) for x in held], [Want.Keep for _ in held], slots, live)
-    let shown: str = if name.starts_with("fn:") { "${a.ns}/${name}" } else { name.clone() }
+    let shown: str = if name.starts_with("fn:") { "${a.ns}/${name}" } else { value_name(name) }
     let made = Expr.Function { name: move shown, takes: params.len(), has_rest: !rest.is_empty(), code: code.clone(), held: values.clone() }
     if !a.in_layer { return knowing(at, own_name, made) }
     // Blood 0.0.24 refuses such a value in a function of a layer that gives a `str`, so another function makes it.

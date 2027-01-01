@@ -2,7 +2,7 @@
 namespace bloonk
 
 priv const SHOP: str = """
-    (ns shop.main (:require [shop.tools :as t :refer [half]] [clojure.core.async :refer [chan go <! >!]]))
+    (ns shop.main (:require [shop.tools :as t :refer [half]] [clojure.core.async :refer [chan go <! >!]] [clojure.set :as set]))
     (defn price [item]
       (/ (:total item) (:count item)))
     (defn report [items]
@@ -23,6 +23,7 @@ priv const SHOP: str = """
     (defmacro twice [x] `(let [v# ~x] (+ v# v#)))
     (defn worker [x] {:needs [std.tasks.Tasks]} (let [c (chan)] (go (>! c (/ 10 x))) (<! c)))
     (defn first-years [us :- (Vec User)] :- (Vec i64) (mapv (fn [u :- User] (.-age u)) (nth us 1)))
+    (defn with-all [sets other] (mapv (fn [x] (set/union x other)) sets))
     (deftest prices (is (= 1 1)))
     """
 
@@ -56,6 +57,24 @@ test "the call that fails, with the values around it" {
               items = [{:total 10, :count 2} {:total 5, :count 0}]
           at repl:1
         """
+}
+
+test "a function of a library" {
+    assert reason_of("(with-all [#{1} 5] #{2})") == """
+        failed: wanted a collection, found `5`
+          (count 5)
+          at fn in with-all, main.bloonk:22
+              other = #{2}
+              x = 5
+          at map, item 2 of 2
+          at with-all, main.bloonk:22
+              sets = [#{1} 5]
+              other = #{2}
+          at repl:1
+        """
+    assert reason_of("(set/rename-keys {:a 1} 7)").contains("(keys 7)") && reason_of("((fn [x] (set/subset? x #{1})) 7)").contains("(count 7)")
+    // The runtime has other names for these.
+    assert reason_of("(clojure.math/pow 2 :a)").contains("\n  (clojure.math/pow 2 :a)\n") && reason_of("(clojure.edn/read-string {:eof 1} \"(\")").contains("\n  (clojure.edn/read-string {:eof 1} \"(\")\n")
 }
 
 test "a value from the session, and locals" {

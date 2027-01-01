@@ -338,13 +338,13 @@ priv fn val_form(mut a: Adapter, n: Node) -> Option<Node> {
     let at = n.at
     match n.expr {
         // A typed collection shows itself as plain data too.
-        .Shown(x) => if known_type(mut a, x) is .Some(ty) && (ty.contains(VAL) || shows_as_data(a, ty)) { .Some(call(at, "bloonk.data.print", [x.clone()])) } else { .None },
+        .Shown(x) => if known_type(mut a, x) is .Some(ty) && (ty.contains(VAL) || shows_as_data(a, ty) || ty == UNIT) { .Some(call(at, "bloonk.data.print", [x.clone()])) } else { .None },
         .Join(xs) => {
             let types = [known_type(mut a, x) ?? "" for x in xs]
-            if !types.any({ ty => shows_as_data(a, ty) }) { return .None }
+            if !types.any({ ty => shows_as_data(a, ty) || ty == UNIT }) { return .None }
             let parts: Vec<Node> = []
             for i in 0..xs.len() {
-                if !shows_as_data(a, types[i]) {
+                if !shows_as_data(a, types[i]) && types[i] != UNIT {
                     parts.push(xs[i].clone())
                 } else if is_empty_literal(xs[i]) && fitted(mut a, xs[i], VAL) is .Some(new) {
                     parts.push(new.clone())

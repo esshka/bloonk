@@ -8,6 +8,7 @@
          '[clojure.java.shell :refer [sh]]
          '[clojure.string :as str])
 
+(set! *print-namespace-maps* false)
 (let [[bloonk seed total] *command-line-args*]
   (def bloonk (.getAbsolutePath (io/file bloonk)))
   (def inside? (= bloonk "inside"))
@@ -22,7 +23,7 @@
   `(case (.nextInt random ~(count xs)) ~@(mapcat vector (range) xs)))
 (defn chance [n] (zero? (.nextInt random n)))
 
-(declare expr endless flow)
+(declare expr endless flow group)
 
 (defn plain
   "Hides the type of `x` from Bloonk, so that the same work runs with types and without."
@@ -57,7 +58,8 @@
              (list 'reduce-kv (list 'fn '[a _ v] '(+ a v)) (n) (expr :map env (dec d))) (list 'compare (n) (n))
              (list 'count (list 'set (expr :vec env (dec d)))) (list 'reduce '+ 0 #{(n)}) (list 'count (list 'disj (list 'set (expr :vec env (dec d))) (n)))
              (list 'count (list 'str/split (expr :str env (dec d)) (pattern) (- (.nextInt random 5) 1)))
-             (list 'get (list 'same {:a (n)}) :a 0)
+             (list 'get (list 'same {:a (n)}) :a 0) (list 'count (list (pick '[set/union set/intersection set/difference]) (group env d) (group env d)))
+             (list 'count (list 'set/map-invert (expr :map env (dec d))))
              (flow env d (fn [xf] (list 'transduce xf (pick '[+ max (completing +) (completing - inc)]) (n) (expr :vec env (dec d)))))
              (flow env d (fn [xf] (list 'transduce xf (pick '[+ * (fn ([] 1) ([a] (- a)) ([a x] (if (> x 3) (reduced a) (+ a x))))]) (expr :vec env (dec d)))))
              (list 'reduce (list 'fn '[a x] (list 'if (list '> 'x (.nextInt random 6)) '(reduced a) '(+ a x))) (n) (if (chance 2) (list 'concat (expr :vec env (dec d)) '(range)) (expr :vec env (dec d))))
@@ -79,7 +81,7 @@
              (list (pick '[str/includes? str/starts-with? str/ends-with?]) (expr :str env (dec d)) (expr :str env (dec d))) (list 'str/blank? (expr :str env (dec d)))
              (list (pick '[< > <= >=]) (n) (n)) (list '= (n) (n)) (list 'not= (n) (n)) (list 'not (b))
              (list 'and (b) (b)) (list 'or (b) (b)) (list '= (list 'same (x)) (list 'same (x)))
-             (list 'contains? (expr :map env (dec d)) (pick [:a :b :c]))
+             (list 'contains? (expr :map env (dec d)) (pick [:a :b :c])) (list (pick '[set/subset? set/superset?]) (group env d) (group env d))
              (list 'nil? (list 'same (x))) (list 'nil? (list 'get (list 'same (expr :map env (dec d))) :c))))))
 
 (defn text [env d]
@@ -92,6 +94,11 @@
            (list 'str/join (pick ["" ", " 1]) (expr :vec env (dec d)))
            (list 'str/join "|" (list 'str/split (expr :str env (dec d)) (pattern)))
            (list (pick '[str/replace str/replace-first]) (expr :str env (dec d)) (if (chance 3) (pick ["a" "" "b c"]) (pattern)) (pick ["" "x" "-é"])))))
+
+(defn group
+  "A set of numbers for `clojure.set`, which also takes a vector and `nil`."
+  [env d]
+  (let [xs (expr :vec env (dec d))] (one-of (list 'set xs) (list 'set xs) xs nil)))
 
 (defn endless
   "A sequence of numbers with no end. Its functions never fail, because Clojure can run them for some more items than it gives."
@@ -162,6 +169,8 @@
              (list 'vec (list 'take (.nextInt random 6) (endless env (dec d)))) (list 'vec (late env d)) (list 'let ['[a b & more] (endless env (dec d))] '[a b (first more)])
              (list 'vec (list (pick '[map filter keep]) (pick '[inc even? #{1 2 3}]) (late env d))) (list 'vec (list (pick '[rest reverse sort distinct]) (late env d)))
              (list 'assoc (list 'vec (list 'same (v))) 0 (expr :int env (dec d)))
+             (list 'vec (list 'sort (list (pick '[set/union set/intersection set/difference]) (group env d) (group env d)))) (list 'vec (list 'sort (list 'set/select 'even? (list 'set (v)))))
+             (list 'vec (list 'remove 'nil? (list 'nth (list 'data/diff (v) (v)) (.nextInt random 3))))
              (flow env d (fn [xf] (list 'into (v) xf (v)))) (flow env d (fn [xf] (list 'into [] xf (v)))) (flow env d (fn [xf] (list 'vec (list 'sequence xf (v)))))
              ;; Without the first `take`, a `filter` could look for its next item for ever.
              (flow env d (fn [xf] (list 'into [] (list 'comp '(take 9) xf (list 'take (inc (.nextInt random 4)))) (endless env (dec d)))))
@@ -181,6 +190,8 @@
              (list 'update (list 'same (m)) (pick [:a :b]) (pick ['(partial + 2) '(comp - inc)]))
              (list 'update (list 'same (m)) (pick [:a :b]) (list 'fn '[_] (list 'get (list 'update (list 'same (m)) (pick [:a :b]) (pick '[inc - (partial * 3)])) (pick [:a :b]))))
              (list 'select-keys (list 'same (m)) [:a (pick [:b :c])]) (list 'zipmap [:a :b] (expr :vec env (dec d))) (list 'update-vals (m) (pick '[inc -]))
+             (list 'set/rename-keys (m) {:a (pick [:a :b :z]) (pick [:b :c]) (pick [:a :c])}) (list 'walk/keywordize-keys (list 'walk/stringify-keys (m)))
+             (list 'merge {} (list 'nth (list 'data/diff (m) (m)) (.nextInt random 3)))
              (list 'cond-> (list 'same (m)) (expr :bool env (dec d)) (list 'assoc :b (expr :int env (dec d)))) (list 'into (m) [[:c (expr :int env (dec d))]])
              {(pick [:a :b]) (expr :int env (dec d)) :c (expr :int env (dec d))}))))
 
@@ -195,9 +206,19 @@
             (list 'scale (list 'reify 'Shape (list 'scale [m {:keys [n] :or {n (expr other env (dec d))}}] (x (assoc env n other)))) {})
             (list 'first (list 'map 'area (list 'map (list 'fn [n] (list 'reify 'Shape (list 'area '[_] (x (assoc env n :int))))) (expr :vec env (dec d))))))))
 
+(defn from-a-record
+  "What a library makes of a record. Its type has another name in Clojure, so the answer shows only what is in it."
+  [env d]
+  (let [n (gensym "n") x #(expr (pick [:int :str :vec :map]) env (dec d)) row #(list '->Row (x) (x))]
+    (one-of (list 'into {} (list (pick '[walk/postwalk walk/prewalk]) (list 'fn [n] (list 'if (list 'int? n) (list 'inc n) n)) (row)))
+            (list 'into {} (list (pick '[walk/postwalk-replace walk/prewalk-replace]) {1 2, 0 1, "a" :a} (row)))
+            (list 'walk/stringify-keys (row)) (list 'set/rename-keys (list 'into {} (row)) {:a :c})
+            (let [r (row)] (list 'let [n (row)] {:a (list 'count (list 'set/union #{n} (list 'set [r n]))) :b (list 'count (list 'set/join #{n} #{n})) :c (list 'mapv 'nil? (list 'data/diff n r))}))
+            {:a (list 'set/rename (list 'set/project (list 'set [(row)]) [:a]) {:a :b})})))
+
 (defn any-kind [kind env d]
   (let [x #(expr kind env (dec d)) n (gensym "n") e (gensym "e") other (pick [:int :str :bool :vec :map])]
-    (if (and (not inside?) (chance 12)) (value-with-methods kind env d)
+    (if (and (not inside?) (chance 12)) (if (and (= kind :map) (chance 2)) (from-a-record env d) (value-with-methods kind env d))
      (one-of (list 'if (expr :bool env (dec d)) (x) (x))
            (list 'let [n (expr other env (dec d))] (expr kind (assoc env n other) (dec d)))
            (let [a (gensym "a") b (gensym "b") m (gensym "m") inner (assoc env a :int b :int m :map)]
@@ -225,7 +246,11 @@
            (let [f (gensym "f") g (gensym "g") i (gensym "i") acc (gensym "acc") inner (assoc env i :int acc kind)
                  one (fn [own other] (list own [i acc] (list 'if (list '< i 1) acc (list other (list 'dec i) (expr kind inner (dec d))))))]
              (list 'letfn [(one f g) (one g (pick [f g]))] (list f (.nextInt random 4) (x))))
-           (list 'doto (x) (list 'vector 1))
+           (list 'doto (x) (list 'vector 1)) (list 'edn/read-string (list 'pr-str (x)))
+           ;; `prewalk` never ends when a number becomes a collection with a number in it.
+           (let [walk (pick '[walk/postwalk walk/prewalk]) new (expr :int (assoc env n :int) (dec d))]
+             (list walk (list 'fn [n] (list 'if (list 'int? n) (if (= walk 'walk/prewalk) (list 'let [e new] (list 'if (list 'coll? e) n e)) new) n)) (x)))
+           (list (pick '[walk/postwalk-replace walk/prewalk-replace]) {1 2, 0 1} (x))
            (list 'try (x) (list 'catch 'Exception e (x)))
            (list 'try (list 'if (expr :bool env (dec d)) (list 'throw (list 'ex-info "no" {:n (expr :int env (dec d))})) (x))
                  (list 'catch 'Exception e (x)) (list 'finally nil))))))
@@ -247,24 +272,27 @@
 (def twice "A transducer of the user." "(defn twice [rf] (fn ([] (rf)) ([a] (rf a)) ([a x] (let [b (rf a x)] (if (reduced? b) b (rf b x))))))")
 
 (def shape "A protocol for `reify`." "(defprotocol Shape (area [this]) (scale [this n] [this n m]))")
+(def row "(defrecord Row [a b])")
 
 (def exprs (if file
              ;; The text of a Blood function has no protocols.
-             (vec (if inside? (remove (fn [x] (some '#{area scale reify} (tree-seq coll? seq x))) file) file))
+             (vec (if inside? (remove (fn [x] (some '#{area scale reify ->Row} (tree-seq coll? seq x))) file) file))
              (vec (repeatedly total #(expr :any {} (inc (.nextInt random 5)))))))
 (def total (count exprs))
 
 (defn in-clojure [x]
   (binding [*ns* (create-ns 'random.clojure)]
     (refer-clojure)
-    (require '[clojure.string :as str])
+    (require '[clojure.string :as str] '[clojure.set :as set] '[clojure.walk :as walk] '[clojure.data :as data] '[clojure.math :as math] '[clojure.edn :as edn])
     (eval '(defn same [x] x))
     (eval (read-string twice))
     (eval (read-string shape))
+    (eval (read-string row))
     (try (let [out (eval x)] (if (seq? out) (vec out) out))
          (catch Exception _ :failed)
          ;; A `reify` without the method.
-         (catch AbstractMethodError _ :failed))))
+         (catch AbstractMethodError _ :failed)
+         (catch StackOverflowError _ :failed))))
 
 (def folder (.toFile (java.nio.file.Files/createTempDirectory "bloonk-random" (make-array java.nio.file.attribute.FileAttribute 0))))
 
@@ -273,12 +301,12 @@
         code (map-indexed (fn [i x] (str "(defn e" i " []\n  " (pr-str x) ")\n")) xs)
         lines (map (fn [i] (str "  (println (pr-str (try (e" i ") (catch Exception _ :failed))))\n")) (range (count xs)))]
     (spit (io/file folder "package.blood") "Package { name: \"random\" }")
-    (spit file (str "(ns random.main (:require [clojure.string :as str]))\n(defn same [x] x)\n" twice "\n" shape "\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
+    (spit file (str "(ns random.main (:require [clojure.string :as str] [clojure.set :as set] [clojure.walk :as walk] [clojure.data :as data] [clojure.math :as math] [clojure.edn :as edn]))\n(defn same [x] x)\n" twice "\n" shape "\n" row "\n" (str/join code) "(defn main []\n" (str/join lines) ")\n"))
     (sh bloonk "run" (.getPath file))))
 
 (defn on-the-page [xs]
   (let [line (fn [x] (pr-str (list 'try x '(catch Exception _ :failed))))]
-    (update (sh bloonk "repl" :in (str/join "\n" (list* "(require '[clojure.string :as str])" "(defn same [x] x)" twice shape (map line xs)))) :out str/replace-first "nil\n#'user/same\n#'user/twice\n#'user/Shape\n" "")))
+    (update (sh bloonk "repl" :in (str/join "\n" (list* "(require '[clojure.string :as str] '[clojure.set :as set] '[clojure.walk :as walk] '[clojure.data :as data] '[clojure.math :as math] '[clojure.edn :as edn])" "(defn same [x] x)" twice shape row (map line xs)))) :out str/replace-first "nil\n#'user/same\n#'user/twice\n#'user/Shape\n#'user/Row\n" "")))
 
 (def too-deep (atom #{}))
 

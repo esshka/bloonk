@@ -1,0 +1,221 @@
+/// The names in a `.bloonk` file, also while somebody writes in it.
+namespace bloonk
+
+/// The names of one file.
+priv struct FileNames {
+    head: Head
+    names: Vec<Named>
+    keys: Vec<str>
+    /// The namespaces of its aliases and of its full names. Some of them are Blood's.
+    uses: Vec<str>
+}
+
+/// All forms of `text` that can be read. Each form at the top starts in the first column, so one with a mistake hides no other one.
+priv fn read_loose(text: str) -> Vec<Form> {
+    if (try read(text)).ok() is .Some(all) { return move all }
+    let lines = text.split("\n")
+    let starts = [i for i in 0..lines.len() if lines[i].starts_with("(")]
+    let out: Vec<Form> = []
+    for k in 0..starts.len() {
+        let end = if k + 1 < starts.len() { starts[k + 1] } else { lines.len() }
+        let line = starts[k].to_u32() + 1
+        let part = std.text.join([lines[i].clone() for i in starts[k]..end], "\n")
+        out.append_move((try read_from(part, line)).ok() ?? ((try read_from(closed(part, false), line)).ok() ?? ((try read_from(closed(part, true), line)).ok() ?? [])))
+    }
+    out
+}
+
+/// `text` up to its first wrong bracket, with the brackets that are missing at the end. With `is_head`, only up to the first `]`.
+priv fn closed(text: str, is_head: bool) -> str {
+    let open: Vec<str> = []
+    let i: u64 = 0
+    let in_text = false
+    while i < text.len() {
+        let b = text.byte(i)
+        if in_text {
+            if b == '\\' { i += 1 } else if b == '"' { in_text = false }
+        } else {
+            match b {
+                '"' => in_text = true,
+                ';' => { while i + 1 < text.len() && text.byte(i + 1) != '\n' { i += 1 } },
+                '(' => open.push(")"),
+                '[' => open.push("]"),
+                '{' => open.push("}"),
+                ')' | ']' | '}' => {
+                    if open.is_empty() || open[open.len() - 1] != text[i..i + 1] { break }
+                    let _ = try open.pop()
+                    if open.is_empty() || is_head && b == ']' && open.len() == 1 {
+                        i += 1
+                        break
+                    }
+                },
+                _ => (),
+            }
+        }
+        i += 1
+    }
+    let end = std.num.min(i, text.len())
+    let out = "${text[..end]}${if in_text { "\"" } else { "\n" }}"
+    while (try open.pop()).ok() is .Some(b) { out.push(b) }
+    out
+}
+
+/// `before` has the names from the last time, for a file whose `ns` has a mistake now.
+priv fn names_in(path: str, text: str, before: Option<FileNames>) -> FileNames {
+    let forms = read_loose(text)
+    let head: Head = if (try read_head(forms)).ok() is .Some(h) { h.clone() } else if before is .Some(k) { k.head.clone() } else { blank_head(name_of_ns(forms)) }
+    file_names(path, forms, head)
+}
+
+priv fn blank_head(name: str) -> Head { Head { name: name.clone(), path: (try path(name, Pos { line: 1, col: 1 })).ok() ?? "", aliases: [], needed: [] } }
+
+/// The name in a `ns` form that has a mistake after it, or empty.
+priv fn name_of_ns(forms: Vec<Form>) -> str {
+    if !forms.is_empty() && head_name(forms[0]) == "ns" && forms[0].kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) { name.clone() } else { "" }
+}
+
+/// The names in `forms`, which can have a `require` or an `ns` in the middle, as the lines of a REPL do. The last definition of a name counts.
+priv fn file_names(path: str, forms: Vec<Form>, head: Head) -> FileNames {
+    let out = FileNames { head: head.clone(), names: [], keys: [], uses: [] }
+    let places: Map<str, u64> = Map.new()
+    let keys: std.Set<str> = std.Set.new()
+    let words: std.Set<str> = std.Set.new()
+    for f in forms {
+        if is_require(f) {
+            add_aliases(mut out.head, f)
+            continue
+        }
+        for n in names_of(f) {
+            let new = Named { ns: head.name.clone(), file: path.clone(), ..n.clone() }
+            if places.lookup(n.name) is .Some(i) { out.names[i] = new } else {
+                places.insert(n.name.clone(), out.names.len())
+                out.names.push(new)
+            }
+        }
+        note_used(f, mut keys, mut words)
+    }
+    out.keys = [full for k in keys.items() if full_key(out.head, k) is .Some(full)]
+    let uses: std.Set<str> = std.Set.new()
+    for a in out.head.aliases { let _ = uses.insert(if a.is_name { a.out[..last_cut(a.out)].clone() } else { a.out.clone() }) }
+    for w in words.items() { if space_of(out.head.aliases, w) is .Some(space) { let _ = uses.insert(space.clone()) } }
+    out.uses = uses.items()
+    out
+}
+
+/// Adds the short names of a `require` or an `ns` that are not there yet.
+priv fn add_aliases(mut head: Head, f: Form) {
+    let more = blank_head(head.name)
+    if head_name(f) == "ns" { more = (try read_head([f.clone()])).ok() ?? more } else {
+        let _: Option<()> = try { read_require(mut more, require_clause(f)?)? }
+    }
+    for a in more.aliases { if !head.aliases.any({ o => o.name == a.name }) { head.aliases.push(a.clone()) } }
+    for n in more.needed { if !head.needed.contains(n) { head.needed.push(n.clone()) } }
+}
+
+/// `app.main/circle` for `:circle`, which is `::circle` in the code. `.None` when its short name stands for nothing.
+priv fn full_key(head: Head, key: str) -> Option<str> {
+    if !key.starts_with(":") { return .Some(key.clone()) }
+    if !key.contains("/") && head.name.is_empty() { return .None }
+    let .Some(f) = (try with_own_keys(Form { at: Pos { line: 1, col: 1 }, kind: .Key(key.clone()) }, head)).ok() else { return .None }
+    if f.kind is .Key(full) { .Some(full.clone()) } else { .None }
+}
+
+/// All keywords in `f`, and all names that have a `/` or a `.` in them.
+priv fn note_used(f: Form, mut keys: std.Set<str>, mut words: std.Set<str>) {
+    match f.kind {
+        .Key(k) => if k != "-" { let _ = keys.insert(k.clone()) },
+        .Sym(name) => if last_cut(name) < name.len() { let _ = words.insert(name.clone()) },
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { note_used(x, mut keys, mut words) } },
+        _ => (),
+    }
+}
+
+/// All names that `f` defines.
+priv fn names_of(f: Form) -> Vec<Named> {
+    if is_extension(f) { return [] }
+    let .Some(name) = defines(f) else { return [] }
+    let .List(xs) = f.kind else { return [] }
+    let from: u64 = 2
+    while from < xs.len() && xs[from].kind is .Text(_) { from += 1 }
+    let texts = [if xs[i].kind is .Text(t) { t.clone() } else { "" } for i in 2..from]
+    let own = Named {
+        ns: "", name: name.clone(), kind: "function", lists: [], doc: std.text.join(texts, "\n"), code: "", file: "",
+        line: f.at.line.to_u64(), column: f.at.col.to_u64(),
+    }
+    let params: Vec<Vec<Form>> = [if l.kind is .List(ys) { ys.clone() } else { [] } for l in lists_of(xs, from)]
+    if params.is_empty() && from < xs.len() { params.push([xs[i].clone() for i in from..xs.len()]) }
+    match head_name(f) {
+        "defn" => [with_lists(own, params)],
+        "defmacro" => [Named { kind: "macro", ..with_lists(own, params) }],
+        "defmulti" => [if from < xs.len() && head_name(xs[from]) == "fn" && xs[from].kind is .List(ys) { with_lists(own, [[ys[i].clone() for i in 1..ys.len()]]) } else { Named { lists: ["[x & more]"], ..own.clone() } }],
+        "defmethod" => [],
+        "defprotocol" => {
+            let out = [Named { kind: "var", ..own.clone() }].to_vec()
+            for i in from..xs.len() {
+                let .List(ys) = xs[i].kind else { continue }
+                if head_name(xs[i]).is_empty() { continue }
+                let lists = [bare_list(y) for y in ys if y.kind is .Vector(_)]
+                let doc: str = if ys[ys.len() - 1].kind is .Text(t) { t.clone() } else { "" }
+                out.push(Named { name: head_name(xs[i]), lists: move lists, doc: move doc, line: xs[i].at.line.to_u64(), column: xs[i].at.col.to_u64(), ..own.clone() })
+            }
+            out
+        },
+        "defrecord" => {
+            let fields: str = if from < xs.len() { bare_list(xs[from]) } else { "[]" }
+            [Named { kind: "class", doc: "A record with the fields `${fields}`.", ..own.clone() }, Named { name: "->${name}", lists: [fields.clone()], doc: "Makes a `${name}` from the values of its fields.", ..own.clone() },
+             Named { name: "map->${name}", lists: ["[m]"], doc: "Makes a `${name}` from a map.", ..own.clone() }]
+        },
+        "defstruct" => {
+            let fields: str = if from < xs.len() { bare_list(xs[from]) } else { "[]" }
+            [Named { kind: "class", lists: ["[{:keys ${fields}}]"], doc: with_types(params, own.doc), ..own.clone() }]
+        },
+        "defenum" => {
+            let out = [Named { kind: "class", ..own.clone() }].to_vec()
+            for i in from..xs.len() {
+                if xs[i].kind is .Sym(v) { out.push(Named { name: "${name}/${v}", kind: "var", ..own.clone() }) }
+                if xs[i].kind is .List(ys) && ys.len() > 1 { out.push(with_lists(Named { name: "${name}/${head_name(xs[i])}", ..own.clone() }, [[ys[1].clone()]])) }
+            }
+            out
+        },
+        "defservice" => {
+            let out = [Named { kind: "class", ..own.clone() }].to_vec()
+            for i in from..xs.len() {
+                if xs[i].kind is .List(ys) && ys.len() > 1 {
+                    out.push(with_lists(Named { name: "${name}/${head_name(xs[i])}", line: xs[i].at.line.to_u64(), column: xs[i].at.col.to_u64(), ..own.clone() }, [[ys[k].clone() for k in 1..ys.len()]]))
+                }
+            }
+            out
+        },
+        "deftype" | "deflayer" => [Named { kind: "class", doc: cut_text(form_text(f)), ..own.clone() }],
+        _ if defines_function(f) => names_of(without_def(f)),
+        _ => [Named { kind: "var", ..own.clone() }],
+    }
+}
+
+/// `own` with its lists of parameters. When they have types or rules, these are the first lines of its text.
+priv fn with_lists(own: Named, params: Vec<Vec<Form>>) -> Named {
+    Named { lists: [bare_list(xs[0]) for xs in params if !xs.is_empty()], doc: with_types(params, own.doc), ..own.clone() }
+}
+
+priv fn with_types(params: Vec<Vec<Form>>, doc: str) -> str {
+    let out = [head_text(xs, 0) for xs in params if !xs.is_empty() && head_text(xs, 0) != "(${bare_list(xs[0])})"]
+    if !doc.is_empty() { out.push(doc.clone()) }
+    std.text.join(out, "\n")
+}
+
+/// `[a b]` for `[a :- i64 b]`.
+priv fn bare_list(f: Form) -> str { if f.kind is .Vector(xs) { "[${texts(without_types(xs))}]" } else { "[]" } }
+
+/// True when `name` can become from `part`, as in the server of Clojure: `m-i` and `mi` are short for `map-indexed`.
+priv fn fits(part: str, name: str) -> bool {
+    let i: u64 = 0
+    let skips = false
+    if !part.is_empty() && (name.is_empty() || part.byte(0) != name.byte(0)) { return false }
+    for k in 0..name.len() {
+        if i == part.len() { return true }
+        let b = name.byte(k)
+        // Each part of the name after a `-` is a new chance.
+        if b == '-' { skips = false; if part.byte(i) == b { i += 1 } } else if !skips && b == part.byte(i) { i += 1 } else { skips = true }
+    }
+    i == part.len()
+}

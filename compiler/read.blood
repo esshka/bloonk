@@ -48,8 +48,11 @@ priv struct Cursor {
 }
 
 /// Reads every form in `text`.
-pub fn read(text: str) -> Vec<Form> fails { Error } {
-    let c = Cursor { i: 0, at: Pos { line: 1, col: 1 } }
+pub fn read(text: str) -> Vec<Form> fails { Error } { read_from(text, 1)? }
+
+/// The same for a part of a file that starts at `line`.
+priv fn read_from(text: str, line: u32) -> Vec<Form> fails { Error } {
+    let c = Cursor { i: 0, at: Pos { line, col: 1 } }
     if text.starts_with("#!") { skip_line(text, mut c) }
     let forms: Vec<Form> = []
     loop {

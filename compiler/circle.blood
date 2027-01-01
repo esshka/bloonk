@@ -42,7 +42,7 @@ priv fn generate_all(outlines: Vec<Translated>, has_threads: bool, noted: Option
     let folder = out[0].source.folder
     if out.any({ t => t.emitted.text.contains("bloonk.data.") }) { write_runtime(folder, !has_threads, out.any({ t => t.emitted.text.contains("${RUN_GUEST}(") }))? }
     for i in 0..out.len() {
-        try { check_library(folder, out[i].module.at, out[i].emitted.text)? } catch { Error { at, message } => fail Wrong { file: i, at, message }, _ => ? }
+        try { check_parts(folder, out[i].module.at, out[i].emitted.text)? } catch { Error { at, message } => fail Wrong { file: i, at, message }, _ => ? }
     }
     for t in out { std.sys.Fs.write_atomic(t.made, t.emitted.text)? }
     (move out, true)

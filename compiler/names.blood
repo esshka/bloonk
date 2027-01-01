@@ -124,7 +124,7 @@ priv fn path(name: str, at: Pos) -> str fails { Error } {
 }
 
 /// `t/trim` is `std.text.trim` when the file has `[std.text :as t]`.
-priv fn unalias(aliases: Vec<Alias>, name: str) -> str {
+priv fn plain_path(aliases: Vec<Alias>, name: str) -> str {
     let slash = name.find("/") ?? name.len()
     let out = name.replace("/", ".")
     let rest = out[std.num.min(slash, out.len())..].clone()
@@ -132,17 +132,17 @@ priv fn unalias(aliases: Vec<Alias>, name: str) -> str {
         if a.is_name && a.name == name[..slash] { out = "${a.out}${rest}" }
         if !a.is_name && a.name == name[..slash] && slash < name.len() { out = "${a.out}${rest}" }
     }
+    out
+}
+
+/// The same with the names that the runtime gives to Clojure's functions.
+priv fn unalias(aliases: Vec<Alias>, name: str) -> str {
+    let out = plain_path(aliases, name)
     if out == "Val" || out.starts_with("Val.") { return "bloonk.data.${out}" }
     if out == "Chan" && aliases.any({ a => a.out.starts_with(ASYNC) }) { return CHAN.clone() }
     if out == "Thread.sleep" { return "bloonk.data.sleep" }
-    if out == "clojure.edn.read-string" { "bloonk.data.read_edn" } else { string_home(out) }
+    library_home(out)
 }
-
-/// `bloonk.data.string_join` is `clojure.string/join`.
-priv fn string_word(path: str) -> str { if path.starts_with(STRING_HOME) { "clojure.string/${bloonk.data.clojure_name(path[STRING_HOME.len()..].clone())}" } else { path.clone() } }
-
-/// `clojure.string.join` is `bloonk.data.string_join`.
-priv fn string_home(path: str) -> str { if path.starts_with(STRING) { "${STRING_HOME}${path[STRING.len()..]}" } else { path.clone() } }
 
 priv const STRING: str = "clojure.string."
 priv const STRING_HOME: str = "bloonk.data.string_"

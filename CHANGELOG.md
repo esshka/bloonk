@@ -7,6 +7,39 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Use more libraries of Clojure: all of `clojure.set`, `clojure.walk` with `postwalk` and `keywordize-keys`, `clojure.data/diff`, `clojure.math`, and `pprint` and `print-table` of `clojure.pprint`. They work in programs, in the REPL, on the website, in a `sandbox` and in Blood files. The [guide](GUIDE.md#other-libraries-of-clojure) has the names and the rules.
+- Use `testing` and `are` in tests: `[clojure.test :refer [deftest is testing are]]`.
+- Write `[clojure.set :refer :all]`, and `(:require clojure.set)` with no brackets.
+- Use `namespace` and `list?`.
+- Give `clojure.edn/read-string` a value for an empty text: `(edn/read-string {:eof x} text)`. It works on the website too.
+- Give a typed set, such as a `(Set i64)`, to functions for plain data.
+- Your editor completes names, and shows what a function takes and does. It knows your files, Clojure, Bloonk and the code of Blood, and it can jump to a function. It answers also while your code runs, and when the file has a mistake. `bloonk nrepl` and `bloonk dev` have the messages `completions`, `lookup`, `complete`, `info`, `eldoc`, `ns-list` and `classpath` for that. The [guide](GUIDE.md#editors) says which editors work.
+- Vim with fireplace can connect.
+- Ask what a name does, in the REPL, with `bloonk eval` and on the website: `(doc reduce)` has the parameters, a short text and an example for each name of Clojure, its libraries and Bloonk. It also knows Blood: `(doc std.sys.Fs/read_text)`.
+- Look for names: `(apropos "sort")`, `(find-doc "lazy")` and `(dir clojure.set)`.
+- Complete names with the Tab key, in `bloonk repl` on macOS and on the website.
+
+### Changed
+
+- `(name :a/b)` is `"b"`, as in Clojure. Before, it was `"a/b"`. If your code needs both parts, use `namespace` too, or `(subs (str k) 1)`.
+- When a library or one of its names is not there, the error lists the ones that are. For `(set/union a b)` with no `:require`, it says what to add.
+- The error for a name that nobody defined in `(doc name)` says how to look for it.
+
+### Fixed
+
+- A `condp` with a long function and many tests cannot fill the program around a `sandbox` any more.
+- On plain data, `(rem x -1)` and `(mod x -1)` are 0 for the smallest number too. Before, they failed.
+- `(println (println 1))` shows `nil` for the inner call, and `(str (println 1))` is an empty text. Before, both showed `()` in a compiled program.
+- On the website and in a `sandbox`, your function can have a name such as `whole'`. Before, it could take the place of code of Bloonk.
+- A function of Clojure shows its own name as a value: `#<map-indexed>`, and not `#<bloonk.data.core_map_indexed>`.
+- `[clojure.edn :refer [read-string]]` works. Before, Blood refused the call.
+- The story after a failure goes through a `fn` that calls a function such as `group-by`. Before, it ended at the function around it.
+- `(callers f)` does not list a local with the same name in a `for`, a `when-let`, a method and some other forms.
+- `(source f)` and `(callers f)` find a function of a protocol and a function such as `->Circle`, and `callers` lists the methods for it. Before, they said that it is not defined.
+- For code in a template of a macro, `(callers f)` shows the line of the template. Before, it showed `(bloonk-quote f)`.
+
 ## [0.34.0] - 2027-01-01
 
 ### Security

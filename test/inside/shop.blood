@@ -110,6 +110,12 @@ pub fn told(n: i64) -> str { told_code(n) }
 @derive(Code)
 pub fn mixed(n: i64) -> i64 needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad } { mixed_code(n)? }
 
+/// (let [rows (set/join (set orders) #{{:id 1 :name "tea"}} {:item :id})]
+///   (pp/print-table [:name :count] rows)
+///   (pp/pprint (walk/keywordize-keys {"rows" (count rows) "size" (math/sqrt 9)})))
+@derive(bloonk.Code)
+pub fn show_orders(orders: bloonk.data.Val) needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad } { show_orders_code(orders)? }
+
 test "types" {
     let ann = User { name: "Ann", age: 41 }
     assert fib(20) == 6765 && older(ann) == User { name: "Ann", age: 42 } && born("Al", "Bo").name == "Al Bo"
@@ -135,4 +141,5 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad }
     show_all([2, 3])?
     let _ = mixed(4)?
     std.sys.Stdio.write_out("${mixed(-4)?}\n")?
+    show_orders(bloonk.data.read_edn("[{:item 1 :count 2}]")?)?
 }

@@ -15,7 +15,7 @@ priv fn check_brackets(forms: Vec<Form>, most: u64) fails { Error } {
 }
 
 /// Forms that run before some other form, with their names.
-priv struct Flat { names: Vec<Form>, made: u64, core: bloonk.data.Val }
+priv struct Flat { names: Vec<Form>, made: u64, core: bloonk.data.Val, aliases: Vec<Alias> }
 
 priv fn form_depth(f: Form) -> u64 {
     match f.kind {
@@ -73,6 +73,7 @@ priv fn flat_part(mut w: Flat, f: Form) -> Form fails { Error } {
         let new = expand_core(w.core, f)?
         return flat_part(mut w, new)?
     }
+    if library_call(w.core, w.aliases, f)? is .Some(new) { return flat_part(mut w, new)? }
     let xs = match f.kind {
         .List(xs) => xs,
         .Vector(xs) => return Form { at: f.at, kind: .Vector(flat_all(mut w, xs, 0)?) },

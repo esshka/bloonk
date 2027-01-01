@@ -2,7 +2,7 @@
 namespace bloonk
 
 priv const LOOKED: str = """
-    (ns shop.main (:require [shop.tools :as t :refer [half]]))
+    (ns shop.main (:require [shop.tools :as t :refer [half]] [std.sys.Fs :as fs]))
 
     ; What one costs.
     (defn price "What one costs." [item]
@@ -15,6 +15,7 @@ priv const LOOKED: str = """
     (defn many ([a] (price a)) ([a b] [(price a) {:b (price b)}]))
     (defn other [price] (inc price))
     (deftest prices (is (= (price {:total 6 :count 2}) 3)))
+    (defn shown [all] (for [price all] (str price)))
     """
 
 priv fn page(shown: str, text: str) -> Page fails { Error } {
@@ -24,10 +25,12 @@ priv fn page(shown: str, text: str) -> Page fails { Error } {
 
 priv fn looked(line: str) -> str {
     try {
-        let pages = [page("main.bloonk", LOOKED)?, page("lib/tools.bloonk", "(ns shop.tools (:require [shop.main :as m]))\n(defn half [x] (quot (m/price x) 2))\n(def-x)")?].to_vec()
+        let pages = [page("main.bloonk", LOOKED)?, page("lib/tools.bloonk", "(ns shop.tools (:require [shop.main :as m]))\n(defn half [x] (quot (m/price x) 2))\n(defservice Notes (save [k :- str v]))\n(def-x)")?].to_vec()
         let group = read(line)?
+        let blood: Map<str, Vec<Named>> = Map.new()
+        blood.insert("std.sys.Fs", service_names("std.sys.Fs", "pub service std.sys.Fs {\n    /// All of a file.\n    fn read_text(path: str) -> str fails { std.sys.IoError };\n}"))
         let .Some((word, name)) = look_of(group, pages[0].forms)? else { return "no look" }
-        look(group[0].at, word, name, pages)?
+        look(group[0].at, word, name, pages, blood)?
     } catch { Error { message, .. } => "refused: ${message}" }
 }
 
@@ -56,9 +59,103 @@ test "who uses a function" {
 }
 
 test "names that have no code here" {
-    assert looked("(source map)") == "refused: `map` is from Clojure, and works as it does there"
+    assert looked("(source map)") == "refused: `map` is from Clojure, and works as it does there: `(doc map)` says what it does"
     assert looked("(doc std.text/trim)").contains("use `blood show std.text.trim`")
-    assert looked("(callers nope)") == "refused: `nope` is not defined here"
+    assert looked("(callers nope)") == "refused: `nope` is not defined here: `(apropos \"nope\")` looks for it"
+    assert looked("(source defservice)").contains("a part of Bloonk")
     assert looked("(source 1)") == "refused: write this as `(source name)`"
     assert looked("(price 1)") == "no look"
+}
+
+test "what a name of Clojure does" {
+    assert looked("(doc map)").starts_with("clojure.core/map\n([f])\n([f xs])\n([f xs & more])\n  Calls `f`")
+    assert looked("(doc map)").ends_with("\n  (map inc [1 2 3]) => [2 3 4]")
+    assert looked("(doc map)") == looked("(clojure.repl/doc map)") && looked("(doc map)") == looked("(doc clojure.core/map)")
+    assert looked("(doc if)").contains("\n  special form\n") && looked("(doc when)").contains("\n  macro\n")
+    assert looked("(doc clojure.string/join)").starts_with("clojure.string/join\n([xs])\n([between xs])\n")
+    assert looked("(doc \"map\")") == "refused: write this as `(doc name)`"
+}
+
+/// The answer in a file with some libraries.
+priv fn in_libraries(word: str, name: str) -> str {
+    try {
+        let file = page("a.bloonk", "(ns a (:require [clojure.set :as s :refer [union]] [clojure.math :refer :all] [clojure.edn :as edn]))")?
+        look(Pos { line: 1, col: 1 }, word, name, [file].to_vec(), Map.new())?
+    } catch { Error { message, .. } => "refused: ${message}" }
+}
+
+test "the libraries of Clojure" {
+    for (name, want) in [("s/union", "clojure.set/union\n([])\n([a])"), ("union", "clojure.set/union\n"), ("clojure.set/union", "clojure.set/union\n"), ("sqrt", "clojure.math/sqrt\n([x])\n"), ("PI", "clojure.math/PI\n  The number"), ("edn/read-string", "clojure.edn/read-string\n([s])\n"),
+        ("clojure.test/are", "clojure.test/are\n([names test & values])\n  macro\n"), ("s", "clojure.set\n  A library of Clojure: `(dir clojure.set)`"), ("clojure.core.async", "clojure.core.async\n  A library")] {
+        assert in_libraries("doc", name).starts_with(want)
+    }
+    for (name, want) in [("s/unoin", "`clojure.set` has no `unoin` in Bloonk: `(dir clojure.set)` shows its names"), ("clojure.set/union'", "`clojure.set` has no `union'` in Bloonk"), ("walk/walk", "`walk/walk` needs `(require '[clojure.walk :as walk])` before it"),
+        ("clojure.zip/next", "`clojure.zip` is not in Bloonk yet"), ("clojure.zip", "`clojure.zip` is not in Bloonk yet"), ("are", "`(apropos \"are\")` looks for it")] {
+        assert in_libraries("doc", name).starts_with("refused: ") && in_libraries("doc", name).contains(want) && !in_libraries("doc", name).contains("bloonk.data")
+    }
+    assert in_libraries("dir", "s").starts_with("difference\nindex\n") && in_libraries("dir", "clojure.zip").starts_with("refused: `clojure.zip` is not in Bloonk yet")
+    assert in_libraries("source", "s/union").starts_with("refused: `s/union` is from Clojure")
+    // The private functions have a `'` in their names.
+    assert looked("(apropos \"'\")") == "()" && looked("(apropos \"union\")") == "(clojure.set/union)" && !looked("(find-doc \"\")").contains("bloonk.data")
+}
+
+test "a namespace, and the words of the REPL" {
+    assert looked("(doc t)") == "shop.tools\n  lib/tools.bloonk:1" && looked("(doc shop.main)") == "shop.main\n  main.bloonk:1"
+    assert looked("(doc doc)") == looked("(doc clojure.repl/doc)") && looked("(doc doc)").starts_with("clojure.repl/doc\n([name])\n")
+}
+
+test "names that have no form of their own" {
+    assert looked("(doc t/Notes.save)") == "shop.tools/Notes/save\n  ([k :- str v])\n  lib/tools.bloonk:3"
+    assert looked("(doc fs/read_text)") == "std.sys.Fs/read_text\n  fn read_text(path: str) -> str fails { std.sys.IoError }\n  All of a file."
+    assert looked("(doc fs/read-text)") == looked("(doc std.sys.Fs/read_text)")
+}
+
+test "a session with no file knows the names of all files" {
+    let pages = [page("", "(ns user)")?, page("main.bloonk", LOOKED)?].to_vec()
+    let at = Pos { line: 1, col: 1 }
+    assert look(at, "doc", "price", pages, Map.new())? == looked("(doc price)")
+    assert needed_blood("doc", "fs/read_text", pages) == .Some("std.sys.Fs") && needed_blood("doc", "map", pages) is .None
+}
+
+test "lists of names" {
+    assert looked("(dir t)") == "Notes\nNotes/save\nhalf" && looked("(dir shop.tools)") == looked("(dir t)")
+    assert looked("(dir fs)") == "read_text"
+    assert looked("(dir clojure.string)").contains("\njoin\n") && looked("(dir nope)").contains("no namespace `nope`")
+    assert looked("(apropos \"sort\")") == "(clojure.core/sort clojure.core/sort-by)" && looked("(apropos ric)") == "(shop.main/price shop.main/prices)"
+    assert looked("(apropos \"zzz\")") == "()" && looked("(apropos 1)") == "refused: write this as `(apropos \"text\")`"
+    assert looked("(find-doc \"WHAT one\")") == "shop.main/price\n([item])\n  What one costs.\n  main.bloonk:4"
+    assert looked("(find-doc #\"What \\w+ costs\")") == looked("(find-doc \"what one\")") && looked("(apropos #\"^sort\")") == "(clojure.core/sort clojure.core/sort-by)"
+    assert looked("(apropos #\"(\")").starts_with("refused: ")
+    assert looked("(find-doc \"zzz\")") == "nothing here has this text"
+}
+
+test "a pattern that fits an empty part" {
+    let all = looked("(apropos \"\")")
+    for pattern in ["x*", "$", "", "^"] { assert looked("(apropos #\"${pattern}\")") == all }
+}
+
+test "a function of the user has the word" {
+    let old = read("(ns a) (defn dir [x] x)") ?? []
+    assert (look_of(read("(dir 1)") ?? [], old) ?? .None) is .None
+    assert (look_of(read("(clojure.repl/dir a)") ?? [], old) ?? .None) == .Some(("dir", "a"))
+}
+
+priv fn told_about(pages: Vec<Page>, word: str, name: str) -> str { (try look(Pos { line: 1, col: 1 }, word, name, pages, Map.new())).ok() ?? "refused" }
+
+test "methods in other files" {
+    let texts = [
+        ("main.bloonk", "(ns a.main (:require [a.shapes :as s :refer [label]] [a.squares :as q]))\n(prefer-method s/area ::s/x ::y)\n(defn show [x] (str (label x) (s/area x) (q/label 1)))\n(defn boxed [label] (reify s/Named (label [_] label) (size [_ n] n)))"),
+        ("shapes.bloonk", "(ns a.shapes)\n(defmulti area :shape)\n(defprotocol Named (label [x]) (size [x n]))\n(defrecord Dot [n])\n(defmacro named [x] `(reify Named (label [_#] ~x)))"),
+        ("squares.bloonk", "(ns a.squares (:require [a.shapes :as s]))\n(defmethod s/area :square [x] 1)\n(defn label [x] x)\n(extend-type s/Dot s/Named (label [_] (label 2)))\n(extend-protocol s/Named nil (label [_] 0) s/Dot (size [_ n] n))\n(defn dots [] (map s/->Dot [1]))"),
+    ]
+    let pages = [page(shown, text)? for (shown, text) in texts]
+    assert told_about(pages, "callers", "s/area") == "main.bloonk:2  s/area  (prefer-method s/area ::s/x ::y)\nmain.bloonk:3  show  (s/area x)\nsquares.bloonk:2  s/area  (defmethod s/area :square [x] 1)"
+    // `a.squares` has a function with the same name, and it is another one.
+    assert told_about(pages, "callers", "label") == "main.bloonk:1  ns  (:require [a.shapes :as s :refer [label]] [a.squares :as q])\nmain.bloonk:3  show  (label x)\nmain.bloonk:4  boxed  (label [_] label)\nshapes.bloonk:5  named  (defmacro named [x] `(reify Named (label [_#] ~x)))\nsquares.bloonk:4  s/Dot  (label [_] (label 2))\nsquares.bloonk:5  s/Named  (label [_] 0)"
+    assert told_about(pages, "callers", "q/label") == "main.bloonk:3  show  (q/label 1)\nsquares.bloonk:4  s/Dot  (label 2)"
+    assert told_about(pages, "callers", "s/size") == "main.bloonk:4  boxed  (size [_ n] n)\nsquares.bloonk:5  s/Named  (size [_ n] n)"
+    assert told_about(pages, "callers", "s/->Dot") == "squares.bloonk:6  dots  (map s/->Dot [1])"
+    assert told_about(pages, "source", "s/area") == "; shapes.bloonk:2\n(defmulti area :shape)" && told_about(pages, "source", "label") == "; shapes.bloonk:3\n(defprotocol Named (label [x]) (size [x n]))"
+    assert told_about(pages, "doc", "s/size") == "a.shapes/size\n([x n])\n  shapes.bloonk:3" && told_about(pages, "doc", "s/area") == "a.shapes/area\n  shapes.bloonk:2"
+    assert told_about(pages, "apropos", "area") == "(a.shapes/area)"
 }

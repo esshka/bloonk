@@ -24,8 +24,26 @@ priv struct Answered {
     is_open: bool
 }
 
+/// The start of a name, for the Tab key.
+@derive(std.Json)
+priv struct Word { part: str, session: str }
+
+/// The `tab_lines` of the names that can stand there, and that work on the page.
+priv fn page_names(w: Word) -> Vec<str> {
+    let x = new_names()
+    let own = names_in("", if w.session.is_empty() { "(ns user)\n" } else { w.session }, .None)
+    let aliases = own.head.aliases.clone()
+    x.files.insert("", own)
+    let at = Pos { line: 1, col: 1 }
+    tab_lines(w.part, [n.name.clone() for n in offers(x, "user", w.part, true) if n.kind == "keyword" || n.kind == "namespace" || (try refuse(list(at, [sym(at, n.name)]), true, aliases)) is .Ok(_)])
+}
+
 /// Answers the text of one `Asked` with the text of one `Answered`.
 pub fn answer_text(text: str) -> str fails { std.json.Bad } {
+    if text.starts_with("{\"part\"") {
+        let word: Word = std.json.decode(text)?
+        return std.json.encode(page_names(word))
+    }
     let asked: Asked = std.json.decode(text)?
     std.json.encode(answer_line(asked))
 }
@@ -106,6 +124,11 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
     let parts = line_parts(mine)
     if part >= parts.len() { return false }
     let group = parts[part].clone()
+    if look_of(group, old)? is .Some((word, name)) {
+        let page = Page { shown: "an earlier line", below: [], text: session.clone(), forms: latest(read(session)?), head: read_head(with_new(old, [], "user")?)? }
+        out.push("${look(group[0].at, word, name, [page].to_vec(), Map.new())?}\n${if word == "apropos" { "" } else { "nil\n" }}")
+        return true
+    }
     let whole = with_new(old, group, "user")?
     let aliases = read_head(whole)?.aliases
     for f in group { refuse(f, true, aliases)? }
@@ -159,13 +182,15 @@ priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>, why: str = "needs the
     match f.kind {
         .Vector(items) if is_channel_params(items) => (),
         .Key(k) if k == "-" => fail problem(f.at, "a type ${why}"),
+        // Its rows and its test can make code of any size, and `is` is not here.
+        .Sym(name) if library_macro(aliases, name) == "are'" => fail problem(f.at, "`${name}` ${why}"),
         // A `` ` `` becomes calls of `bloonk.data`.
-        .Sym(name) if name.len() > 1 && name != "clojure.lang.ExceptionInfo" && kind_name(name) is .None && !name.starts_with("bloonk.data/") && !is_task_word(name) && async_name(aliases, name) is .None && !unalias(aliases, name).starts_with(STRING_HOME) && !(name.ends_with(".") && is_upper(name)) && (name.contains("/") || name.contains(".")) => fail problem(f.at, "`${name}` ${why}"),
+        .Sym(name) if name.len() > 1 && name != "clojure.lang.ExceptionInfo" && kind_name(name) is .None && !name.starts_with("bloonk.data/") && !is_task_word(name) && async_name(aliases, name) is .None && !unalias(aliases, name).starts_with(STRING_HOME) && library_word(aliases, name) is .None && !(name.ends_with(".") && is_upper(name)) && (name.contains("/") || name.contains(".")) => fail problem(f.at, if missing_library(name).is_empty() { "`${name}` ${why}" } else { "`${name}` needs `(require '${missing_library(name)})` before it" }),
         .List(items) => {
             if is_quoted(f) { return }
             let head = head_name(f)
             if is_top && head == "require" && require_clause(f)?.kind is .List(libs) {
-                let is_text = for i in 1..libs.len() { if !(libs[i].kind is .Vector(xs) && !xs.is_empty() && (is_sym(xs[0], "clojure.string") || is_sym(xs[0], ASYNC))) { break false } } else { true }
+                let is_text = for i in 1..libs.len() { if !(libs[i].kind is .Vector(xs) && !xs.is_empty() && xs[0].kind is .Sym(ns) && (ns == ASYNC || !library_names(ns).is_empty())) { break false } } else { true }
                 if is_text { return }
             }
             match head {
@@ -304,13 +329,18 @@ priv const WITH: str = "sort-with'"
 /// Makes the code of each function of `core/functions.bloonk` that `forms` need, and of the ones that these need.
 priv fn load_core(mut g: Program, forms: Vec<Form>) fails { Error } {
     // Each function starts on a line of its own. Only the ones that are needed are read, because that takes time.
-    let all = (if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { "${CORE_FUNCTIONS}\n${TRAFFIC}" } else { CORE_FUNCTIONS }).split("\n(defn ")
     let chosen: Vec<Form> = []
     let used: Vec<str> = []
     for f in forms {
         note_names(f, mut used)
         note_steps(f, mut used)
     }
+    // A function of the user can have such a name too.
+    let libraries: Vec<str> = []
+    for f in forms { note_libraries(f, g.aliases, mut libraries) }
+    let has_library = !libraries.is_empty()
+    used.append_move(move libraries)
+    let all = "${CORE_FUNCTIONS}${if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { "\n${TRAFFIC}" } else { "" }}${if has_library { "\n${CORE_LIBRARIES}" } else { "" }}".split("\n(defn ")
     if g.aliases.any({ a => a.out.starts_with(ASYNC) }) { for name in ["pass_on'", "put_all'", "take_all'", "deal'", "collect'", "run_flow'", "one_flow'"] { used.push(name.clone()) } }
     if forms.any({ f => makes_lazy(f) }) { for name in LAZY_CODES { used.push(name.clone()) } }
     let is_in = [false for _ in all]
