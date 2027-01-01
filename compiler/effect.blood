@@ -1,0 +1,81 @@
+/// `(perform :name value ..)` and `(handle body (:name [value .. k] ..) ..)`. The code that has them runs in the machine, where
+/// the rest of the program can be a value: on the web page, and in a sandbox.
+namespace bloonk
+
+priv const PERFORM: str = "bloonk.data/perform"
+priv const HANDLE: str = "bloonk.data/handle"
+
+/// `(perform :read "a")` as `(bloonk.data/perform :read "a")`, and
+/// `(handle (f) (:read [path k] (k "")))` as `(bloonk.data/handle {:read (fn [path k] (k ""))} (fn [] (f)))`.
+priv fn effect_form(at: Pos, head: str, items: Vec<Form>) -> Option<Form> fails { Error } {
+    if head == "perform" {
+        if items.len() < 2 || !(items[1].kind is .Key(_)) { fail problem(at, "write this as `(perform :name value ..)`") }
+        return .Some(list(at, [if i == 0 { sym(at, PERFORM) } else { items[i].clone() } for i in 0..items.len()]))
+    }
+    if head != "handle" { return .None }
+    if items.len() < 3 { fail problem(at, "write this as `(handle body (:name [value k] ..) ..)`, where `k` is the rest of the program") }
+    let entries: Vec<Form> = []
+    for i in 2..items.len() {
+        let (name, params) = clause_of(items[i], "write this as `(:name [value k] ..)`, where `k` is the rest of the program")?
+        for e in entries { if e.kind is .Key(k) && k == name { fail problem(items[i].at, "`:${name}` is here twice") } }
+        if name == "return" && params.len() != 1 { fail problem(items[i].at, "write this as `(:return [value] ..)`") }
+        if params.is_empty() { fail problem(items[i].at, "the last parameter of `:${name}` is the rest of the program: `(:${name} [k] ..)`") }
+        entries.push(Form { at: items[i].at, kind: .Key(name) })
+        entries.push(clause_fn(items[i]))
+    }
+    .Some(list(at, [sym(at, HANDLE), Form { at, kind: .Map(entries) }, list(at, [sym(at, "fn"), Form { at, kind: .Vector([]) }, items[1].clone()])]))
+}
+
+priv fn is_effect(at: Pos, head: str, items: Vec<Form>) -> bool { (try effect_form(at, head, items)) is .Ok(.Some(_)) }
+
+/// `forms` with the calls for each `perform` and `handle`, after all macros. A program that uses one of `words` as a name of
+/// its own keeps it. With `println` in `words`, a `println` is an effect too.
+priv fn with_effects(forms: Vec<Form>, words: Vec<str>) -> Vec<Form> fails { Error } {
+    let free_words = [w.clone() for w in words if !forms.any({ f => has_name(f, w) })]
+    [opened_effects(f, free_words)? for f in forms]
+}
+
+/// True when `name` is somewhere in `f`, but not as the first name of a call.
+priv fn has_name(f: Form, name: str) -> bool {
+    let .List(items) | .Vector(items) | .Map(items) | .Set(items) = f.kind else { return false }
+    if is_quoted(f) { return false }
+    let from: u64 = if f.kind is .List(_) { 1 } else { 0 }
+    for i in 0..items.len() { if i >= from && is_sym(items[i], name) || has_name(items[i], name) { return true } }
+    false
+}
+
+priv fn opened_effects(f: Form, words: Vec<str>) -> Form fails { Error } {
+    if is_quoted(f) { return f.clone() }
+    let head = head_name(f)
+    if words.contains(head) && f.kind is .List(items) {
+        if head == "println" || head == PRINTLN {
+            let shown = list(f.at, [if i == 0 { sym(f.at, "bloonk.data/shown") } else { opened_effects(items[i], words)? } for i in 0..items.len()])
+            return list(f.at, [sym(f.at, PERFORM), Form { at: f.at, kind: .Key("println") }, shown])
+        }
+        if effect_form(f.at, head, items)? is .Some(call) { return opened_effects(call, words)? }
+    }
+    match f.kind {
+        .List(items) => list(f.at, [opened_effects(x, words)? for x in items]),
+        .Vector(items) => Form { at: f.at, kind: .Vector([opened_effects(x, words)? for x in items]) },
+        .Map(items) => Form { at: f.at, kind: .Map([opened_effects(x, words)? for x in items]) },
+        .Set(items) => Form { at: f.at, kind: .Set([opened_effects(x, words)? for x in items]) },
+        _ => f.clone(),
+    }
+}
+
+/// The name and the parameters of `(:name [a b] ..)`.
+priv fn clause_of(f: Form, shape: str) -> (str, Vec<Form>) fails { Error } {
+    let .List(xs) = f.kind else { fail problem(f.at, shape) }
+    if xs.len() < 2 { fail problem(f.at, shape) }
+    let .Key(name) = xs[0].kind else { fail problem(f.at, shape) }
+    let .Vector(params) = xs[1].kind else { fail problem(f.at, shape) }
+    (name.clone(), params.clone())
+}
+
+/// `(fn [a b] ..)` for `(:name [a b] ..)`
+priv fn clause_fn(f: Form) -> Form {
+    let .List(xs) = f.kind else { return f.clone() }
+    list(f.at, [if i == 0 { sym(f.at, "fn") } else { xs[i].clone() } for i in 0..xs.len()])
+}
+
+priv fn effect_name(f: Form) -> str { if f.kind is .Key(name) { name.clone() } else { "" } }

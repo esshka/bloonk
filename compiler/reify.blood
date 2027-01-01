@@ -1,0 +1,294 @@
+/// `reify`: a value with methods. Its code can use the locals around it, so they go into the value.
+///
+/// `(reify Shape (area [_] (* r r)))` in `mk` becomes `(bloonk.data/reified "demo.mk/reify-1" {:r r})`, and a type
+/// `(bloonk-reified mk/reify-1 [r] Shape (area [_] (* r r)))` at the top level, which `record.blood` opens like a record.
+namespace bloonk
+
+/// A type from `reify`. A session keeps the ones of its values in this form.
+priv const REIFIED: str = "bloonk-reified"
+
+/// A local that the code sees.
+priv struct Seen {
+    name: str
+    /// `:- T`, or nothing.
+    ty: Vec<Form>
+    /// How many `reify` are around the place that makes it.
+    level: u64
+    /// `atom`, `ref` or `failure` for a value that cannot go into another one.
+    cell: str
+}
+
+priv struct Lifter {
+    path: str
+    /// The name of the top-level form.
+    owner: str
+    count: u64
+    made: Vec<Form>
+    /// The locals from outside that each `reify` around the code uses.
+    held: Vec<Vec<str>>
+    /// `atom` and `ref`, when they are not functions of the user.
+    cells: Vec<str>
+    /// The short names of other files. In `set/union`, `set` is no local.
+    shorts: Vec<str>
+    /// The names in the `:types` of this function.
+    types: Vec<str>
+}
+
+/// The owner of all code that has no name.
+priv const NO_OWNER: str = "line"
+
+/// `forms`, after all macros, with each `reify` at the top level.
+priv fn lifted_types(forms: Vec<Form>) -> Vec<Form> fails { Error } {
+    if !forms.any({ f => has_call(f, "reify") }) || has_own(forms, "reify")? { return forms.clone() }
+    let head = read_head(forms)?
+    let home = head.path.clone()
+    let shorts = [a.name.clone() for a in head.aliases if !a.is_name]
+    let cells = [w.clone() for w in ["atom", "ref"] if !has_own(forms, w)?]
+    let out: Vec<Form> = []
+    let counts: Map<str, u64> = Map.new()
+    let known: Set<str> = Set.new()
+    for f in forms { if head_name(f) == REIFIED { let _ = known.insert(type_word(f)?) } }
+    for f in forms {
+        let owner: str = if f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) && head_name(f).starts_with("def") { last_part(name.replace("/", ".")) } else { NO_OWNER }
+        let l = Lifter { path: home.clone(), owner: owner.clone(), count: counts.lookup(owner) ?? 0, made: [], held: [], cells: cells.clone(), shorts: shorts.clone(), types: types_of(f) }
+        let new = lifted(mut l, f, [])?
+        counts.insert(owner, l.count)
+        for m in l.made { if known.insert(type_word(m)?) { out.push(m.clone()) } }
+        out.push(new)
+    }
+    out
+}
+
+/// The names in the option `:types` of a `defn`, which can have a list of its own for each number of values.
+priv fn types_of(f: Form) -> Vec<str> {
+    let out: Vec<str> = []
+    if f.kind is .List(xs) {
+        for x in xs {
+            if option_of(x, "types") is .Some(names) { note_names(names, mut out) }
+            if !lists_of([x.clone()], 0).is_empty() { out.append_move(types_of(x)) }
+        }
+    }
+    out
+}
+
+/// The types in `steps`, as text for the session, when `group` is a `def`: its value lives longer than the code of the line.
+/// `top` has the definitions of the session.
+priv fn kept_types(group: Vec<Form>, top: Vec<Form>, steps: Vec<Form>) -> str fails { Error } {
+    if !group.any({ f => head_name(f) == "def" }) || has_own(top, "reify")? { return "" }
+    let all = lifted_types([top[0].clone(), joined_list(top[0].at, [sym(top[0].at, "do")], steps.clone())])?
+    std.text.join(["${form_text(all[i])}\n" for i in 1..all.len() - 1], "")
+}
+
+/// True when `forms` have a function `name`, which then wins over the form with this name, as in Clojure.
+priv fn has_own(forms: Vec<Form>, name: str) -> bool fails { Error } {
+    top_names(forms).contains(name) || referred(read_head(forms)?.aliases, name) is .Some(_) || forms.any({ f => head_name(f) == VALUE && f.kind is .List(xs) && is_sym(xs[1], name) })
+}
+
+/// True when `f` has `(name ..)` somewhere.
+priv fn has_call(f: Form, name: str) -> bool {
+    match f.kind {
+        .List(xs) => !is_quoted(f) && (head_name(f) == name || xs.any({ x => has_call(x, name) })),
+        .Vector(xs) | .Map(xs) | .Set(xs) => xs.any({ x => has_call(x, name) }),
+        _ => false,
+    }
+}
+
+/// `seen` are the locals at this place. In a `reify`, this also finds the ones that the code uses.
+priv fn lifted(mut l: Lifter, f: Form, seen: Vec<Seen>) -> Form fails { Error } {
+    if is_quoted(f) || l.held.is_empty() && !has_call(f, "reify") { return f.clone() }
+    let kind: Kind = match f.kind {
+        .Sym(name) => {
+            note_use(mut l, name, seen)
+            return f.clone()
+        },
+        .Vector(xs) => .Vector(lifted_all(mut l, xs, 0, seen)?),
+        .Map(xs) => .Map(lifted_all(mut l, xs, 0, seen)?),
+        .Set(xs) => .Set(lifted_all(mut l, xs, 0, seen)?),
+        .List(xs) => {
+            let word = head_name(f)
+            // A local with the name of a form is a function here.
+            if word == "reify" && !seen.any({ s => s.name == word }) { return lifted_reify(mut l, f.at, xs, seen)? }
+            .List(if seen.any({ s => s.name == word }) { lifted_all(mut l, xs, 0, seen)? } else { lifted_form(mut l, word, xs, seen)? })
+        },
+        _ => return f.clone(),
+    }
+    Form { at: f.at, kind: move kind }
+}
+
+priv fn lifted_all(mut l: Lifter, xs: Vec<Form>, from: u64, seen: Vec<Seen>) -> Vec<Form> fails { Error } { [lifted(mut l, xs[i], seen)? for i in from..xs.len()] }
+
+/// The parts of `(word ..)`. Each form that gives names to values has its own way to write them.
+priv fn lifted_form(mut l: Lifter, word: str, xs: Vec<Form>, seen: Vec<Seen>) -> Vec<Form> fails { Error } {
+    let inner = seen.clone()
+    let level = l.held.len()
+    match word {
+        "let" | "loop" | "if-let" | "go-loop" if xs.len() > 1 => {
+            let .Vector(all) = xs[1].kind else { return lifted_all(mut l, xs, 0, seen)? }
+            let start = [xs[0].clone(), Form { at: xs[1].at, kind: .Vector(lifted_pairs(mut l, all, mut inner)?) }].to_vec()
+            // The last part of an `if-let` does not see the name.
+            for i in 2..xs.len() { start.push(lifted(mut l, xs[i], if word == "if-let" && i > 2 { seen } else { inner })?) }
+            start
+        },
+        "fn" => {
+            let from: u64 = if xs.len() > 1 && xs[1].kind is .Sym(_) { 2 } else { 1 }
+            if from == 2 { see(mut inner, xs[1], [], level) }
+            lifted_lists(mut l, xs, from, inner)?
+        },
+        "defn" | "defmacro" | "defproperty" => lifted_lists(mut l, xs, 2, seen)?,
+        "defmethod" => lifted_lists(mut l, xs, 3, seen)?,
+        "defrecord" | "extend-type" | "extend-protocol" | "deflayer" | "defmodel" => {
+            let out: Vec<Form> = []
+            for x in xs {
+                if x.kind is .Vector(params) { see_params(mut inner, params, level) }
+                out.push(if x.kind is .List(_) { lifted_method(mut l, x, inner)? } else if x.kind is .Map(options) { Form { at: x.at, kind: .Map(lifted_options(mut l, options, mut inner)?) } } else { x.clone() })
+            }
+            out
+        },
+        "catch" if xs.len() > 2 => {
+            see(mut inner, xs[2], [], level, "failure")
+            both([xs[i].clone() for i in 0..3], lifted_all(mut l, xs, 3, inner)?)
+        },
+        "match" if xs.len() > 1 => {
+            let out = [xs[0].clone(), lifted(mut l, xs[1], seen)?].to_vec()
+            for i in 2..xs.len() {
+                if i % 2 == 0 { out.push(xs[i].clone()); continue }
+                let arm = seen.clone()
+                let names: Vec<str> = []
+                match_names(xs[i - 1], mut names)
+                for n in names { see(mut arm, sym(xs[i].at, n), [], level) }
+                out.push(lifted(mut l, xs[i], arm)?)
+            }
+            out
+        },
+        // `(:read [path k] ..)`
+        "handle" | "sandbox" => [if x.kind is .List(ys) && ys.len() > 1 && ys[0].kind is .Key(_) && ys[1].kind is .Vector(_) { lifted_method(mut l, x, seen)? } else { lifted(mut l, x, seen)? } for x in xs],
+        _ => lifted_all(mut l, xs, 0, seen)?,
+    }
+}
+
+/// The bindings of a `let`. After it, `seen` has their names too.
+priv fn lifted_pairs(mut l: Lifter, all: Vec<Form>, mut seen: Vec<Seen>) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let ty = type_at(all, i + 1)
+        out.push(lifted_pattern(mut l, all[i], seen)?)
+        for x in ty { out.push(x.clone()) }
+        if i + 1 + ty.len() < all.len() { out.push(lifted(mut l, all[i + 1 + ty.len()], seen)?) }
+        let word = if i + 1 + ty.len() < all.len() { head_name(all[i + 1 + ty.len()]) } else { "" }
+        see(mut seen, all[i], ty, l.held.len(), if l.cells.contains(word) { word } else { "" })
+        i += 2 + ty.len()
+    }
+    out
+}
+
+/// The options of a layer: the names in its `:let` are for all of its functions.
+priv fn lifted_options(mut l: Lifter, options: Vec<Form>, mut seen: Vec<Seen>) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    for i in 0..options.len() {
+        out.push(if i % 2 == 1 && options[i - 1].kind is .Key(k) && k == "let" && options[i].kind is .Vector(all) { Form { at: options[i].at, kind: .Vector(lifted_pairs(mut l, all, mut seen)?) } } else { lifted(mut l, options[i], seen)? })
+    }
+    out
+}
+
+/// `(area [this] ..)`
+priv fn lifted_method(mut l: Lifter, f: Form, seen: Vec<Seen>) -> Form fails { Error } {
+    let .List(xs) = f.kind else { return f.clone() }
+    Form { at: f.at, kind: .List(lifted_lists(mut l, xs, 1, seen)?) }
+}
+
+/// `xs`, where `[x y] ..` or `([x] ..) ([x y] ..)` starts at `from` or after a text.
+priv fn lifted_lists(mut l: Lifter, xs: Vec<Form>, from: u64, seen: Vec<Seen>) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    for i in 0..xs.len() {
+        if i < from { out.push(xs[i].clone()); continue }
+        if xs[i].kind is .Vector(params) {
+            let inner = seen.clone()
+            see_params(mut inner, params, l.held.len())
+            out.push(Form { at: xs[i].at, kind: .Vector([lifted_pattern(mut l, x, seen)? for x in params]) })
+            let end = i + 1 + type_at(xs, i + 1).len()
+            for k in i + 1..end { out.push(xs[k].clone()) }
+            return both(out, lifted_all(mut l, xs, end, inner)?)
+        }
+        out.push(if xs[i].kind is .List(ys) && !ys.is_empty() && ys[0].kind is .Vector(_) { Form { at: xs[i].at, kind: .List(lifted_lists(mut l, ys, 0, seen)?) } } else { lifted(mut l, xs[i], seen)? })
+    }
+    out
+}
+
+/// A pattern has code too: the values in its `:or`, and its keys.
+priv fn lifted_pattern(mut l: Lifter, f: Form, seen: Vec<Seen>) -> Form fails { Error } {
+    match f.kind {
+        .Vector(xs) => Form { at: f.at, kind: .Vector([lifted_pattern(mut l, x, seen)? for x in xs]) },
+        .Map(xs) => {
+            let out: Vec<Form> = []
+            for i in 0..xs.len() {
+                let word: str = if i % 2 == 1 && xs[i - 1].kind is .Key(k) { k.clone() } else { "" }
+                out.push(if i % 2 == 0 { lifted_pattern(mut l, xs[i], seen)? } else if word == "or" && xs[i].kind is .Map(ys) {
+                    Form { at: xs[i].at, kind: .Map([if k % 2 == 1 { lifted(mut l, ys[k], seen)? } else { ys[k].clone() } for k in 0..ys.len()]) }
+                } else if word.is_empty() { lifted(mut l, xs[i], seen)? } else { xs[i].clone() })
+            }
+            Form { at: f.at, kind: .Map(move out) }
+        },
+        _ => f.clone(),
+    }
+}
+
+/// Adds the names of the pattern `f`. The last one of a name counts.
+priv fn see(mut seen: Vec<Seen>, f: Form, ty: Vec<Form>, level: u64, cell: str = "") {
+    let names: Vec<str> = []
+    pattern_names(f, mut names)
+    for n in names {
+        seen.retain({ s => s.name != n })
+        seen.push(Seen { name: n.clone(), ty: if f.kind is .Sym(_) | .List(_) { ty.clone() } else { [] }, level, cell: cell.clone() })
+    }
+}
+
+priv fn see_params(mut seen: Vec<Seen>, params: Vec<Form>, level: u64) {
+    let i: u64 = 0
+    while i < params.len() {
+        let ty = type_at(params, i + 1)
+        see(mut seen, params[i], ty, level)
+        i += 1 + ty.len()
+    }
+}
+
+/// Each `reify` between the local `name` and this place holds it.
+priv fn note_use(mut l: Lifter, name: str, seen: Vec<Seen>) {
+    let first = name[..name.find("/") ?? name.len()]
+    if first.len() < name.len() && l.shorts.contains(first) { return }
+    for s in seen {
+        if s.name != first { continue }
+        for i in s.level..l.held.len() { if !l.held[i].contains(first) { l.held[i].push(first.clone()) } }
+    }
+}
+
+priv fn lifted_reify(mut l: Lifter, at: Pos, xs: Vec<Form>, seen: Vec<Seen>) -> Form fails { Error } {
+    if xs.len() < 2 { fail problem(at, "write this as `(reify Protocol (method [this] ..))`") }
+    l.count += 1
+    let count = l.count
+    l.held.push([])
+    let parts: Vec<Form> = []
+    for i in 1..xs.len() {
+        if xs[i].kind is .List(ys) && !lists_of(ys, 1).is_empty() { fail problem(xs[i].at, "in a `reify`, each list of parameters stands alone: `(${head_name(xs[i])} [this] ..) (${head_name(xs[i])} [this x] ..)`") }
+        parts.push(lifted_method(mut l, xs[i], seen)?)
+    }
+    let held = l.held.pop() ?? []
+    let fields: Vec<Form> = []
+    let entries: Vec<Form> = []
+    for s in seen {
+        if !held.contains(s.name) { continue }
+        if !s.cell.is_empty() { fail problem(at, "a `reify` cannot hold the ${s.cell} `${s.name}`: read it first, `(let [now ${if s.cell == "failure" { "(ex-data ${s.name})" } else { "@${s.name}" }}] (reify ..))`") }
+        let names: Vec<str> = []
+        for t in s.ty { note_names(t, mut names) }
+        for n in names { if l.types.contains(n) { fail problem(at, "a `reify` cannot hold `${s.name}`, a value of a type from `:types`, and here this is `${n}`") } }
+        fields.push(sym(at, s.name))
+        for t in s.ty { fields.push(t.clone()) }
+        entries.push(Form { at, kind: .Key(s.name.clone()) })
+        entries.push(sym(at, s.name))
+    }
+    let code = both([Form { at, kind: .Vector(fields) }].to_vec(), parts)
+    // A line of a REPL has no name, and its values can live longer than the line. So the code itself is the name.
+    let name = "${l.owner}/reify-${if l.owner == NO_OWNER { std.text.fmt_hex_u64(std.hash.xxh64(std.bytes.of_str(texts(code)), 0), 16) } else { "${count}" }}"
+    l.made.push(joined_list(at, [sym(at, REIFIED), sym(at, name)], code))
+    list(at, [sym(at, "bloonk.data/reified"), text_form(at, "${l.path}.${name}"), Form { at, kind: .Map(entries) }])
+}
