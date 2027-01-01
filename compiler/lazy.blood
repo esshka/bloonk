@@ -1,0 +1,208 @@
+/// `map`, `filter`, `remove` and `for` on plain data that can be a lazy sequence.
+///
+/// Only the running program knows if it is one. So the code has both ways: a loop that makes all items at once, and a function
+/// value for a sequence that gives them one by one.
+namespace bloonk
+
+/// True for a loop that needs both ways.
+priv fn is_late(mut a: Adapter, n: Node) -> bool {
+    if n.expr is .Fold { .. } { return is_late_for(mut a, n) }
+    let .Each { item, source, keep, body, is_whole } = n.expr else { return false }
+    if is_whole || !is_val(type_of(mut a, source)) || makes_all(source) { return false }
+    let outer = without_all(join_names(free(keep), free(body)), [item.clone()])
+    if !is_pure(mut a, keep, outer) || !is_pure(mut a, body, outer) { return false }
+    can_hold(a, outer)
+}
+
+/// True when a function value can hold those of `names` that are locals.
+priv fn can_hold(a: Adapter, names: Vec<str>) -> bool {
+    for x in names {
+        if find_local_type(a, x) is .Some(l) && !(l.ty is .Some(ty) && can_be_data(a, ty)) { return false }
+    }
+    true
+}
+
+/// `n` as a loop that makes all items at once.
+priv fn at_once(n: Node) -> Node {
+    match n.expr {
+        .Each { item, source, keep, body, .. } => Node { at: n.at, expr: .Each { item: item.clone(), source: source.clone(), keep: keep.clone(), body: body.clone(), is_whole: true } },
+        .Let { bindings, body } => Node { at: n.at, expr: .Let { bindings: bindings.clone(), body: at_once(body) } },
+        .Fold { acc, item, source, body, .. } => Node { at: n.at, expr: .Fold { acc: acc.clone(), item: item.clone(), source: source.clone(), body: body.clone(), ends: .Loop } },
+        _ => n.clone(),
+    }
+}
+
+/// `n` with both ways.
+priv fn late_form(mut a: Adapter, n: Node) -> Node {
+    if n.expr is .Fold { .. } { return late_for(mut a, n) }
+    let .Each { item, source, keep, body, .. } = n.expr else { return n.clone() }
+    let at = n.at
+    let is_map = keep.expr is .Bool(true)
+    let bindings: Vec<Binding> = []
+    let whole = source.clone()
+    if !(source.expr is .Name(_)) {
+        whole = name_node(at, fresh(mut a, "xs"))
+        bindings.push(Binding { at, name: free(whole)[0].clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: source.clone() })
+    }
+    let f = item_function(at, item, if is_map { body } else { keep })
+    let later = call(at, if is_map { "bloonk.data.map_later" } else { "bloonk.data.filter_later" }, [f, whole.clone()])
+    let now = Node { at, expr: .Each { item: item.clone(), source: whole.clone(), keep: keep.clone(), body: body.clone(), is_whole: true } }
+    let choice = Node { at, expr: .If { cond: call(at, "bloonk.data.is_lazy", [whole]), yes: later, no: now } }
+    if bindings.is_empty() { choice } else { Node { at, expr: .Let { bindings: move bindings, body: choice } } }
+}
+
+/// The form that the macro `for` makes for each of its loops: `reduce`, but with a lazy way.
+priv const FOR: str = "bloonk.data/for'"
+
+/// The same for `doseq`, which needs all items.
+priv const DOSEQ: str = "bloonk.data/doseq'"
+
+/// The same as `is_late`, for the first loop of a `for`.
+priv fn is_late_for(mut a: Adapter, n: Node) -> bool {
+    let .Fold { acc, item, source, body, ends } = n.expr else { return false }
+    if ends != Ends.For { return false }
+    let outer = without_all(free(body), [acc.name.clone(), item.clone()])
+    if !is_pure(mut a, body, outer) || !can_hold(a, outer) || !(item_type(mut a, source) is .Some(ty) && can_be_data(a, ty)) { return false }
+    let made = a.made
+    let is_open = can_be_lazy(mut a, source)
+    let _ = whole_loop(mut a, n, source, mut is_open)
+    a.made = made
+    is_open
+}
+
+priv fn can_be_lazy(mut a: Adapter, source: Node) -> bool { !(source.expr is .Vector(_) | .Table(_)) && !makes_all(source) && is_val(type_of(mut a, source)) }
+
+/// `for` with both ways. An inner list can be lazy too, and only the loop finds out. Then it stops, and the lazy way starts from
+/// the first item again: nobody can see that, because the code is pure.
+priv fn late_for(mut a: Adapter, n: Node) -> Node {
+    let .Fold { acc, item, source, body, .. } = n.expr else { return n.clone() }
+    let at = n.at
+    let can_start = can_be_lazy(mut a, source)
+    let bindings: Vec<Binding> = []
+    let xs = source.clone()
+    if !(source.expr is .Name(_)) {
+        xs = name_node(at, fresh(mut a, "xs"))
+        bindings.push(Binding { at, name: free(xs)[0].clone(), keys: [], labels: [], ty: if can_start { .Some(VAL) } else { .None }, is_guess: !can_start, init: source.clone() })
+    }
+    let has_open = false
+    let now = whole_loop(mut a, n, xs, mut has_open)
+    let params = [Param { at, name: acc.name.clone(), ty: VAL, mode: .Borrow }, Param { at, name: item.clone(), ty: item_type(mut a, source) ?? VAL, mode: .Borrow }].to_vec()
+    let ends = can_end(mut a, body, [acc.name.clone(), item.clone()])
+    let f = Node { at, expr: .Lambda { name: "fn:${at.line}:${at.col}", own: "", params, rest: "", returns: VAL, body: last_loop(mut a, body, false, mut has_open) } }
+    let later = call(at, "bloonk.data.for_later", [f, Node { at, expr: .Bool(ends) }, xs.clone()])
+    if can_start { now = choice(at, call(at, "bloonk.data.is_lazy", [xs.clone()]), if has_open { xs } else { later }, now) }
+    if has_open {
+        let made = fresh(mut a, "made")
+        now = with_name(at, made, .Some(VAL), now, choice(at, call(at, "bloonk.data.is_lazy", [name_node(at, made)]), later, name_node(at, made)))
+    }
+    if bindings.is_empty() { now } else { Node { at, expr: .Let { bindings: move bindings, body: now } } }
+}
+
+/// The loop `n` over `xs`, for lists that are whole. `has_open` gets true when a loop in it can find a lazy list. Its value is that
+/// list then.
+priv fn whole_loop(mut a: Adapter, n: Node, xs: Node, mut has_open: bool) -> Node {
+    let .Fold { acc, item, source, body, .. } = n.expr else { return n.clone() }
+    let kept = a.locals.len()
+    let ty = item_type(mut a, source)
+    push_local(mut a, acc.name, false, .Some(VAL))
+    push_local(mut a, item, true, move ty)
+    let is_open = false
+    let step = last_loop(mut a, body, true, mut is_open)
+    a.locals.truncate(kept)
+    if is_open {
+        has_open = true
+        step = choice(n.at, call(n.at, "bloonk.data.is_lazy", [name_node(n.at, acc.name)]), name_node(n.at, acc.name), step)
+    }
+    Node { at: n.at, expr: .Fold { acc: acc.clone(), item: item.clone(), source: xs.clone(), body: step, ends: .Loop } }
+}
+
+/// `n` with another loop as its last step: one for whole lists with `is_now`, or else a `for` of its own.
+priv fn last_loop(mut a: Adapter, n: Node, is_now: bool, mut has_open: bool) -> Node {
+    let at = n.at
+    let kept = a.locals.len()
+    let expr: Expr = match n.expr {
+        .If { cond, yes, no } => .If { cond: cond.clone(), yes: last_loop(mut a, yes, is_now, mut has_open), no: last_loop(mut a, no, is_now, mut has_open) },
+        .Do(xs) => .Do([if i + 1 == xs.len() { last_loop(mut a, xs[i], is_now, mut has_open) } else { xs[i].clone() } for i in 0..xs.len()]),
+        .Let { bindings, body } => {
+            for b in open_keys(mut a, bindings) { push_binding(mut a, b) }
+            .Let { bindings: bindings.clone(), body: last_loop(mut a, body, is_now, mut has_open) }
+        },
+        .Fold { acc, item, source, body, ends } if ends == Ends.ForPart => {
+            if !is_now { return Node { at, expr: .Fold { acc: Binding { ty: .Some(VAL), is_guess: false, init: Node { at, expr: .Vector([]) }, ..acc.clone() }, item: item.clone(), source: source.clone(), body: body.clone(), ends: .For } } }
+            if !can_be_lazy(mut a, source) { return whole_loop(mut a, n, source, mut has_open) }
+            has_open = true
+            let xs = fresh(mut a, "xs")
+            let is_lazy = call(at, "bloonk.data.is_lazy", [name_node(at, xs)])
+            return with_name(at, xs, .Some(VAL), source, choice(at, is_lazy, name_node(at, xs), whole_loop(mut a, n, name_node(at, xs), mut has_open)))
+        },
+        _ => return n.clone(),
+    }
+    a.locals.truncate(kept)
+    Node { at, expr }
+}
+
+/// The function that gives `body` for each `item`. `(f x)` alone needs no new one.
+priv fn item_function(at: Pos, item: str, body: Node) -> Node {
+    match body.expr {
+        .Call { target, args } if args.len() == 1 && args[0].expr is .Name(x) && x == item && !is_type_path(target) => name_node(at, target),
+        .Call { target, args } if target == "bloonk.data.run" && args[0].expr is .Text(name) && args[1].expr is .Vector(xs) && xs.len() == 1 && xs[0].expr is .Name(x) && x == item => call(at, "bloonk.data.core", [args[0].clone()]),
+        .Field { base, key, .. } if !key.is_empty() && base.expr is .Name(x) && x == item => Node { at, expr: .Key(key.clone()) },
+        _ => Node { at, expr: .Lambda { name: "fn:${at.line}:${at.col}", own: "", params: [Param { at, name: item.clone(), ty: VAL, mode: .Borrow }], rest: "", returns: VAL, body: body.clone() } },
+    }
+}
+
+/// True for a call that never gives a lazy sequence.
+priv fn makes_all(n: Node) -> bool {
+    let .Call { target, args } = n.expr else { return false }
+    if target != "bloonk.data.run" || args.len() != 2 { return target == "bloonk.data.set_from" }
+    let .Text(name) = args[0].expr else { return false }
+    gives_all(name, if args[1].expr is .Vector(xs) { xs.len() } else { 0 })
+}
+
+/// The same for the function `name` of Clojure with `count` values.
+priv fn gives_all(name: str, count: u64) -> bool {
+    match name {
+        "range" => count > 0,
+        "take" | "vec" | "sort" | "reverse" | "subvec" | "split-at" | "vector" | "list" => true,
+        _ => false,
+    }
+}
+
+/// True when a function value can hold a local of type `ty`.
+priv fn can_be_data(a: Adapter, ty: str) -> bool {
+    let t = bare(ty)
+    if t == VAL || t == UNIT || t == "str" || is_scalar(t) { return true }
+    if find_type(a, t) is .Some(def) { return !def.is_linear && def.types.is_empty() && def.derive.contains(DATA) }
+    let args = type_args(t)
+    let head = last_part(type_head(t))
+    (head == "Vec" || head == "Map" || head == "Option") && !args.is_empty() && args.all({ x => can_be_data(a, x) })
+}
+
+/// True for code that a function value can have: it uses nothing from outside, and fails only when the data is wrong.
+/// When this is not sure, the answer is no. `outer` has the names from outside of the code.
+priv fn is_pure(mut a: Adapter, n: Node, outer: Vec<str>) -> bool {
+    match n.expr {
+        .Mut(x) => if outer.contains(x) { return false },
+        .Method { .. } | .Provide { .. } | .Tasks { .. } | .Go(_) | .Frame { .. } | .Sync(_) | .Store(_) | .Defer { .. } | .Concurrent { .. } | .Handled { .. }
+        | .Give(_) | .Code(_) | .Scoped { .. } | .Assert(_) | .Pass(_) => return false,
+        .Core { name, .. } if is_atom_form(name) || name == "ref" => return false,
+        .Fail(x) => if !(x.expr is .Call { target, .. } && target == "bloonk.data.ex_info") { return false },
+        .Call { target, .. } => if !is_type_path(target) && outer.contains(target) && find_local_type(a, target) is .None {
+            if open_path(a, target) is .Some(_) { return false }
+            let .Some(f) = find_function(mut a, target, a.ns) else { return false }
+            let needs = std.mem.replace(mut a.needs, [])
+            let failures = std.mem.replace(mut a.fails, [])
+            note_effects(mut a, f)
+            let is_free = a.needs.is_empty() && without_all(a.fails, [BAD]).is_empty()
+            a.needs = move needs
+            a.fails = move failures
+            if !is_free { return false }
+        },
+        // Its own check is in `own_lambda`.
+        .Lambda { .. } => return true,
+        _ => (),
+    }
+    let parts = inner_nodes(n)
+    for i in 0..parts.len() { if !is_pure(mut a, parts[i], outer) { return false } }
+    true
+}

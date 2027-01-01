@@ -1,0 +1,492 @@
+/// `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `instance?` and `satisfies?`.
+///
+/// As with `defmulti`, each method becomes a function, and the protocol gives the function that picks one of them by the type of
+/// its first value. Blood knows all functions before the program runs, so `open.blood` finds the methods of all files first.
+namespace bloonk
+
+/// The methods of one type for one protocol.
+priv struct Extension {
+    at: Pos
+    /// The path of the file with this code.
+    home: str
+    /// The full name of the protocol.
+    protocol: str
+    /// The full name of a record, or one of `bloonk.data.KINDS`.
+    ty: str
+    /// `(area [c] ..)`
+    methods: Vec<Form>
+}
+
+/// `path` has the spelling of Blood.
+priv struct Protocol { path: str, form: Form }
+
+/// What the file says about types.
+priv struct Types {
+    head: Head
+    /// The ones of all files that are known.
+    protocols: Vec<Protocol>
+    extensions: Vec<Extension>
+    /// The records of these files, by their full names in Blood.
+    records: Map<str, str>
+    /// The paths of the files.
+    homes: Vec<str>
+    is_whole: bool
+    /// Where the last one for a protocol and a type is in `extensions`. The key can have a file before them, for the last one there.
+    last: Map<str, u64>
+    /// Each protocol with its types, in the order of their first extensions.
+    types: Vec<(str, str)>
+    /// What comes after the names of the methods for a file and a type.
+    ends: Map<str, str>
+}
+
+/// The forms with a meaning in this file.
+priv const TYPE_FORMS: [str; 7] = ["defprotocol", "defrecord", "extend-type", "extend-protocol", "instance?", "satisfies?", REIFIED]
+
+/// `forms` with only functions in place of protocols and records.
+priv fn open_types(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } {
+    if !forms.any({ f => has_type_form(f) }) { return forms.clone() }
+    let t = types_in(w, forms)?
+    note_extensions(mut t, w.extensions)
+    let out: Vec<Form> = []
+    for f in forms {
+        match head_name(f) {
+            "defprotocol" => { for new in protocol_functions(w, t, f)? { out.push(new.clone()) } },
+            "defrecord" => {
+                for new in record_functions(t, f)? { out.push(new.clone()) }
+                for new in method_functions(t, f)? { out.push(new.clone()) }
+            },
+            "extend-type" | "extend-protocol" | "bloonk-reified" => { for new in method_functions(t, f)? { out.push(new.clone()) } },
+            _ => out.push(typed_form(t, f)?),
+        }
+    }
+    out
+}
+
+priv fn has_type_form(f: Form) -> bool {
+    match f.kind {
+        .List(xs) => TYPE_FORMS.any({ word => word == head_name(f) }) || !is_quoted(f) && xs.any({ x => has_type_form(x) }),
+        .Vector(xs) | .Map(xs) | .Set(xs) => xs.any({ x => has_type_form(x) }),
+        _ => false,
+    }
+}
+
+priv fn types_in(w: World, forms: Vec<Form>) -> Types fails { Error } {
+    Types {
+        head: read_head(forms)?, protocols: w.protocols.clone(), extensions: [], records: w.records.clone(), homes: [head.path.clone() for (head, _) in w.scopes], is_whole: w.is_whole,
+        last: Map.new(), types: [], ends: Map.new(),
+    }
+}
+
+priv fn note_extensions(mut t: Types, all: Vec<Extension>) {
+    // Two records from two files can have the same last name, and two protocols the same start, see `far_prefix`.
+    let taken: Set<str> = Set.new()
+    for i in 0..all.len() {
+        let e = all[i]
+        if !t.last.contains("${e.protocol} ${e.ty}") { t.types.push((e.protocol.clone(), e.ty.clone())) }
+        t.last.insert("${e.protocol} ${e.ty}", i)
+        t.last.insert("${e.home} ${e.protocol} ${e.ty}", i)
+        if t.ends.contains("${e.home} ${e.protocol} ${e.ty}") { continue }
+        let n: u64 = 1
+        loop {
+            // A number at the end could be the one of a list of parameters, see `split_lists`.
+            t.ends.insert("${e.home} ${e.protocol} ${e.ty}", "-for-${if n == 1 { "" } else { "${n}-" }}${last_part(e.ty).replace("/", "-")}")
+            let names = ["${e.home} ${field_name(method_name(t, name, e))}" for name in methods_of(t, e.protocol)]
+            if !names.any({ x => taken.contains(x) }) { for x in names { let _ = taken.insert(x.clone()) }; break }
+            n += 1
+        }
+    }
+    t.extensions = all.clone()
+}
+
+/// The full names of the records in a file, by their names in Blood.
+priv fn records_in(forms: Vec<Form>) -> Vec<(str, str)> fails { Error } {
+    let home = read_head(forms)?.path
+    [("${home}.${munge(type_word(f)?, f.at)?}", "${home}.${type_word(f)?}") for f in forms if head_name(f) == "defrecord"]
+}
+
+/// The protocols of a file. This also checks the names of its records.
+priv fn protocols_in(forms: Vec<Form>) -> Vec<Protocol> fails { Error } {
+    let home = read_head(forms)?.path
+    let out: Vec<Protocol> = []
+    let counts: Map<str, u64> = Map.new()
+    for f in forms { if head_name(f).starts_with("def") && f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) { counts.insert(name.clone(), (counts.lookup(name) ?? 0) + 1) } }
+    for f in forms {
+        let word = head_name(f)
+        if word != "defprotocol" && word != "defrecord" { continue }
+        let name = type_word(f)?
+        if !is_upper(name) { fail problem(f.at, "the name of a protocol or a record starts with a capital letter") }
+        if (counts.lookup(name) ?? 0) > 1 { fail problem(f.at, "`${name}` is defined twice") }
+        if word == "defprotocol" { out.push(Protocol { path: "${home}.${munge(name, f.at)?}", form: f.clone() }) }
+    }
+    out
+}
+
+/// The name after `defrecord` or `defprotocol`.
+priv fn type_word(f: Form) -> str fails { Error } {
+    if f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) { return name.clone() }
+    fail problem(f.at, "`${head_name(f)}` needs a name")
+}
+
+/// The methods that `f` has. In each of the three forms, a name starts a new group of them.
+priv fn extensions_in(t: Types, f: Form) -> Vec<Extension> fails { Error } {
+    let .List(xs) = f.kind else { return [] }
+    let word = head_name(f)
+    let from: u64 = match word { "defrecord" | "bloonk-reified" => 3, "extend-type" | "extend-protocol" => 2, _ => return [] }
+    if xs.len() < from { fail problem(f.at, if word == "defrecord" { "write this as `(defrecord Name [field ..] Protocol (method [this] ..))`" } else { "`${word}` needs a name" }) }
+    let out: Vec<Extension> = []
+    for i in from..xs.len() {
+        match xs[i].kind {
+            .List(_) => {
+                if out.is_empty() { fail problem(xs[i].at, if word == "extend-protocol" { "a type comes before its methods" } else { "the name of a protocol comes before its methods" }) }
+                // A template of another file gives the name its namespace.
+                out[out.len() - 1].methods.push(with_short_name(xs[i]))
+            },
+            .Sym(_) | .Nil => {
+                let (protocol, ty) = if word == "extend-protocol" { (xs[1].clone(), xs[i].clone()) } else { (xs[i].clone(), xs[1].clone()) }
+                out.push(Extension { at: xs[i].at, home: t.head.path.clone(), protocol: protocol_name(t, protocol)?, ty: if word == REIFIED { "${t.head.path}.${type_word(f)?}" } else { type_path(t, ty)? }, methods: [] })
+            },
+            _ => fail problem(xs[i].at, "this is not a method: write it as `(name [this] ..)`"),
+        }
+    }
+    for e in out { check_methods(t, e)? }
+    out
+}
+
+priv fn with_short_name(m: Form) -> Form {
+    let .List(xs) = m.kind else { return m.clone() }
+    let word = head_name(m)
+    if !word.contains("/") { return m.clone() }
+    joined_list(m.at, [sym(xs[0].at, last_part(word.replace("/", ".")))], [xs[i].clone() for i in 1..xs.len()])
+}
+
+/// The end of the error for `name`, which means `full`.
+priv fn where_named(homes: Vec<str>, name: str, full: str) -> str {
+    if homes.any({ h => full == "${h}.${last_part(full)}" }) { "in the file that `${name}` names" } else { "for `${name}`: its file must be in the `:require` of this one" }
+}
+
+/// The full name of a protocol.
+priv fn protocol_name(t: Types, f: Form) -> str fails { Error } {
+    if f.kind is .Sym(name) {
+        let full = full_name_in(t.head, name, f.at)?
+        if t.protocols.any({ p => p.path == full }) { return full }
+        if name == "Object" { fail problem(f.at, "a record or a `reify` cannot have methods of `Object`, such as `toString`") }
+        if name.contains("/") || name.contains(".") || referred(t.head.aliases, name) is .Some(_) { fail problem(f.at, "there is no `(defprotocol ${last_part(name.replace("/", "."))} ..)` ${where_named(t.homes, name, full)}") }
+        fail problem(f.at, "there is no `(defprotocol ${name} ..)` in this file. One of another file needs the name from `:as` or `:refer`, such as `t/${name}`")
+    }
+    fail problem(f.at, "this must be the name of a protocol")
+}
+
+/// The full name of a record, or a kind of plain data.
+priv fn type_path(t: Types, f: Form) -> str fails { Error } {
+    if f.kind is .Nil { return "nil" }
+    let .Sym(name) = f.kind else { fail problem(f.at, "this must be the name of a record") }
+    let own = "${t.head.path}.${(try munge(name, f.at)).ok() ?? ""}"
+    if t.records.lookup(own) is .Some(record) { return record }
+    if kind_name(name) is .Some(kind) { return kind }
+    let full = unalias(t.head.aliases, name)
+    if full.contains(".") && is_upper(last_part(full)) {
+        let far = path(full, f.at)?
+        if t.records.lookup(far) is .Some(record) { return record }
+        // The code of a macro is a file alone, and does not know the others.
+        if !t.is_whole && !t.homes.any({ h => far == "${h}.${last_part(far)}" }) { return far }
+        fail problem(f.at, "there is no `(defrecord ${last_part(full)} ..)` ${where_named(t.homes, name, far)}")
+    }
+    fail problem(f.at, "there is no `(defrecord ${name} ..)` in this file. The other names here are `nil`, `Object`, `String`, `Long`, `Double`, `Number`, `Boolean`, `clojure.lang.Keyword`, `clojure.lang.IPersistentMap` and so on, and the records of other files, such as `t/${name}`")
+}
+
+/// `Keyword` for `clojure.lang.Keyword`. `.None` when `name` is not a kind of plain data.
+priv fn kind_name(name: str) -> Option<str> {
+    let kind = last_part(name)
+    if bloonk.data.KINDS.any({ k => k == kind }) && (kind == name || name.starts_with("java.lang.") || name.starts_with("clojure.lang.")) { .Some(kind) } else { .None }
+}
+
+/// The signatures in a `defprotocol`: `(area [this] [this scale] "doc")`.
+priv fn signatures_in(p: Form) -> Vec<Form> fails { Error } {
+    let .List(xs) = p.kind else { return [] }
+    let out: Vec<Form> = []
+    for i in 2..xs.len() {
+        if xs[i].kind is .Text(_) && i == 2 { continue }
+        let is_right = xs[i].kind is .List(parts) && parts.len() > 1 && parts[0].kind is .Sym(_) && parts[1].kind is .Vector(_)
+        if !is_right { fail problem(xs[i].at, "write a method of a protocol as `(name [this x])`") }
+        out.push(xs[i].clone())
+    }
+    out
+}
+
+/// The names of the methods of a protocol.
+priv fn methods_of(t: Types, protocol: str) -> Vec<str> {
+    for p in t.protocols { if p.path == protocol { return [head_name(s) for s in (try signatures_in(p.form)).ok() ?? []] } }
+    []
+}
+
+/// The lists of parameters of a method in a `defprotocol`.
+priv fn params_in(signature: Form) -> Vec<Form> fails { Error } {
+    let .List(parts) = signature.kind else { return [] }
+    let out: Vec<Form> = []
+    for x in parts {
+        if !(x.kind is .Vector(_)) { continue }
+        let (n, has_rest) = count_params(list(x.at, [x.clone()]))?
+        if n == 0 || has_rest { fail problem(x.at, "a method of a protocol needs a first value, whose type picks the code, and cannot have `&`") }
+        out.push(x.clone())
+    }
+    out
+}
+
+/// Each method of `e` must be one of its protocol, with the right number of values.
+priv fn check_methods(t: Types, e: Extension) fails { Error } {
+    for p in t.protocols {
+        if p.path != e.protocol { continue }
+        let known = signatures_in(p.form)?
+        for m in e.methods {
+            let name = head_name(m)
+            let same = [s.clone() for s in known if head_name(s) == name]
+            if same.is_empty() { fail problem(m.at, "the protocol `${type_word(p.form)?}` has no method `${name}`") }
+            for code in method_codes(m)? {
+                let (n, has_rest) = count_params(list(m.at, code.clone()))?
+                let counts = [count_params(list(x.at, [x.clone()]))?.0 for x in params_in(same[0])?]
+                if has_rest || !counts.contains(n) { fail problem(m.at, "`${name}` of `${type_word(p.form)?}` takes ${std.text.join(["${c}" for c in counts], " or ")} values here, and not ${n}${if has_rest { " or more" } else { "" }}") }
+            }
+        }
+    }
+}
+
+/// `[this] ..` for each list of parameters of `(area [this] ..)` or `(area ([this] ..) ([this x] ..))`.
+priv fn method_codes(m: Form) -> Vec<Vec<Form>> fails { Error } {
+    let .List(xs) = m.kind else { return [] }
+    let lists = lists_of(xs, 1)
+    if !lists.is_empty() { return [if l.kind is .List(code) { code.clone() } else { [] } for l in lists] }
+    if xs.len() < 2 || !(xs[1].kind is .Vector(_)) { fail problem(m.at, "write a method as `(name [this] ..)`") }
+    [[xs[i].clone() for i in 1..xs.len()]]
+}
+
+/// `(defn ->Circle [r] ..)` and `(defn map->Circle [m] ..)`
+priv fn record_functions(t: Types, f: Form) -> Vec<Form> fails { Error } {
+    let at = f.at
+    let name = type_word(f)?
+    let params = Form { at, kind: .Vector(fields_with_types(f)?) }
+    let fields = field_names(f)?
+    let entries: Vec<Form> = []
+    let given: Vec<Form> = [sym(at, "->${name}")]
+    let m = sym(at, "bloonk-arg1")
+    for x in fields {
+        entries.push(Form { at, kind: .Key(x.clone()) })
+        entries.push(sym(at, x))
+        given.push(list(at, [Form { at, kind: .Key(x.clone()) }, m.clone()]))
+    }
+    let made = list(at, [sym(at, "bloonk.data/record_from"), text_form(at, "${t.head.path}.${name}"), Form { at, kind: .Map(move entries) }])
+    [
+        list(at, [sym(at, "defn"), sym(at, "->${name}"), params, made]),
+        list(at, [sym(at, "defn"), sym(at, "map->${name}"), Form { at, kind: .Vector([m.clone()]) }, list(at, [sym(at, "merge"), list(at, move given), m])]),
+    ]
+}
+
+/// `[r :- i64]` of a `defrecord`.
+priv fn fields_with_types(f: Form) -> Vec<Form> fails { Error } {
+    if f.kind is .List(xs) && xs.len() > 2 && xs[2].kind is .Vector(fields) { return fields.clone() }
+    fail problem(f.at, "write this as `(defrecord Name [field ..] Protocol (method [this] ..))`")
+}
+
+priv fn field_names(f: Form) -> Vec<str> fails { Error } {
+    let all = fields_with_types(f)?
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let .Sym(name) = all[i].kind else { fail problem(all[i].at, "a field must be a name") }
+        if name == "&" || name == "_" { fail problem(all[i].at, "a field must be a name") }
+        out.push(name.clone())
+        i += 1 + type_at(all, i + 1).len()
+    }
+    out
+}
+
+/// `area-for-Circle`, in the file with this code. Two records from two files can have the same last name, and two protocols from
+/// two files the same method.
+priv fn method_name(t: Types, name: str, e: Extension) -> str { "${far_prefix(e.protocol, e.home)}${name}${t.ends.lookup("${e.home} ${e.protocol} ${e.ty}") ?? ""}" }
+
+/// The functions with the methods in `f`. As in Clojure, a later group for the same type and protocol takes the place of this one.
+priv fn method_functions(t: Types, f: Form) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    let fields: Vec<Form> = if head_name(f) == "defrecord" || head_name(f) == REIFIED { fields_with_types(f)? } else { [] }
+    for e in extensions_in(t, f)? {
+        if t.last.lookup("${e.home} ${e.protocol} ${e.ty}") is .Some(i) && t.extensions[i].at != e.at { continue }
+        let done: Vec<str> = []
+        for m in e.methods {
+            let name = head_name(m)
+            if done.contains(name) { continue }
+            done.push(name.clone())
+            let lists: Vec<Form> = []
+            for same in e.methods { if head_name(same) == name { for code in method_codes(same)? { lists.push(list(same.at, with_fields(t, code, fields, head_name(f))?)) } } }
+            let start: Vec<Form> = [sym(m.at, "defn"), sym(m.at, method_name(t, name, e))]
+            out.push(if lists.len() == 1 && lists[0].kind is .List(code) { joined_list(m.at, start, code.clone()) } else { joined_list(m.at, start, lists) })
+        }
+    }
+    out
+}
+
+/// `[this x] ..` with a local for each field that the code uses. `fields` has the fields as in the form, and they can have types.
+priv fn with_fields(t: Types, code: Vec<Form>, fields: Vec<Form>, head: str) -> Vec<Form> fails { Error } {
+    let at = code[0].at
+    let .Vector(params) = code[0].kind else { return code.clone() }
+    let from = 1 + type_at(code, 1).len()
+    if from + 1 < code.len() && code[from].kind is .Map(_) { from += 1 }
+    let body = [typed_form(t, code[i])? for i in from..code.len()]
+    let start = [code[i].clone() for i in 0..from]
+    let used: Vec<str> = []
+    for x in both(body, params) { note_names(x, mut used) }
+    // A parameter with the same name hides the field. A pattern does too, but the values in its `:or` can use fields.
+    let hidden: Vec<str> = []
+    for i in 0..params.len() { if !(params[i].kind is .Vector(_) | .Map(_)) && (i == 0 || type_at(params, i - 1).is_empty()) { pattern_names(params[i], mut hidden) } }
+    let is_back = (head == "defrecord" || head == REIFIED) && body.any({ x => goes_back(x) })
+    let this = if params[0].kind is .Sym(name) && name != "_" { params[0].clone() } else { sym(at, "bloonk-arg0") }
+    let pairs: Vec<Form> = []
+    let i: u64 = 0
+    while i < fields.len() {
+        let ty = type_at(fields, i + 1)
+        let x = fields[i].clone()
+        i += 1 + ty.len()
+        let .Sym(name) = x.kind else { continue }
+        if !used.contains(name) || hidden.contains(name) { continue }
+        pairs.push(sym(at, name))
+        let key = Form { at, kind: .Key(name.clone()) }
+        if head == REIFIED {
+            pairs.append_move(ty)
+            pairs.push(list(at, [sym(at, "bloonk.data/held_in"), this.clone(), move key]))
+        } else { pairs.push(list(at, [move key, this.clone()])) }
+    }
+    if pairs.is_empty() && !is_back { return both(start, body) }
+    let named: Vec<Form> = []
+    // As in Clojure, a `recur` here gives all values but the first one.
+    let again: Vec<Form> = []
+    let opened: Vec<Form> = []
+    let k: u64 = 0
+    while k < params.len() {
+        let ty = type_at(params, k + 1)
+        let is_pattern = params[k].kind is .Vector(_) | .Map(_)
+        let name = if k == 0 { this.clone() } else if is_pattern { sym(at, "bloonk-arg${k}") } else { params[k].clone() }
+        if k > 0 { add_binding(mut again, name, ty, name) }
+        named.push(name.clone())
+        named.append_move(ty.clone())
+        if is_pattern { add_binding(mut opened, typed_form(t, params[k])?, ty, name) }
+        k += 1 + ty.len()
+    }
+    start[0] = Form { at, kind: .Vector(move named) }
+    if !opened.is_empty() { body = [joined_list(at, [sym(at, "let"), Form { at, kind: .Vector(move opened) }], body)] }
+    if is_back { body = [joined_list(at, [sym(at, "loop"), Form { at, kind: .Vector(move again) }], body)] }
+    if !pairs.is_empty() { body = [joined_list(at, [sym(at, "let"), Form { at, kind: .Vector(move pairs) }], body)] }
+    both(start, body)
+}
+
+priv fn add_binding(mut out: Vec<Form>, name: Form, ty: Vec<Form>, value: Form) {
+    out.push(name.clone())
+    for x in ty { out.push(x.clone()) }
+    out.push(value.clone())
+}
+
+/// For each method of the protocol, `(defn area [x] (if (has-type x "demo.Circle") (area-for-Circle x) ..))`.
+priv fn protocol_functions(w: World, t: Types, p: Form) -> Vec<Form> fails { Error } {
+    let protocol = "${t.head.path}.${munge(type_word(p)?, p.at)?}"
+    let out: Vec<Form> = []
+    for s in signatures_in(p)? {
+        let name = head_name(s)
+        let lists: Vec<Form> = []
+        for params in params_in(s)? { lists.push(picking_list(w, t, p, protocol, name, params)?) }
+        let start: Vec<Form> = [sym(s.at, "defn"), sym(s.at, name)]
+        if s.kind is .List(parts) && parts[parts.len() - 1].kind is .Text(_) { start.push(parts[parts.len() - 1].clone()) }
+        out.push(if lists.len() == 1 && lists[0].kind is .List(code) { joined_list(s.at, start, code.clone()) } else { joined_list(s.at, start, lists) })
+    }
+    out
+}
+
+/// `([x y] (if ..))` for the methods with as many values as `params`.
+priv fn picking_list(w: World, t: Types, p: Form, protocol: str, name: str, params: Form) -> Form fails { Error } {
+    let at = params.at
+    let (n, _) = count_params(list(at, [params.clone()]))?
+    let methods: Vec<Method> = []
+    // The number of the method for each type. `.None` for a type whose code has no such method: as in Clojure, the one of `Object` is
+    // not for it.
+    let picks: Vec<(str, Option<u64>)> = []
+    let missing: Vec<str> = []
+    // `Object` comes last, because it fits nearly each value, and a record before the kinds that it is a part of.
+    for ty in in_order(t, protocol) {
+        let .Some(i) = t.last.lookup("${protocol} ${ty}") else { continue }
+        let e = t.extensions[i]
+        let count = methods.len()
+        for m in e.methods {
+            if head_name(m) != name { continue }
+            for code in method_codes(m)? {
+                if count_params(list(m.at, code.clone()))?.0 != n { continue }
+                let is_far = e.home != t.head.path
+                let place = if is_far { at } else { m.at }
+                methods.push(Method { at: place, value: Form { at: place, kind: .Nil }, name: called_from(w, t.head.path, e.home, method_name(t, name, e)), code: if is_far { far_head(w, e.home, at, code) } else { code.clone() } })
+            }
+        }
+        if methods.len() == count { missing.push(ty.clone()); continue }
+        if bloonk.data.KINDS.any({ k => k == ty }) {
+            for x in missing { picks.push((x.clone(), .None)) }
+            missing = []
+        }
+        picks.push((ty.clone(), .Some(count)))
+    }
+    let found = head_of(at, methods)?
+    let head = found ?? MethodHead { names: [sym(at, "bloonk-arg${i + 1}") for i in 0..n], parts: [Form { at, kind: .Vector([sym(at, "bloonk-arg${i + 1}") for i in 0..n]) }] }
+    let first = head.names[0].clone()
+    let code = list(at, [sym(at, "throw"), list(at, [sym(at, "bloonk.data/no_type"), text_form(at, name), text_form(at, type_word(p)?), first.clone()])])
+    let types = [ty.clone() for (ty, _) in picks]
+    let calls = [if pick is .Some(i) { joined_list(methods[i].at, [sym(methods[i].at, methods[i].name)], head.names.clone()) } else { code.clone() } for (_, pick) in picks]
+    if calls.len() > MOST_TESTS {
+        code = numbered(at, list(at, [sym(at, "bloonk.data/type_number"), first, text_form(at, std.text.join(types, " "))]), calls, code)
+    } else {
+        for i in 0..calls.len() {
+            let k = calls.len() - 1 - i
+            code = list(calls[k].at, [sym(calls[k].at, "if"), type_test(calls[k].at, first, [types[k].clone()]), calls[k].clone(), code])
+        }
+    }
+    joined_list(at, head.parts.clone(), [code])
+}
+
+/// More tests than this inside of each other need too much stack in a compiler.
+priv const MOST_TESTS: u64 = 100
+
+/// The call that has the number `which`, or `code`.
+priv fn numbered(at: Pos, which: Form, calls: Vec<Form>, code: Form) -> Form {
+    let out = [sym(at, "match"), which.clone()].to_vec()
+    for i in 0..calls.len() {
+        out.push(Form { at: calls[i].at, kind: .Int("${i}") })
+        out.push(calls[i].clone())
+    }
+    out.push(Form { at, kind: .Key("else") })
+    out.push(code.clone())
+    list(at, move out)
+}
+
+/// The types with methods for `protocol`, the most special ones first.
+priv fn in_order(t: Types, protocol: str) -> Vec<str> {
+    let all = [ty.clone() for (p, ty) in t.types if p == protocol]
+    let out = [x.clone() for x in all if !bloonk.data.KINDS.any({ k => k == x })]
+    for k in bloonk.data.KINDS { if all.contains(k) { out.push(k.clone()) } }
+    out
+}
+
+priv fn type_test(at: Pos, x: Form, types: Vec<str>) -> Form { list(at, [sym(at, "bloonk.data/has_type"), x.clone(), text_form(at, std.text.join(types, " "))]) }
+
+/// `f` with `(instance? Circle x)`, `(satisfies? Shape x)` and `(Circle. r)` as calls.
+priv fn typed_form(t: Types, f: Form) -> Form fails { Error } {
+    if is_quoted(f) { return f.clone() }
+    match f.kind {
+        .List(xs) => {
+            let word = head_name(f)
+            if word == "instance?" || word == "satisfies?" {
+                if xs.len() != 3 { fail problem(f.at, "write this as `(${word} ${if word == "instance?" { "Circle" } else { "Shape" }} x)`") }
+                let types = if word == "instance?" { [type_path(t, xs[1])?].to_vec() } else { in_order(t, protocol_name(t, xs[1])?) }
+                return type_test(f.at, typed_form(t, xs[2])?, types)
+            }
+            let new = [typed_form(t, x)? for x in xs]
+            if word.ends_with(".") && t.records.contains("${t.head.path}.${(try munge(word[..word.len() - 1], f.at)).ok() ?? ""}") { new[0] = sym(xs[0].at, "->${word[..word.len() - 1]}") }
+            list(f.at, new)
+        },
+        .Vector(xs) => Form { at: f.at, kind: .Vector([typed_form(t, x)? for x in xs]) },
+        .Map(xs) => Form { at: f.at, kind: .Map([typed_form(t, x)? for x in xs]) },
+        .Set(xs) => Form { at: f.at, kind: .Set([typed_form(t, x)? for x in xs]) },
+        _ => f.clone(),
+    }
+}
