@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.35.0] - 2027-01-01
+
 ### Added
 
 - Use more libraries of Clojure: all of `clojure.set`, `clojure.walk` with `postwalk` and `keywordize-keys`, `clojure.data/diff`, `clojure.math`, and `pprint` and `print-table` of `clojure.pprint`. They work in programs, in the REPL, on the website, in a `sandbox` and in Blood files. The [guide](GUIDE.md#other-libraries-of-clojure) has the names and the rules.
@@ -540,7 +542,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/esshka/bloonk/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/esshka/bloonk/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/esshka/bloonk/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/esshka/bloonk/compare/v0.31.0...v0.32.0
