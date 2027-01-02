@@ -1,0 +1,641 @@
+/// `defservice`, `deflayer`, `provide` and atoms. A service is what a program asks from outside, and a layer
+/// is an answer to it.
+namespace bloonk
+
+pub struct Service {
+    pub at: Pos
+    pub name: str
+    pub doc: str
+    /// The layer that `main` gets without a `provide`, or empty.
+    pub usual: str
+    /// The functions, with no body.
+    pub ops: Vec<Defn>
+}
+
+pub struct Layer {
+    pub at: Pos
+    pub name: str
+    pub doc: str
+    pub params: Vec<Param>
+    pub service: str
+    pub needs: Vec<str>
+    pub fails: Vec<str>
+    /// Values that live as long as the `provide`.
+    pub lets: Vec<Binding>
+    /// Calls for the end of the `provide`.
+    pub ends: Vec<Node>
+    /// `adapt` takes their types from the service.
+    pub ops: Vec<Defn>
+    /// `..` at the end: the service from outside does the rest.
+    pub passes_on: bool
+}
+
+/// `(Memory 1 2)` in `(provide [(Memory 1 2)] ..)`
+@derive(Eq)
+pub struct Provided {
+    pub at: Pos
+    pub path: str
+    pub args: Vec<Node>
+}
+
+/// The Blood type of an atom.
+priv const ATOM: str = "std.sync.Mutex<bloonk.data.Store>"
+
+priv fn read_doc(parts: Vec<Form>, mut i: u64) -> str {
+    let .Text(text) = parts[i].kind else { return "" }
+    if i + 1 == parts.len() { return "" }
+    i += 1
+    text.clone()
+}
+
+/// The value of `key` in the options `f`, or `.None`.
+priv fn option_of(f: Form, key: str) -> Option<Form> {
+    let .Map(entries) = f.kind else { return .None }
+    for i in 0..entries.len() / 2 {
+        if entries[i * 2].kind is .Key(k) && k == key { return .Some(entries[i * 2 + 1].clone()) }
+    }
+    .None
+}
+
+/// Refuses each option of `f` that is not in `keys`.
+priv fn check_options(f: Form, keys: Vec<str>) fails { Error } {
+    let .Map(entries) = f.kind else { return }
+    for i in 0..entries.len() / 2 {
+        if entries[i * 2].kind is .Key(k) && keys.contains(k) { continue }
+        fail problem(entries[i * 2].at, "the options here are ${std.text.join(["`:${k}`" for k in keys], ", ")}")
+    }
+}
+
+/// The items of the option `key`, or nothing.
+priv fn option_items(f: Form, key: str) -> Vec<Form> fails { Error } {
+    let .Some(value) = option_of(f, key) else { return [] }
+    let .Vector(xs) = value.kind else { fail problem(value.at, "this must be a vector `[ ]`") }
+    xs.clone()
+}
+
+/// `(defservice Name "doc" (f [x :- type] :- type {:fails [..]}) .. {:default Layer})`
+priv fn analyze_service(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
+    let .Sym(name) = parts[1].kind else { fail problem(at, "this must be a name") }
+    let i: u64 = 2
+    let doc = if parts.len() > 2 { read_doc(parts, mut i) } else { "" }
+    let usual = ""
+    let ops: Vec<Defn> = []
+    for j in i..parts.len() {
+        if parts[j].kind is .Map(_) && j + 1 == parts.len() {
+            check_options(parts[j], ["default"])?
+            if option_of(parts[j], "default") is .Some(layer) { usual = type_name(s.aliases, layer)? }
+            continue
+        }
+        let op = read_op(mut s, parts[j])?
+        if ops.any({ o => o.name == op.name }) { fail problem(op.at, "this function is here twice") }
+        ops.push(move op)
+    }
+    if ops.is_empty() { fail problem(at, "`${name}` needs at least one function, such as `(greet [name :- str] :- str)`") }
+    Item.Service(Service { at, name: munge(name, parts[1].at)?, doc: move doc, usual: move usual, ops: move ops })
+}
+
+priv fn read_op(mut s: Scope, f: Form) -> Defn fails { Error } {
+    let shape = "write a function of a service as `(name [x :- type] :- type)`"
+    let .List(xs) = f.kind else { fail problem(f.at, shape) }
+    if xs.len() < 2 { fail problem(f.at, shape) }
+    let .Sym(name) = xs[0].kind else { fail problem(f.at, shape) }
+    let i: u64 = 1
+    let doc = read_doc(xs, mut i)
+    let .Vector(forms) = xs[i].kind else { fail problem(xs[i].at, shape) }
+    if forms.any({ x => is_sym(x, "&") }) { fail problem(xs[i].at, "a function of a service cannot have `& more` yet") }
+    let kept = s.locals.len()
+    let params = analyze_params(mut s, forms)?
+    s.locals.truncate(kept)
+    i += 1
+    let returns: str = VAL
+    let ty = type_at(xs, i)
+    if !ty.is_empty() {
+        returns = type_name(s.aliases, ty[1])?
+        i += 2
+    }
+    let failures: Vec<str> = []
+    if i < xs.len() && xs[i].kind is .Map(_) {
+        check_options(xs[i], ["fails"])?
+        for x in option_items(xs[i], "fails")? { failures.push(type_name(s.aliases, x)?) }
+        i += 1
+    }
+    if i < xs.len() { fail problem(xs[i].at, "${shape}: its code is in the layers") }
+    // Each layer can do work with a `Val`, and such work can fail.
+    if (returns.contains(VAL) || params.any({ p => p.ty.contains(VAL) })) && !failures.contains(BAD) { failures.push(BAD.clone()) }
+    Defn {
+        at: f.at, name: munge(name, xs[0].at)?, doc: move doc, types: [], params: move params, returns: move returns,
+        needs: [], fails: move failures, pre: [], post: [], body: Node { at: f.at, expr: .Unit },
+    }
+}
+
+/// `(deflayer Name "doc" [x :- type] :- Service {:needs [..] :let [..] :defer [..]} (f [x] ..) ..)`
+priv fn analyze_layer(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
+    let .Sym(name) = parts[1].kind else { fail problem(at, "this must be a name") }
+    let shape = "write this as `(deflayer ${name} :- SomeService (f [x] ..))`"
+    let i: u64 = 2
+    if i >= parts.len() { fail problem(at, shape) }
+    let doc = read_doc(parts, mut i)
+    let params: Vec<Param> = []
+    if parts[i].kind is .Vector(forms) {
+        params = analyze_params(mut s, forms)?
+        i += 1
+    }
+    for p in params { if p.mode is .Change { fail problem(p.at, "a layer cannot change a value from outside") } }
+    let service_form = type_at(parts, i)
+    if service_form.is_empty() { fail problem(at, shape) }
+    let service = type_name(s.aliases, service_form[1])?
+    i += 2
+    let options = Form { at, kind: .Map([]) }
+    if i < parts.len() && parts[i].kind is .Map(_) {
+        options = parts[i].clone()
+        i += 1
+    }
+    check_options(options, ["needs", "fails", "let", "defer"])?
+    let needs = [type_name(s.aliases, x)? for x in option_items(options, "needs")?]
+    let failures = [type_name(s.aliases, x)? for x in option_items(options, "fails")?]
+    let lets = layer_lets(mut s, option_items(options, "let")?)?
+    let ends = [node(mut s, x, false)? for x in option_items(options, "defer")?]
+    let ops: Vec<Defn> = []
+    let passes_on = i < parts.len() && is_sym(parts[parts.len() - 1], "..")
+    for j in i..parts.len() - (if passes_on { 1 } else { 0 }) {
+        let op = layer_op(mut s, parts[j])?
+        if ops.any({ o => o.name == op.name }) { fail problem(op.at, "this function is here twice") }
+        ops.push(move op)
+    }
+    Item.Layer(Layer {
+        at, name: munge(name, parts[1].at)?, doc: move doc, params: move params, service: move service,
+        needs: move needs, fails: move failures, lets: move lets, ends: move ends, ops: move ops, passes_on,
+    })
+}
+
+/// `[name value name :- type value]`
+priv fn layer_lets(mut s: Scope, xs: Vec<Form>) -> Vec<Binding> fails { Error } {
+    let out: Vec<Binding> = []
+    let i: u64 = 0
+    while i < xs.len() {
+        let at = xs[i].at
+        let .Sym(name) = xs[i].kind else { fail problem(at, "this must be a name") }
+        let given = type_at(xs, i + 1)
+        i += 1 + given.len()
+        if i >= xs.len() { fail problem(at, "this binding has no value") }
+        let init = node(mut s, xs[i], false)?
+        let ty: Option<str> = if given.is_empty() { .None } else { .Some(type_name(s.aliases, given[1])?) }
+        out.push(Binding { at, name: bind(mut s, name, at)?, keys: [], labels: [], is_guess: ty is .None, ty: move ty, init: move init })
+        i += 1
+    }
+    out
+}
+
+/// `(f [x y] body ..)`
+priv fn layer_op(mut s: Scope, f: Form) -> Defn fails { Error } {
+    let shape = "write a function of a layer as `(name [x] body ..)`"
+    let .List(xs) = f.kind else { fail problem(f.at, shape) }
+    if xs.len() < 2 { fail problem(f.at, shape) }
+    let .Sym(name) = xs[0].kind else { fail problem(f.at, shape) }
+    let .Vector(forms) = xs[1].kind else { fail problem(xs[1].at, shape) }
+    let hint = "the service has the types already: write only the names here"
+    for x in forms { if x.kind is .Key(_) { fail problem(x.at, hint) } }
+    if xs.len() > 2 && xs[2].kind is .Key(k) && k == "-" { fail problem(xs[2].at, hint) }
+    let kept = s.locals.len()
+    let opened = open_params(mut s, forms)?
+    if opened.has_rest { fail problem(xs[1].at, "a function of a service cannot have `& more` yet") }
+    let params = [Param { ty: "", ..p.clone() } for p in analyze_params(mut s, opened.params)?]
+    let body = inner_frame(mut s, { mut s => try sequence(mut s, f.at, open_body(f.at, opened.lets, xs, 2), 0, false) })?
+    s.locals.truncate(kept)
+    Defn {
+        at: f.at, name: munge(name, xs[0].at)?, doc: "", types: [], params: move params, returns: "",
+        needs: [], fails: [], pre: [], post: [], body: move body,
+    }
+}
+
+/// `rest` is the last step of the same body.
+priv fn own_defer(mut a: Adapter, word: str, step: Node, rest: Node, live: Vec<str>) -> Expr {
+    let before = std.mem.replace(mut a.fails, [])
+    let new = own(mut a, step, .Drop, live)
+    // Here a failure is on its way already, and the first failure is the one that counts.
+    let is_safe = (word == "errdefer" || always_fails(rest)) && !a.fails.is_empty()
+    a.fails = if is_safe { move before } else { join_names(before, a.fails) }
+    .Defer { word: word.clone(), step: move new, is_safe }
+}
+
+/// `(provide [Memory (Files "notes")] body ..)`
+priv fn analyze_provide(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
+    let shape = "write this as `(provide [SomeLayer (OtherLayer 1)] body ..)`"
+    if items.len() < 3 { fail problem(at, shape) }
+    let .Vector(forms) = items[1].kind else { fail problem(items[1].at, shape) }
+    if forms.is_empty() { fail problem(items[1].at, shape) }
+    let layers: Vec<Provided> = []
+    for f in forms {
+        let call: Vec<Form> = if f.kind is .List(xs) { xs.clone() } else { [f.clone()] }
+        if call.is_empty() || !(call[0].kind is .Sym(name) && is_type_path(name)) { fail problem(f.at, shape) }
+        layers.push(Provided { at: f.at, path: type_name(s.aliases, call[0])?.replace("/", "."), args: arguments(mut s, call)? })
+    }
+    .Provide { layers: move layers, body: inner_frame(mut s, { mut s => try sequence(mut s, at, items, 2, false) })? }
+}
+
+/// The signature of each function of `v`, for calls from its own file.
+priv fn op_signatures(ns: str, v: Service) -> Vec<Signature> {
+    [Signature {
+        path: "${ns}.${v.name}.${o.name}", generics: [], modes: [p.mode for p in o.params], types: [p.ty.clone() for p in o.params],
+        returns: o.returns.clone(), needs: [v.name.clone()], fails: o.fails.clone(), has_rest: false,
+    } for o in v.ops]
+}
+
+/// A layer as a function that takes its parameters and gives its service.
+priv fn layer_signature(ns: str, l: Layer) -> Signature {
+    Signature {
+        path: "${ns}.${l.name}", generics: [], modes: [Mode.Take for _ in l.params], types: [p.ty.clone() for p in l.params],
+        returns: l.service.clone(), needs: l.needs.clone(), fails: l.fails.clone(), has_rest: false,
+    }
+}
+
+/// The same for `pub layer Files(move folder: str): Store needs { .. }`. A `bundle` gives `()`, as nobody sees what is in it.
+pub fn read_layer(path: str, text: str) -> Option<Signature> {
+    if text.contains("bundle ") { return read_signature(path, "fn bundle()") }
+    let at = text.find("layer ") ?? return .None
+    let i = at + "layer ".len()
+    while i < text.len() && (is_word(text.byte(i)) || text.byte(i) == '.') { i += 1 }
+    let params: str = "()"
+    if i < text.len() && text.byte(i) == '(' {
+        let end = closing(text, i) + 1
+        params = text[i..end]
+        i = end
+    }
+    let rest = text[i..].trim()
+    read_signature(path, "fn layer${params} ${if rest.starts_with(":") { "->${rest[1..]}" } else { rest }}")
+}
+
+priv fn find_layer(mut a: Adapter, path: str) -> Option<Signature> {
+    for f in a.own { if f.path == path || f.path == "${a.ns}.${path}" { return .Some(f.clone()) } }
+    let .Some(found) = find_path(mut a, candidates(path, a.ns)) else { return .None }
+    read_layer(found, a.known.lookup(found) ?? "")
+}
+
+/// `name` from the row of `f`, as `a.needs` and `a.fails` spell it.
+priv fn row_name(mut a: Adapter, name: str, f: Signature) -> str {
+    let full = if is_own_function(a, f) { name.clone() } else { full_name(mut a, name, f.path) }
+    let here = "${a.ns}."
+    if full != BAD && full.starts_with(here) && !full[here.len()..].contains(".") { full[here.len()..].clone() } else { full }
+}
+
+/// The services of a layer. `.None` for a bundle, which can have each of them.
+priv fn services(mut a: Adapter, f: Option<Signature>) -> Option<Vec<str>> {
+    let .Some(it) = f else { return .None }
+    if it.returns == UNIT { return .None }
+    .Some([row_name(mut a, x, it) for x in split_top(it.returns)])
+}
+
+priv fn own_provide(mut a: Adapter, layers: Vec<Provided>, body: Node, ty: Option<str>, end: Want, live: Vec<str>) -> Expr {
+    let used = join_names(live, free(body))
+    let given: Vec<Option<Vec<str>>> = []
+    let asked: Vec<Vec<str>> = []
+    let out: Vec<Provided> = []
+    for i in 0..layers.len() {
+        let l = layers[i]
+        let f = find_layer(mut a, l.path)
+        let others = used.clone()
+        for j in 0..layers.len() { if j != i { others = join_names(others, free_all(layers[j].args)) } }
+        let types: Vec<Option<str>> = [.None for _ in l.args]
+        let wants: Vec<Want> = [Want.Give for _ in l.args]
+        if f is .Some(it) {
+            if it.types.len() != l.args.len() && it.returns != UNIT { fault(mut a, l.at, "the layer `${l.path}` takes ${it.types.len()} values, not ${l.args.len()}") }
+            for k in 0..std.num.min(l.args.len(), it.types.len()) {
+                types[k] = .Some(if is_own_function(a, it) { it.types[k].clone() } else { absolute(mut a, it.types[k], it.path, []) })
+                if !(it.modes[k] is .Take) { wants[k] = .Read }
+            }
+            for x in it.fails {
+                let name = row_name(mut a, x, it)
+                a.fails = join_names(a.fails, [move name])
+            }
+            asked.push([row_name(mut a, x, it) for x in it.needs])
+        } else {
+            asked.push([])
+        }
+        given.push(services(mut a, f))
+        out.push(Provided { args: own_parts(mut a, l.args, wants, types, others), ..l.clone() })
+    }
+    let before = std.mem.replace(mut a.needs, [])
+    let new_body = own_slot(mut a, body, ty, end, live)
+    let rest = [x.clone() for x in a.needs if !has_giver(layers, given, x, layers.len())]
+    for i in 0..layers.len() {
+        // A layer can ask for its own service, and then it wraps the one from outside.
+        for x in asked[i] { if !has_giver(layers, given, x, i) { rest = join_names(rest, [x.clone()]) } }
+    }
+    a.needs = join_names(before, rest)
+    .Provide { layers: move out, body: move new_body }
+}
+
+/// True when one of `layers`, but not number `skip`, gives the service `name`.
+priv fn has_giver(layers: Vec<Provided>, given: Vec<Option<Vec<str>>>, name: str, skip: u64) -> bool {
+    for i in 0..layers.len() {
+        if i == skip { continue }
+        match given[i] {
+            .Some(names) => { if names.contains(name) { return true } },
+            .None => { if layers[i].path != "std.sys.Host" || name.starts_with("std.sys.") { return true } },
+        }
+    }
+    false
+}
+
+/// A test gets nothing from outside by itself.
+priv fn check_test(mut a: Adapter, at: Pos) {
+    if a.needs.is_empty() { return }
+    let name = a.needs[0].clone()
+    let layer = match name {
+        "std.sys.Fs" => "std.sys.MemFs",
+        "std.sys.Clock" => "std.sys.Clock.Fixed",
+        "std.sys.Stdio" => "std.sys.Stdio.Null",
+        "std.sys.Env" => "std.sys.Env.Test",
+        "std.sys.Random" => "std.sys.Random.Fixed",
+        _ => "some-layer",
+    }
+    fault(mut a, at, "this test uses `${name}`, and a test gets nothing from outside: write `(provide [${layer}] ..)` around it")
+}
+
+/// `main` gets the services of `std`, and each one with a `:default`.
+priv fn check_main(mut a: Adapter, at: Pos, who: str) {
+    for name in a.needs.clone() {
+        if name.starts_with("std.") || a.with_default.contains(name) || (a.known.lookup(name) ?? "").contains(" default ") { continue }
+        fault(mut a, at, "${who} uses the service `${name}`, and no layer gives it: write `(provide [SomeLayer] ..)` around it, or give the service a `{:default SomeLayer}`")
+    }
+}
+
+priv fn adapt_service(a: Adapter, v: Service) -> Service {
+    let ops: Vec<Defn> = []
+    for o in v.ops {
+        let failures = o.fails.clone()
+        for f in a.own { if f.path == "${a.ns}.${v.name}.${o.name}" { failures = f.fails.clone() } }
+        ops.push(Defn { fails: move failures, ..o.clone() })
+    }
+    Service { ops: move ops, ..v.clone() }
+}
+
+/// Blood takes only simple calls for the values of a layer, so each value becomes a function of the file.
+priv fn adapt_layer(mut a: Adapter, l: Layer) -> Layer {
+    let given: Vec<Param> = [Param { mode: .Borrow, ..p.clone() } for p in l.params]
+    for p in given { push_local(mut a, p.name, true, .Some(p.ty.clone())) }
+    a.store = store_of(a.locals)
+    check_failures(mut a, l.at, l.fails)
+    let lets: Vec<Binding> = []
+    for b in l.lets {
+        let before = std.mem.replace(mut a.fails, [])
+        let outer_needs = std.mem.replace(mut a.needs, [])
+        let is_atom = b.init.expr is .Core { name, .. } && name == "atom"
+        let found = if is_atom { Option.Some(ATOM) } else { complete(local_type(mut a, b)) }
+        let init: Node = if is_atom && b.init.expr is .Core { args, .. } { call(b.at, "bloonk.data.atom", args.clone()) } else { b.init.clone() }
+        if found is .None { fault(mut a, b.at, "Bloonk does not know the type here: write it, `[${field_of(b.name)} :- the-type value]`") }
+        let ty = found ?? VAL
+        let body = own_slot(mut a, init, .Some(ty.clone()), .Keep, [])
+        let name = "bloonk_let_${a.made}"
+        a.made += 1
+        let start = call(b.at, name, [name_node(b.at, p.name) for p in given])
+        a.done.push(.Fn(Defn {
+            at: b.at, name: move name, doc: "", types: [], params: given.clone(), returns: ty.clone(),
+            needs: a.needs.clone(), fails: a.fails.clone(), pre: [], post: [], body: move body,
+        }))
+        lets.push(Binding { ty: .Some(ty.clone()), init: if a.fails.is_empty() { move start } else { Node { at: b.at, expr: .Pass(move start) } }, ..b.clone() })
+        a.fails = join_names(before, a.fails)
+        a.needs = join_names(outer_needs, a.needs)
+        given.push(Param { at: b.at, name: b.name.clone(), ty: ty.clone(), mode: .Borrow })
+        push_local(mut a, b.name, true, .Some(ty))
+    }
+    let kept = a.locals.len()
+    for p in given { push_local(mut a, p.name, false, .Some(p.ty.clone())) }
+    let ends = [own_layer_end(mut a, given, x) for x in l.ends]
+    a.locals.truncate(kept)
+    let stated = join_names(l.fails, [x.clone() for x in a.fails if x == BAD])
+    let own_fails = std.mem.replace(mut a.fails, [])
+    a.in_layer = true
+    let ops = [adapt_op(mut a, l, o) for o in l.ops]
+    a.in_layer = false
+    if l.needs.is_empty() && !a.needs.is_empty() || l.fails.is_empty() && own_fails.any({ x => x != BAD }) {
+        let rows: Vec<str> = []
+        if !a.needs.is_empty() { rows.push(":needs [${std.text.join(a.needs, " ")}]") }
+        if own_fails.any({ x => x != BAD }) { rows.push(":fails [${std.text.join(without_all(own_fails, [BAD]), " ")}]") }
+        fault(mut a, l.at, "this layer must say what it uses: add `{${std.text.join(rows, " ")}}` after the service")
+    }
+    Layer { lets: move lets, ends: move ends, ops: move ops, fails: move stated, ..l.clone() }
+}
+
+/// One call for the end of a layer. When a value in it needs a conversion, the call goes into a function of the file.
+priv fn own_layer_end(mut a: Adapter, given: Vec<Param>, x: Node) -> Node {
+    let before = std.mem.replace(mut a.fails, [])
+    let outer_needs = std.mem.replace(mut a.needs, [])
+    let out = own(mut a, x, .Drop, [])
+    if !is_plain_call(x) { fault(mut a, x.at, "the `:defer` of a layer takes only calls with names, such as `(close file)`") } else if !is_plain_call(out) {
+        let name = fresh(mut a, "end")
+        let used = free(x)
+        let params = [p.clone() for p in given if used.contains(p.name)]
+        a.done.push(.Fn(Defn {
+            at: x.at, name: name.clone(), doc: "", types: [], params: params.clone(), returns: UNIT, needs: a.needs.clone(), fails: a.fails.clone(), pre: [], post: [], body: move out,
+        }))
+        out = start(x.at, name, [name_node(x.at, p.name) for p in params], a.fails)
+    }
+    a.fails = join_names(before, a.fails)
+    a.needs = join_names(outer_needs, a.needs)
+    out
+}
+
+priv fn is_plain_call(n: Node) -> bool {
+    match n.expr {
+        .Pass(x) => is_plain_call(x),
+        .Call { args, .. } => args.all { x => x.expr is .Name(_) | .Give(_) },
+        _ => false,
+    }
+}
+
+/// One function of a layer, with the types from the service.
+priv fn adapt_op(mut a: Adapter, l: Layer, o: Defn) -> Defn {
+    let kept = a.locals.len()
+    let found = find_function(mut a, "${l.service}.${o.name}", a.ns)
+    let .Some(f) = found else {
+        fault(mut a, o.at, "the service `${l.service}` has no function `${o.name}`")
+        return o.clone()
+    }
+    if f.types.len() != o.params.len() {
+        fault(mut a, o.at, "`${o.name}` takes ${f.types.len()} values in the service, not ${o.params.len()}")
+        return o.clone()
+    }
+    let is_own = is_own_function(a, f)
+    let has_ref = l.params.any({ p => bare(p.ty) == REF })
+    let layer_store = a.store.clone()
+    let params: Vec<Param> = []
+    for i in 0..o.params.len() {
+        let ty = if is_own { f.types[i].clone() } else { absolute(mut a, f.types[i], f.path, []) }
+        let mode = f.modes[i]
+        a.locals.push(Local { name: o.params[i].name.clone(), is_borrowed: !(mode is .Take), can_change: !(mode is .Borrow), ty: .Some(ty.clone()) })
+        if has_ref && bare(ty) == REF { fault(mut a, o.params[i].at, "the layer `${l.name}` has a ref already, so its functions cannot take one: the two can come from different places, and then a `dosync` cannot put back both. Give both refs to the layer, or both to `${o.name}`") }
+        params.push(Param { ty: move ty, mode, ..o.params[i].clone() })
+    }
+    a.store = store_of(a.locals)
+    let returns = if is_own { f.returns.clone() } else { absolute(mut a, f.returns, f.path, []) }
+    a.fails = []
+    let allowed = [row_name(mut a, x, f) for x in f.fails]
+    a.keeps_stop = !is_own && !allowed.contains(BAD)
+    let is_unit = returns == UNIT
+    let body = own_slot(mut a, o.body, if is_unit { .None } else { .Some(returns.clone()) }, if is_unit { .Drop } else { .Keep }, [])
+    a.locals.truncate(kept)
+    a.store = layer_store
+    a.keeps_stop = false
+    let missing = [x.clone() for x in a.fails if !allowed.contains(x) && !(is_own && x == BAD)]
+    if !missing.is_empty() {
+        let row = std.text.join(join_names(if is_own { without_all(allowed, [BAD]) } else { allowed }, missing), " ")
+        fault(mut a, o.at, "this can fail with ${std.text.join(["`${x}`" for x in missing], ", ")}, and `${o.name}` of the service cannot: write `{:fails [${row}]}` after it in `${l.service}`")
+    }
+    Defn { params: move params, returns: move returns, fails: a.fails.clone(), body: move body, ..o.clone() }
+}
+
+/// `@a`, `(swap! a f ..)` and `(reset! a x)`.
+priv fn atom_call(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
+    if ref_call(mut a, at, name, args) is .Some(out) { return .Some(out.clone()) }
+    if name == "alter" || name == "ref-set" { return .None }
+    if name == "atom" {
+        fault(mut a, at, "only a layer can have an atom: `(deflayer Name :- Service {:let [x (atom 0)]} ..)`")
+        return .None
+    }
+    if !is_atom(mut a, args[0]) {
+        fault(mut a, at, "`${name}` needs an atom from the `:let` of a layer")
+        return .None
+    }
+    .Some(if name == "swap!" { swap_call(mut a, at, args) } else { call(at, "bloonk.data.reset", args.clone()) })
+}
+
+priv fn is_atom_form(name: str) -> bool { name == "ref" || name == "alter" || name == "ref-set" || name == "atom" || name == "deref" || name == "swap!" || name == "reset!" }
+
+priv fn emit_service(mut w: Writer, v: Service) {
+    enter(mut w, v.at)
+    emit_doc(mut w, v.doc)
+    put(mut w, "pub service ${v.name}${if v.usual.is_empty() { "" } else { " default ${v.usual}" }} {")
+    w.indent += 1
+    for o in v.ops { emit_op(mut w, o) }
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+    leave(mut w)
+}
+
+/// `fn name(x: T) -> U fails { .. }` on a new line.
+priv fn emit_op(mut w: Writer, o: Defn) {
+    start_line(mut w)
+    enter(mut w, o.at)
+    for l in doc_lines(o.doc) {
+        put(mut w, "/// ${l.trim()}")
+        start_line(mut w)
+    }
+    put(mut w, "fn ${o.name}(")
+    emit_params(mut w, o.params)
+    put(mut w, ")")
+    if o.returns != UNIT { put(mut w, " -> ${o.returns}") }
+    if !o.fails.is_empty() { put(mut w, " fails { ${std.text.join(o.fails, ", ")} }") }
+    leave(mut w)
+}
+
+/// The number of values before `x`. A call that uses none of them can be for the first one, so it does not come before it.
+priv fn end_place(lets: Vec<Binding>, x: Node) -> u64 {
+    let used = free(x)
+    let place = std.num.min(1, lets.len())
+    for i in 0..lets.len() { if used.contains(lets[i].name) { place = i + 1 } }
+    place
+}
+
+priv fn emit_layer(mut w: Writer, l: Layer) {
+    enter(mut w, l.at)
+    emit_doc(mut w, l.doc)
+    put(mut w, "pub layer ${l.name}")
+    if !l.params.is_empty() {
+        put(mut w, "(")
+        emit_params(mut w, [Param { mode: .Take, ..p.clone() } for p in l.params])
+        put(mut w, ")")
+    }
+    put(mut w, ": ${l.service}")
+    w.indent += 1
+    if !l.needs.is_empty() { clause(mut w, "needs { ${std.text.join(l.needs, ", ")} }") }
+    if !l.fails.is_empty() { clause(mut w, "fails { ${std.text.join(l.fails, ", ")} }") }
+    w.indent -= 1
+    if l.needs.len() + l.fails.len() > 0 { line(mut w) } else { put(mut w, " ") }
+    put(mut w, "{")
+    w.indent += 1
+    // A later value can fail, so each call for the end comes after the last value that it uses.
+    for i in 0..l.lets.len() + 1 {
+        if i > 0 {
+            let b = l.lets[i - 1]
+            emit_bindings(mut w, [b.clone()])
+            if b.ty == Option.Some(ATOM) { clause(mut w, "defer bloonk.data.free_refs(move ${b.name})") }
+        }
+        for x in l.ends {
+            if end_place(l.lets, x) != i { continue }
+            start_line(mut w)
+            put(mut w, "defer ")
+            emit_expr(mut w, x)
+        }
+    }
+    for i in 0..l.ops.len() {
+        let o = l.ops[i]
+        if i + l.lets.len() + l.ends.len() > 0 { line(mut w) }
+        emit_op(mut w, o)
+        put(mut w, " ")
+        block(mut w, o.body, if o.returns == UNIT { .Drop } else { .Value })
+    }
+    if l.passes_on { clause(mut w, "..") }
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+    leave(mut w)
+}
+
+priv fn emit_provide(mut w: Writer, layers: Vec<Provided>, body: Node, end: End) {
+    put(mut w, "provide { ")
+    for i in 0..layers.len() {
+        if i > 0 { put(mut w, ", ") }
+        enter(mut w, layers[i].at)
+        put(mut w, layers[i].path)
+        if !layers[i].args.is_empty() {
+            put(mut w, "(")
+            commas(mut w, layers[i].args)
+            put(mut w, ")")
+        }
+        leave(mut w)
+    }
+    put(mut w, " } ")
+    block(mut w, body, end)
+}
+
+/// `defer f(x)`, or a block when the step is more than a call.
+priv fn emit_defer(mut w: Writer, word: str, step: Node, is_safe: bool) {
+    put(mut w, "${word} ")
+    if is_safe {
+        put(mut w, "{ try ")
+        block(mut w, step, .Drop)
+        put(mut w, " catch { _ => () } }")
+    } else if step.expr is .Call { .. } || step.expr is .Pass(x) && x.expr is .Call { .. } { emit_expr(mut w, step) } else { block(mut w, step, .Drop) }
+}
+
+/// `body` with all that the start of a program gives: the services of the computer, threads, and each layer with a `:default`.
+priv fn line_root(mut a: Adapter, at: Pos, needs: Vec<str>, body: Node) -> Node {
+    let own: Vec<Provided> = []
+    for name in needs {
+        if name.starts_with("std.") { continue }
+        let known = a.known.lookup(name) ?? ""
+        let from = known.find(" default ") ?? known.len()
+        let layer = if a.with_default.lookup(name) is .Some(usual) { usual.clone() } else {
+            let words = known[from..].trim().split(" ")
+            full_name(mut a, words.get_cloned(1) ?? "", name)
+        }
+        own.push(Provided { at, path: move layer, args: [] })
+    }
+    let inner = if own.is_empty() { body.clone() } else { provided_in_try(body, own) }
+    let machine = [Provided { at, path: "std.sys.Host", args: [] }, Provided { at, path: "std.tasks.PoolTasks", args: [] }]
+    Node { at, expr: .Provide { layers: machine.to_vec(), body: move inner } }
+}
+
+/// A layer can fail when it starts, so it must be inside the `try` of the line.
+priv fn provided_in_try(n: Node, layers: Vec<Provided>) -> Node {
+    let expr: Expr = match n.expr {
+        .Handled { body, arms, passes_on } => .Handled {
+            body: Node { at: n.at, expr: .Provide { layers: layers.clone(), body: body.clone() } }, arms: arms.clone(), passes_on,
+        },
+        .Do(xs) => .Do([provided_in_try(x, layers) for x in xs]),
+        _ => return n.clone(),
+    }
+    Node { at: n.at, expr: move expr }
+}

@@ -1,0 +1,260 @@
+/// `[a b]`, `{a :a}`, `{:keys [a b]}` and `& more` in parameters and in `let`. Each one becomes plain names, and
+/// bindings that take the value apart.
+namespace bloonk
+
+/// The parameter that gets all arguments after the named ones. Its Blood spelling tells a caller in
+/// another file to put them in one list.
+priv const REST: str = "bloonk-rest"
+pub const REST_OUT: str = "bloonk_rest"
+
+/// Parameters with plain names only, and the `let` bindings that the body needs.
+priv struct Opened {
+    params: Vec<Form>
+    /// The type after `& more :-`, when there is a `& more`.
+    has_rest: bool
+    rest_type: Vec<Form>
+    lets: Vec<Form>
+}
+
+/// A name that no user can write, for a value that is taken apart.
+priv fn part_name(mut s: Scope, at: Pos) -> Form {
+    s.parts += 1
+    sym(at, "bloonk-part${s.parts}")
+}
+
+/// The `:- type` at `forms[i..]`, or nothing.
+priv fn type_at(forms: Vec<Form>, i: u64) -> Vec<Form> {
+    if i + 1 < forms.len() && forms[i].kind is .Key(k) && k == "-" { [forms[i].clone(), forms[i + 1].clone()] } else { [] }
+}
+
+/// Adds the names that the pattern `f` gives to values.
+priv fn pattern_names(f: Form, mut out: Vec<str>) {
+    match f.kind {
+        .Sym(name) => if name != "_" && name != "&" && !out.contains(name) { out.push(name.clone()) },
+        // `(mut x)`
+        .List(xs) => if !xs.is_empty() { pattern_names(xs[xs.len() - 1], mut out) },
+        .Vector(xs) => { for i in 0..xs.len() { if i == 0 || type_at(xs, i - 1).is_empty() { pattern_names(xs[i], mut out) } } },
+        .Map(xs) => {
+            for i in 0..xs.len() / 2 {
+                let .Key(word) = xs[i * 2].kind else { pattern_names(xs[i * 2], mut out); continue }
+                if word != "or" { pattern_names(xs[i * 2 + 1], mut out) }
+            }
+        },
+        _ => (),
+    }
+}
+
+/// The same for a pattern of `match`.
+priv fn match_names(f: Form, mut out: Vec<str>) {
+    if is_quoted(f) { return }
+    match f.kind {
+        .Sym(name) => if !is_type_path(name) && name != "_" { out.push(name.clone()) },
+        .List(xs) => { for i in 1..xs.len() { match_names(xs[i], mut out) } },
+        .Vector(xs) | .Map(xs) => { for x in xs { match_names(x, mut out) } },
+        _ => (),
+    }
+}
+
+/// `rest`, or for `& {:keys [a]}` the map of its names and values.
+priv fn rest_for(pattern: Form, rest: Form) -> Form { if pattern.kind is .Map(_) { list(rest.at, [sym(rest.at, "bloonk.data/by_name"), rest.clone()]) } else { rest.clone() } }
+
+priv fn is_opened(value: Form) -> bool { head_name(value) == "bloonk.data/by_name" || head_name(value) == "bloonk.data/opened_map" }
+
+priv fn open_params(mut s: Scope, forms: Vec<Form>) -> Opened fails { Error } {
+    let out = Opened { params: [], has_rest: false, rest_type: [], lets: [] }
+    let i: u64 = 0
+    while i < forms.len() {
+        let f = forms[i]
+        if is_sym(f, "&") {
+            let ty = type_at(forms, i + 2)
+            if i + 1 >= forms.len() || i + 2 + ty.len() != forms.len() { fail problem(f.at, "`&` needs one name after it, at the end of the parameters") }
+            out.has_rest = true
+            out.rest_type = ty.clone()
+            out.lets.push(forms[i + 1].clone())
+            out.lets.push(rest_for(forms[i + 1], sym(f.at, REST)))
+            return out
+        }
+        if f.kind is .Vector(_) | .Map(_) {
+            let part = part_name(mut s, f.at)
+            out.params.push(part.clone())
+            out.lets.push(f.clone())
+            for x in type_at(forms, i + 1) { out.lets.push(x.clone()) }
+            out.lets.push(move part)
+        } else {
+            out.params.push(f.clone())
+        }
+        i += 1
+        // A `:-` with no type after it stays, and `analyze_params` says what is missing.
+        while i < forms.len() && forms[i].kind is .Key(_) {
+            out.params.push(forms[i].clone())
+            if i + 1 < forms.len() { out.params.push(forms[i + 1].clone()) }
+            i += 2
+        }
+    }
+    out
+}
+
+/// `items[from..]` as a body in which the patterns of the parameters have their names.
+priv fn open_body(at: Pos, lets: Vec<Form>, items: Vec<Form>, from: u64) -> Vec<Form> {
+    let body = [items[i].clone() for i in from..items.len()]
+    if lets.is_empty() { return body }
+    let whole: Vec<Form> = [sym(at, "let"), Form { at, kind: .Vector(lets.clone()) }]
+    for x in body { whole.push(x.clone()) }
+    [list(at, move whole)]
+}
+
+/// The bindings of a `let` without patterns, except `{:keys [a b]}`, which also works on a struct.
+priv fn open_bindings(mut s: Scope, xs: Vec<Form>) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    let i: u64 = 0
+    while i < xs.len() {
+        let name = xs[i]
+        let ty = type_at(xs, i + 1)
+        i += 1 + ty.len()
+        if i >= xs.len() { fail problem(name.at, "this binding has no value") }
+        open_binding(mut s, name, ty, xs[i], mut out)?
+        i += 1
+    }
+    out
+}
+
+priv fn open_binding(mut s: Scope, name: Form, ty: Vec<Form>, value: Form, mut out: Vec<Form>) fails { Error } {
+    if name.kind is .Map(_) && !is_opened(value) { return open_binding(mut s, name, ty, list(value.at, [sym(value.at, "bloonk.data/opened_map"), value.clone()]), mut out)? }
+    if name.kind is .Map(entries) && !(entries.len() == 2 && entries[0].kind is .Key(k) && k == "keys") { return open_map(mut s, name.at, entries, ty, value, mut out)? }
+    let .Vector(all) = name.kind else {
+        out.push(name.clone())
+        for x in ty { out.push(x.clone()) }
+        out.push(value.clone())
+        return
+    }
+    let at = name.at
+    // `[a b :as whole]`
+    let has_name = all.len() > 1 && all[all.len() - 2].kind is .Key(k) && k == "as"
+    let items = if has_name { [all[i].clone() for i in 0..all.len() - 2] } else { all.clone() }
+    let whole = if has_name { whole_name(all[all.len() - 1])? } else { part_name(mut s, at) }
+    out.push(whole.clone())
+    for x in ty { out.push(x.clone()) }
+    out.push(value.clone())
+    let i: u64 = 0
+    let place: u64 = 0
+    while i < items.len() {
+        let is_rest = is_sym(items[i], "&")
+        if is_rest { i += 1 }
+        if i >= items.len() { fail problem(at, "`&` needs one name after it, at the end of the pattern") }
+        let item_type = type_at(items, i + 1)
+        let taken = list(items[i].at, [sym(at, if is_rest { "bloonk.data/after" } else { "bloonk.data/item" }), whole.clone(), Form { at, kind: .Int("${place}") }])
+        if is_rest { taken = rest_for(items[i], taken) }
+        if !is_sym(items[i], "_") { open_binding(mut s, items[i], item_type, taken, mut out)? }
+        i += 1 + item_type.len()
+        if is_rest && i < items.len() { fail problem(at, "`&` needs one name after it, at the end of the pattern") }
+        place += 1
+    }
+}
+
+priv fn whole_name(f: Form) -> Form fails { Error } {
+    if f.kind is .Sym(_) { f.clone() } else { fail problem(f.at, "`:as` takes a name") }
+}
+
+/// `{a :a [x y] :point :keys [b] :or {b 1} :as whole}`
+priv fn open_map(mut s: Scope, at: Pos, entries: Vec<Form>, ty: Vec<Form>, value: Form, mut out: Vec<Form>) fails { Error } {
+    let whole: Option<Form> = .None
+    let others: Vec<Form> = []
+    // The pattern and the key of each value.
+    let taken: Vec<(Form, Form)> = []
+    for i in 0..entries.len() / 2 {
+        let name = entries[i * 2]
+        let given = entries[i * 2 + 1]
+        let word: str = if name.kind is .Key(k) { k.clone() } else { "" }
+        match word {
+            "" => taken.push((name.clone(), given.clone())),
+            "as" => whole = .Some(whole_name(given)?),
+            "or" => {
+                let .Map(xs) = given.kind else { fail problem(given.at, "write this as `:or {name value}`") }
+                others = xs.clone()
+            },
+            "keys" => {
+                let .Vector(xs) = given.kind else { fail problem(given.at, "write this as `:keys [name ..]`") }
+                for x in xs {
+                    let .Sym(n) = x.kind else { fail problem(x.at, "a field must be a name") }
+                    taken.push((x.clone(), Form { at: x.at, kind: .Key(n.clone()) }))
+                }
+            },
+            _ => fail problem(name.at, "a pattern takes `:keys`, `:or` and `:as`, and not `:${word}`"),
+        }
+    }
+    for i in 0..others.len() / 2 {
+        if !taken.any({ t => t.0.kind is .Sym(a) && others[i * 2].kind is .Sym(b) && a == b }) { fail problem(others[i * 2].at, "`:or` has a name that is not in this pattern") }
+    }
+    let from = whole ?? part_name(mut s, at)
+    out.push(from.clone())
+    for x in ty { out.push(x.clone()) }
+    out.push(value.clone())
+    for (name, key) in taken {
+        let get = [sym(at, "${CLOJURE}get"), from.clone(), key.clone()].to_vec()
+        for i in 0..others.len() / 2 { if name.kind is .Sym(a) && others[i * 2].kind is .Sym(b) && a == b { get.push(others[i * 2 + 1].clone()) } }
+        // `(:a x)` works on a struct too.
+        let is_field = get.len() == 3 && key.kind is .Key(_)
+        open_binding(mut s, name, [], if is_field { list(at, [key.clone(), from.clone()]) } else { list(at, get) }, mut out)?
+    }
+}
+
+/// `(if-let [name value] yes no)`
+priv fn analyze_if_let(mut s: Scope, at: Pos, items: Vec<Form>, tail: bool) -> Expr fails { Error } {
+    let shape = "write this as `(if-let [name value] then else)`"
+    if items.len() != 3 && items.len() != 4 { fail problem(at, shape) }
+    let .Vector(pair) = items[1].kind else { fail problem(items[1].at, shape) }
+    if pair.len() != 2 { fail problem(items[1].at, shape) }
+    let value = node(mut s, pair[1], false)?
+    let kept = s.locals.len()
+    let is_plain = pair[0].kind is .Sym(_)
+    let name_form = if is_plain { pair[0].clone() } else { part_name(mut s, pair[0].at) }
+    let .Sym(name) = name_form.kind else { fail problem(items[1].at, shape) }
+    let out = bind(mut s, name, pair[0].at)?
+    let lets: Vec<Form> = if is_plain { [] } else { [pair[0].clone(), name_form.clone()] }
+    let yes = node(mut s, open_body(at, lets, [items[2].clone()], 0)[0], tail)?
+    s.locals.truncate(kept)
+    let no = if items.len() == 4 { node(mut s, items[3], tail)? } else { Node { at, expr: .Unit } }
+    .IfSome { name: move out, value: move value, yes: move yes, no: move no }
+}
+
+/// `if-let` as a `match` on an `Option`, or as a test of a `Val`.
+priv fn opened_if(mut a: Adapter, n: Node) -> Node {
+    let at = n.at
+    let .IfSome { name, value, yes, no } = n.expr else { return n.clone() }
+    let ty = type_of(mut a, value)
+    if ty is .Some(t) && last_part(type_head(t)) == "Option" {
+        let path = "Option.Some"
+        return Node { at, expr: .Match { value: value.clone(), arms: [
+            Arm { at, pattern: "${path}(${name})", val_pattern: "", names: [PatternName { name: name.clone(), path, field: "" }], body: yes.clone() },
+            Arm { at, pattern: "Option.None", val_pattern: "", names: [], body: no.clone() },
+        ] } }
+    }
+    if ty is .Some(t) && bare(t) != VAL && t != UNIT {
+        fault(mut a, at, "`if-let` and `when-let` need a value that can be `nil`, and this one always has the type `${t}`")
+    }
+    // The name is only for `yes`: in `no`, the same name can be one from outside.
+    let kept = "bloonk_v${a.made}"
+    a.made += 1
+    let inner = Binding { at, name: name.clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: name_node(at, kept) }
+    let some = Node { at: yes.at, expr: .Let { bindings: [move inner], body: yes.clone() } }
+    let outer = Binding { at, name: kept.clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: value.clone() }
+    Node { at, expr: .Let { bindings: [move outer], body: Node { at, expr: .If { cond: name_node(at, kept), yes: move some, no: no.clone() } } } }
+}
+
+/// The arguments of a call as `f` takes them: with `& more`, the last ones become one list.
+priv fn packed(f: Signature, at: Pos, args: Vec<Node>) -> Vec<Node> {
+    if !f.has_rest || args.len() + 1 < f.types.len() { return args.clone() }
+    let named = f.types.len() - 1
+    let out = [args[i].clone() for i in 0..named]
+    let more = [args[i].clone() for i in named..args.len()]
+    out.push(if more.len() == 1 && more[0].expr is .Spread(all) {
+        all.clone()
+    } else if last_part(bare(f.types[named])) != "Val" {
+        Node { at, expr: .Vector(move more) }
+    } else if more.is_empty() {
+        Node { at, expr: .Unit }
+    } else {
+        call(at, "${VAL}.List", [Node { at, expr: .Vector(move more) }])
+    })
+    out
+}

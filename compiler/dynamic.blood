@@ -1,0 +1,533 @@
+/// Values whose type is known only at run time: where they come from, and which calls their operations are.
+///
+/// A place with a type stays strict: a `Val` goes into it only through a check that can fail.
+namespace bloonk
+
+priv fn is_val(ty: Option<str>) -> bool { ty is .Some(t) && bare(t) == VAL }
+
+priv fn has_val(mut a: Adapter, xs: Vec<Node>) -> bool {
+    for x in xs {
+        if is_val(type_of(mut a, x)) { return true }
+    }
+    false
+}
+
+/// The same for `mod` and `quot`, which Blood has only for whole numbers. So a number with a point is plain data there.
+priv fn needs_data(mut a: Adapter, xs: Vec<Node>) -> bool {
+    // One look at each part: a second one would need twice the time at each level.
+    for x in xs { if is_data_number(type_of(mut a, x)) { return true } }
+    false
+}
+
+priv fn is_data_number(ty: Option<str>) -> bool { is_val(ty) || ty == Option.Some("f64") }
+
+/// True for `i64` next to `f64`. Blood has `%` only for two numbers of one type.
+priv fn mixes_points(types: Vec<Option<str>>) -> bool { types.any({ t => t == Option.Some("f64") }) && types.any({ t => t == Option.Some("i64") }) }
+
+/// True when `and` or `or` gives one of its values and not only `true` or `false`.
+priv fn gives_val(mut a: Adapter, xs: Vec<Node>) -> bool {
+    for x in xs { if type_of(mut a, x) is .Some(ty) && (bare(ty) == VAL || ty == UNIT) { return true } }
+    false
+}
+
+/// Reports the first of the user's own types in `ty` that cannot be plain data.
+priv fn need_data(mut a: Adapter, at: Pos, ty: str) {
+    if ty == CHAN { return fault(mut a, at, "a channel is not plain data, so it cannot go into a map, into a parameter with no type, or out of the function that made it: make it first, and pass it on as `[c :- Chan]`") }
+    if ty == REF { return fault(mut a, at, "a ref is not plain data, so it cannot go into a map, into a parameter with no type, or out of the function that made it: pass it on as `[r :- Ref]`, or read it with `@`") }
+    for arg in type_args(ty) { need_data(mut a, at, arg) }
+    let .Some(def) = find_type(a, ty) else { return }
+    if def.is_linear { return fault(mut a, at, "`${def.name}` is linear, so it cannot be plain data") }
+    if !def.derive.contains(DATA) { fault(mut a, at, "`${def.name}` and plain data meet here, so `${def.name}` needs `{:derive [Data]}`") }
+}
+
+/// True when only one of two types has a `Val` in some place, such as `(Vec Val)` and `(Vec i64)`.
+priv fn mixes(a: Adapter, x: str, y: str) -> bool {
+    (x.contains(VAL) || y.contains(VAL)) && !x.contains("?") && !y.contains("?") && plain_type(a, x) != plain_type(a, y)
+}
+
+/// `ty` with one spelling for equal types: no `view`, no namespace of this file, and the type below a rule.
+priv fn plain_type(a: Adapter, ty: str) -> str {
+    let t = bare(ty)
+    if t.starts_with("[") { t = "Vec<${type_args(t)[0]}>" }
+    let names: Vec<str> = ["std.Vec", "std.Map", "std.Option", "std.Set"]
+    let plain: Vec<str> = ["Vec", "Map", "Option", "Set"]
+    for def in a.types {
+        let base: str = if def.shape is .Rule { base: b, .. } { b.clone() } else { def.name.clone() }
+        names.push("${a.ns}.${def.name}")
+        plain.push(base.clone())
+        names.push(def.name.clone())
+        plain.push(move base)
+    }
+    fill(t, names, plain)
+}
+
+/// True for a type that can also be plain data. Of all other types only Blood knows if two of them fit.
+priv fn is_data_type(a: Adapter, ty: str) -> bool {
+    let head = type_head(ty)
+    ty == "()" || ty == "str" || is_scalar(ty) || find_type(a, ty) is .Some(_) || head == "Vec" || head == "Map" || head == "Option" || head == "Set"
+}
+
+/// True for a collection of plain data. Blood would show it as `[1, 2]` or `Option.Some(1)`.
+priv fn shows_as_data(a: Adapter, ty: str) -> bool {
+    if bare(ty) == VAL { return false }
+    let head = last_part(type_head(ty))
+    let args = type_args(ty)
+    // These have `Data` in the runtime.
+    let plain: Vec<str> = [VAL, "()", "bool", "str", "f64", "i64", "i32", "u8", "u32", "u64"]
+    !args.is_empty() && (head == "Vec" || head == "Map" || head == "Option") && args.all { x =>
+        plain.contains(x) || shows_as_data(a, x) || find_type(a, x) is .Some(def) && def.derive.contains(DATA)
+    }
+}
+
+/// One type for two values that can stand in one place, such as the branches of an `if`.
+/// It is `Val` when the two are different kinds of data.
+priv fn join_types(a: Adapter, x: str, y: str) -> str {
+    let p = plain_type(a, x)
+    let q = plain_type(a, y)
+    if p == q || q == "?" { return x.clone() }
+    if p == "?" { return y.clone() }
+    if p == VAL || q == VAL { return VAL }
+    let from = type_args(p)
+    let to = type_args(q)
+    if type_head(p) == type_head(q) && from.len() == to.len() && !from.is_empty() {
+        let parts: Vec<str> = []
+        for i in 0..from.len() {
+            let part = join_types(a, from[i], to[i])
+            if part == VAL && !(from[i] == VAL && to[i] == VAL) { return VAL }
+            parts.push(move part)
+        }
+        return "${type_head(x)}<${std.text.join(parts, ", ")}>"
+    }
+    // Two kinds of numbers are a mistake in typed code, so Blood must see them.
+    let are_numbers = is_scalar(p) && is_scalar(q) && p != "bool" && q != "bool"
+    if !are_numbers && is_data_type(a, p) && is_data_type(a, q) { VAL } else { x.clone() }
+}
+
+/// The type of a loop value that starts as `start` and later becomes a value of type `next`.
+priv fn widen(start: Option<str>, next: Option<str>) -> Option<str> {
+    if is_val(next) { return next.clone() }
+    if complete(start) is .None && complete(next) is .Some(_) { next.clone() } else { start.clone() }
+}
+
+/// The type of a new local: what the user wrote, or what its first value has.
+priv fn binding_type(mut a: Adapter, b: Binding) -> Option<str> {
+    if !b.is_guess && b.ty is .Some(_) { return b.ty.clone() }
+    if b.init.expr is .Unit { return .Some(VAL) }
+    type_of(mut a, b.init)
+}
+
+/// Like `binding_type` for each value of a `loop`, but each `recur` has a word in it too.
+priv fn loop_types(mut a: Adapter, bindings: Vec<Binding>, body: Node) -> Vec<Option<str>> {
+    let types = [binding_type(mut a, b) for b in bindings]
+    // One change can cause the next one, but each local changes at most twice.
+    for _ in 0..bindings.len() * 2 {
+        let kept = a.locals.len()
+        for i in 0..bindings.len() { push_local(mut a, bindings[i].name, false, types[i].clone()) }
+        let is_same = true
+        let given: Vec<Vec<Option<str>>> = []
+        recur_types(mut a, body, mut given)
+        a.locals.truncate(kept)
+        for i in 0..bindings.len() {
+            if !bindings[i].is_guess { continue }
+            for g in given {
+                let new = widen(types[i], g.get_cloned(i) ?? .None)
+                if new != types[i] {
+                    types[i] = move new
+                    is_same = false
+                }
+            }
+        }
+        if is_same { break }
+    }
+    for i in 0..bindings.len() {
+        if bindings[i].is_guess && lacks_type(bindings[i].init) && complete(types[i]) is .None { types[i] = .Some(VAL) }
+    }
+    types
+}
+
+/// The types of the values in each `recur` of the loop whose body ends with `n`.
+priv fn recur_types(mut a: Adapter, n: Node, mut out: Vec<Vec<Option<str>>>) {
+    let kept = a.locals.len()
+    match n.expr {
+        .Recur(xs) => out.push([type_of(mut a, x) for x in xs]),
+        .If { yes, no, .. } => {
+            recur_types(mut a, yes, mut out)
+            recur_types(mut a, no, mut out)
+        },
+        .Do(xs) => recur_types(mut a, xs[xs.len() - 1], mut out),
+        .Let { bindings, body } => {
+            for b in bindings { push_binding(mut a, b) }
+            recur_types(mut a, body, mut out)
+        },
+        .IfSome { .. } => recur_types(mut a, opened_if(mut a, n), mut out),
+        .Match { value, arms } => {
+            let whole = known_type(mut a, value)
+            for arm in arms {
+                push_pattern(mut a, whole, arm)
+                recur_types(mut a, arm.body, mut out)
+                a.locals.truncate(kept)
+            }
+        },
+        _ => (),
+    }
+    a.locals.truncate(kept)
+}
+
+/// True for the variant of Blood's own `Option`. An enum of the user can have a variant with the same name.
+priv fn is_option(path: str, variant: str) -> bool { path == "Option.${variant}" || path == "std.Option.${variant}" }
+
+/// `[]`, `{}` and `Option/None` say nothing about what goes into them.
+priv fn is_empty_literal(n: Node) -> bool {
+    match n.expr {
+        .Vector(xs) | .Table(xs) => xs.is_empty(),
+        .Name(x) => is_option(x, "None"),
+        _ => false,
+    }
+}
+
+/// True for a form such as `(when x "a")`, which can give `nil`.
+priv fn can_be_nil(n: Node) -> bool {
+    match n.expr {
+        .Unit => true,
+        .If { yes, no, .. } | .IfSome { yes, no, .. } => can_be_nil(yes) || can_be_nil(no),
+        .Do(xs) => !xs.is_empty() && can_be_nil(xs[xs.len() - 1]),
+        .Let { body, .. } | .Loop { body, .. } => can_be_nil(body),
+        .Match { arms, .. } => arms.any({ x => can_be_nil(x.body) }),
+        .Try { body, catches } => can_be_nil(body) || catches.any({ c => can_be_nil(c.body) }),
+        _ => false,
+    }
+}
+
+/// `n` as plain data when it can be `nil`. Then a function of Clojure can say at run time that it wants a string.
+priv fn as_data(n: Node) -> Node {
+    if n.expr is .Unit || !can_be_nil(n) { return n.clone() }
+    let name = "bloonk_v_${n.at.line}_${n.at.col}"
+    let binding = Binding { at: n.at, name: name.clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: n.clone() }
+    Node { at: n.at, expr: .Let { bindings: [move binding], body: name_node(n.at, name) } }
+}
+
+/// True for a form that can be a `Val` because its parts differ.
+priv fn has_parts(n: Node) -> bool {
+    match n.expr {
+        .Key(_) | .Vector(_) | .Table(_) | .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Provide { .. } | .Try { .. } | .Tasks { .. } | .Frame { .. } | .Sync(_) | .Store(_) => true,
+        _ => false,
+    }
+}
+
+/// `n` made to fit a place of type `slot`. `.None` when it fits already, or when only its last values must fit.
+priv fn fitted(mut a: Adapter, n: Node, slot: str) -> Option<Node> {
+    let at = n.at
+    if n.expr is .If { .. } | .IfSome { .. } | .Do(_) | .Let { .. } | .Loop { .. } | .Match { .. } | .Recur(_) | .Assert(_) | .Provide { .. } | .Try { .. } | .Fail(_) | .Tasks { .. } | .Frame { .. } | .Sync(_) | .Store(_) { return .None }
+    // Nobody can read the result of this `go`.
+    if n.expr is .Go(_) && bare(slot) == VAL { return .Some(Node { at, expr: .Do([n.clone(), Node { at, expr: .Unit }]) }) }
+    if bare(slot) != VAL {
+        let is_whole = n.expr is .Vector(_) && last_part(type_head(slot)) == "Vec" || n.expr is .Table(_) && last_part(type_head(slot)) == "Map"
+        if is_whole || slot == UNIT || slot.contains("?") { return .None }
+        let .Some(ty) = type_of(mut a, n) else { return .None }
+        if !mixes(a, ty, slot) { return .None }
+        if n.expr is .Key(_) | .Vector(_) | .Table(_) | .Lambda { .. } {
+            fault(mut a, at, "this place takes the type `${slot}`, and this is not one")
+            return .None
+        }
+        need_data(mut a, at, slot)
+        // The `nil` of an empty map is an empty vector here.
+        let is_list = n.expr is .Core { name, .. } && (name == "keys" || name == "vals") && last_part(type_head(slot)) == "Vec"
+        let value = if is_list { call(at, "bloonk.data.run", [Node { at, expr: .Text("vec") }, Node { at, expr: .Vector([n.clone()]) }]) } else if bare(ty) == VAL { n.clone() } else { call(at, "bloonk.data.val", [n.clone()]) }
+        return .Some(Node { at, expr: .As { ty: slot.clone(), value: move value } })
+    }
+    match n.expr {
+        .Unit => return .Some(name_node(at, "${VAL}.Nil")),
+        .Bool(_) => return .Some(call(at, "${VAL}.Bool", [n.clone()])),
+        .Text(_) | .Join(_) => return .Some(call(at, "${VAL}.Text", [n.clone()])),
+        .Key(k) => return .Some(call(at, "${VAL}.Key", [Node { at, expr: .Text(k.clone()) }])),
+        .Vector(_) => return .Some(call(at, "${VAL}.Vector", [n.clone()])),
+        .Table(xs) => return .Some(call(at, "bloonk.data.table", [Node { at, expr: .Vector(xs.clone()) }])),
+        .Name(x) if is_option(x, "None") => return .Some(name_node(at, "${VAL}.Nil")),
+        _ => (),
+    }
+    if literal_type(n) is .Some(ty) { return .Some(call(at, if ty == "i64" { "${VAL}.Int" } else { "${VAL}.Float" }, [n.clone()])) }
+    match type_of(mut a, n) {
+        .Some(ty) if bare(ty) == VAL => .None,
+        .Some(ty) if bare(ty) == BAD => {
+            fault(mut a, at, "a failure is not plain data: use `(ex-message e)` or `(ex-data e)`")
+            .None
+        },
+        // A call that gives nothing gives `nil`.
+        .Some(ty) if ty == UNIT => .Some(Node { at, expr: .Do([n.clone(), Node { at, expr: .Unit }]) }),
+        .Some(ty) => {
+            need_data(mut a, at, ty)
+            .Some(call(at, "bloonk.data.val", [n.clone()]))
+        },
+        .None => .Some(call(at, "bloonk.data.val", [n.clone()])),
+    }
+}
+
+/// The map that `{:keys [a]}` opens.
+priv const OPENED: str = "bloonk.data.opened_map"
+
+/// Gives what a failed `(is (= a b))` shows.
+priv const DIFFERS: str = "bloonk.data.differs"
+
+/// `n` as a test. For a `Val`, all but `nil` and `false` is true.
+priv fn own_test(mut a: Adapter, n: Node, live: Vec<str>) -> Node {
+    match n.expr {
+        .Infix { op, args } if op == "&&" || op == "||" => {
+            let parts: Vec<Node> = []
+            for i in 0..args.len() {
+                let others = live.clone()
+                for j in 0..args.len() { if j != i { others = join_names(others, free(args[j])) } }
+                parts.push(own_test(mut a, args[i], others))
+            }
+            Node { at: n.at, expr: .Infix { op: op.clone(), args: move parts } }
+        },
+        .Prefix { op, arg } if op == "!" => Node { at: n.at, expr: .Prefix { op: op.clone(), arg: own_test(mut a, arg, live) } },
+        _ => {
+            if type_of(mut a, n) is .Some(ty) && (bare(ty) == VAL || ty == UNIT) { return own(mut a, call(n.at, "bloonk.data.is_true", [n.clone()]), .Read, live) }
+            own(mut a, n, .Read, live)
+        },
+    }
+}
+
+/// Each value is one more block inside of the one before it. Blood refuses much fewer of them, and the code for more could overflow the stack.
+priv const MOST_CHOICES: u64 = 200
+
+/// `(or a b c)` gives the first value that is true, and `(and a b c)` the first that is not, or the last.
+priv fn first_of(mut a: Adapter, at: Pos, op: str, args: Vec<Node>, from: u64) -> Node {
+    if from + 1 == args.len() { return args[from].clone() }
+    let name = "bloonk_v${a.made}"
+    a.made += 1
+    let rest = first_of(mut a, at, op, args, from + 1)
+    let same = name_node(at, name)
+    let check = same.clone()
+    let choice: Expr = if op == "||" { .If { cond: move check, yes: move same, no: move rest } } else { .If { cond: move check, yes: move rest, no: move same } }
+    let binding = Binding { at, name: move name, keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: args[from].clone() }
+    Node { at, expr: .Let { bindings: [move binding], body: Node { at, expr: move choice } } }
+}
+
+/// True for a division of typed numbers that must give a failure for zero, because a `catch` waits for it.
+priv fn must_check(mut a: Adapter, args: Vec<Node>) -> bool {
+    a.is_guarded && args.len() == 2 && !(args[1].expr is .Int(x) && x != "0") && args.all({ x => type_of(mut a, x) == Option.Some("i64") })
+}
+
+/// The call that an operator means when one of its values is a `Val`. `.None` when no value is one.
+priv fn val_operator(mut a: Adapter, at: Pos, op: str, args: Vec<Node>) -> Option<Node> {
+    if by_number(mut a, op, args) is .Some(xs) { return .Some(Node { at, expr: .Infix { op: op.clone(), args: xs.clone() } }) }
+    // `analyze` writes `quot` as `(x / y) | 0`, and `/` as `(x / y) * 1.0`.
+    if args.len() == 2 && args[0].expr is .Infix { op: inner, args: parts } && inner == "/" && (op == "|" || op == "*") {
+        if op == "|" && must_check(mut a, parts) { return .Some(call(at, "bloonk.data.whole_quot", parts.clone())) }
+        if !(if op == "|" { needs_data(mut a, parts) } else { has_val(mut a, parts) }) { return .None }
+        return .Some(call(at, if op == "|" { "bloonk.data.quot" } else { "bloonk.data.div" }, parts.clone()))
+    }
+    if op == "%" && must_check(mut a, args) { return .Some(call(at, "bloonk.data.whole_rem", args.clone())) }
+    if !has_val(mut a, args) && !(op == "%" && mixes_points([type_of(mut a, x) for x in args])) { return .None }
+    let name: str = match op {
+        "+" => "add",
+        "-" => "sub",
+        "*" => "mul",
+        "%" => "rem",
+        "<" => "less",
+        ">" => "more",
+        "<=" => "at_most",
+        ">=" => "at_least",
+        _ => return .None,
+    }
+    let out = args[0].clone()
+    for i in 1..args.len() { out = call(at, "bloonk.data.${name}", [move out, args[i].clone()]) }
+    .Some(move out)
+}
+
+/// The type of `n`. A part that only an empty literal could tell is plain data.
+priv fn known_type(mut a: Adapter, n: Node) -> Option<str> {
+    let ty = type_of(mut a, n)
+    if ty is .Some(t) && lacks_type(n) { .Some(t.replace("?", VAL)) } else { ty }
+}
+
+/// `(pos? n)` and `(max a b)` on typed numbers, as operators of Blood. So they keep their types, and can stand in a contract.
+/// The type comes too: to ask for it again would need twice the time at each level.
+priv fn typed_run(mut a: Adapter, at: Pos, args: Vec<Node>) -> Option<(Node, str)> {
+    if args.len() != 2 { return .None }
+    let .Text(name) = args[0].expr else { return .None }
+    let .Vector(xs) = args[1].expr else { return .None }
+    let op: str = match name { "zero?" | "even?" => "==", "pos?" => ">", "neg?" => "<", "odd?" => "!=", "max" | "min" => "", _ => return .None }
+    let types = [bare(type_of(mut a, x) ?? "") for x in xs]
+    if xs.is_empty() || !types.all({ t => is_scalar(t) && t != "bool" && t == types[0] }) || xs.all({ x => literal_type(x) is .Some(_) }) { return .None }
+    let is_float = types[0].starts_with("f")
+    if op.is_empty() {
+        if is_float { return .None }
+        let out = xs[0].clone()
+        for i in 1..xs.len() { out = call(at, "std.num.${name}", [move out, xs[i].clone()]) }
+        return .Some((move out, types[0].clone()))
+    }
+    let is_rest = name == "even?" || name == "odd?"
+    if xs.len() != 1 || is_float && is_rest { return .None }
+    let left = if is_rest { Node { at, expr: .Infix { op: "%", args: [xs[0].clone(), Node { at, expr: .Int("2") }] } } } else { xs[0].clone() }
+    .Some((Node { at, expr: .Infix { op, args: [move left, Node { at, expr: if is_float { .Float("0.0") } else { .Int("0") } }] } }, "bool"))
+}
+
+/// Blood refuses the `?` of a call when one of its values is only a `throw`. So that value gets the type of its place, and the rest of the call is still checked.
+priv fn with_throws(mut a: Adapter, f: Signature, args: Vec<Node>, values: Vec<str>, move given: Vec<Node>) -> Vec<Node> {
+    if f.fails.is_empty() { return given }
+    for i in 0..std.num.min(args.len(), f.types.len()) {
+        if !is_thrown(args[i]) { continue }
+        let ty = bare(fill(if is_own_function(a, f) { f.types[i].clone() } else { absolute(mut a, f.types[i], f.path, f.generics) }, f.generics, values))
+        if !ty.contains("?") && !ty.starts_with("fn") { given[i] = Node { at: args[i].at, expr: .Infix { op: "??", args: [Node { at: args[i].at, expr: .Code("Option<${ty}>.None") }, given[i].clone()] } } }
+    }
+    given
+}
+
+/// True when a `throw` in the values that `n` needs first always comes before `n`.
+priv fn is_thrown(n: Node) -> bool {
+    match n.expr {
+        .Call { args, .. } | .Core { args, .. } | .Join(args) | .Vector(args) | .Table(args) => args.any({ x => is_thrown(x) }),
+        .Infix { op, args } => op != "&&" && op != "||" && args.any({ x => is_thrown(x) }),
+        .Shown(x) | .Prefix { arg: x, .. } | .Field { base: x, .. } => is_thrown(x),
+        .Let { bindings, .. } => bindings.any({ b => is_thrown(b.init) }) || always_fails(n),
+        .Match { value, .. } => is_thrown(value) || always_fails(n),
+        _ => always_fails(n),
+    }
+}
+
+/// The calls that a form means because it works on a `Val`. `.None` for a form on typed values.
+priv fn val_form(mut a: Adapter, n: Node) -> Option<Node> {
+    let at = n.at
+    match n.expr {
+        // A typed collection shows itself as plain data too.
+        .Shown(x) => if known_type(mut a, x) is .Some(ty) && (ty.contains(VAL) || ty == UNIT || shows_as_data(a, ty) || bare(ty) == "f64") { .Some(call(at, "bloonk.data.print", [x.clone()])) } else { .None },
+        .Join(xs) => {
+            // A step that gives nothing gives `nil`.
+            let types = [if x.expr is .Unit { "" } else { known_type(mut a, x) ?? "" } for x in xs]
+            if !types.any({ ty => ty == UNIT || shows_as_data(a, ty) || bare(ty) == "f64" }) { return .None }
+            let parts: Vec<Node> = []
+            for i in 0..xs.len() {
+                if bare(types[i]) == "f64" {
+                    // Blood writes `inf`, and Java `Infinity`.
+                    parts.push(call(at, "bloonk.data.number_text", [xs[i].clone()]))
+                } else if types[i] != UNIT && !shows_as_data(a, types[i]) {
+                    parts.push(xs[i].clone())
+                } else if is_empty_literal(xs[i]) && fitted(mut a, xs[i], VAL) is .Some(new) {
+                    parts.push(new.clone())
+                } else {
+                    parts.push(call(at, "bloonk.data.val", [xs[i].clone()]))
+                }
+            }
+            .Some(Node { at, expr: .Join(move parts) })
+        },
+        .Infix { op, args } => {
+            if op != "&&" && op != "||" { return val_operator(mut a, at, op, args) }
+            if !gives_val(mut a, args) { return .None }
+            if args.len() > MOST_CHOICES {
+                fault(mut a, at, "this `${if op == "||" { "or" } else { "and" }}` has ${args.len()} values, and more than ${MOST_CHOICES} are too many: put the values into a vector, and use `some` or `every?`")
+                return .Some(Node { at, expr: .Unit })
+            }
+            .Some(first_of(mut a, at, op, args, 0))
+        },
+        .Prefix { op, arg } => {
+            if op == "!" || !is_val(type_of(mut a, arg)) { return .None }
+            .Some(call(at, "bloonk.data.neg", [arg.clone()]))
+        },
+        .Field { base, key, .. } => {
+            if key.is_empty() || !is_val(type_of(mut a, base)) { return .None }
+            let word = Node { at, expr: .Key(key.clone()) }
+            if ref_part(mut a, at, "get", [base.clone(), word.clone()]) is .Some(part) { return .Some(part.clone()) }
+            .Some(call(at, "bloonk.data.get", [base.clone(), word]))
+        },
+        .Build { fields, base, .. } => {
+            if base.is_empty() || !is_val(type_of(mut a, base[0])) { return .None }
+            let args: Vec<Node> = [base[0].clone()]
+            for f in fields {
+                args.push(Node { at: f.at, expr: .Key(f.key.clone()) })
+                args.push(f.value.clone())
+            }
+            .Some(Node { at, expr: .Core { name: "assoc", args: move args } })
+        },
+        .Name(x) => if find_local_type(a, x) is .None { named_function(mut a, at, x) } else { .None },
+        .Call { target, args } => {
+            if deep_change(mut a, at, target, args) is .Some(new) { return .Some(new.clone()) }
+            if target == "bloonk.data.run" { return if typed_run(mut a, at, args) is .Some((new, _)) { .Some(new.clone()) } else { .None } }
+            // A struct opens as it is.
+            if target == OPENED && !is_val(type_of(mut a, args[0])) { return .Some(args[0].clone()) }
+            if find_local_type(a, target) is .Some(f) {
+                if f.ty is .Some(ty) && bare(ty) != VAL {
+                    let shown: str = if target == "bloonk_f" || target.starts_with("bloonk_part") { "this" } else { "`${target}`" }
+                    fault(mut a, at, "${shown} has the type `${ty}`, so it is not a function")
+                }
+                return .Some(call_value(at, name_node(at, target), args))
+            }
+            if target != "std.i64.rem_floor" { return .None }
+            if must_check(mut a, args) { return .Some(call(at, "bloonk.data.whole_mod", args.clone())) }
+            if !needs_data(mut a, args) { return .None }
+            .Some(call(at, "bloonk.data.mod", args.clone()))
+        },
+        _ => .None,
+    }
+}
+
+/// `assoc-in` and `update-in` change a value in place at its last use.
+priv fn deep_change(mut a: Adapter, at: Pos, target: str, args: Vec<Node>) -> Option<Node> {
+    let is_update = target == "bloonk.data.core_update_in" && args.len() > 2
+    let xs: Vec<Node> = if is_update {
+        // `update-in` as a value has the other values in a list already.
+        let more = if args.len() > 3 && args[3].expr is .Spread(all) { all.clone() } else { Node { at, expr: .Vector([args[i].clone() for i in 3..args.len()]) } }
+        [args[0].clone(), args[1].clone(), args[2].clone(), move more]
+    } else if target == "bloonk.data.run" && args.len() == 2 && args[0].expr is .Text(name) && name == "assoc-in" && args[1].expr is .Vector(all) && all.len() == 3 { all.clone() } else { return .None }
+    .Some(changed(mut a, at, xs[0], .Some(VAL)) { v =>
+        let given: Vec<Node> = [Node { at, expr: .Mut(v.clone()) }]
+        for i in 1..xs.len() { given.push(xs[i].clone()) }
+        [call(at, if is_update { "bloonk.data.update_in" } else { "bloonk.data.assoc_in" }, move given)]
+    })
+}
+
+/// What `name` of `collection.blood` means when its first value is a `Val`.
+priv fn val_core(mut a: Adapter, at: Pos, name: str, args: Vec<Node>) -> Option<Node> {
+    match name {
+        "get" if args.len() == 3 => .Some(call(at, "bloonk.data.get_or", args.clone())),
+        "nil?" => .Some(Node { at, expr: .Infix { op: "==", args: [args[0].clone(), Node { at, expr: .Unit }] } }),
+        "assoc" => .Some(changed(mut a, at, args[0], .Some(VAL)) { v =>
+            [
+                call(at, "bloonk.data.assoc", [Node { at, expr: .Mut(v.clone()) }, args[i * 2 + 1].clone(), args[i * 2 + 2].clone()])
+                for i in 0..args.len() / 2
+            ]
+        }),
+        "conj" | "dissoc" => .Some(changed(mut a, at, args[0], .Some(VAL)) { v =>
+            [call(at, "bloonk.data.${name}", [Node { at, expr: .Mut(v.clone()) }, args[i].clone()]) for i in 1..args.len()]
+        }),
+        _ => .Some(call(at, "bloonk.data.${if name == "contains?" { "contains" } else { name.clone() }}", args.clone())),
+    }
+}
+
+/// `(let [{:keys [a b]} m] ..)` on a map takes the values out one by one.
+priv fn open_keys(mut a: Adapter, bindings: Vec<Binding>) -> Vec<Binding> {
+    if bindings.all({ b => b.keys.is_empty() }) { return bindings.clone() }
+    let kept = a.locals.len()
+    let out: Vec<Binding> = []
+    for b in bindings {
+        if !b.keys.is_empty() && is_val(binding_type(mut a, b)) {
+            let whole = "bloonk_v${a.made}"
+            a.made += 1
+            out.push(Binding { name: whole.clone(), keys: [], labels: [], ty: .Some(VAL), ..b.clone() })
+            for i in 0..b.keys.len() {
+                let key = Node { at: b.at, expr: .Key(b.labels[i].clone()) }
+                out.push(Binding {
+                    at: b.at, name: b.keys[i].clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false,
+                    init: call(b.at, "bloonk.data.get", [name_node(b.at, whole), move key]),
+                })
+            }
+        } else {
+            out.push(b.clone())
+        }
+        push_binding(mut a, b)
+    }
+    a.locals.truncate(kept)
+    out
+}
+
+/// The type of parameter `i` of `f`, when that matters: a `Val` goes in, or the place wants one.
+priv fn slot_type(mut a: Adapter, f: Signature, i: u64, arg: Node, values: Vec<str>) -> Option<str> {
+    if i >= f.types.len() || arg.expr is .Mut(_) { return .None }
+    if is_own_function(a, f) && f.generics.is_empty() { return .Some(f.types[i].clone()) }
+    let ty = fill(f.types[i], f.generics, values)
+    let is_runtime = f.path.starts_with("bloonk.data.") && f.generics.is_empty()
+    if !is_runtime && !(type_of(mut a, arg) is .Some(given) && given.contains(VAL)) && last_part(bare(ty)) != "Val" { return .None }
+    let full = if is_own_function(a, f) { move ty } else { fill(absolute(mut a, f.types[i], f.path, f.generics), f.generics, values) }
+    if full.contains("?") { .None } else { .Some(bare(full)) }
+}

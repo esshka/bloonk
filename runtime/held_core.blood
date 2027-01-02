@@ -1,0 +1,81 @@
+/// `get`, `assoc`, `conj` and so on for values in refs. Each one gives what the function in `bloonk.data` gives.
+///
+/// A case that is rare or wrong goes to that function with normal data, so its rules and texts are only there.
+namespace bloonk.data
+
+priv fn held_get(h: Heap, m: Held, k: Held) -> Held { held_find(h, m, k) ?? Held.Nil }
+
+priv fn held_find(h: Heap, m: Held, k: Held) -> Option<Held> {
+    match m {
+        .Map(t) | .Record(_, t) => {
+            let spot = find_entry(h, t, k, 2)?
+            .Some(h.leaves[leaf_at(h, spot.leaf)][spot.at + 1].clone())
+        },
+        .Set(t) => {
+            let spot = find_entry(h, t, k, 1)?
+            .Some(h.leaves[leaf_at(h, spot.leaf)][spot.at].clone())
+        },
+        .Vector(p) => if k is .Int(i) && i >= 0 && i.to_u64() < p.len { .Some(item_at(h, p, i.to_u64())) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn held_count(h: Heap, v: Held) -> i64 fails { Bad } {
+    match v {
+        .List(p) | .Vector(p) => p.len.to_i64(),
+        .Set(t) | .Map(t) | .Record(_, t) => t.len.to_i64(),
+        _ => count(take_out(h, v))?,
+    }
+}
+
+priv fn held_assoc(mut h: Heap, m: Held, k: Held, x: Held) -> Held fails { Bad } {
+    if m is .Map(t) { return Held.Map(put_entry(mut h, t, [k.clone(), x.clone()], 2)) }
+    if m is .Record(name, t) { return Held.Record(name.clone(), put_entry(mut h, t, [k.clone(), x.clone()], 2)) }
+    if m is .Vector(p) && k is .Int(i) && i >= 0 && i.to_u64() <= p.len {
+        let at = i.to_u64()
+        return Held.Vector(if at == p.len { push_item(mut h, p, x.clone()) } else { set_item(mut h, p, at, x.clone()) })
+    }
+    let out = take_out(h, m)
+    assoc(mut out, take_out(h, k), take_out(h, x))?
+    put_in(mut h, out)?
+}
+
+priv fn held_dissoc(mut h: Heap, m: Held, k: Held) -> Held fails { Bad } {
+    if m is .Map(t) { return Held.Map(drop_key(mut h, t, k, 2)) }
+    let out = take_out(h, m)
+    dissoc(mut out, take_out(h, k))?
+    put_in(mut h, out)?
+}
+
+priv fn held_disj(mut h: Heap, m: Held, x: Held) -> Held fails { Bad } {
+    if m is .Set(t) { return Held.Set(drop_key(mut h, t, x, 1)) }
+    put_in(mut h, disj(take_out(h, m), [take_out(h, x)])?)?
+}
+
+priv fn held_conj(mut h: Heap, m: Held, x: Held) -> Held fails { Bad } {
+    match m {
+        .List(p) => return Held.List(push_item(mut h, p, x.clone())),
+        .Vector(p) => return Held.Vector(push_item(mut h, p, x.clone())),
+        .Set(t) => return Held.Set(put_entry(mut h, t, [x.clone()], 1)),
+        .Map(t) => {
+            if x is .Vector(p) && p.len == 2 {
+                let entry: Vec<Held> = [item_at(h, p, 0), item_at(h, p, 1)]
+                return Held.Map(put_entry(mut h, t, move entry, 2))
+            }
+            if x is .Map(more) { return Held.Map(merged_table(mut h, t, more)) }
+        },
+        _ => (),
+    }
+    let out = take_out(h, m)
+    conj(mut out, take_out(h, x))?
+    put_in(mut h, out)?
+}
+
+priv fn merged_table(mut h: Heap, t: Table, more: Table) -> Table {
+    let xs = entries(h, more, 2)
+    let outer = heap_enter(mut h)
+    let out = t
+    for i in 0..more.len { out = grow_table(mut h, out, [xs[i * 2].clone(), xs[i * 2 + 1].clone()], 2) }
+    heap_leave(mut h, outer)
+    out
+}
