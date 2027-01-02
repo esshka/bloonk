@@ -40,13 +40,22 @@ priv struct Scope {
 
 priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.clone() } }
 
-/// `others` are the functions with more than one list of parameters in the other files. `limit` is for code that nobody trusts.
-pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = [], limit: Option<u64> = .None) -> Module fails { Error } {
+/// `others` are the functions with more than one list of parameters in the other files.
+pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = []) -> Module fails { Error } {
+    let no_limit: Option<u64> = .None
+    analyze_within(whole, others, mut no_limit)?
+}
+
+/// The same for code that nobody trusts. `left` is how much work it can be, and then how much is left, also after a failure.
+priv fn analyze_within(whole: Vec<Form>, others: Vec<Lists>, mut left: Option<u64>) -> Module fails { Error } {
     let head = read_head(whole)?
     let (forms, lists) = split_lists(head.path, open_alone(whole)?)?
     let top: Vec<Bound> = []
+    let values: Vec<str> = []
     for i in 1..forms.len() {
+        if head_name(forms[i]) == IMPL { continue }
         let bound = top_name(forms[i])?
+        if head_name(forms[i]) == VALUE { values.push(bound.name.clone()) }
         check_free(top, bound, forms[i].at, "this file")?
         if referred(head.aliases, bound.name) is .Some(_) { fail problem(forms[i].at, "`${bound.name}` is in the `:refer` of this file already") }
         if bound.name == "Chan" && head.needed.contains(ASYNC) { fail problem(forms[i].at, "`Chan` is the type of a channel in this file: use a different name") }
@@ -63,9 +72,7 @@ pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = [], limit: Option<u64> = .
     if top.any({ b => b.name == "self" }) && !head.aliases.any({ a => a.name == "self" }) { head.aliases.push(Alias { name: "self", out: "${head.path}.r#self", is_name: true }) }
     let macros = macro_names(forms)?
     for a in head.aliases { if a.is_name && !library_macro(head.aliases, a.name).is_empty() { macros.push(a.name.clone()) } }
-    let values = [top[i - 1].name.clone() for i in 1..forms.len() if head_name(forms[i]) == VALUE]
     let items: Vec<Item> = []
-    let left = limit
     for i in 1..forms.len() {
         if head_name(forms[i]) == "defmacro" { continue }
         let form = expand(forms[i])?
@@ -79,8 +86,9 @@ pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = [], limit: Option<u64> = .
         let .Sym(kind) = parts[0].kind else { continue }
         match kind {
             "defn" => {
-                items.push(analyze_fn(mut s, form.at, parts)?)
+                let made = try analyze_fn(mut s, form.at, parts)
                 left = s.left
+                items.push(made?)
             },
             _ if kind == VALUE => items.push(analyze_value(s, form.at, parts)?),
             "deftest" => items.push(analyze_test(mut s, form.at, parts)?),
@@ -88,6 +96,8 @@ pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = [], limit: Option<u64> = .
             "defproperty" => items.append_move(analyze_property(s, form.at, parts)?),
             "defservice" => items.push(analyze_service(mut s, form.at, parts)?),
             "deflayer" => items.push(analyze_layer(mut s, form.at, parts)?),
+            _ if kind == TRAIT => items.push(analyze_trait(mut s, form.at, parts)?),
+            _ if kind == IMPL => items.push(analyze_impl(mut s, form.at, parts)?),
             _ => items.push(.Type(analyze_type(mut s, form.at, kind, parts)?)),
         }
     }
@@ -98,11 +108,11 @@ priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
 
 /// The name that a top-level form defines. A Blood test keeps its name as plain text.
 priv fn top_name(f: Form) -> Bound fails { Error } {
-    let only = "only `defn`, `defmulti`, `defmethod`, `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `derive`, `underive`, `prefer-method`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `defproperty` and `defmodel` can be at the top level for now"
+    let only = "only `defn`, `defmulti`, `defmethod`, `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `derive`, `underive`, `prefer-method`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `deftrait`, `defproperty` and `defmodel` can be at the top level for now"
     let .List(parts) = f.kind else { fail problem(f.at, only) }
     if parts.is_empty() { fail problem(f.at, only) }
     let .Sym(kind) = parts[0].kind else { fail problem(f.at, only) }
-    let is_type = kind == "defstruct" || kind == "defenum" || kind == "deftype" || kind == "defservice" || kind == "deflayer"
+    let is_type = kind == "defstruct" || kind == "defenum" || kind == "deftype" || kind == "defservice" || kind == "deflayer" || kind == TRAIT
     let is_value = kind == "defn" || kind == "deftest" || kind == "defproperty" || kind == "defmodel" || kind == "defmacro" || kind == VALUE
     if !is_type && !is_value { fail problem(f.at, only) }
     if parts.len() < 2 { fail problem(f.at, "this form needs a name") }
@@ -278,7 +288,7 @@ priv fn bind(mut s: Scope, name: str, at: Pos) -> str fails { Error } {
 /// The Blood spelling of a name that the user makes.
 priv fn binder(name: str, at: Pos) -> str fails { Error } {
     if is_form(name) { fail problem(at, "`${name}` is a built-in form: use a different name") }
-    if name == TABLE || name == REST || name == LINE || name == NAMES || name.starts_with("bloonk-part") || name.starts_with("bloonk-arg") { return munge(name, at)? }
+    if name == TABLE || name == REST || name == LINE || name == NAMES || name.starts_with("bloonk-part") || name.starts_with("bloonk-chain") || name.starts_with("bloonk-arg") { return munge(name, at)? }
     if name.starts_with("bloonk_") || name.starts_with("bloonk-") {
         fail problem(at, "names that start with `bloonk-` are kept for the compiler")
     }
@@ -392,23 +402,23 @@ priv fn node_of(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
             .Name(resolve(s, name, at)?)
         },
         .Key(name) => .Key(name.clone()),
-        .Vector(xs) => .Vector(nodes(mut s, xs, 0)?),
-        .Map(xs) => .Table(nodes(mut s, xs, 0)?),
-        .Set(xs) => return call(at, "bloonk.data.set_from", [Node { at, expr: .Vector(nodes(mut s, xs, 0)?) }]),
+        .Vector(xs) => .Vector(values(mut s, xs, 0)?),
+        .Map(xs) => .Table(values(mut s, xs, 0)?),
+        .Set(xs) => return call(at, "bloonk.data.set_from", [Node { at, expr: .Vector(values(mut s, xs, 0)?) }]),
         .List(items) => {
             if items.is_empty() { return quoted_node(f) }
             match items[0].kind {
                 .Sym(head) => analyze_list(mut s, at, head, items, tail)?,
                 .Key(field) => {
                     if items.len() != 2 && items.len() != 3 { fail problem(at, "`:${field}` takes a struct or a map, and maybe a value for when nothing is there") }
-                    let base = node(mut s, items[1], false)?
+                    let base = as_value(node(mut s, items[1], false)?)
                     if items.len() == 3 {
-                        .Core { name: "get", args: [move base, Node { at, expr: .Key(field.clone()) }, node(mut s, items[2], false)?] }
+                        .Core { name: "get", args: [move base, Node { at, expr: .Key(field.clone()) }, as_value(node(mut s, items[2], false)?)] }
                     } else {
                         .Field { base: move base, name: field_name(field), key: field.clone() }
                     }
                 },
-                .List(_) | .Vector(_) | .Map(_) | .Set(_) => .Core { name: "call", args: nodes(mut s, items, 0)? },
+                .List(_) | .Vector(_) | .Map(_) | .Set(_) => .Core { name: "call", args: values(mut s, items, 0)? },
                 _ => fail problem(items[0].at, "this is not a function"),
             }
         },
@@ -434,6 +444,9 @@ priv fn nodes(mut s: Scope, forms: Vec<Form>, from: u64) -> Vec<Node> fails { Er
     for i in from..forms.len() { out.push(node(mut s, forms[i], false)?) }
     out
 }
+
+/// The same, for places that need a value.
+priv fn values(mut s: Scope, forms: Vec<Form>, from: u64) -> Vec<Node> fails { Error } { as_values(nodes(mut s, forms, from)?) }
 
 priv fn arguments(mut s: Scope, items: Vec<Form>) -> Vec<Node> fails { Error } { nodes(mut s, items, 1)? }
 
@@ -487,7 +500,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
             return quoted_node(items[1]).expr
         },
         "unquote" | "unquote-splicing" => fail problem(at, "`~` works only inside a `` ` ``"),
-        "ns" | "defn" | "defmulti" | "defmethod" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" => fail problem(at, "`${head}` can only be at the top level"),
+        "ns" | "defn" | "defmulti" | "defmethod" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" | "deftrait" => fail problem(at, "`${head}` can only be at the top level"),
         "instance?" | "satisfies?" => fail problem(at, "`${head}` takes the name of a type and a value"),
         "&" => fail problem(at, "`&` is not a function"),
         _ if head.starts_with("bloonk.data/pull") => return pulled(mut s, at, head, items)?,
@@ -511,25 +524,29 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
     if n == 1 && is_type_path(head) && items[1].kind is .Map(entries) {
         return .Build { path: resolve(s, head, items[0].at)?, fields: field_inits(mut s, entries, 0)?, base: [] }
     }
-    if is_value(s, head) { return .Core { name: "call", args: nodes(mut s, items, 0)? } }
+    if is_value(s, head) { return .Core { name: "call", args: values(mut s, items, 0)? } }
     if built_in(s, head) is .Some(head) {
+        if short_chains(mut s, at, head, items)? is .Some(f) { return node(mut s, f, tail)?.expr }
         if tail && n > 0 && (head == "and" || head == "or") && goes_back(items[n]) { return node(mut s, last_apart(mut s, at, items), true)?.expr }
+        if head == "format" && with_short_ints(at, items, { w => !is_free_name(s, w) }) is .Some(f) { return node(mut s, f, false)?.expr }
         if ref_form(mut s, at, head, items)? is .Some(expr) { return expr }
         if collection(mut s, at, head, items)? is .Some(expr) { return expr }
         if operator(mut s, at, head, items)? is .Some(expr) { return expr }
         if head == "throw" {
             if n != 1 { fail problem(at, "`throw` takes one failure, such as `(ex-info \"what is wrong\" {})`") }
-            return .Fail(node(mut s, items[1], false)?)
+            let failure = node(mut s, items[1], false)?
+            return if always_fails(failure) { failure.expr } else { .Fail(move failure) }
         }
         if is_effect(at, head, items) { fail problem(at, "`${head}` works only in code that a `sandbox` runs, and on the web page") }
         if is_core(head) {
-            let args = Node { at, expr: .Vector(still_arguments(mut s, items)?) }
+            let args = Node { at, expr: .Vector(as_values(still_arguments(mut s, items)?)) }
             return .Call { target: "bloonk.data.run", args: [Node { at, expr: .Text(head.clone()) }, move args] }
         }
-        if core_path(head) is .Some(path) { return .Call { target: path, args: arguments(mut s, items)? } }
+        if core_path(head) is .Some(path) { return .Call { target: path, args: values(mut s, items, 1)? } }
     }
     let target = if find_local(s, head) is .None && find_lists(s, at, head)? is .Some(l) { pick_list(s, at, head, l, n)? } else { resolve(s, head, items[0].at)? }
     let args = still_arguments(mut s, items)?
+    if target.starts_with("bloonk.data.") { args = as_values(move args) }
     if target.starts_with(STRING_HOME) { args = [as_data(x) for x in args] }
     .Call { target: move target, args: move args }
 }
@@ -562,6 +579,8 @@ priv fn operator(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     }
     if !is_ok { fail problem(at, "`${head}` cannot take ${n} values here") }
     let args = still_arguments(mut s, items)?
+    // The last value of `and` and `or` can be a `throw`, as the end of an `if`.
+    args = as_values(move args, if head == "and" || head == "or" { 1 } else { 0 })
     let one = Node { at, expr: .Int("1") }
     .Some(match head {
         "str" => .Join(move args),

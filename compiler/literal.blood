@@ -63,6 +63,7 @@ priv fn is_open_field(a: Adapter, path: str, field: str) -> bool {
 priv fn is_block_number(n: Node) -> bool {
     match n.expr {
         .If { yes, no, .. } | .IfSome { yes, no, .. } => lacks_type(yes) || lacks_type(no) || is_block_number(yes) || is_block_number(no),
+        .Let { .. } if is_chain(n) => chain_values(n).all({ x => lacks_type(x) || is_block_number(x) }),
         .Let { body, .. } | .Loop { body, .. } | .Provide { body, .. } | .Frame { body, .. } | .Sync(body) | .Store(body) => lacks_type(body) || is_block_number(body),
         .Do(xs) => lacks_type(xs[xs.len() - 1]) || is_block_number(xs[xs.len() - 1]),
         .Infix { op, args } => is_number_operator(op) && args.all({ x => lacks_type(x) || is_block_number(x) }) && args.any({ x => is_block_number(x) }),

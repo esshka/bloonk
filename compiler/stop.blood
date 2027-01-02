@@ -18,7 +18,7 @@ priv struct Ran {
 /// Runs the line of `all[0]`, whose code is `first`, and goes on as each of the others says. Each part ends at its `stop`.
 priv fn replay(first: Told, all: Vec<Asking>, most: u64) -> Ran fails { Error } {
     let t = first.clone()
-    let m = try { bloonk.data.begin_steps(t.g.ready, bloonk.data.code_value(t.g.ready, t.start, []), [], most, answers_of(all[0].heard))? } catch { bloonk.data.Bad { message, .. } => fail problem(Pos { line: 1, col: 1 }, message) }
+    let m = try { bloonk.data.begin_steps(t.g.ready, bloonk.data.code_value(t.g.ready, t.start, []), [], most, answers_of(all[0].heard), all[0].is_compared)? } catch { bloonk.data.Bad { message, .. } => fail problem(Pos { line: 1, col: 1 }, message) }
     defer bloonk.data.end_machine(move m)
     let result = bloonk.data.steps_to(t.g.ready, t.g.values, mut m, all[0].stop ?? std.u64.MAX)
     for i in 1..all.len() {
@@ -296,6 +296,7 @@ priv fn answer_stopped(work: str, s: Session, a: Asking, form: Form) -> u8 needs
     if !r.note.is_empty() { std.sys.Stdio.eprintln(r.note) }
     std.sys.Stdio.write_out(r.out)?
     if !r.value.is_empty() { tell(s, r.value)? }
+    if !r.failed.is_empty() && !all.is_empty() { write_story(work, all[0].input, r.failed)? }
     if all.is_empty() { std.sys.Fs.remove(path)? } else if head_name(form) != "at" { std.sys.Fs.write_atomic(path, std.json.encode(all))? }
     if !r.failed.is_empty() {
         std.sys.Stdio.eprintln(r.failed)
@@ -304,4 +305,9 @@ priv fn answer_stopped(work: str, s: Session, a: Asking, form: Form) -> u8 needs
     if r.next.is_empty() { return SAME }
     std.sys.Fs.write_atomic(std.path.join(work, "after"), r.next)?
     AFTER
+}
+
+/// For the page of `bloonk dev --page`, which shows a failure as long as its program waits.
+priv fn write_story(work: str, input: str, story: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(work, "story"), "${input.trim()}\n\n${story.trim()}")?
 }

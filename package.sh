@@ -8,7 +8,7 @@ mkdir -p "$1"
 out=$(CDPATH= cd "$1" && pwd)
 cd "$(dirname "$0")"
 mkdir -p "$out/compiler" "$out/runtime" "$out/core"
-for name in adapt analyze channel collection dynamic effect emit expand failure flat flow hierarchy infer inside lambda lazy let library lists literal multi names node noted open outside part pattern plan plan_pattern proof quote read record ref reify require sandbox service signature task types; do
+for name in adapt analyze chain channel collection dynamic effect emit expand failure flat flow hierarchy infer inside lambda lazy let library lists literal locals multi names node noted open outside part pattern plan plan_pattern proof quote read record ref reify require sandbox service signature task trait types; do
     cp "compiler/$name.blood" "$out/compiler/"
 done
 for name in atom core data derive dict edn flow format function grow heap held held_core lazy math pattern pprint record refs string table trie text/definitions text/signatures; do cp "runtime/$name.blood" "$out/runtime/"; done

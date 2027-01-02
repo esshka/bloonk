@@ -39,6 +39,26 @@ BLOONK="$bloonk" TERM=xterm expect -c '
     want "(defn half \[x]\r" ".. "
     want "  (quot \003" "\r\napp.main=> "
     want "(+ 40 2)\r" "\r\n42\r\napp.main=> "
+    # One right after the start of a line that never ends counts too. Then the terminal can still be as it is for writing.
+    want "(defn spin \[] (loop \[i 0] (if (= i 2) i (recur (if (= i 1) 0 1)))))\r" "/spin\r\napp.main=> "
+    foreach ms {0 0 5 20 400} {
+        send "(spin)\r"
+        expect "spin)"
+        after $ms
+        want "\003" "app.main=> "
+    }
+    # And one while the drafts run, which needs some seconds here.
+    for {set i 1} {$i < 9} {incr i} { want "(draft thirty \[x] (loop \[i 0] (if (< i 0) x (recur (inc i)))))\r" "draft $i of thirty\r\napp.main=> " }
+    send "(compare-drafts (thirty 1))\r"
+    expect "1))"
+    after 1500
+    send "\003"
+    expect {
+        -ex "8     no answer" { puts "\nWRONG: the drafts go on"; exit 1 }
+        -ex "app.main=> " {}
+        default { puts "\nWRONG: no prompt after the drafts"; exit 1 }
+    }
+    want "(+ 40 3)\r" "\r\n43\r\napp.main=> "
     send "\025:quit\r"
     expect eof
     exit 0

@@ -38,10 +38,10 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     if !is_into {
         adds = adds_of(mut s, mut bindings, items[2])?
         let first = if items.len() == 5 { items[3].clone() } else { start_of(items[2], adds)? }
-        to = node(mut s, first, false)?
+        to = as_value(node(mut s, first, false)?)
         if !is_still(to) { to = name_node(at, kept_node(mut s, mut bindings, to, .None)) }
     }
-    let source = node(mut s, items[items.len() - 1], false)?
+    let source = as_value(node(mut s, items[items.len() - 1], false)?)
     if !(source.expr is .Name(_) | .Vector(_) | .Unit) { source = name_node(source.at, kept_node(mut s, mut bindings, source, .None)) }
     let acc = new_part(mut s)
     let item = new_part(mut s)
@@ -175,7 +175,7 @@ priv fn new_part(mut s: Scope) -> str {
 
 /// A local before the loop with the value of `f`.
 priv fn kept_value(mut s: Scope, mut bindings: Vec<Binding>, f: Form, ty: Option<str>) -> str fails { Error } {
-    let init = node(mut s, f, false)?
+    let init = as_value(node(mut s, f, false)?)
     kept_node(mut s, mut bindings, init, ty)
 }
 

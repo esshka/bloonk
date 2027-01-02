@@ -166,6 +166,19 @@ true false true
     [ "$(./bloonk run "$folder/lib/squares.bloonk")" = 4 ]
 }
 
+# Traits of Bloonk and of Blood, for types of both, in a program of three files.
+trait_files() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    cp -R test/trait_files/. "$folder/"
+    bloonk="$PWD/bloonk"
+    want='250 500 30 8
+900 40 5 **
+125 [no half {:price 4}]'
+    [ "$(./bloonk run "$folder/main.bloonk")" = "$want" ] || return 1
+    ./bloonk build "$folder/main.bloonk" --target wasm -o "$folder/main.wasm" && [ "$(node test/wasm.mjs "$folder/main.wasm" </dev/null)" = "$want" ] || return 1
+    (cd "$folder" && "$bloonk" repl main.bloonk <session.txt 2>&1) | diff test/trait_files/answers.txt -
+}
+
 # Two programs give one function other methods, at the same time.
 two_programs() {
     folder=$(mktemp -d "$logs/XXXXXX")
@@ -392,6 +405,17 @@ sandbox() {
     ./bloonk test "$folder/sandbox.bloonk"
 }
 
+# A task in another file takes the steps of the clause that starts it. In a program with no such clause, its code stays as it was.
+sandbox_files() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    echo 'Package { name: "m" }' >"$folder/package.blood"
+    echo '(ns m.lib) (defn inner [code :- str] (sandbox code {:steps 50000000})) (defn all [code :- str] {:needs [std.tasks.Tasks]} (pmap (fn [x :- str] (inner x)) [code code]))' >"$folder/lib.bloonk"
+    printf "%s\n" '(ns m.main (:require [m.lib :as l])) (defn run [code :- str steps :- i64] {:needs [std.tasks.Tasks]} (try (sandbox code {:steps steps} (:all [c :- str] (l/all c))) (catch Exception e (ex-message e)))) (defn main [] (let [code "(perform :all \"(reduce + (range 1000))\")"] (println (run code 100000) (run code 20000))))' >"$folder/main.bloonk"
+    echo '(ns m.plain (:require [m.lib :as l])) (defn main [] (println (l/all "(+ 1 2)")))' >"$folder/plain.bloonk"
+    prints '[499500 499500] the code needs more steps than it can have' ./bloonk run "$folder/main.bloonk" && grep -q task_turn "$folder/lib.blood" || return 1
+    prints '[3 3]' ./bloonk run "$folder/plain.bloonk" && ! grep -q task_turn "$folder/lib.blood"
+}
+
 # Code that wants to stop, to crash or to fill the program around it. A `run` would be slow here.
 attacks() {
     folder=$(own_folder test/attacks.bloonk)
@@ -515,6 +539,8 @@ job numbers example numbers
 job collections example collections
 job shapes example shapes 'Ann is 42 next year
 area: 12'
+job traits example traits 'cake for 450 and with tax 540
+all: 750'
 job edn example edn 'Hi, Ann!
 {:name Ann, :age 42, :langs [:clojure :blood]}'
 job services example services 'first time
@@ -522,6 +548,7 @@ again: hi Ann'
 job agent example agent 'one two!
 this path is not for you'
 job sandbox sandbox
+job sandbox-files sandbox_files
 job attacks attacks
 job failures example failures '41
 checked 41
@@ -539,6 +566,7 @@ job macros example macros 'a macro made this'
 job strange-project strange_project
 job two-files two_files
 job open-files open_files
+job trait-files trait_files
 job two-programs two_programs
 job circle circle
 job last-good last_good
@@ -589,6 +617,7 @@ job channels example channels '4950 [1 4 9]
 :answer :too-late'
 job editor editor
 job dev test/dev.sh ./bloonk
+job watch node test/watch.mjs ./bloonk
 job tab test/tab.sh ./bloonk
 job docs clojure -Sdeps "$core_async" -M test/docs.clj ./bloonk
 job files test/files.sh ./bloonk

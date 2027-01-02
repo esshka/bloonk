@@ -1,0 +1,77 @@
+(ns demo.traits)
+
+; Traits: what protocols are for plain data, for values with types. Blood picks the code before the program runs, and refuses a call
+; for a type that has none.
+
+(deftrait Priced
+  "What has a price."
+  (price "In cents." [self] :- i64)
+  ; A type can leave out a function with default code.
+  (with-tax [self percent :- i64] :- i64
+    (+ (price self) (quot (* (price self) percent) 100)))
+  ; `Self` is the type itself.
+  (dearer [self other :- Self] :- Self
+    (if (> (price other) (price self)) other self)))
+
+(defstruct Item [name :- str, cents :- i64] {:derive [Eq]})
+
+(defenum Ticket
+  Free
+  (Seat [row :- i64])
+  {:derive [Eq Show]})
+
+; One `extend-type` can have more traits, also the ones of Blood. `str` and `println` use `Show`, and `<` uses `Ord`.
+(extend-type Item
+  Priced
+  (price [item] (:cents item))
+  Show
+  (show [item out] (.push (mut out) (str (:name item) " for " (:cents item))))
+  Ord
+  (cmp [a b] (std.Ord/cmp (:cents a) (:cents b)))
+  (unordered [_] false))
+
+(extend-type Ticket Priced
+  (price [t]
+    (match t
+      Ticket/Free 0
+      (Ticket/Seat row) (- 2000 (* 100 row))))
+  (with-tax [t _] (price t)))
+
+; A number, a text or a vector can have a trait of yours too.
+(extend-type i64 Priced (price [cents] cents))
+(extend-type (Vec Item) Priced (price [items] (total items)))
+
+; A function for each type with this trait.
+(defn total [xs :- (Vec T)] :- i64 {:types [(T Priced)]}
+  (reduce + 0 (map price xs)))
+
+(defn dearest [x :- T, xs :- (Vec T)] :- T {:types [(T Priced)]}
+  (reduce dearer x xs))
+
+(defn tea [] :- Item (Item {:name "tea" :cents 300}))
+(defn cake [] :- Item (Item {:name "cake" :cents 450}))
+
+(deftest the-type-picks-the-code
+  (is (= (price (tea)) 300))
+  (is (= (price (Ticket/Seat {:row 5})) 1500))
+  (is (= (price 7) 7))
+  (is (= (price [(tea) (cake)]) 750)))
+
+(deftest default-code
+  (is (= (with-tax (tea) 10) 330))
+  (is (= (with-tax (Ticket/Seat {:row 5}) 10) 1500))
+  (is (= (dearer (tea) (cake)) (cake))))
+
+(deftest functions-for-each-type
+  (is (= (total [(tea) (cake)]) 750))
+  (is (= (total [Ticket/Free (Ticket/Seat {:row 1})]) 1900))
+  (is (= (total [1 2 3]) 6))
+  (is (= (dearest (tea) [(cake) (tea)]) (cake))))
+
+(deftest traits-of-blood
+  (is (= (str (tea)) "tea for 300"))
+  (is (< (tea) (cake))))
+
+(defn main []
+  (println (cake) "and with tax" (with-tax (cake) 20))
+  (println "all:" (total [(tea) (cake)])))

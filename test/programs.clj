@@ -41,7 +41,7 @@
   [lines]
   (loop [out [] part [] [line & more] lines]
     (cond (nil? line) (cond-> out (seq part) (conj part))
-          (re-find #"^(prev/)?(f|again-)\d " line) (recur (conj out (conj part line)) [] more)
+          (re-find #"^(prev/)?(f|again-)\d+ " line) (recur (conj out (conj part line)) [] more)
           :else (recur out (conj part line) more))))
 
 (defn stricter?

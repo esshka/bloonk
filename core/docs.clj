@@ -242,8 +242,9 @@
 {:name ancestors :in [[tag] [h tag]] :doc "The set of all tags above this one, or nil." :try (count (ancestors (-> (make-hierarchy) (derive :ball :circle) (derive :circle :shape)) :ball)) :gives 2}
 {:name descendants :in [[tag] [h tag]] :doc "The set of all tags below this one, or nil." :try (count (descendants (-> (make-hierarchy) (derive :ball :circle) (derive :circle :shape)) :shape)) :gives 2}
 {:name defprotocol :kind macro :in [[name & signatures]] :doc "Names functions, and the type of the first value picks their code. `defrecord`, `extend-type`, `extend-protocol` and `reify` give the code, also in other files." :use (defprotocol Shape (area [this]) (scale [this n]))}
+{:name deftrait :ns bloonk.core :kind special-form :in [[name & functions]] :doc "Names functions for values with types, and the type of the first value picks their code before the program runs. `self` is of the type itself. A function can have default code. `extend-type` gives the code for a type." :use (deftrait Priced (price [self] :- i64) (with-tax [self n :- i64] :- i64 (+ n (price self))))}
 {:name defrecord :kind macro :in [[name fields & protocols-and-methods]] :doc "Defines a map with a type. `(->Circle 2)` and `(map->Circle {:r 2})` make one." :use (defrecord Circle [r] Shape (area [_] (* 3 r r)))}
-{:name extend-type :kind macro :in [[type & protocols-and-methods]] :doc "Gives methods of protocols to one type. The type and the protocols can be of other files: `(extend-type s/Circle n/Named ..)`." :use (extend-type String Shape (area [s] (count s)))}
+{:name extend-type :kind macro :in [[type & protocols-and-methods]] :doc "Gives methods of protocols to one type, also of other files: `(extend-type s/Circle n/Named ..)`. For a trait, the type is a `defstruct`, `i64`, `str` or another type: `(extend-type Item Priced (price [x] (:cents x)))`." :use (extend-type String Shape (area [s] (count s)))}
 {:name extend-protocol :kind macro :in [[protocol & types-and-methods]] :doc "Gives methods of one protocol to many types. `Object` is for all others but nil." :use (extend-protocol Shape nil (area [_] 0) Object (area [_] 1))}
 {:name reify :kind macro :in [[& protocols-and-methods]] :doc "Makes a value with methods of protocols. Its code sees the locals around it and keeps copies of them, and it can print and use files, which a `fn` cannot." :use (let [r 2] (reify Shape (area [_] (* 3 r r)) (scale [_ n] (* r n))))}
 {:name def :kind special-form :in [[name value]] :doc "Keeps a value under a name. It works only in a REPL, and a file has `defn`. `(def x :- i64 1)` keeps the type too." :use (def ann {:name "Ann" :age 41})}
@@ -311,7 +312,7 @@
 {:name ? :ns bloonk.core :kind special-form :in [[call]] :doc "Passes on the failure of a call. Bloonk adds it by itself, and only code in a Blood file needs it." :use (? (price-of name))}
 {:name unquote :kind special-form :in [[form]] :doc "In a template: puts in the value of a form. `~x` is short for it." :use (defmacro twice [x] `(+ ~x ~x))}
 {:name unquote-splicing :kind special-form :in [[form]] :doc "In a template: puts in all items of a list. `~@xs` is short for it." :use (defmacro all [& xs] `(do ~@xs))}
-{:name sandbox :ns bloonk.core :kind special-form :in [[code options? & clauses]] :doc "Runs code that comes as text. It can only calculate, and ask with `perform`. A clause such as `(:read [path] ..)` is the answer." :use (sandbox code {:steps 1000000} (:read [path] (Files/load path)))}
+{:name sandbox :ns bloonk.core :kind special-form :in [[code options? & clauses]] :doc "Runs code that comes as text. It can only calculate, and ask with `perform`. A clause such as `(:read [path] ..)` is the answer. A sandbox in a clause uses the steps of the one around it." :use (sandbox code {:steps 1000000} (:read [path] (Files/load path)))}
 {:name perform :ns bloonk.core :kind special-form :in [[effect & values]] :doc "In a `sandbox` or on the web page: asks the code around it, and gives the answer." :use (perform :read "a.txt")}
 {:name handle :ns bloonk.core :kind special-form :in [[body & clauses]] :doc "In a `sandbox` or on the web page: answers each `perform` in its body. `k` in `(:ask [x k] ..)` is the rest of the program." :use (handle (+ 1 (perform :ask)) (:ask [k] (k 41)))}
 
@@ -473,4 +474,9 @@
 {:name callers :ns bloonk.repl :kind macro :in [[name]] :doc "In a REPL: each place in your files that uses a function." :use (callers older)}
 {:name at :ns bloonk.repl :kind macro :in [[name] [name code]] :doc "After a failure in a REPL: runs code inside of the call of this function, with its locals." :use (at price (keys item))}
 {:name go-on :ns bloonk.repl :kind macro :in [[] [value]] :doc "After a failure in a REPL: goes on from that place, with your new code, or with this value for the call that failed." :use (go-on 0)}
+{:name draft :ns bloonk.repl :kind macro :in [[name & body]] :doc "In a REPL: keeps a version of a `defn` of the file, and changes nothing. `compare-drafts` runs it." :use (draft price [item] (:total item))}
+{:name compare-drafts :ns bloonk.repl :kind macro :in [[] [code]] :doc "In a REPL: runs this code with the functions of the file and with each draft, and shows all values. With no code, it takes the line that failed. A draft reads and writes nothing outside." :use (compare-drafts (price item))}
+{:name drafts :ns bloonk.repl :in [[]] :doc "In a REPL: all drafts with their code." :use (drafts)}
+{:name keep-draft :ns bloonk.repl :kind macro :in [[name number]] :doc "In a REPL: writes this draft in place of the `defn` in the file, and forgets the other drafts of the function." :use (keep-draft price 2)}
+{:name drop-drafts :ns bloonk.repl :kind macro :in [[name]] :doc "In a REPL: forgets the drafts of a function." :use (drop-drafts price)}
 {:name run-tests :ns bloonk.repl :in [[]] :doc "With `bloonk dev` and in editors: runs the tests of the file." :use (run-tests)}

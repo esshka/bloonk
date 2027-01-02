@@ -1,0 +1,110 @@
+/// The steps of a sandbox that runs inside of another one. While a sandbox runs, it has a turn in a book that the whole program
+/// shares. So a sandbox inside finds the one around it on each way: a function value, a method, a service or a layer needs no
+/// hidden parameter. A turn belongs to one task, and a task that starts in a clause gets the turn of the clause.
+namespace bloonk.data
+
+/// `of` is the turn whose steps count: its own `id`, or for a task the one of the clause. `around` is the turn of the sandbox around
+/// this one, or 0. That one knows how much `seen` was left here the last time.
+///
+/// `left` is 0 but for the time when code of the program runs. So on a way that nobody knows, a sandbox gets no steps.
+priv struct Turn { id: u64, job: u64, of: u64, around: u64, seen: u64, left: u64 }
+
+pub struct Book { next: u64, turns: Vec<Turn> }
+
+/// The place of the book. Blood has only one place for a number of the whole program, and it keeps the first odd one.
+priv fn book() -> u64 {
+    loop {
+        let raw = std.hot.box_new_shared<Book>(Book { next: 1, turns: [] })
+        let found = if raw % 2 == 1 { std.sync.latch_process_seed(raw) } else { 0 }
+        if found != raw { std.hot.box_drop<Book>(raw) }
+        if found != 0 { break found }
+    }
+}
+
+/// Another task can hold the book for a moment, so this tries again.
+priv fn change_book<R>(raw: u64, f: |mut Book| -> R from { f }) -> R fails { Bad } {
+    loop {
+        match std.hot.try_box_claim<Book>(raw) {
+            .Claimed { value } => {
+                let b = move value
+                let out = f(mut b)
+                std.hot.box_put<Book>(raw, move b)
+                break out
+            },
+            .Busy => (),
+            .Invalid => fail bad("a `sandbox` cannot count its steps here, because other code of this program uses `std.sync.latch_process_seed`"),
+        }
+    }
+}
+
+/// The place of the last turn of this task.
+priv fn my_turn(b: Book) -> Option<u64> {
+    let me = std.tasks.job_id()
+    for i in 0..b.turns.len() { if b.turns[b.turns.len() - 1 - i].job == me { return .Some(b.turns.len() - 1 - i) } }
+    .None
+}
+
+/// The place of the turn `id`.
+priv fn turn_at(b: Book, id: u64) -> Option<u64> {
+    for i in 0..b.turns.len() { if b.turns[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The place of the turn whose steps count here.
+priv fn turn_here(b: Book) -> Option<u64> {
+    let k = my_turn(b) ?? return .None
+    .Some(turn_at(b, b.turns[k].of) ?? k)
+}
+
+/// A sandbox with `left` steps starts in this task. Or a task starts in a clause, and `of` is the turn of that one.
+priv fn enter_turn(raw: u64, of: u64, left: u64) fails { Bad } {
+    change_book<()>(raw) { mut b =>
+        let around: u64 = if turn_here(b) is .Some(i) { b.turns[i].id } else { 0 }
+        let id = b.next
+        b.next += 1
+        b.turns.push(Turn { id, job: std.tasks.job_id(), of: if of == 0 { id } else { of }, around, seen: left, left: 0 })
+    }?
+}
+
+priv fn leave_turn(raw: u64) fails { Bad } { change_book<()>(raw) { mut b => if my_turn(b) is .Some(k) { let _ = try b.turns.remove(k) } }? }
+
+/// Code of the program can use the steps of this sandbox now: there are `left` of them.
+priv fn lend_steps(raw: u64, left: u64) fails { Bad } { change_book<()>(raw) { mut b => if my_turn(b) is .Some(k) { b.turns[k].left = left } }? }
+
+/// The end of that time. Gives what is left.
+priv fn back_steps(raw: u64) -> u64 fails { Bad } { change_book<u64>(raw) { mut b => if my_turn(b) is .Some(k) { std.mem.replace(mut b.turns[k].left, 0) } else { 0 } }? }
+
+/// This sandbox has `left` steps, and the one around it pays for what is gone since the last time. Gives how many of them it still has.
+/// A sandbox in another task can use the same steps at the same time, so this can be fewer.
+priv fn settle_steps(raw: u64, left: u64) -> u64 fails { Bad } {
+    change_book<u64>(raw) { mut b =>
+        let k = my_turn(b) ?? return left
+        if b.turns[k].around == 0 { return left }
+        let i = turn_at(b, b.turns[k].around) ?? return 0
+        let used = std.u64.saturating_sub(b.turns[k].seen, left)
+        let rest = std.u64.saturating_sub(b.turns[i].left, used)
+        b.turns[i].left = rest
+        b.turns[k].seen = std.num.min(left, rest)
+        b.turns[k].seen
+    }?
+}
+
+/// What the sandbox around this code has left, or `.None` when there is none around it.
+pub fn steps_around() -> Option<u64> fails { Bad } { change_book<Option<u64>>(book()) { mut b => if turn_here(b) is .Some(i) { .Some(b.turns[i].left) } else { .None } }? }
+
+/// Takes at most `n` of these steps, and gives how many it got.
+priv fn take_steps(n: u64) -> u64 fails { Bad } {
+    change_book<u64>(book()) { mut b =>
+        let i = turn_here(b) ?? return n
+        let got = std.num.min(n, b.turns[i].left)
+        b.turns[i].left -= got
+        got
+    }?
+}
+
+/// The turn for the tasks that start here, or 0. `begin_task_turn` and `end_task_turn` are around the work of each one.
+pub fn task_turn() -> u64 { (try change_book<u64>(book()) { mut b => if turn_here(b) is .Some(i) { b.turns[i].id } else { 0 } }).ok() ?? 0 }
+
+pub fn begin_task_turn(turn: u64) { if turn != 0 { let _ = try enter_turn(book(), turn, 0) } }
+
+pub fn end_task_turn(turn: u64) { if turn != 0 { let _ = try leave_turn(book()) } }

@@ -174,6 +174,10 @@
                   filter (list 'filterv (mean a) (mean b))
                   (mean-call head (rest x)))))))))
 
+(def trait-types "The type of the result of each function of a trait." (atom {}))
+(defn class-of "What a trait of these programs can tell apart." [x] (cond (map? x) :map (integer? x) :int (string? x) :str (boolean? x) :bool :else :enum))
+(defn class-of-type [t] (case t i64 :int, str :str, bool :bool, (if (map? (@types (full t))) :map :enum)))
+
 (defn field-types [names] (into (array-map) (map (fn [[n t]] [(keyword n) t]) (pairs names))))
 
 (defn mean-top
@@ -192,6 +196,15 @@
     defmulti (list 'defmulti n (mean (first more)))
     ;; Here a method checks its own values.
     defmethod (let [[params type body] (rest-of-function (rest more))] (list* 'defmethod n (first more) (function params (block body type))))
+    deftrait (cons 'do (mapcat (fn [[op & signature]]
+                                  (let [[params type body] (rest-of-function signature) ps (pairs params) body (remove :fails body)]
+                                    (swap! takes assoc [(full op) (count ps)] (map second ps))
+                                    (swap! trait-types assoc (full op) type)
+                                    (cons (list 'defmulti op '(fn [x & _] (user/class-of x))) (when (seq body) [(list 'defmethod op :default (mapv first ps) (block body type))]))))
+                                more))
+    extend-type (cons 'do (map (fn [[op params & body]]
+                                 (let [op (symbol (namespace (first more)) (name op))] (list 'defmethod op (class-of-type n) params (block body (@trait-types (full op))))))
+                               (rest more)))
     defservice (do (doseq [[op & signature] more
                            :let [[params type] (rest-of-function signature) path (symbol (str n) (str op))]]
                      (swap! takes assoc (full path) (map second (pairs params)))

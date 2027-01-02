@@ -1,0 +1,34 @@
+/// How the machine of a sandbox lends its steps to the program around it, and pays the sandbox around it, see `count.blood`.
+namespace bloonk.data
+
+/// Runs `work`, which is code of the program around the sandbox. A sandbox in it uses the steps of `t`.
+priv fn lent_steps<T: std.Clone>(mut t: Thread, work: || -> Result<T, Bad> from { work }) -> Result<T, Bad> {
+    if t.book == 0 { return work() }
+    if (try lend_steps(t.book, t.left ?? 0)) is .Err(e) { return .Err(e.clone()) }
+    let out = work()
+    match try back_steps(t.book) { .Ok(n) => now_left(mut t, n), .Err(e) => return .Err(e.clone()) }
+    out
+}
+
+/// `unused_steps` looks at `unseen` when nothing is left.
+priv fn now_left(mut t: Thread, n: u64) {
+    if n == 0 && !(t.left is .Some(0)) { t.unseen = 0 }
+    t.left = .Some(n)
+}
+
+/// Calls a function that can be from the program around the sandbox.
+priv fn call_around(mut t: Thread, f: Val, args: Vec<Val>) -> Val fails { Bad } {
+    lent_steps<Val>(mut t) { match try call(f, args.clone()) { .Ok(v) => try without_lazy(v.clone()), .Err(e) => .Err(e.clone()) } }?
+}
+
+/// Pays the sandbox around this one from time to time, so that it ends soon when other tasks used the same steps.
+priv fn settle_around(mut t: Thread) {
+    if t.book == 0 { return }
+    match try settle_steps(t.book, t.left ?? 0) { .Ok(n) => now_left(mut t, n), .Err(e) => { let _ = try stop(mut t, e.message) } }
+}
+
+/// `stop` leaves what the code did not use in `unseen`, because `left` is 0 then.
+priv fn unused_steps(t: Thread) -> u64 { if t.left is .Some(0) { t.unseen } else { t.left ?? 0 } }
+
+/// The sandbox around this code pays for `n` steps of work that is done.
+pub fn pay_around(n: u64) fails { Bad } { if take_steps(n)? < n { fail bad(NO_STEPS) } }

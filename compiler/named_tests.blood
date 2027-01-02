@@ -98,6 +98,12 @@ test "facts and methods for another file give no name" {
     assert shown_names("(ns a.b (:require [a.s :as s]))\n(defmulti area :k)\n(defmethod s/area :x [_] 1)\n(prefer-method area ::x ::y)\n(derive ::x ::s/y)\n(underive ::x ::y)\n(extend-type s/Dot s/Named (label [_] 1))\n(defn f [x] (reify s/Named (label [_] x)))") == "function area [x & more] 2\nfunction f [x] 8"
 }
 
+test "a trait and its functions" {
+    let all = names_in("/a.bloonk", "(ns a.b)\n(deftrait P \"Doc.\"\n  (f \"Gives.\" [self n :- i64] :- i64 n))\n(extend-type Q P (f [x n] 1))", .None).names
+    assert [n.name.clone() for n in all] == ["P".clone(), "f".clone()].to_vec()
+    assert all[0].doc == "Doc." && all[1].lists[0] == "[self n]" && all[1].doc == "([self :- Self n :- i64]) :- i64\nGives." && all[1].line == 3
+}
+
 test "keywords have the namespace of their file" {
     let keys = names_in("/a.bloonk", "(ns a.b (:require [a.s-t :as s]))\n(derive ::x ::s/y)\n(defn f [] [:z ::nope/w])", .None).keys
     keys.sort()

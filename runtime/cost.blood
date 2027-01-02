@@ -12,6 +12,7 @@ priv const NO_STEPS: str = "the code needs more steps than it can have"
 priv const NO_ROOM: str = "the code needs more memory than it can have"
 
 priv fn stop(mut t: Thread, why: str) fails { Bad } {
+    if t.left is .Some(n) && n > 0 { t.unseen = n }
     t.left = .Some(0)
     t.why = why.clone()
     fail bad(why)
@@ -21,15 +22,19 @@ priv fn pay(mut t: Thread, cost: u64) fails { Bad } {
     let .Some(left) = t.left else { return }
     t.left = .Some(std.u64.saturating_sub(left, cost))
     t.unseen = std.u64.saturating_sub(t.unseen, cost)
-    if cost >= left { stop(mut t, t.why.clone())? }
+    if cost < left { return }
+    if left > 0 { t.unseen = 0 }
+    stop(mut t, t.why.clone())?
 }
 
-/// Stops the code when it has too much data.
+/// Stops the code when it has too much data, or when the sandbox around it has no steps any more.
 priv fn look(mut t: Thread) {
     match try data_of_thread(t) {
         .Ok(all) => {
-            t.unseen = std.num.max(all, LOOK_AFTER)
-            if all > MOST_DATA { let _ = try stop(mut t, NO_ROOM) }
+            if all > MOST_DATA { let _ = try stop(mut t, NO_ROOM) } else if !(t.left is .Some(0)) {
+                t.unseen = std.num.max(all, LOOK_AFTER)
+                settle_around(mut t)
+            }
         },
         .Err(e) => { let _ = try stop(mut t, e.message) },
     }
@@ -90,7 +95,7 @@ priv fn made_by(name: str, args: Vec<Val>) -> u64 fails { Bad } {
     match name {
         "range" => range_size(args),
         "repeat" if n == 2 => times(size_of(args[0]), weight(args[1])?),
-        "format" if n > 0 => if args[0] is .Text(s) { format_size(s, 1 + weights(args, 0)?) } else { 0 },
+        "format" | "format'" if n > 0 => if args[0] is .Text(s) { format_size(s, 1 + weights(args, 0)?) } else { 0 },
         "replace" | "interpose" if n == 2 => times(weight(args[0])?, parts_of(args[1])),
         "partition" | "partition-all" if n > 1 => times(weights(args, 0)?, 1 + size_of(args[0]) / std.num.max(size_of(args[if n == 2 { 0u64 } else { 1u64 }]), 1)),
         "read_edn" | "read_edn_with" if n > 0 => parts_of(args[n - 1]),
@@ -144,7 +149,7 @@ priv fn cost_of(name: str, args: Vec<Val>, left: u64) -> u64 fails { Bad } {
             times(all, depth)
         },
         // Each method with rivals can need a look at all tags, and at each `prefer-method` for each rival.
-        "method_number" if n == 6 => plus(tags_noted(args)?, times(with_rivals(args[3], args[2])?, plus(parts_of(args[4]), times(parts_of(args[2]), parts_of(args[5]))))),
+        "method_number" if n == 6 => plus(plus(tags_noted(args)?, times(parts_of(args[5]), parts_of(args[5]))), times(with_rivals(args[3], args[2])?, plus(parts_of(args[4]), times(parts_of(args[2]), parts_of(args[5]))))),
         _ => 0,
     }
     plus(plus(all, made), more)

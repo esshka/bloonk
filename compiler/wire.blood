@@ -130,8 +130,8 @@ priv enum Said {
     Started,
     /// The line is over, and it went well or not.
     Done(bool),
-    /// The REPL waits for the first line, also after a crash. This is the process that `Ctrl-C` stops.
-    Ready(u64),
+    /// The REPL waits for the first line, also after a crash. This is the process that `Ctrl-C` stops, and the folder of the session.
+    Ready(u64, str),
 }
 
 /// `kind` is `v`, `s`, `d` or `r`. `runtime/repl` writes the same.
@@ -161,7 +161,10 @@ priv fn take_said(mut bytes: std.bytes.Bytes, mark: str) -> Vec<Said> {
             'v' => .Value(move text),
             's' => .Started,
             'd' => .Done(text == "0"),
-            _ => .Ready(std.num.parse_u64(text) ?? 0),
+            _ => {
+                let space = text.find(" ") ?? text.len()
+                .Ready(std.num.parse_u64(text[..space]) ?? 0, text[std.num.min(space + 1, text.len())..].clone())
+            },
         })
         bytes.consume(end + 1 + size)
         continue

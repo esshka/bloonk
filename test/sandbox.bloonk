@@ -1,6 +1,7 @@
 ; What a `sandbox` does in the program around it. `attacks.bloonk` has the code that nobody can trust.
 (ns host
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [clojure.core.async :as a]))
 
 (defstruct User [name :- str age :- i64] {:derive [Eq Show]})
 
@@ -94,3 +95,52 @@
 
 (deftest in-tasks
   (is (= (pmap (fn [n] (sandbox "(* 2 (perform :n))" {:steps 1000} (:n [] n))) [1 2 3]) [2 4 6])))
+
+; What a sandbox in a clause uses, the sandbox around it has no more. Each way to it counts.
+(defn inner [code :- str] (sandbox code {:steps 50000000}))
+(defn in-task [code :- str] {:needs [std.tasks.Tasks]} (first (pmap (fn [x :- str] (inner x)) [code])))
+(defservice Runs (run-it [code :- str] :- Val) (run-task [code :- str] :- Val) (run-held [code]))
+(deflayer Runner :- Runs
+  {:needs [std.tasks.Tasks] :let [f (fn [c] (inner (str c)))]}
+  (run-it [code] (sandbox code {:steps 50000000}))
+  (run-task [code] (in-task code))
+  (run-held [code] (let [g f] (g code))))
+(defmulti run-by :kind)
+(defmethod run-by :a [m] (inner (str (:code m))))
+(defprotocol Runnable (run-as [x code]))
+(defrecord Worker [n] Runnable (run-as [_ code] (inner (str code))))
+
+(defn around [code :- str steps :- i64]
+  {:needs [Runs std.tasks.Tasks] :fails [std.tasks.Timeout]}
+  (let [f (fn [c] (inner (str c)))
+        r (reify Runnable (run-as [_ c] (inner (str c))))]
+    (try
+      (sandbox code {:steps steps}
+        (:here [c :- str] (sandbox c {:steps 50000000}))
+        (:function [c :- str] (inner c))
+        (:value [c] ((partial f) c))
+        (:each [c] (first (map f [c])))
+        (:method [c] (run-by {:kind :a :code c}))
+        (:record [c] (run-as (->Worker 1) c))
+        (:reify [c] (run-as r c))
+        (:service [c :- str] (Runs/run-it c))
+        (:layer-value [c] (Runs/run-held c))
+        (:layer-task [c :- str] (Runs/run-task c))
+        (:task [c :- str] (in-task c))
+        (:both [c :- str] (first (pvalues (inner c) 1)))
+        (:race [c :- str] (race (inner c) (inner c)))
+        (:timeout [c :- str] (with-timeout 1000000 (inner c)))
+        (:go [c :- str] (let [ch (a/go (inner c))] (a/<!! ch)))
+        (:late [c] (map f [c])))
+      (catch Exception e (ex-message e)))))
+
+; This needs about 12,000 steps.
+(defn short-loop [] :- str "\"(loop [i 0] (if (< i 1000) (recur (inc i)) i))\"")
+
+(deftest sandbox-in-a-clause
+  (provide [Runner]
+    (doseq [way ["here" "function" "value" "each" "method" "record" "reify" "service" "layer-value" "layer-task" "task" "both" "race" "timeout" "go"]]
+      (is (= [way (around (str "(perform :" way " " (short-loop) ")") 100000)] [way 1000]))
+      (is (= [way (around (str "(try (perform :" way " " (short-loop) ") (catch Exception _ 1))") 10000)] [way "the code needs more steps than it can have"])))
+    (is (= (around (str "(perform :late " (short-loop) ")") 100000) [1000]))
+    (is (= (around (str "(perform :late " (short-loop) ")") 10000) "the code needs more steps than it can have"))))

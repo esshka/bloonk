@@ -106,10 +106,19 @@ pub fn method_number(name: str, v: Val, all: Val, rivals: Val, parents: Val, sai
     let .Vector(lists) = rivals else { return .Int(-1) }
     // As in Clojure, the method for exactly this value wins.
     for i in 0..values.len() { if v == values[i] { return .Int(i.to_i64()) } }
+    if said is .Vector(pairs) { refuse_circle(name, pairs)? }
     let above: Dict<Dict<()>> = Dict.new()
     for value in values { note_for(v, value, parents, mut above) }
     for i in 0..values.len() { if fits(v, values[i], above) && !is_worse(name, v, values, i, "${lists[i]}", parents, said, mut above)? { return .Int(i.to_i64()) } }
     .Int(-1)
+}
+
+/// The compiler finds this mistake when it knows the values of each `prefer-method`.
+priv fn refuse_circle(name: str, pairs: Vec<Val>) fails { Bad } {
+    for i in 1..pairs.len() {
+        let .Vector(new) = pairs[i] else { continue }
+        for k in 0..i { if pairs[k] is .Vector(old) && old[0] == new[1] && old[1] == new[0] { fail bad("`${edn(new[1])}` is preferred to `${edn(new[0])}` already, so `prefer-method` for `${name}` cannot say the opposite") } }
+    }
 }
 
 /// True when one of the `rivals` of the method `i` is better. It is a failure when none of the two is.

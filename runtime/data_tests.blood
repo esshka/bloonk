@@ -151,6 +151,8 @@ test "the number of the method for a value" {
     for (v, want) in found { assert method_number("m", read_edn(v)?, values, rivals, tags, read_edn("[[:red :shape]]")?)? == Val.Int(want) }
     let failed = (try method_number("m", read_edn(":both")?, values, rivals, tags, .Vector([]))).err()
     assert failed is .Some(e) && e.message == "`m` has two methods for `:both`: `:sq` and `:red`. Say which one is better with `prefer-method`"
+    let circle = (try method_number("m", read_edn(":both")?, values, rivals, tags, read_edn("[[:red :sq] [1 2] [:sq :red]]")?)).err()
+    assert circle is .Some(e) && e.message == "`:red` is preferred to `:sq` already, so `prefer-method` for `m` cannot say the opposite"
 }
 
 test "sets" {

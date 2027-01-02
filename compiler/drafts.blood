@@ -1,0 +1,233 @@
+/// Versions of a function next to the one in the file: `(draft price [item] ..)` keeps one, and `(compare-drafts (price item))` runs a
+/// line with each of them. `draft_session.blood` has the files for this.
+///
+/// Only the code of the file asks the world outside. A draft runs in the machine with the answers that this run wrote down, see
+/// `heard.blood`, and a question that has no answer there ends it.
+namespace bloonk
+
+/// A version of the function `name`.
+@derive(std.Json)
+pub struct Draft {
+    pub name: str
+    /// From 1, for each function.
+    pub number: u64
+    /// As the user wrote it: `(draft price [item] ..)`.
+    pub code: str
+    /// The `defn` in the file when this draft came, or empty when the file has none.
+    pub base: str
+}
+
+/// All drafts of a session, from the text of the file `drafts` in its folder.
+pub fn drafts_in(saved: str) -> Vec<Draft> { (try std.json.decode<Vec<Draft>>(saved)).ok() ?? [] }
+
+priv const COMPARE: str = "compare-drafts"
+
+priv const DRAFT_WORDS: [str; 5] = ["draft", COMPARE, "drafts", "keep-draft", "drop-drafts"]
+
+/// The word of a line about drafts, or empty. A function of `forms` with this name wins.
+priv fn draft_word(group: Vec<Form>, forms: Vec<Form>) -> str fails { Error } {
+    let word = if group.len() == 1 { head_name(group[0]) } else { "" }
+    if DRAFT_WORDS.any({ w => w == word }) && is_free_word(forms, word)? { word } else { "" }
+}
+
+/// The name after the word.
+priv fn name_in(f: Form) -> str fails { Error } {
+    if f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) { return name.clone() }
+    fail problem(f.at, "the name of a function must stand after this word")
+}
+
+/// `(defn price [item] ..)` for the draft `f` of a function in `forms`.
+priv fn defn_of(f: Form, forms: Vec<Form>) -> Form fails { Error } {
+    let .List(xs) = f.kind else { return f.clone() }
+    if xs.len() < 3 { fail problem(f.at, "write this as `(draft name [parameters] code)`") }
+    let name = name_in(f)?
+    if !forms.any({ g => head_name(g) == "defn" && defines(g) == .Some(name.clone()) }) { fail problem(xs[1].at, "a draft is a version of a `defn` of this file, and there is no `(defn ${name} ..)`") }
+    joined_list(f.at, [sym(f.at, "defn")], [xs[i].clone() for i in 1..xs.len()])
+}
+
+/// `all` with the draft `f` from the text `input`. The first `lines` of `session` are the file.
+priv fn with_draft(all: Vec<Draft>, f: Form, input: str, session: str, lines: u32) -> Vec<Draft> fails { Error } {
+    let name = name_in(f)?
+    let base = if function_in(read(session)?, name) is .Some(g) && g.at.line <= lines { code_at(session, g.at) } else { "" }
+    let out = all.clone()
+    out.push(Draft { name: name.clone(), number: all.filter({ d => d.name == name }).len() + 1, code: code_at(input, f.at), base })
+    out
+}
+
+/// The `defn` of `name` in the text of a file.
+priv fn function_in(forms: Vec<Form>, name: str) -> Option<Form> {
+    for f in forms { if head_name(f) == "defn" && defines(f) is .Some(own) && own == name { return .Some(f.clone()) } }
+    .None
+}
+
+/// How many bytes of `text` come before `at`.
+priv fn offset_of(text: str, at: Pos) -> u64 {
+    let out: u64 = 0
+    for _ in 1..at.line { out = (text.find_from("\n", out) ?? return text.len()) + 1 }
+    for _ in 1..at.col {
+        out += 1
+        while out < text.len() && (text.byte(out) & 0xC0) == 0x80 { out += 1 }
+    }
+    std.num.min(out, text.len())
+}
+
+/// The text of the list that starts at `at`. The reader says which `)` is the last one: a text or a note can have one too.
+priv fn code_at(text: str, at: Pos) -> str {
+    let from = offset_of(text, at)
+    let to = from
+    loop {
+        to = (text.find_from(")", to) ?? return text[from..].clone()) + 1
+        if (try read(text[from..to])) is .Ok(_) { return text[from..to].clone() }
+    }
+}
+
+/// The text of `code` from its part `i` on.
+priv fn code_from(code: str, i: u64) -> str fails { Error } {
+    let .List(xs) = read(code)?[0].kind else { return "" }
+    code[offset_of(code, xs[i].at)..].clone()
+}
+
+/// `disk` with the draft in place of the function. All around it stays, and a text that says what the function does stays too.
+priv fn with_kept(disk: str, d: Draft, shown: str, at: Pos) -> str fails { Error } {
+    let .Some(forms) = (try read(disk)).ok() else { fail problem(at, "`${shown}` has a mistake now: repair it first") }
+    let .Some(f) = function_in(forms, d.name) else { fail problem(at, "there is no `(defn ${d.name} ..)` at the top of `${shown}`") }
+    let old = code_at(disk, f.at)
+    if old != d.base { fail problem(at, "`${d.name}` in `${shown}` is not the one from before this draft any more: look at it, and make a new draft") }
+    let from = offset_of(disk, f.at)
+    let has_doc = is_doc_first(old)? && !is_doc_first(d.code)?
+    let new = if has_doc { "${old[..old.len() - code_from(old, 3)?.len()]}${code_from(d.code, 2)?}" } else { "(defn ${code_from(d.code, 1)?}" }
+    "${disk[..from]}${new}${disk[from + old.len()..]}"
+}
+
+/// True when a text stands after the name, and then the function.
+priv fn is_doc_first(code: str) -> bool fails { Error } { read(code)?[0].kind is .List(xs) && xs.len() > 3 && xs[2].kind is .Text(_) }
+
+/// The code of `(compare-drafts CODE)`, with blanks before it. So each line has the number that it had in `input`.
+priv fn compared_code(input: str, f: Form) -> str {
+    let .List(xs) = f.kind else { return "" }
+    let all = code_at(input, f.at)
+    let from = offset_of(input, xs[1].at)
+    "${std.text.repeat("\n", xs[1].at.line.to_u64() - 1)}${std.text.repeat(" ", xs[1].at.col.to_u64() - 1)}${input[from..offset_of(input, f.at) + all.len() - 1]}\n"
+}
+
+/// What is wrong with `(compare-drafts ..)`, before its code runs.
+priv fn check_compared(f: Form) fails { Error } {
+    let .List(xs) = f.kind else { return }
+    if xs.len() > 2 { fail problem(f.at, "write this as `(compare-drafts CALL)`, or `(compare-drafts)` after a failure") }
+    if xs.len() == 2 && (is_definition(xs[1]) || is_test(xs[1]) || is_require(xs[1]) || head_name(xs[1]) == "def") { fail problem(xs[1].at, "`compare-drafts` needs code with a value, and not a definition") }
+}
+
+/// The program of `a` with the draft `d`. `callers` are the Blood files whose work the draft can change.
+priv fn asking_with(a: Asking, d: Draft, callers: Vec<str>) -> Asking fails { Error } {
+    Asking {
+        session: "${a.session.trim_end()}\n(defn ${code_from(d.code, 1)?}\n",
+        blood: std.text.join([if callers.contains(l.split(" ")[0]) { "${l} ${d.name} ${d.number}" } else { l.clone() } for l in a.blood.lines()], "\n"), ..a.clone()
+    }
+}
+
+/// The drafts that the line of `a` can reach.
+priv fn reached(a: Asking, all: Vec<Draft>, callers: Vec<str>) -> Vec<Draft> fails { Error } {
+    let words = words_in(form_text(list(Pos { line: 1, col: 1 }, line_parts(read(a.input)?)[a.part].clone())))
+    let out: Vec<Draft> = []
+    for d in all {
+        let changed = changed_names(a, asking_with(a, d, callers)?)?
+        if words.any({ w => changed.contains(w) }) { out.push(d.clone()) }
+    }
+    out
+}
+
+/// What the program wrote down, without the answers that are wrong now. A question inside of the work for such an answer counts then.
+priv fn heard_without(heard: str, is_old: (str) -> bool) -> str {
+    let out: Vec<str> = []
+    for l in heard.lines() { if !(heard_line(l) is .Some((_, .Ask { name, .. })) && is_old(bloonk.data.clojure_name(name))) { out.push(l.clone()) } }
+    std.text.join(out, "\n")
+}
+
+/// The value of the line, or its failure with the place. `first` is the program that asked the world outside, and `now` the code that runs
+/// here. `own` is where a draft starts in its text.
+priv fn answer_with(first: Asking, now: Asking, own: Option<Below>, most: u64) -> str fails { Error } {
+    let changed = changed_names(first, now)?
+    let spaces = changed_spaces(first, now)
+    let a = Asking { heard: heard_without(first.heard, { name => is_old_answer(name, changed, spaces) }), stop: .None, is_compared: true, ..now.clone() }
+    let t = line_code(a)?
+    if own is .Some(b) { t.pages[0].below.push(b.clone()) }
+    let whole = replay(t, [a.clone()], most)?
+    match whole.result ?? .Ok(.Nil) {
+        .Ok(v) => bloonk.data.edn(v),
+        .Err(e) if bloonk.data.is_too_long(e) => "no answer after ${most} steps",
+        .Err(e) if e.is_outside && e.message != bloonk.data.outside().message => "cannot run here: ${e.message}",
+        .Err(e) => {
+            a.stop = .Some(whole.failed_step - 1)
+            let ran = replay(t, [a.clone()], most)?
+            let (name, args) = told_call(ran.told.g, ran.stopped)
+            let what = if e.is_outside { "stops at a new question: (${std.text.join(both([told_name(name)], [short(v) for v in args]), " ")})" } else { one_line(shown_failure(e)) }
+            "${what}${failed_place(ran)}"
+        },
+    }
+}
+
+/// The same. A line that the machine cannot run has an answer too.
+priv fn row_with(first: Asking, now: Asking, own: Option<Below>, most: u64) -> str {
+    match (try answer_with(first, now, own, most)) {
+        .Ok(said) => said.clone(),
+        .Err(e) => "cannot run here: ${if e.message.is_empty() { "the line needs more than plain data" } else { e.message }}",
+    }
+}
+
+/// `, at price, main.bloonk:3`
+priv fn failed_place(ran: Ran) -> str {
+    let t = ran.told
+    for l in own_levels(t, ran.stopped) {
+        let .Some(n) = l.code else { continue }
+        let .Some(owner) = t.owners.lookup(n) else { continue }
+        let .Some(notes) = t.g.notes.lookup(n) else { continue }
+        let .Some((at, _)) = notes.spots.get_cloned(l.at) else { continue }
+        return ", at ${who_of(t.g.codes[n], owner)}${place_in_page(t.pages[owner.page], at)}"
+    }
+    ""
+}
+
+priv fn one_line(text: str) -> str { std.text.join(text.split("\n"), " ") }
+
+/// A line for the code of the file, and one for each draft in `all`. `file` is what the real run said, or empty when nobody knows it.
+priv fn compared(first: Asking, now: Asking, all: Vec<Draft>, callers: Vec<str>, file: str, most: u64) -> str fails { Error } {
+    let real = one_line(file)
+    let steps = if real.is_empty() || real.starts_with("failed: ") { row_with(first, now, .None, most) } else { "" }
+    let rows: Vec<(str, str)> = [("file", if !real.is_empty() && !steps.starts_with(real) { real.clone() } else { steps })]
+    let above = ("${now.input}${now.session.trim_end()}".split("\n").len()).to_u32()
+    for d in all {
+        let name = if all.any({ x => x.name != d.name }) { "${d.name} ${d.number}" } else { "${d.number}" }
+        rows.push((name, row_with(first, asking_with(now, d, callers)?, .Some(Below { shown: "draft ${d.number}", above }), most)))
+    }
+    let width: u64 = 0
+    for (name, _) in rows { width = std.num.max(width, name.char_count()) }
+    std.text.join(["${name}${std.text.repeat(" ", width - name.char_count())}  ${said}" for (name, said) in rows], "\n")
+}
+
+/// `(drafts)`
+priv fn listed_drafts(all: Vec<Draft>) -> str {
+    if all.is_empty() { return "no drafts: `(draft name [parameters] code)` keeps a version of a function" }
+    std.text.join(["; ${d.name}, draft ${d.number}\n${d.code}" for d in all], "\n\n")
+}
+
+/// The draft of `(keep-draft price 2)`.
+priv fn draft_to_keep(f: Form, all: Vec<Draft>) -> Draft fails { Error } {
+    let .List(xs) = f.kind else { fail problem(f.at, KEEP_SHAPE) }
+    if xs.len() != 3 { fail problem(f.at, KEEP_SHAPE) }
+    let name = name_in(f)?
+    let .Int(number) = xs[2].kind else { fail problem(xs[2].at, KEEP_SHAPE) }
+    for d in all { if d.name == name && "${d.number}" == number { return d.clone() } }
+    fail problem(f.at, "`${name}` has no draft ${number}: `(drafts)` shows all")
+}
+
+priv const KEEP_SHAPE: str = "write this as `(keep-draft name 1)`, with the number of the draft"
+
+/// `all` after `(drop-drafts price)`.
+priv fn without_drafts(f: Form, all: Vec<Draft>) -> Vec<Draft> fails { Error } {
+    let .List(xs) = f.kind else { return all.clone() }
+    if xs.len() != 2 { fail problem(f.at, "write this as `(drop-drafts name)`") }
+    let name = name_in(f)?
+    let out = all.filter({ d => d.name != name })
+    if out.len() == all.len() { fail problem(xs[1].at, "`${name}` has no drafts: `(drafts)` shows all") }
+    out
+}

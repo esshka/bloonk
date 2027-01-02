@@ -58,6 +58,7 @@
              (list 'reduce-kv (list 'fn '[a _ v] '(+ a v)) (n) (expr :map env (dec d))) (list 'compare (n) (n))
              (list 'count (list 'set (expr :vec env (dec d)))) (list 'reduce '+ 0 #{(n)}) (list 'count (list 'disj (list 'set (expr :vec env (dec d))) (n)))
              (list 'count (list 'str/split (expr :str env (dec d)) (pattern) (- (.nextInt random 5) 1)))
+             (list* (pick '[+ - max min]) (repeatedly (+ 20 (.nextInt random 40)) #(expr :int env 0)))
              (list 'get (list 'same {:a (n)}) :a 0) (list 'count (list (pick '[set/union set/intersection set/difference]) (group env d) (group env d)))
              (list 'count (list 'set/map-invert (expr :map env (dec d))))
              (flow env d (fn [xf] (list 'transduce xf (pick '[+ max (completing +) (completing - inc)]) (n) (expr :vec env (dec d)))))
@@ -80,7 +81,8 @@
              (list '= (list 'some (pick '[#{1 2 3} (fn [x] (if (pos? x) x))]) (expr :vec env (dec d))) (n)) (list (pick '[some? number? int? vector? coll? true?]) (list 'same (x)))
              (list (pick '[str/includes? str/starts-with? str/ends-with?]) (expr :str env (dec d)) (expr :str env (dec d))) (list 'str/blank? (expr :str env (dec d)))
              (list (pick '[< > <= >=]) (n) (n)) (list '= (n) (n)) (list 'not= (n) (n)) (list 'not (b))
-             (list 'and (b) (b)) (list 'or (b) (b)) (list '= (list 'same (x)) (list 'same (x)))
+             (list 'and (b) (b)) (list 'or (b) (b)) (list* (pick '[and or]) (repeatedly (+ 20 (.nextInt random 40)) #(expr :bool env 0)))
+             (list '= (list 'same (x)) (list 'same (x)))
              (list 'contains? (expr :map env (dec d)) (pick [:a :b :c])) (list (pick '[set/subset? set/superset?]) (group env d) (group env d))
              (list 'nil? (list 'same (x))) (list 'nil? (list 'get (list 'same (expr :map env (dec d))) :c))))))
 
@@ -169,6 +171,11 @@
              (list 'vec (list 'take (.nextInt random 6) (endless env (dec d)))) (list 'vec (late env d)) (list 'let ['[a b & more] (endless env (dec d))] '[a b (first more)])
              (list 'vec (list (pick '[map filter keep]) (pick '[inc even? #{1 2 3}]) (late env d))) (list 'vec (list (pick '[rest reverse sort distinct]) (late env d)))
              (list 'assoc (list 'vec (list 'same (v))) 0 (expr :int env (dec d)))
+             ;; A loop that reads one collection by place, and puts its items into another one.
+             (let [xs (gensym "xs") i (gensym "i") out (gensym "out") inner (assoc env xs :vec i :int out :vec)]
+               (list 'let [xs (list 'vec (v))]
+                     (list 'loop [i 0 out (list 'vec (v))]
+                           (list 'if (list '< i (list 'count xs)) (list 'recur (list 'inc i) (list 'conj out (one-of (list 'nth xs i) (expr :int inner (dec d))))) out))))
              (list 'vec (list 'sort (list (pick '[set/union set/intersection set/difference]) (group env d) (group env d)))) (list 'vec (list 'sort (list 'set/select 'even? (list 'set (v)))))
              (list 'vec (list 'remove 'nil? (list 'nth (list 'data/diff (v) (v)) (.nextInt random 3))))
              (flow env d (fn [xf] (list 'into (v) xf (v)))) (flow env d (fn [xf] (list 'into [] xf (v)))) (flow env d (fn [xf] (list 'vec (list 'sequence xf (v)))))
@@ -191,6 +198,9 @@
              (list 'update (list 'same (m)) (pick [:a :b]) (list 'fn '[_] (list 'get (list 'update (list 'same (m)) (pick [:a :b]) (pick '[inc - (partial * 3)])) (pick [:a :b]))))
              (list 'select-keys (list 'same (m)) [:a (pick [:b :c])]) (list 'zipmap [:a :b] (expr :vec env (dec d))) (list 'update-vals (m) (pick '[inc -]))
              (list 'set/rename-keys (m) {:a (pick [:a :b :z]) (pick [:b :c]) (pick [:a :c])}) (list 'walk/keywordize-keys (list 'walk/stringify-keys (m)))
+             (let [i (gensym "i") all (gensym "all") inner (assoc env i :int all :map)]
+               (list 'loop [i 0 all (list 'same (m))]
+                     (list 'if (list '< i 3) (list 'recur (list 'inc i) (list 'assoc all (list 'nth [:a :b :c] i) (expr :int inner (dec d)))) all)))
              (list 'merge {} (list 'nth (list 'data/diff (m) (m)) (.nextInt random 3)))
              (list 'cond-> (list 'same (m)) (expr :bool env (dec d)) (list 'assoc :b (expr :int env (dec d)))) (list 'into (m) [[:c (expr :int env (dec d))]])
              {(pick [:a :b]) (expr :int env (dec d)) :c (expr :int env (dec d))}))))
@@ -252,6 +262,9 @@
              (list walk (list 'fn [n] (list 'if (list 'int? n) (if (= walk 'walk/prewalk) (list 'let [e new] (list 'if (list 'coll? e) n e)) new) n)) (x)))
            (list (pick '[walk/postwalk-replace walk/prewalk-replace]) {1 2, 0 1} (x))
            (list 'try (x) (list 'catch 'Exception e (x)))
+           ;; A `throw` in the place of a value
+           (let [thrown (list 'throw (list 'ex-info "no" {:n (expr :int env (dec d))}))]
+             (list 'try (list (pick '[vector str list =]) (one-of (list 'let [n (if (chance 2) thrown (x))] [n (x) thrown]) [(x) thrown] (list 'str (x) thrown) {:a (x) :b thrown}) (x)) (list 'catch 'Exception e (x))))
            (list 'try (list 'if (expr :bool env (dec d)) (list 'throw (list 'ex-info "no" {:n (expr :int env (dec d))})) (x))
                  (list 'catch 'Exception e (x)) (list 'finally nil))))))
 

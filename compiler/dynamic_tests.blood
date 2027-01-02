@@ -121,16 +121,9 @@ test "`rem` of a whole number and one with a point works on data" {
 test "a `throw` in the values of a call that can fail has the type of its place" {
     let typed = "Option<Val>.None ?? "
     assert dynamic("(defn f [x] (g x (throw (ex-info \"x\" {})))) (defn g [a b] (if a b (throw (ex-info \"y\" {}))))")?.contains("g(x, (${typed}(fail ")
-    assert body_of("(conj x (str (throw (ex-info \"x\" {}))))")?.contains(typed)
+    assert dynamic("(defn f [x] (g x (let [a 1] (str a (g a (throw (ex-info \"x\" {}))))))) (defn g [a b] (if a b (throw (ex-info \"y\" {}))))")?.contains(typed)
     // Blood takes a `throw` itself where the call cannot fail, and a part that maybe throws has a type.
     assert !body_of("(quiet x (throw (ex-info \"x\" {})))")?.contains("??") && !body_of("(conj x (if x 1 (throw (ex-info \"x\" {}))))")?.contains("??")
-}
-
-test "a very long `or` is refused, but not as a test" {
-    let long = "(or ${std.text.join(["x" for _ in 0..3000u64], " ")})"
-    assert refused("(defn f [x] ${long})").contains("this `or` has 3000 values, and more than 200 are too many")
-    assert refused("(defn f [x] ${long.replace("(or", "(and")})").contains("use `some` or `every?`")
-    assert body_of("(if ${long} 1 2)")?.contains("is_true(x) || is_true(x)")
 }
 
 test "what typed places refuse" {

@@ -1,0 +1,138 @@
+/// Tests for what the page of `bloonk dev --page` shows, and who can see it. `test/watch.mjs` tests its server.
+namespace bloonk
+
+priv const KEY: str = "0123456789abcdef0123456789abcdef"
+
+priv fn asked_page(line: str, host: str) -> Wish { wish_of("${line} HTTP/1.1\r\nAccept: */*\r\n${host}", 8080, KEY) }
+
+test "only a request with the key gets more than a refusal" {
+    for host in ["Host: 127.0.0.1:8080", "host:localhost:8080"] {
+        assert asked_page("GET /${KEY}/", host) == .Page
+        assert asked_page("GET /${KEY}/news?since=12", host) == .News(12)
+    }
+    let good = "Host: 127.0.0.1:8080"
+    for line in ["GET /", "GET", "", "POST /x/", "GET /${KEY}", "GET /${KEY[1..]}/", "GET /${KEY}0/", "GET /1${KEY[1..]}/", "GET x/${KEY}/", "GET http://127.0.0.1:8080/${KEY}/", "GET /x/?${KEY}", "GET /${KEY}/ x"] {
+        assert asked_page(line, good) == .No(403)
+    }
+    for host in ["", "Host: 127.0.0.1", "Host: 127.0.0.1:80", "Host: evil.example:8080", "Host: 127.0.0.1:8080.evil.example", "${good}\r\nHost: evil.example", "X-Host: 127.0.0.1:8080"] {
+        assert asked_page("GET /${KEY}/", host) == .No(403)
+    }
+}
+
+test "the page can only be read, and it has no files" {
+    let good = "Host: 127.0.0.1:8080"
+    for word in ["POST", "HEAD", "PUT", "OPTIONS", "get"] { assert asked_page("${word} /${KEY}/", good) == .No(405) }
+    for path in ["main.bloonk", "../main.bloonk", "%2e%2e/x", "a/b", "news", "news?since=", "news?since=-1", "news?since=99999999999999999999999", "?a=1"] { assert asked_page("GET /${KEY}/${path}", good) == .No(404) }
+    assert http_text(403, "", "", "").ends_with("\r\n\r\n")
+    let answer = http_text(200, "text/html", "abc", "é")
+    assert answer.contains("Content-Length: 2\r\n") && answer.contains("default-src 'none'") && answer.contains("script-src 'nonce-abc'") && !answer.contains("Access-Control")
+}
+
+test "the page puts text into itself only as text" {
+    for word in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "DOMParser", "setAttribute", "http://1", "https://"] { assert !WATCH_PAGE.contains(word) }
+    // The attributes that the rules of the page refuse.
+    assert !WATCH_PAGE.contains(" style=") && !WATCH_PAGE.contains(" onclick=")
+    assert WATCH_PAGE.split("{{nonce}}").len() == 3
+}
+
+test "a long text keeps its start and its end" {
+    let c = empty_text()
+    for _ in 0..3 { add_text(mut c, "ab") }
+    assert kept_text(c) == "ababab"
+    for _ in 0..30_000 { add_text(mut c, "é") }
+    add_text(mut c, "the end")
+    let text = kept_text(c)
+    assert text.starts_with("abababé") && text.ends_with("éthe end") && text.contains(" bytes are not here") && text.len() < 4 * END_BYTES
+    let once = short_text("${std.text.repeat("é", 30_000)}the end")
+    assert once.len() < 4 * END_BYTES && once.ends_with("éthe end")
+    // Nothing is lost when it says so.
+    assert short_text(std.text.repeat("é", END_BYTES)) == std.text.repeat("é", END_BYTES)
+}
+
+priv fn asker(client: u64, id: str) -> To { To { client, session: "s", id: .Text(id.clone()) } }
+
+test "a question has its own output, its time and its end" {
+    let w = new_watched(true)
+    begin_question(mut w, asker(1, "a"), "bloonk eval", "main.bloonk", "(f \"<b>\")\n", 5, 1_000_000)
+    hear_question(mut w, asker(1, "a"), [entry("out", "one\n"), entry("ns", "user")])
+    // An editor that asks for a name at the same time.
+    hear_question(mut w, asker(1, "b"), [entry("out", "wrong")])
+    hear_question(mut w, asker(2, "a"), [entry("err", "wrong")])
+    hear_question(mut w, asker(1, "a"), [entry("value", "1")])
+    hear_question(mut w, asker(1, "a"), [entry("value", "2")])
+    assert watched_json(w, 0, 3_000_000) == r#"{"tick":5,"count":1,"is_loading":false,"questions":[{"n":1,"who":"bloonk eval","file":"main.bloonk","code":"(f \"<b>\")","out":"one\n","err":"","value":"1\n2","at":5,"ms":2,"end":"runs"}],"live":null}"#
+    // The one that runs is always new, and somebody can read the time before it begins.
+    assert watched_json(w, 5, 0).contains("\"ms\":0,\"end\":\"runs\"")
+    end_question(mut w, "bad", 9_000_000)
+    hear_question(mut w, asker(1, "a"), [entry("out", "too late")])
+    assert watched_json(w, 5, 99_000_000).contains("\"out\":\"one\\n\"") && watched_json(w, 5, 99_000_000).contains("\"ms\":8,\"end\":\"bad\"")
+    assert watched_json(w, 6, 99_000_000).contains("\"questions\":[]")
+}
+
+test "only the last questions stay" {
+    let w = new_watched(true)
+    for i in 0..MOST_ASKED + 5 {
+        begin_question(mut w, asker(1, "${i}"), "an editor", "", "${i}", 0, 0)
+        end_question(mut w, "good", 1)
+    }
+    assert w.questions.len() == MOST_ASKED && w.questions[0].n == 6 && w.count == MOST_ASKED + 5
+}
+
+test "what lives in a program" {
+    let text = r#"(ns a.b)
+(defn f "Says f.
+And more." [x] x)
+(defn g [n :- i64] :- i64 n)
+(defn h "Typed." ([a :- i64] :- i64 a) ([a b] a))
+(defmacro m [x] x)
+(defstruct S [a :- i64])
+(deftest t (is true))
+(def old 1)
+(defn g "New." [n m] n)
+(def k (fn [z] z))
+(def old 2)
+(defn old [] 1)
+(def old 3)
+(def f 3)
+(def k2 1)
+(defn k2 [] 1)
+"#
+    let (file, values) = seen_program("b.bloonk", text, 8)
+    assert file.ns == "a.b" && file.has_repl
+    assert [std.json.encode(n) for n in file.names] == [
+        r#"{"name":"g","kind":"function","lists":["[n m]"],"doc":"New.","is_sent":true}"#,
+        r#"{"name":"h","kind":"function","lists":["[a]","[a b]"],"doc":"Typed.","is_sent":false}"#,
+        r#"{"name":"m","kind":"macro","lists":["[x]"],"doc":"","is_sent":false}"#,
+        r#"{"name":"k","kind":"function","lists":["[z]"],"doc":"","is_sent":true}"#,
+        r#"{"name":"k2","kind":"function","lists":["[]"],"doc":"","is_sent":true}"#,
+    ]
+    assert values == ["old", "f"]
+    let other = seen_file("c.bloonk", text)
+    assert !other.has_repl && other.names[0].doc == "Says f."
+    // With a mistake in it, the other functions are still there.
+    assert seen_file("c.bloonk", "(ns a.b)\n(defn f [x] (\n(defn g [] 1)").names.any({ n => n.name == "g" })
+}
+
+test "the values have a limit" {
+    let room: u64 = 15_000
+    let saved = "{\"a\" [1 2], \"gone\" 3, \"b\" \"${std.text.repeat("é", 9000)}\", \"c\" \"${std.text.repeat("x", 9000)}\"}"
+    let all = seen_values("m.bloonk", saved, ["a", "b", "c", "none"], mut room)
+    assert [v.name.clone() for v in all] == ["a", "b", "c"] && all[0].text == "[1 2]" && !all[0].is_cut
+    assert all[1].is_cut && all[1].text.len() > VALUE_BYTES - 2 && all[2].is_cut && all[2].text.len() < 5001
+    assert seen_values("m.bloonk", "{\"a\"", ["a"], mut room).is_empty()
+}
+
+test "where `--page` can stand" {
+    for (line, want, is_on) in [("dev --page a.bloonk", "dev a.bloonk", true), ("dev a.bloonk --page", "dev a.bloonk", true), ("dev a.bloonk", "dev a.bloonk", false), ("dev --page", "dev --page", false), ("dev --page --page", "dev", false), ("run a.bloonk --page", "run a.bloonk --page", false)] {
+        let (args, has_page) = without_page([w.clone() for w in line.split(" ")])
+        assert std.text.join(args, " ") == want && has_page == is_on
+    }
+}
+
+test "no line of a request ends the server" {
+    for line in ["abcd\u{e9}: 1", "h\u{e9}", "\u{1f600}\u{1f600}", "hos\u{e9}:", "host:\u{e9}"] {
+        assert wish_of("GET / HTTP/1.1\r\n${line}", 8080, KEY) == .No(403)
+        assert line.starts_with("h") || wish_of("GET /${KEY}/ HTTP/1.1\r\n${line}\r\nHost: 127.0.0.1:8080", 8080, KEY) == .Page
+    }
+    for path in ["/\u{e9}", "/${KEY}/\u{e9}", "/${KEY}/news?since=\u{e9}", "/${KEY}/news?since=99999999999999999999999"] { assert asked_page("GET ${path}", "Host: 127.0.0.1:8080") is .No(_) }
+}

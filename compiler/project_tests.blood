@@ -29,6 +29,24 @@ test "each `ns` has one file" {
     }
 }
 
+test "a file that only Blood code calls is a part of the work until it has its own code" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/package.blood", "Package { name: \"p\" }")?
+        std.sys.write_text("/m.bloonk", "(ns p.m)")?
+        std.sys.write_text("/half.bloonk", "(ns p.half (:require [p.two :as t]))")?
+        std.sys.write_text("/two.bloonk", "(ns p.two (:require [p.m :as m]))")?
+        std.sys.write_text("/quiet.bloonk", "(ns p.quiet)")?
+        assert needed() == "/m.bloonk"
+        std.sys.write_text("/use.blood", "namespace p.use\nfn f() -> i64 { p.half.g(4) }\n")?
+        assert needed() == "/two.bloonk /half.bloonk /m.bloonk"
+        let code = "// Made by Bloonk from half.bloonk. Change that file, not this one.\nnamespace p.half\n"
+        std.sys.write_text("/half.blood", code)?
+        assert needed() == "/two.bloonk /half.bloonk /m.bloonk"
+        std.sys.write_text("/half.blood", "${code}\npub fn g(n: i64) -> i64 { n }\n")?
+        assert needed() == "/m.bloonk"
+    }
+}
+
 test "another file with the same `ns`" {
     provide { std.sys.MemFs } {
         std.sys.write_text("/package.blood", "Package { name: \"p\" }")?
@@ -150,6 +168,8 @@ test "a file behind a Blood file" {
         std.sys.write_text("/books.bloonk", "; Was (ns p.old).\n(ns p.the-books (:require [p.deep :as d]))")?
         std.sys.write_text("/deep.bloonk", "(ns p.deep)")?
         std.sys.write_text("/broken.bloonk", "(ns p.broken) (")?
+        // Its last good code still answers.
+        std.sys.write_text("/broken.blood", "// Made by Bloonk from broken.bloonk. Change that file, not this one.\nnamespace p.broken\n\npub fn paid(n: i64) -> i64 { n }\n")?
         std.sys.write_text("/other.bloonk", "(ns p.the)")?
         assert needed() == "/deep.bloonk /books.bloonk /m.bloonk"
         // A change there is a change of the Blood code that calls it, and of no other one.

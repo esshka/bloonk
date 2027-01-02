@@ -4,7 +4,8 @@ namespace bloonk.data
 /// `%-8.2f`: `kind` is the `f`.
 priv struct Hole { flags: str, width: u64, digits: Option<u64>, kind: str, text: str }
 
-priv fn format(args: [view Val]) -> Val fails { Bad } {
+/// `short` has the places of the numbers with 32 bits, such as ` 1 3 `. The compiler knows them, see `with_short_ints`.
+priv fn format(args: [view Val], short: str = "") -> Val fails { Bad } {
     let .Text(s) = args[0] else { fail wrong("a string", args[0]) }
     let out = ""
     let next: u64 = 1
@@ -45,7 +46,7 @@ priv fn format(args: [view Val]) -> Val fails { Bad } {
         let at = place ?? next
         if place is .None { next += 1 }
         if at == 0 || at >= args.len() { fail bad("`format` has no value for `${hole.text}`") }
-        let made = filled_hole(hole, args[at])?
+        let made = filled_hole(hole, args[at], short.contains(" ${at} "))?
         out.push(if hole.kind == "S" || hole.kind == "X" || hole.kind == "E" || hole.kind == "B" { string_upper_case(made) } else { made })
     }
     .Text(out)
@@ -83,7 +84,7 @@ priv fn check_hole(h: Hole) fails { Bad } {
 
 priv fn has_flag(h: Hole, flag: str) -> bool { h.flags.contains(flag) }
 
-priv fn filled_hole(h: Hole, v: Val) -> str fails { Bad } {
+priv fn filled_hole(h: Hole, v: Val, is_short: bool) -> str fails { Bad } {
     match h.kind {
         "b" | "B" => return padded(h, cut_text(h, if is_true(v) { "true" } else { "false" })),
         "s" | "S" => return padded(h, cut_text(h, if v is .Nil { "null" } else { "${v}" })),
@@ -103,8 +104,8 @@ priv fn filled_hole(h: Hole, v: Val) -> str fails { Bad } {
             let .Int(n) = v else { fail wrong("a whole number for `${h.text}`", v) }
             if h.kind == "d" { return with_sign(h, n < 0, grouped_text(h, "${n}".replace("-", ""))) }
             if has_flag(h, "+") || has_flag(h, " ") { fail bad("`format` cannot use `${h.text}`") }
-            // As in Java, a number below 0 shows its 64 bits.
-            let bits: u64 = std.i64.cast_unsigned(n)
+            // As in Java, a number below 0 shows its 64 or 32 bits.
+            let bits: u64 = std.i64.cast_unsigned(n) & if is_short { 0xffffffff } else { std.u64.MAX }
             let by: u64 = if h.kind == "o" { 8 } else { 16 }
             let out = ""
             loop {

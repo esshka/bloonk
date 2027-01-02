@@ -363,6 +363,29 @@
         (update :layers into (map :info layers))
         (cond-> (= fx :notes) (update :fns into fns)))))
 
+(defn extend-trait
+  "The code of a trait for some types. A call of it needs a value whose type is known, so a function with types stands before each one."
+  [p {:keys [name ops names kinds kind fx]} types first-number]
+  (let [[a b] ops
+        row {:fails (into '[bloonk.data.Bad] fx)}
+        code (fn [f k] (list (symbol (clojure.core/name f)) (into ['self] names) (gen kind {:env (assoc (zipmap names kinds) 'self k) :d (inc (below 3)) :fx fx :p p})))
+        calls (map-indexed (fn [i [f k]] {:name (symbol (str "f" (+ first-number i))) :op f :kinds (into [k] kinds) :kind kind :fx fx}) (for [f ops k types] [f k]))]
+    (-> (update p :forms into (map (fn [k] (concat (list 'extend-type (type-of k) name (code a k)) (when (chance 2) [(code b k)]))) types))
+        (update :forms into (map (fn [c] (list 'defn (:name c) (typed-names (into ['self] names) (:kinds c)) :- (type-of kind) row (list* (:op c) 'self names))) calls))
+        (update :trait-calls into calls))))
+
+(defn add-trait
+  "A trait with default code for its second function."
+  [p n [a b]]
+  (let [all (vec (kinds p)) kinds (some-of 0 2 #(pick all))
+        t {:name n :ops [a b] :names (fresh-names (count kinds) locals) :kinds kinds :kind (pick all) :fx (set (filter (fn [_] (chance 2)) '[F0 F1]))}
+        head [(into ['self] (typed-names (:names t) kinds)) :- (type-of (:kind t)) {:fails (into '[bloonk.data.Bad] (:fx t))}]
+        default (list 'let ['r (list* a 'self (:names t))]
+                      (gen (:kind t) {:env (assoc (zipmap (:names t) kinds) 'r (:kind t)) :d 2 :fx (:fx t) :p p}))]
+    (-> (update p :forms conj (list 'deftrait n (list* a head) (concat [b] head [default])))
+        (extend-trait t [[:struct 'S0] [:enum 'E0] :int :str] 10)
+        (assoc :trait t))))
+
 (defn show-call
   "Prints what a call gives. Each failure has a name."
   [f p]
@@ -394,7 +417,8 @@
         prev #(symbol "prev" (str %))
         kind (fn kind [k] (if (vector? k) (update k 1 #(cond (own %) (prev %) (vector? %) (kind %) :else %)) k))
         typed (fn [fields] (mapv (fn [[n k]] [n (kind k)]) fields))]
-    {:enums (mapv (fn [e] {:name (prev (:name e)) :variants (mapv (fn [[v fields]] [v (typed fields)]) (:variants e))}) (:enums p))
+    {:trait-before (-> (:trait p) (update :name prev) (update :ops #(mapv prev %)) (update :kinds #(mapv kind %)) (update :kind kind) (assoc :fx (:fx (:trait p))))
+     :enums (mapv (fn [e] {:name (prev (:name e)) :variants (mapv (fn [[v fields]] [v (typed fields)]) (:variants e))}) (:enums p))
      :structs (mapv (fn [s] {:name (prev (:name s)) :fields (typed (:fields s))}) (:structs p))
      :fns (vec (for [f (:fns p) :when (and (nil? (namespace (:name f))) (every? #{:print :tasks} (:fx f)))]
                  (assoc f :name (prev (:name f)) :kinds (mapv kind (:kinds f)) :kind (kind (:kind f)))))}))
@@ -406,12 +430,16 @@
     ;; The first numbers of near seeds are alike.
     (dotimes [_ 9] (below 9))
     (let [p (-> (merge {:enums [] :structs [] :fns []} (when before (seen-as-prev before))
-                       {:wrong (or (:wrong before) (chance 3)) :forms start :failures [] :layers []})
+                       {:wrong (or (:wrong before) (chance 3)) :forms start :failures [] :layers [] :trait-calls []})
                 (add-enum 'E0) (add-struct :structs 'S0 1) (add-enum 'E1) (add-struct :structs 'S1 1)
                 (add-struct :failures 'F0 1) (add-struct :failures 'F1 1)
                 (add-service 'Pure :pure) (add-service 'Notes :notes) (add-recursion 'again-0) (add-recursion 'again-1))
           p (reduce (fn [p [add n]] (add p n)) p [[add-function 'f0] [add-function 'f1] [add-lists 'f2] [add-multi 'f3] [add-function 'f4] [add-lists 'f5] [add-multi 'f6] [add-function 'f7]])
-          calls (vec (for [f (:fns p) :when (or (nil? (namespace (:name f))) (= "prev" (namespace (:name f)))) _ [1 2]] (show-call f p)))]
+          calls (vec (for [f (:fns p) :when (or (nil? (namespace (:name f))) (= "prev" (namespace (:name f)))) _ [1 2]] (show-call f p)))
+          ;; After all others, so that an old seed still gives its old program before this.
+          p (add-trait p 'T0 '[rate rate-twice])
+          p (if (and before (empty? (:fx (:trait-before p)))) (extend-trait p (:trait-before p) [:bool] 20) p)
+          calls (into calls (for [f (:trait-calls p) _ [1 2]] (show-call f p)))]
       ;; Lazy parts must be made here, while there is a source of random numbers.
       (doto (update p :forms conj (concat '(defn run [] {:needs [std.sys.Stdio std.tasks.Tasks] :fails [std.sys.IoError]}) calls))
         pr-str))))

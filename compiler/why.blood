@@ -28,6 +28,8 @@ priv struct Asking {
     heard: str = ""
     /// Changes with the code in Blood that people wrote.
     blood: str = ""
+    /// For `compare-drafts`: other code got the answers, and what only the compiled code knows is no value, see `told_types.blood`.
+    is_compared: bool = false
 }
 
 @derive(std.Json)
@@ -63,6 +65,9 @@ priv struct Known {
     keys: Map<str, str>
     /// The structs that are plain data too.
     structs: Vec<str>
+    kinds: Kinds
+    /// The number of this file in `kinds`.
+    home: u64
 }
 
 /// The story of a line, and the name of the call that waits. Both are empty when the steps end in another way than the program did.
@@ -151,7 +156,7 @@ priv fn told_code(before: Told, a: Asking, home: u64, group: Vec<Form>, params: 
     }
     // The session is the first text, but it loads after the others, so its methods win.
     for i in 1..files.len() { add_methods(mut w, files[i])? }
-    if !a.below.is_empty() { files[0] = fitting_lines(w, files[0], a.below[a.below.len() - 1].above)? }
+    if !a.below.is_empty() { files[0] = fitting_lines(w, files[0], a.below[a.below.len() - 1].above, a.below[0].above)? }
     add_methods(mut w, files[0])?
     for i in 0..files.len() {
         let opened = open_in(w, files[i])?
@@ -165,14 +170,16 @@ priv fn told_code(before: Told, a: Asking, home: u64, group: Vec<Form>, params: 
     }
     let values: Map<str, bloonk.data.Val> = Map.new()
     if (try bloonk.data.read_saved(a.values)).ok() is .Some(.Map(all)) { for (k, v) in all.entries() { if k is .Text(name) { values.insert(name.clone(), v.clone()) } } }
-    told_program(before, pages, files, home, list(files[home][0].at, line), params, values)?
+    told_program(before, pages, files, home, list(files[home][0].at, line), params, values, a.is_compared)?
 }
 
 /// `files` are the forms of `pages` with no macros.
-priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home: u64, line: Form, params: Vec<str>, values: Map<str, bloonk.data.Val>) -> Told fails { Error } {
+priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home: u64, line: Form, params: Vec<str>, values: Map<str, bloonk.data.Val>, is_compared: bool) -> Told fails { Error } {
     let keys: Map<str, str> = Map.new()
     let structs: Vec<str> = []
+    let kinds = Kinds { homes: [], forms: Map.new(), is_compared }
     for i in 0..files.len() {
+        add_kinds(mut kinds, pages[i].head, files[i])
         for f in files[i] {
             let .List(xs) = f.kind else { continue }
             if xs.len() < 3 { continue }
@@ -195,14 +202,14 @@ priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home
         let used = [line.clone()].to_vec()
         let more: Vec<str> = []
         for i in 0..files.len() {
-            let known = known_names(files[i], pages[i].head, i == 0, keys, structs)
+            let known = known_names(files[i], pages[i].head, i, keys, structs, kinds)
             for f in files[i] {
                 let .List(xs) = f.kind else { continue }
                 if head_name(f) != "defn" || xs.len() < 2 { continue }
                 let .Sym(name) = xs[1].kind else { continue }
                 let key = known.keys.lookup(name) ?? name.clone()
                 let from = g.codes.len()
-                let n: Option<u64> = if closed.contains(key) { .None } else { try add_told(mut g, mut used, f, key, known) }
+                let n: Option<u64> = if closed.contains(key) || is_of_trait(xs) { .None } else { try add_told(mut g, mut used, f, key, known) }
                 if n is .None {
                     let args = sym(f.at, REST)
                     g.codes.push(PageCode { name: key.clone(), own: "", params: [REST], has_rest: true, body: outside_call(f.at, key, [args]), is_core: false, is_inner: false })
@@ -214,7 +221,7 @@ priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home
                 for k in from..g.codes.len() { owners.insert(k, owner.clone()) }
             }
         }
-        let own = known_names(files[home], pages[home].head, home == 0, keys, structs)
+        let own = known_names(files[home], pages[home].head, home, keys, structs, kinds)
         let hidden = params.clone()
         note_locals(line, mut hidden)
         for x in hidden { let _ = own.keys.remove(x) }
@@ -257,6 +264,9 @@ priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home
     }
 }
 
+/// True for the `defn` that a `deftrait` makes. Its code knows nothing about its first value, but each call of it does.
+priv fn is_of_trait(xs: Vec<Form>) -> bool { xs.any({ x => option_of(x, "types") is .Some(ts) && ts.kind is .Vector(all) && all.any({ t => t.kind is .List(both) && is_sym(both[0], SELF) }) }) }
+
 /// `f` with one name for all names that a `` ` `` made from a place, because a place says nothing about what the code does.
 priv fn without_places(f: Form) -> Form {
     match f.kind {
@@ -294,8 +304,9 @@ priv fn note_changes(before: Map<str, Span>, mut t: Told) {
     bloonk.data.keep_numbers(mut t.g.ready, t.moved)
 }
 
-priv fn known_names(forms: Vec<Form>, head: Head, is_session: bool, keys: Map<str, str>, structs: Vec<str>) -> Known {
-    let out = Known { aliases: head.aliases.clone(), keys: keys.clone(), structs: structs.clone() }
+priv fn known_names(forms: Vec<Form>, head: Head, home: u64, keys: Map<str, str>, structs: Vec<str>, kinds: Kinds) -> Known {
+    let is_session = home == 0
+    let out = Known { aliases: head.aliases.clone(), keys: keys.clone(), structs: structs.clone(), kinds: kinds.clone(), home }
     // The machine has only the aliases of the session.
     for a in head.aliases { if !is_session && a.is_name && a.out.starts_with(STRING_HOME) { out.keys.insert(a.name.clone(), value_name(a.out)) } }
     for name in top_names(forms) {
@@ -325,7 +336,7 @@ priv fn add_told(mut g: Program, mut used: Vec<Form>, f: Form, key: str, k: Know
     n
 }
 
-/// `[a b] body` for `[a :- T b] :- R {:needs [..] :pre [..] :post [..]} body`. A rule becomes a check.
+/// `[a b] body` for `[a :- T b] :- R {:needs [..] :pre [..] :post [..]} body`. A rule becomes a check, and so does a type.
 priv fn plain_list(xs: Vec<Form>, name: str, known: Known) -> Vec<Form> fails { Error } {
     let .Vector(params) = xs[0].kind else { fail problem(xs[0].at, "") }
     let k = known.clone()
@@ -351,75 +362,34 @@ priv fn plain_list(xs: Vec<Form>, name: str, known: Known) -> Vec<Form> fails { 
         from += 1
     }
     let at = xs[0].at
-    let body: Vec<Form> = [plain_code(xs[i], k)? for i in from..xs.len()]
+    let code: Vec<Form> = [xs[i].clone() for i in from..xs.len()]
+    if type_at(xs, 1).get_cloned(1) is .Some(ty) {
+        let whole = joined_list(at, [sym(at, "do")], code.clone())
+        let new = fitted_form(k.kinds, k.home, whole, ty)
+        if head_name(new) == FITTED { code = [move new] }
+    }
+    let body: Vec<Form> = [plain_code(x, k)? for x in code]
     if !after.is_empty() {
         after.push(sym(at, "%"))
         body = [joined_list(at, [sym(at, "let"), Form { at, kind: .Vector([sym(at, "%"), joined_list(at, [sym(at, "do")], body.clone())]) }], move after)]
     }
-    let out = [Form { at, kind: .Vector(without_types(params)) }].to_vec()
-    out.append_move(move before)
-    out.append_move(move body)
-    out
-}
-
-/// The names that a `let`, a `fn` or another form in `f` gives to its values. They hide functions.
-priv fn note_locals(f: Form, mut out: Vec<str>) {
-    if is_quoted(f) { return }
-    let .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) = f.kind else { return }
-    note_own_locals(f, xs, mut out)
-    for x in xs { note_locals(x, mut out) }
-}
-
-/// The same for `f` alone, which has the parts `xs`.
-priv fn note_own_locals(f: Form, xs: Vec<Form>, mut out: Vec<str>) {
-    match head_name(f) {
-        "let" | "loop" | "if-let" | "when-let" | "if-some" | "when-some" | "for" | "doseq" | "dotimes" => if xs.len() > 1 && xs[1].kind is .Vector(all) { note_pairs(all, mut out) },
-        name if name == "go-loop" || name.ends_with("/go-loop") => if xs.len() > 1 && xs[1].kind is .Vector(all) { note_pairs(all, mut out) },
-        "fn" | "defn" | "defmacro" | "defproperty" => note_params(xs, 1, mut out),
-        // The value that picks a method can be a vector too.
-        "defmethod" => note_params(xs, 3, mut out),
-        "defrecord" | "extend-type" | "extend-protocol" | "reify" | "deflayer" | "defmodel" => {
-            note_params(xs, 2, mut out)
-            for x in xs {
-                if x.kind is .List(ys) { note_params(ys, 1, mut out) }
-                if x.kind is .Map(ys) { note_pairs(ys, mut out) }
-            }
-        },
-        "handle" | "sandbox" => { for x in xs { if x.kind is .List(ys) && !ys.is_empty() && ys[0].kind is .Key(_) { note_params(ys, 1, mut out) } } },
-        "letfn" => if xs.len() > 1 && xs[1].kind is .Vector(all) {
-            for x in all {
-                let .List(ys) = x.kind else { continue }
-                if !ys.is_empty() { note_names(ys[0], mut out) }
-                note_params(ys, 1, mut out)
-            }
-        },
-        "as->" | "catch" => if xs.len() > 2 { note_names(xs[2], mut out) },
-        "match" => { for i in 1..xs.len() / 2 { note_names(xs[i * 2], mut out) } },
-        _ => (),
+    let names = without_types(params)
+    let lets: Vec<Form> = []
+    let p: u64 = 0
+    for i in 0..names.len() {
+        let ty = type_at(params, p + 1)
+        p += 1 + ty.len()
+        if ty.is_empty() || is_sym(names[i], "&") || is_sym(names[i], "_") { continue }
+        let name = if names[i].kind is .Sym(_) { names[i].clone() } else { sym(names[i].at, "bloonk-arg${i}") }
+        let new = fitted_form(k.kinds, k.home, name, ty[1])
+        if head_name(new) != FITTED { continue }
+        lets.append_move([names[i].clone(), move new].to_vec())
+        names[i] = move name
     }
+    let steps = both(before, body)
+    if !lets.is_empty() { steps = [joined_list(at, [sym(at, "let"), Form { at, kind: .Vector(move lets) }], steps)] }
+    both([Form { at, kind: .Vector(move names) }], steps)
 }
-
-/// The names in `[a 1 b :- i64 2 :let [c 3]]`.
-priv fn note_pairs(all: Vec<Form>, mut out: Vec<str>) {
-    let pairs = without_types(all)
-    for i in 0..pairs.len() / 2 + pairs.len() % 2 {
-        note_names(pairs[i * 2], mut out)
-        if pairs[i * 2].kind is .Key(k) && k == "let" && i * 2 + 1 < pairs.len() && pairs[i * 2 + 1].kind is .Vector(more) { note_pairs(more, mut out) }
-    }
-}
-
-/// The names in the first `[a b :- i64]` of `xs`, or in each list such as `([a] a)`.
-priv fn note_params(xs: Vec<Form>, from: u64, mut out: Vec<str>) {
-    for i in from..xs.len() {
-        if xs[i].kind is .List(ys) && !ys.is_empty() && ys[0].kind is .Vector(ps) { for p in without_types(ps) { note_names(p, mut out) } }
-        if xs[i].kind is .Vector(ps) {
-            for p in without_types(ps) { note_names(p, mut out) }
-            break
-        }
-    }
-}
-
-priv fn without_types(xs: Vec<Form>) -> Vec<Form> { [xs[i].clone() for i in 0..xs.len() if type_at(xs, i).is_empty() && (i == 0 || type_at(xs, i - 1).is_empty())] }
 
 /// The call for the machine that ends the steps.
 priv fn outside_call(at: Pos, name: str, args: Vec<Form>) -> Form { joined_list(at, [sym(at, PERFORM), Form { at, kind: .Key(name.clone()) }], args.clone()) }
@@ -439,6 +409,11 @@ priv fn plain_code(f: Form, k: Known) -> Form fails { Error } {
         .List(xs) => {
             let head = head_name(f)
             if head == "?" && xs.len() == 2 { return plain_code(xs[1], k)? }
+            if typed_code(k.kinds, k.home, f) is .Some(new) { return plain_code(new, k)? }
+            let from: u64 = if head == "fn" && xs.len() > 2 && xs[1].kind is .Sym(_) { 2 } else { 1 }
+            if head == "fn" && xs.len() > from && xs[from].kind is .Vector(params) && (params.len() > without_types(params).len() || !type_at(xs, from + 1).is_empty()) {
+                return joined_list(f.at, [xs[i].clone() for i in 0..from], plain_list([xs[i].clone() for i in from..xs.len()], "fn", k)?)
+            }
             // A struct is a map here.
             if xs.len() == 2 && (k.structs.contains(head) || k.structs.contains(known_path(k, head))) { return plain_code(xs[1], k)? }
             if xs.len() == 2 && head.len() > 2 && head.starts_with(".-") { return list(f.at, [Form { at: xs[0].at, kind: .Key(head[2..].clone()) }, plain_code(xs[1], k)?]) }
@@ -492,8 +467,8 @@ priv const MOST_LEVELS: u64 = 8
 priv fn story(t: Told, s: bloonk.data.Stopped, outside: str) -> str {
     let g = t.g
     let is_outside = !outside.is_empty()
-    // The message of a `defmulti` says all, and its call is not from the user.
-    let is_told = !s.name.is_empty() && s.name != "method_number"
+    // The message of a `defmulti` or a type says all, and its call is not from the user.
+    let is_told = !s.name.is_empty() && s.name != "method_number" && s.name != "fitted"
     // The code of a function that only asks for its whole answer.
     let from: u64 = if !s.levels.is_empty() && s.levels[0].code is .Some(n) && head_name(g.codes[n].body) == PERFORM { 1 } else { 0 }
     let (name, args) = told_call(g, s)
@@ -515,7 +490,7 @@ priv fn story(t: Told, s: bloonk.data.Stopped, outside: str) -> str {
             let form = find_form(t.pages[owner.page].forms, at)
             out.push(if form is .Some(f) && form_text(f) != call && f.kind is .List(_) { "  ${cut_text(form_text(f))} is ${call}" } else { "  ${call}" })
         }
-        let who = if g.codes[n].is_inner { "${g.codes[n].name}${if owner.name.is_empty() { "" } else { " in ${owner.name}" }}, " } else if owner.name.is_empty() { "" } else { "${owner.name}, " }
+        let who = who_of(g.codes[n], owner)
         levels.push("  at ${who}${place_in_page(t.pages[owner.page], at)}${told_locals(notes, l, seen)}")
     }
     if out.is_empty() && is_told { out.push("  ${call}") }
@@ -528,6 +503,9 @@ priv fn story(t: Told, s: bloonk.data.Stopped, outside: str) -> str {
     }
     std.text.join(out, "\n")
 }
+
+/// The function in a line of a story, with a comma after it. Empty for the line in the REPL.
+priv fn who_of(c: PageCode, owner: Owner) -> str { if c.is_inner { "${c.name}${if owner.name.is_empty() { "" } else { " in ${owner.name}" }}, " } else if owner.name.is_empty() { "" } else { "${owner.name}, " } }
 
 /// The call that fails. The work of `clojure.math` and `clojure.edn` is in functions of the runtime that nobody knows, so the call around it counts.
 priv fn told_call(g: Program, s: bloonk.data.Stopped) -> (str, Vec<bloonk.data.Val>) {
@@ -559,9 +537,9 @@ priv fn locals_of(notes: Notes, l: bloonk.data.Level, seen: u64) -> Vec<(str, bl
         for x in notes.locals { if x.depth == depth && (x.from < l.at || x.from == 0) { last = .Some(x.clone()) } }
         let .Some(x) = last else { continue }
         if x.name.is_empty() || x.name == "_" || x.name.starts_with("bloonk-") || x.name.ends_with("__auto__") || x.place >= l.places.len() { continue }
+        let new = (x.name.clone(), l.places[x.place].clone())
         // The inner one of two locals with the same name counts.
-        out.retain({ o => o.0 != x.name })
-        out.push((x.name.clone(), l.places[x.place].clone()))
+        if out.find_index({ o => o.0 == x.name }) is .Some(i) { out[i] = new } else { out.push(new) }
     }
     out
 }

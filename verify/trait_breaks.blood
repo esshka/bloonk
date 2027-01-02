@@ -1,0 +1,55 @@
+/// The breaks of `mutants.blood` for traits.
+namespace verified.mutants
+
+fn trait_breaks() -> Vec<Break> { [
+    Break {
+        what: "two `extend-type` for one type and one trait both stay", file: "compiler/trait.blood", check: .Laws("compiler/trait_tests.blood"),
+        right: r#"for x in w.impls { if x.key == g.key { is_last ="#,
+        broken: r#"for x in w.impls { if false { is_last ="#,
+    },
+    Break {
+        what: "two types with one name in two files are the same for a trait", file: "compiler/trait.blood", check: .Laws("compiler/trait_tests.blood"),
+        right: r#"fill(type_name(t.head.aliases, xs[1])?, own, ["${t.head.path}.${x}" for x in own])"#,
+        broken: r#"last_part(type_name(t.head.aliases, xs[1])?)"#,
+    },
+    Break {
+        what: "a type with no code for a function of a trait is no mistake", file: "compiler/trait.blood", check: .Laws("compiler/trait_tests.blood"),
+        right: r#"if o.body.is_empty() && !g.methods.any"#,
+        broken: r#"if !o.body.is_empty() && !g.methods.any"#,
+    },
+    Break {
+        what: "a type gets the default code also when it has its own", file: "compiler/trait.blood", check: .Programs(3),
+        right: r#"                if methods.any({ m => head_name(m) == o.name }) { continue }
+"#,
+        broken: r#"                if o.body.is_empty() { continue }
+                methods.retain({ m => head_name(m) != o.name })
+"#,
+    },
+    Break {
+        what: "a value that a trait takes for good is only read", file: "compiler/trait.blood", check: .Laws("compiler/trait_tests.blood"),
+        right: r#"params.push(Param { ty, mode, ..o.params[i].clone() })"#,
+        broken: r#"params.push(Param { ty, mode: .Borrow, ..o.params[i].clone() })"#,
+    },
+    Break {
+        what: "the names in the types of a trait of Blood have no home", file: "compiler/trait.blood", check: .Laws("compiler/trait_tests.blood"),
+        right: r#"let ty = fill(if is_own { f.types[i].clone() } else"#,
+        broken: r#"let ty = fill(if is_own || true { f.types[i].clone() } else"#,
+    },
+    Break {
+        what: "a function of a trait fails in a way that its trait does not say", file: "compiler/trait.blood", check: .Laws("compiler/trait_tests.blood"),
+        right: r#"let missing = without_all(a.fails, allowed)"#,
+        broken: r#"let missing = without_all(without_all(a.fails, allowed), [BAD])"#,
+    },
+    Break {
+        what: "a changed trait refuses the types of earlier lines", file: "compiler/trait.blood", check: .Laws("compiler/trait_tests.blood"),
+        right: r#"} else if o.body.is_empty() {
+                out.push"#,
+        broken: r#"} else if o.body.is_empty() && false {
+                out.push"#,
+    },
+    Break {
+        what: "a trait of Blood on the page does nothing", file: "compiler/play.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"if head_name(f) == IMPL { fail"#,
+        broken: r#"if head_name(f) == TRAIT { fail"#,
+    },
+] }

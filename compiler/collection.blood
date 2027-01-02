@@ -31,7 +31,7 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
     if n == 3 && (head == "into" || head == "transduce") || n == 4 && head == "transduce" { return one_loop(mut s, at, head, items)? }
     if n >= 3 && head == "update" { return .Some(updated(mut s, at, items)?) }
     if n == 1 && (head == "reduced" || head == "reduced?" || head == "unreduced" || head == "ensure-reduced") {
-        return .Some(.Call { target: "bloonk.data.${if head == "reduced?" { "is_reduced" } else { head.replace("-", "_") }}", args: arguments(mut s, items)? })
+        return .Some(.Call { target: "bloonk.data.${if head == "reduced?" { "is_reduced" } else { head.replace("-", "_") }}", args: values(mut s, items, 1)? })
     }
     if n == 2 && head == "into" && !(items[1].kind is .Vector(_) | .Map(_) | .Set(_)) {
         let (kept, names, bindings) = held(mut s, [items[1].clone(), items[2].clone()])?
@@ -75,7 +75,7 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
     }
     .Some(match head {
         "map" | "filter" | "remove" => {
-            let source = node(mut s, items[2], false)?
+            let source = as_value(node(mut s, items[2], false)?)
             let (names, body) = inline_fn(mut s, items[1], 1, head)?
             let item = names[0].clone()
             if head == "map" {
@@ -86,34 +86,34 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
             }
         },
         "reduce" => {
-            let init = node(mut s, items[2], false)?
-            let source = node(mut s, items[3], false)?
+            let init = as_value(node(mut s, items[2], false)?)
+            let source = as_value(node(mut s, items[3], false)?)
             let (names, body) = inline_fn(mut s, items[1], 2, head)?
             let acc = Binding { at: init.at, name: names[0].clone(), keys: [], labels: [], ty: literal_type(init), is_guess: true, init: move init }
             .Fold { acc: move acc, item: names[1].clone(), source: move source, body: move body, ends: .Loop }
         },
         // With no map there, this is a new one.
-        "assoc" if has_field_names(items) && (items[1].kind is .Nil || items[1].kind is .Map(xs) && xs.is_empty()) => .Table(nodes(mut s, items, 2)?),
+        "assoc" if has_field_names(items) && (items[1].kind is .Nil || items[1].kind is .Map(xs) && xs.is_empty()) => .Table(values(mut s, items, 2)?),
         "assoc" if has_field_names(items) => {
             let muts = s.muts
-            let base = node(mut s, items[1], false)?
+            let base = as_value(node(mut s, items[1], false)?)
             let fields = field_inits(mut s, items, 2)?
             .Build { path: "", fields: move fields, base: [if s.muts > muts { block_of(base) } else { base }] }
         },
         "assoc" | "conj" => {
-            .Core { name: head.clone(), args: still_arguments(mut s, items)? }
+            .Core { name: head.clone(), args: as_values(still_arguments(mut s, items)?) }
         },
         "swap!" => {
-            let args = arguments(mut s, items)?
+            let args = values(mut s, items, 1)?
             name_update(s, items, mut args)
             .Core { name: head.clone(), args: move args }
         },
         "ex-info" => {
-            let args = arguments(mut s, items)?
+            let args = values(mut s, items, 1)?
             if n == 1 { args.push(Node { at, expr: .Unit }) }
             .Call { target: "bloonk.data.ex_info", args: move args }
         },
-        _ => .Core { name: head.clone(), args: arguments(mut s, items)? },
+        _ => .Core { name: head.clone(), args: values(mut s, items, 1)? },
     })
 }
 
@@ -214,12 +214,20 @@ priv fn held(mut s: Scope, forms: Vec<Form>) -> (u64, Vec<str>, Vec<Binding>) fa
     let names: Vec<str> = []
     let bindings: Vec<Binding> = []
     for i in 0..forms.len() {
-        let init = node(mut s, forms[i], false)?
+        let init = as_value(node(mut s, forms[i], false)?)
         s.parts += 1
         names.push("bloonk_part${s.parts}")
         bindings.push(Binding { at: forms[i].at, name: names[i].clone(), keys: [], labels: [], ty: if i == 0 { .Some(VAL) } else { .None }, is_guess: i > 0, init })
     }
     (kept, names, bindings)
+}
+
+/// `(format' "%x" (compare a b) " 1 ")` for `(format "%x" (compare a b))`. In Clojure, these two give a number with 32 bits, and only a call
+/// that stands here says so. `is_own` is true for a name that the user made.
+priv fn with_short_ints(at: Pos, items: Vec<Form>, is_own: (str) -> bool) -> Option<Form> {
+    let places = ["${i - 1}" for i in 2..items.len() if ["compare", "int"].any({ w => w == without_home(head_name(items[i])) }) && !is_own(head_name(items[i]))]
+    if places.is_empty() { return .None }
+    .Some(joined_list(at, [sym(at, "${CLOJURE}format'")], both([items[i].clone() for i in 1..items.len()], [text_form(at, " ${std.text.join(places, " ")} ")])))
 }
 
 /// True for a function whose body can go straight into a loop.

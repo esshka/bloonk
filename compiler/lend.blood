@@ -1,0 +1,23 @@
+/// The steps of a call. A value that is in a place stays there, see `runtime/lent.blood`.
+namespace bloonk
+
+priv fn make_call(mut g: Program, mut m: Maker, items: Vec<Form>) fails { Error } {
+    let start = m.steps.len()
+    let from = [lend(mut g, mut m, items[0])?].to_vec()
+    let name = ""
+    if m.steps.len() == start + 1 && m.steps[start] is .Push(f) && bloonk.data.runtime_name(f) is .Some(word) {
+        name = word.clone()
+        let _ = try m.steps.pop()
+        let _ = try m.notes.spots.pop()
+        from.clear()
+    }
+    for i in 1..items.len() { from.push(lend(mut g, mut m, items[i])?) }
+    put_step(mut m, if name.is_empty() && from.all({ p => p is .None }) { .Call(items.len() - 1) } else { .Lent(name, from) })
+}
+
+/// The place of `f`. `.None` when its value is on the stack.
+priv fn lend(mut g: Program, mut m: Maker, f: Form) -> Option<u64> fails { Error } {
+    if f.kind is .Sym(name) && place_of_name(m, name) is .Some(at) { return .Some(at) }
+    make(mut g, mut m, f, true)?
+    .None
+}

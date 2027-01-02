@@ -14,6 +14,7 @@ To install it, see the [README](README.md).
 | `bloonk repl [FILE.bloonk]` | runs code line by line |
 | `bloonk nrepl` | runs code from your [editor](#editors) |
 | `bloonk dev FILE.bloonk` | keeps your program alive, and takes each change of the files, see [A live program](#a-live-program) |
+| `bloonk dev --page FILE.bloonk` | the same, with [a page for people](#a-page-to-watch) in your browser |
 | `bloonk eval FILE.bloonk [CODE]` | runs code in the live program |
 | `bloonk build FILE.bloonk --target wasm` | makes a program for [WebAssembly](#webassembly) |
 
@@ -72,7 +73,7 @@ app.main=> (apropos "sort")
 | `(apropos "sort")` | all names with this text in them |
 | `(find-doc "lazy")` | the `doc` of each name that has this text in its name or its description |
 | `(dir t)`, `(dir clojure.set)` | the names in a namespace |
-| `(source f)` | the code of your function. For a function of a protocol, the `defprotocol` |
+| `(source f)` | the code of your function. For a function of a protocol or a trait, the `defprotocol` or `deftrait` |
 | `(callers f)` | each use of your function, in all files of the package. For a Blood file, each line with its full name. For a `defmulti` or a function of a protocol, its methods too |
 
 ```text
@@ -153,6 +154,34 @@ After the next failure, the program waits there. When the line comes to its end,
 - A `go` cannot start again. It can go on with a value.
 - When your code has a function `at` or `go-on` of its own, that one wins.
 
+### Try versions of a function on live data
+
+You can have more than one idea for a function. Keep each one as a draft, and look at all of them on the same data, before you change the file:
+
+```text
+app.main=> (draft price [item] (if (= 0 (:count item)) 0 (/ (:total item) (:count item))))
+draft 1 of price
+app.main=> (draft price [item] (/ (:total item) (max 1 (:count item))))
+draft 2 of price
+app.main=> (compare-drafts (report [{:total 10 :count 2} {:total 5 :count 0}]))
+file  failed: a number cannot be divided by zero, at price, main.bloonk:4
+1     [5 0]
+2     [5 5]
+app.main=> (keep-draft price 1)
+draft 1 of price is in main.bloonk
+```
+
+- `(draft price [item] ..)` is written as a `defn`, also with types, a text, or several lists of parameters. Blood checks it, but `price` stays as it is, and no file changes. It must be a `defn` of this file.
+- `(compare-drafts CODE)` runs the code once with the functions that the program has now, in the line `file`, and once with each draft of each function that the code can reach. One line shows one value, or the failure with its place. When two functions have drafts, the lines have their names: `price 1`. Each draft runs alone, and not together with a draft of another function.
+- **After a failure, `(compare-drafts)` takes the line that failed.** So you repair a function on the data of the failure. The line does not run again.
+- **A draft never touches the world outside.** Only the code of the file reads and writes. Your program remembers what it got, and each draft gets the same answers, also the same time and the same random numbers. What a draft prints does not show.
+- When a draft asks something that the program did not ask, it ends there: `stops at a new question: (std.sys.Fs/read_text "b.txt")`. This is also what you see for a write with another text, for what comes after the failure of the file, and for a question that comes after a write or another call that the draft leaves out: this one could change the answer. It can leave out what only reads. A function that needs more than plain data, such as one with a `defer` or an open file, and each function of a trait, is one question as a whole. Code with a `sandbox` needs the compiler, so a draft says `cannot run here` there.
+- A draft runs step by step, as the story of a failure does. It ends after 10,000,000 steps with no answer. A typed parameter, result, local or field takes the same data as in your program, but in the middle of a calculation a draft does not know the limits of numbers such as `u8`.
+- `(drafts)` shows all drafts with their code, and `(drop-drafts price)` forgets the ones of `price`. All of them are gone when the REPL ends.
+- `(keep-draft price 1)` writes the draft in place of the `defn` in the file. All around it stays as it is, and so does the text that says what the function does, if the draft has none of its own. Comments inside of the old `defn` go away with it. Then the drafts of `price` are gone, and after a failure you can write `(go-on)`.
+- It changes nothing when the `defn` in the file is not the one from before the draft any more, when Blood refuses the new file, or when the file is read-only. The file is a new one with the same rights after that, so a hard link with another name keeps the old text.
+- When your code has a function with one of these names, that one wins.
+
 ## A live program
 
 `bloonk dev` keeps your program alive while you change its files, and `bloonk eval` asks it from another terminal:
@@ -172,10 +201,34 @@ main.bloonk is loaded
 - It is the same server as `bloonk nrepl`, so your [editor](#editors) can connect to it at the same time. All [rules of the REPL](#the-repl) count here.
 - **Your tests run by themselves.** After you save a file, the server runs the tests that need the changed code, in all files. The next answer says when a test fails, and when it passes again. `bloonk eval main.bloonk '(run-tests)'` shows the result of a file: `{:pass 3, :fail 0}`, or each failed test with its reason and the exit code 1.
 - A question does not wait for these tests: it stops them, and they start again after the answer. So a test should not change real files. Give it a fake layer, such as `std.sys.MemFs`.
-- After a failure, the program waits: [ask there, repair the code, and go on](#ask-at-the-failure-and-go-on).
+- After a failure, the program waits: [ask there, repair the code, and go on](#ask-at-the-failure-and-go-on). You can also [try versions of a function](#try-versions-of-a-function-on-live-data) on its data.
 - Only the file that you name is ready before you ask. Another one, `bloonk eval lib/tools.bloonk '(f 1)'`, starts with its first question.
 
 This is also how a coding agent can work with Bloonk. The [plugin](README.md#for-coding-agents) for Claude Code and Codex teaches it.
+
+### A page to watch
+
+With `--page`, the server also has a web page on this computer. It is for people: you see what lives in the program, and what an agent does now.
+
+```text
+$ bloonk dev --page main.bloonk
+nREPL server started on port 50123 ..
+The page of this server, only for this computer: http://127.0.0.1:50124/5f0c..e1/
+```
+
+Open the address in your browser. The page shows:
+
+- the files that are loaded, with their functions: the name, the parameters and the first line of the text. `from the REPL` means that somebody sent this function, and it is not in the file,
+- the `def` values: a short text, and more after a click,
+- the failure that waits, with its [story](#ask-at-the-failure-and-go-on), and the last result of the tests,
+- the last 200 questions: who asked (`bloonk eval`, or an editor), the code, the output and the time. The one that runs now is at the top.
+
+It gets new data once in a second, and says when the server is gone. When a file has a mistake, the page shows the mistake, and the functions that the program still has.
+
+- **Nobody can run code from the page**, or change something. It also gives no files.
+- The address has a secret key, and each start makes a new one. Without the key, nobody gets an answer, and only programs on this computer can ask. Somebody with the address sees your values, so do not share it.
+- Very long texts are cut: of an output, the page has the start and the end.
+- A bad visitor cannot stop a question: the page has a port and tasks of its own. Without `--page`, this port does not open.
 
 ## Editors
 
@@ -247,6 +300,7 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 - `try`, `catch`, `finally`, `throw`, `ex-info`, `ex-message`, `ex-data`
 - [methods](#methods): `defmulti`, `defmethod`, `derive`, `isa?`, `prefer-method`
 - [protocols and records](#protocols-and-records): `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `reify`
+- [traits](#traits-protocols-for-types): `deftrait`, and `extend-type` for your types and the traits of Blood
 - [libraries](#other-libraries-of-clojure): `clojure.string`, `clojure.set`, `clojure.walk`, `clojure.pprint` and more
 - `defservice`, `deflayer`, `provide`, `defer`, `errdefer`
 - `pmap`, `pvalues`, `race`, `with-timeout`, `Thread/sleep`
@@ -351,6 +405,7 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 - A tag is a keyword or a quoted symbol, and it has a namespace.
 - **A fact counts in the whole program**, also in the files that do not need its file. `derive` stands at the top level, because Bloonk must know all facts before the program runs. `(underive ::square ::rect)` takes one away, for the files that load later too.
 - The method for the nearest tag wins. When two methods fit and none is better, the call is a failure, and `prefer-method` says which one is better. What you say about a parent holds for its children. In some of these cases, the answer of Clojure depends on the hidden order of its table: it fails, or it takes one of the methods. Bloonk always takes the most special one.
+- A value in `prefer-method` can be a call, such as `(prefer-method describe (main-tag) ::shape)`. Then the program works it out at each call of `describe`, so its code cannot call `describe`, and cannot use the outside world.
 - In a REPL, each of these can be a line at any time.
 
 **A hierarchy of your own** is a value. The functions take it first, and work in each place:
@@ -438,6 +493,60 @@ A record is a map with a type. A protocol names functions, and the type of the f
 
 The full example is `examples/records.bloonk`.
 
+## Traits: protocols for types
+
+A protocol is for plain data, and picks the code when the program runs. A trait is for values with types: Blood picks the code before the program runs, and refuses a call for a type that has none.
+
+```clojure
+(deftrait Priced
+  "What has a price."
+  (price "In cents." [self] :- i64)            ; the doc comes before the parameters
+  (with-tax [self n :- i64] :- i64             ; default code, for a type without its own
+    (+ (price self) (quot (* (price self) n) 100)))
+  (dearer [self other :- Self] :- Self         ; `Self` is the type itself
+    (if (> (price other) (price self)) other self)))
+
+(defstruct Item [name :- str, cents :- i64])
+
+(extend-type Item
+  Priced (price [item] (:cents item))          ; only the names: the trait has the types
+  Show   (show [item out] (.push (mut out) (:name item))))    ; a trait of Blood, for `str` and `println`
+
+(price (Item {:name "tea" :cents 300}))        ; 300
+(with-tax (Item {:name "tea" :cents 300}) 10)  ; 330
+```
+
+| You have | Use |
+|---|---|
+| maps, records, values of many kinds in one vector, code from a [sandbox](#a-sandbox-for-code-that-you-do-not-trust) | `defprotocol` |
+| methods that print, read files or need a service | `defprotocol`, `reify` or a [service](#services-and-layers) |
+| `defstruct`, `defenum`, `i64`, `str` and other types, where a missing method must be a mistake before the start | `deftrait` |
+| a type of yours that must work with `println`, `<` or the key of a map of Blood | `extend-type` with `Show`, `Ord`, `Eq` or `Hash`, or only `{:derive [..]}` |
+
+**A function for each type with a trait** says so in `:types`:
+
+```clojure
+(defn total [xs :- (Vec T)] :- i64 {:types [(T Priced)]}
+  (reduce + 0 (map price xs)))
+```
+
+- The type can be a `defstruct`, a `defenum` or a `deftype`, a type from Blood code, a number such as `i64` or `f64`, `str`, `bool`, or one with parts such as `(Vec Item)`. A struct with type parameters needs them, such as `(Pair i64)`, and there is no code for each `(Pair T)` at once. All plain data together is the type `Val`. The names of Clojure, such as `String`, are for protocols, and a record is plain data too. Bloonk tells you when you mix the two.
+- One `extend-type` can have more than one trait. Each function without default code must be there. A later one for the same type and trait takes the place of the one before, as for protocols.
+- The first value has no type in the trait, because it is of the type itself. It can be `(mut self)` or `(move self)`. A value with no type is plain data, and then the function can fail.
+- A function of a trait cannot use the outside world, so there is no `:needs`. It can fail when the trait says so: `(price [self] :- i64 {:fails [bloonk.data.Bad]})`. This is the failure of `throw` with `ex-info`, and of wrong plain data.
+- It has one list of parameters, with no `& more`.
+- Default code knows only that the type has the trait. So it uses the functions of the trait, and cannot read a field.
+- A `:pre` or `:post` cannot call a function of a trait, because Blood cannot show that the code of each type ends.
+- A call needs a value whose type Bloonk knows. Plain data has none: write `(let [x :- Item m] (price x))`.
+- **Traits of Blood** work in the same form: `std.Show`, `std.Ord`, or `r/Rated` with `[app.rates :as r]`. `Eq`, `Hash`, `Ord` and `Show` need no `std.`. All functions that have no code in Blood must be there: `Ord` has `cmp` and `unordered`. Call one with the name of its trait: `(std.Ord/cmp a b)`, `(r/Rated/stars x)`.
+- **In other files**, the trait is `p/Priced`, and its functions are `(p/price x)`, or `price` from `:refer`. Each file can add types. But either the trait or the type must be of your package: for `i64` with `std.Show`, put the number into a `defstruct` of your own.
+- `:derive` and `extend-type` cannot both give a type the same trait. A `:linear` type cannot have a trait from `deftrait`.
+- In a REPL, you can change all of them. When a trait gets a new function with no default code, your types from before do not have it. Bloonk tells you which ones, and a call of it stops the program until you send the `extend-type` again.
+- Traits work in compiled code, also in WebAssembly. They do not work on the web page, in a `sandbox`, or in the text of a Blood function.
+- In Blood, this is a normal trait, `app.main.Priced`, with the function `app.main.price` for it. Blood code can write `impl app.main.Priced for Pen { .. }`. It must have all functions, and can call the default code: `app.main.with_tax_by_default(x, n)`. A generic function in Blood that calls `app.main.price(x)` needs `T: app.main.Priced + std.Clone`.
+
+The full example is `examples/traits.bloonk`.
+
 ## More than one file
 
 ```clojure
@@ -447,7 +556,7 @@ The full example is `examples/records.bloonk`.
 ```
 
 - `:as` gives a short name, and `:refer` gives the name itself. Both work for functions, types and macros, from Bloonk and from Blood.
-- A command on one file also translates and checks all `.bloonk` files that it needs: the ones in its `:require`, and the ones that a Blood file there calls. They can be in each folder of the package.
+- A command on one file also translates and checks all `.bloonk` files that it needs: the ones in its `:require`, and the ones that a Blood file there calls. Blood loads the whole package, so a file that any Blood file calls is a part of the work too, until it has its own Blood code. They can be in each folder of the package.
 - `bloonk test` runs only the tests of the file that you name.
 
 ### Methods in other files
@@ -494,7 +603,7 @@ A file can add methods to a `defmulti` or a protocol of another file, when it ha
 - Take it apart: `(let [{:keys [name age]} user] ..)`.
 - In a `match`, a variant with one value can be `(Shape/Circle r)`. One with more values needs their names: `(Shape/Box {:keys [w h]})`. Only a variant such as `Item(i64, str)` of a Blood file has places: `(Line/Item a b)`.
 - `{:linear true}` is for a thing that must be closed exactly once. A function that closes it says `[(move t) :- Ticket]`.
-- Type parameters: `{:types [T]}`, or `{:types [(T std.Ord)]}` with a rule for the type.
+- Type parameters: `{:types [T]}`, or `{:types [(T std.Ord)]}` with a rule for the type. Your own rules are [traits](#traits-protocols-for-types).
 - Vectors and maps: `[1 2]`, `{"a" 1}`, `conj`, `assoc`, `get`, `count`, `map`, `filter`, `reduce`, `(fn [x] ..)`, `#(* 2 %)`.
 - `conj` and `assoc` change the value in place at its last use, and a copy before that. So your values never change.
 
@@ -580,7 +689,8 @@ The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `c
 - `update`, `update-in`, `into`, `assoc`, `assoc-in` and `conj` change a value in place at its last use, so a loop with them is fast. A single `conj` on a list is the exception: it moves all items. Use `into`, or a vector.
 - `(update m k add x)` and `(reduce add {} xs)` with your own `add` are fast too when `add` is in the same file. So is `(assoc m k (conj (get m k) x))` when `k` is a name or a fixed value. A function of another file copies the old value each time, so write its first parameter as `(move old)`.
 - Your own function or local with the same name wins: `(defn take [n] ..)`. The macros and the patterns still use the functions of Clojure. The names of the macros are not free for you.
-- `(format "%5.2f %s" x name)` does what Java does, with `%s`, `%d`, `%f`, `%e`, `%x`, `%o`, `%b`, `%n`, `%%`, the flags `-`, `0`, `+`, `,` and a blank, and places such as `%2$s`. A number below 0 always shows 64 bits in `%x` and `%o`. In Clojure, one from `compare` or `int` shows 32.
+- `+`, `-`, `*`, `max`, `min`, `and` and `or` take at most 2,000 values in one call. For more, put the values into a vector, and use `reduce`, `some` or `every?`.
+- `(format "%5.2f %s" x name)` does what Java does, with `%s`, `%d`, `%f`, `%e`, `%x`, `%o`, `%b`, `%n`, `%%`, the flags `-`, `0`, `+`, `,` and a blank, and places such as `%2$s`. A number below 0 always shows 64 bits in `%x` and `%o`. In Clojure, one from `compare` or `int` shows 32. Bloonk does this too when the call stands in the `format`: `(format "%x" (compare 1 2))` is `ffffffff`. With a local between them, it is `ffffffffffffffff`.
 - `doto` is for steps that do something with a value, such as `println`. Values never change, so `(doto {} (assoc :a 1))` gives `{}`.
 - Text is not a list of characters: `(first "abc")` is a failure. `(get s 1)` is `nil` when `s` is plain data, and Bloonk refuses it when it knows that `s` is text. Use `subs`, or `clojure.string`.
 - Not here yet: `rand`, `printf` and `prn`.
@@ -746,6 +856,7 @@ A macro gets code as plain data, and gives new code. It runs while Bloonk compil
 ```
 
 - This works as in Clojure. Work with plain data that does not fit, such as `(+ x "a")`, is a failure of the same kind.
+- A `throw` can stand in each place of a value, such as `(str "id " (or id (throw (ex-info "no id" {}))))`. The values before it run first. Three places are not ready: a `loop` with a `recur` that ends only with a `throw`, the function of a `map` or `mapv` that only throws, and a `throw` right after a number or a text in `and` or `or`.
 - `Exception` is each failure. `ExceptionInfo` is only `ex-info` and wrong data.
 - In a test: `(is (thrown? Exception (check-age -1)))`.
 
@@ -999,17 +1110,29 @@ The rules are [proved in a model](verify/refs.bloonk). The full example is `exam
 ```
 
 - `(perform :read "a")` is an effect: a question with a name and values. The clause with this name is the answer. It is code of your program, so it can use services, files and locals, and a value can have a type: `(:read [path :- str] ..)`. A lazy sequence in an answer becomes a list, and one with no end, such as `(range)`, is a failure. This is also true when the answer is a function such as `(partial nth (range))` and the code calls it. Write `(fn [i] (nth (range) i))` in place of it: this is work of your program, and the steps do not count it, so check `i` first.
+- An answer can be a function for the code, such as `(partial reduce +)` or `repeatedly`. A function of Clojure runs as a part of the code, so its steps count, and it can call the functions of the code. A `fn` or `defn` of yours is work of your program: nobody counts its steps, and it cannot call a function of the code.
 - `sandbox` gives the value of the last form of the code.
 - **An effect with no clause is refused before the first step.** So the clauses are the full list of what the code can do.
 - A failure in a clause goes to the code, at the place of its `perform`. So `(throw (ex-info "no" {}))` is how you say no, and the code can catch it.
 - A failure of the code, a mistake in its text and the end of its steps are failures of the `sandbox`. Catch them with `(catch Exception e ..)`. When the code gives `ex-info` data with a lazy sequence of more than 1,000 items in it, the data becomes a text.
 - `println` in the code is the effect `:println` with one text. Without a clause for it, the code cannot print. The code cannot use this name for something else.
 - For a dry run, change the layer and not the code: with `(provide [DryRun] (run-agent code))`, all writes go to an atom, and no file changes. `examples/agent.bloonk` shows it.
-- The rules are in your program, and the code cannot see or change them. When the code gives new code, run that in a `sandbox` too. A function that comes from another sandbox does not run: this is a failure that the code can catch.
+- The rules are in your program, and the code cannot see or change them. When the code gives new code, run that in a `sandbox` too: the one around it pays for its steps. A function that comes from another sandbox does not run: this is a failure that the code can catch.
 
-**Limits.** The code has at most `:steps` steps. Without this option it has 10,000,000, which is less than a second. Each part of a value that a step makes or copies counts as a step. All data of the code at the same time can have 500,000 parts, which is about 300 MB of numbers, and less than 1 GB when it is many small maps. The code cannot catch the end of its steps or of its memory. The text can have 100,000 characters and 2,000 definitions, and each method, each protocol of a record and each part of a `reify` is one of them. Many facts of `derive` next to many methods are refused: 400 facts can have about 90 functions from `defmulti`. So are many `prefer-method` next to many methods. Code that needs too much work before its first step is refused too, for example with very many names or with macros in macros. In a `deftest`, use a small number of steps, because Blood runs tests more slowly.
+**Limits.** The code has at most `:steps` steps. Without this option it has 10,000,000, which is less than a second. Each part of a value that a step makes or copies counts as a step. A step that only looks costs the same for each size: `get`, `nth`, `count`, `first`, `(:name user)` and `(seen x)` copy only what they give. A `conj` or `assoc` in a `recur`, as in `(recur (inc i) (conj out x))`, copies nothing when it is the last value that changes, so put it there. All data of the code at the same time can have 500,000 parts, which is about 300 MB of numbers, and less than 1 GB when it is many small maps. The code cannot catch the end of its steps or of its memory. The text can have 100,000 characters and 2,000 definitions, and each method, each protocol of a record and each part of a `reify` is one of them. Many facts of `derive` next to many methods are refused: 400 facts can have about 90 functions from `defmulti`. So are many `prefer-method` next to many methods. Code that needs too much work before its first step is refused too, for example with very many names or with macros in macros. In a `deftest`, use a small number of steps, because Blood runs tests more slowly.
 
-**The steps do not count the work of your clauses.** When a clause runs new code in a `sandbox`, each `perform` of it can cost up to some seconds: Bloonk reads and checks the whole text before the first step, and then the text has `:steps` of its own. So say no to long texts, and count how many times the code asked, for example in the atom of a layer.
+**The steps count each sandbox in your clauses, but no other work of them.** When a clause runs new code in a `sandbox`, its steps come from what the sandbox around it has left, and it never gets more than that, also with a larger `:steps` of its own. Bloonk reads and checks the new text before its first step, and that costs too: about 1,000 steps for a short text, 10 for each letter of a long one, and more for many macros. All ways to a sandbox count: a function, a function value, a method, a service with its layer, and tasks that the clause starts. When nothing is left, the code around ends with `the code needs more steps than it can have`, and it cannot catch this. When only the `:steps` of the inner one are gone, that is a failure of its `perform`, and the code can catch it.
+
+```clojure
+(defn run-agent [code :- str]
+  (sandbox code {:steps 5000000}                         ; for this code and for all code that it runs
+    (:run [new] (sandbox (str new) {:steps 1000000}))))  ; at most 1,000,000 of them each time
+```
+
+- Tasks that run at the same time in one clause use the same steps. Each of them pays after some 100,000 steps and at its end, so together they can use a little more before they stop.
+- When the clause sends code through a channel to a task that started outside of it, the clause does not pay for that. The same is true for a task that your own Blood code starts with `fork`.
+- When the code uses a function of Clojure from an answer, such as `repeatedly`, Bloonk makes its code ready in the middle of the steps. This costs no steps yet.
+- Other work of a clause costs no steps. So check what the code asks for, and count how many times it asked when a clause is slow, for example in the atom of a layer.
 
 **The code is plain data only,** as on the [website](https://esshka.github.io/bloonk/#repl): `defn`, `defmulti`, records, protocols and `reify`, `let`, `loop`, `fn`, `try`, the macros of Clojure, patterns, and the [libraries of Clojure](#other-libraries-of-clojure) but `clojure.core.async` and the tests of `clojure.test`. `pprint` there is the effect `:println`. It has no types, no `def`, no `defmacro`, no channels and no Blood code.
 
@@ -1149,7 +1272,7 @@ Here only Blood knows the types of these functions, so you help with three thing
 - A parameter of the type `bloonk.data.Val` needs plain data: `(let [v :- Val n] (f v))`. A parameter goes into the call as a copy, and so does a local that you use again: this takes time for a long `Vec`.
 - In `uses`, write the failure types of a function or a service after it, as `shop.Unknown` above. `(catch Unknown {:keys [name]} ..)` needs this, and so does `(ex-message e)` for a function with two or more kinds of failure. For `(ex-message e)`, each of these types must have `Show`.
 
-**What works only in a `.bloonk` file:** tasks, channels, atoms, refs, layers, tests, `defmulti`, the facts of `derive`, `::a`, records, protocols and `reify`, your own types and your own macros. A [hierarchy of your own](#tags-that-are-a-kind-of-other-tags) works. A function with type parameters or a `mut` parameter cannot have such code.
+**What works only in a `.bloonk` file:** tasks, channels, atoms, refs, layers, tests, `defmulti`, the facts of `derive`, `::a`, records, protocols and `reify`, traits, your own types and your own macros. A [hierarchy of your own](#tags-that-are-a-kind-of-other-tags) works. A function with type parameters or a `mut` parameter cannot have such code.
 
 **Limits of Blood's build:** the code of one function can have about 60 simple lines, or about 30 lines that are full of calls. After that, Blood says `step_budget_exceeded`. There can be about 15 brackets inside of each other. Some macros make brackets that you do not see: a `cond` or a `condp` with more than 10 tests, a `some->` with more than 4 steps, a `for` with a `:when` after each list, and many `when` inside of each other can be too much. Then give a part a name with `let`, or make two functions.
 

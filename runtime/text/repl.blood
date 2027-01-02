@@ -119,6 +119,12 @@ priv fn tell(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 /// `Bad` is here because each line must be ready for it: a layer can fail when it starts.
 pub fn show(v: bloonk.data.Val) needs { std.sys.Stdio } fails { bloonk.data.Bad, std.sys.IoError } { tell(bloonk.data.edn(v))? }
 
+/// The code in `(compare-drafts CODE)` has the value `v`. `compiler/draft_session.blood` shows it next to the ones of the drafts.
+pub fn ran(v: bloonk.data.Val) needs { std.sys.Fs } fails { bloonk.data.Bad, std.sys.IoError } {
+    write_heard()
+    std.sys.Fs.write_atomic(RAN, bloonk.data.edn(v))?
+}
+
 /// Runs one line with no compiler: 0 when it ran, 1 after a failure, 2 when it needs the compiler, and 3 after a `def`.
 /// `names` is what `names_function` of the compiler makes.
 pub fn run(names: bloonk.data.Val, bytes: [u8]) -> i32 needs { std.sys.Fs, std.sys.Stdio } {
@@ -166,6 +172,8 @@ priv fn is_direct(names: bloonk.data.Val, v: bloonk.data.Val) -> bool {
         .List(xs) => {
             if xs.is_empty() { return false }
             let is_form = xs[0] is .Sym(word) && find(names, word) is .None && (word == "if" && (xs.len() == 3 || xs.len() == 4) || word == "do" && xs.len() > 1)
+            // Only the compiler sees a number with 32 bits, see `with_short_ints`.
+            if xs[0] is .Sym(word) && word == "format" && xs.any({ x => x is .List(call) && !call.is_empty() && call[0] is .Sym(w) && (w == "compare" || w == "int") }) { return false }
             let can_call = xs[0] is .Sym(_) | .Key(_) | .List(_) | .Vector(_) | .Map(_) | .Set(_)
             if !is_form && !(can_call && is_direct(names, xs[0])) { return false }
             for i in 1..xs.len() { if !is_direct(names, xs[i]) { return false } }
@@ -215,12 +223,16 @@ priv fn eval(names: bloonk.data.Val, v: bloonk.data.Val) -> bloonk.data.Val fail
     }
 }
 
+priv fn write_heard() needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(HEARD, change_state<str>({ mut s => std.mem.take(mut s.heard) })) }
+
+pub fn show_failure(message: str, data: bloonk.data.Val) needs { std.sys.Fs, std.sys.Stdio } { std.sys.Stdio.eprintln(note_failure(message, data)) }
+
 /// The file is for `compiler/why.blood`, which looks for the reason.
-pub fn show_failure(message: str, data: bloonk.data.Val) needs { std.sys.Fs, std.sys.Stdio } {
-    let _ = try std.sys.Fs.write_atomic(HEARD, change_state<str>({ mut s => std.mem.take(mut s.heard) }))
+pub fn note_failure(message: str, data: bloonk.data.Val) -> str needs { std.sys.Fs } {
+    write_heard()
     let text = if data is .Nil { "failed: ${message}" } else { "failed: ${message} ${bloonk.data.edn(data)}" }
-    std.sys.Stdio.eprintln(text)
     let _ = try std.sys.Fs.write_atomic(FAILED, text)
+    text
 }
 "###;
 
@@ -303,7 +315,7 @@ priv fn talk(mut r: Repl, name: str) needs { std.sys.Host, Load } fails { std.sy
 
 /// Answers a server: `eval 7 PLACE` or `load 7 PLACE`, and then 7 bytes. See `compiler/wire.blood` for the answers.
 priv fn serve(mut r: Repl, mark: str) needs { std.sys.Host, Load } fails { std.sys.IoError, std.Malformed } {
-    tell(mark, "r", "${std.sys.Process.pid()}")?
+    tell(mark, "r", "${std.sys.Process.pid()} ${r.work}")?
     loop {
         let .Some(head) = next_line("")? else { return }
         let words = head.split(" ")
@@ -363,9 +375,10 @@ priv fn run(mut r: Repl, input: str, verb: str, place: str) -> End needs { std.s
     match Load.run(std.bytes.of_str(input)) {
         0 => .Well,
         1 => {
-            tell_why(r)
+            tell_why(r, 5)
             .Badly
         },
+        4 => .Badly,
         3 => {
             let session = std.sys.Fs.read_text("${r.work}/session")?
             std.sys.Fs.write_atomic("${r.work}/session", "${session.trim_end()}\n${input.trim()}\n")?
@@ -378,14 +391,15 @@ priv fn run(mut r: Repl, input: str, verb: str, place: str) -> End needs { std.s
 /// Writes down what runs now. After a crash, nobody else knows it.
 priv fn note(r: Repl, input: str, part: u64, place: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic("${r.work}/running", "${part} ${place}\n${input}")? }
 
-/// Shows where the code failed, and with which values.
-priv fn tell_why(r: Repl) needs { std.sys.Process } {
+/// Shows where the code failed, and with which values. After a `(compare-drafts ..)`, shows what each version said.
+priv fn tell_why(r: Repl, seconds: u64) needs { std.sys.Process } {
     let c = std.sys.command(r.bloonk)
     c.args = ["repl", "--why", r.work.clone()]
-    c.stdout = .Inherit
-    c.stderr = .Inherit
-    c.timeout_ns = 5_000_000_000
-    let _ = try std.sys.Process.run_status(c)
+    // In the group of this program, so that Ctrl-C of a terminal ends it too.
+    let started = try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })
+    let .Ok(child) = move started else { return }
+    let _ = try std.sys.IoChild.wait_within(mut child, seconds * 1_000_000_000)
+    std.sys.IoChild.abort(move child)
 }
 
 /// Compiles and runs the parts of `input` one after another. The new library brings a table when there is none.
@@ -403,7 +417,7 @@ priv fn compile(mut r: Repl, input: str, verb: str, place: str) -> End needs { s
         c.stdout = .Inherit
         c.stderr = .Inherit
         let code: u8 = match std.sys.Process.run_status(c)?.status { .Code(n) => n, _ => 1 }
-        let is_ok = true
+        let end: i32 = 0
         match code {
             0 => Load.forget(),
             11 => return .Unfinished,
@@ -413,23 +427,25 @@ priv fn compile(mut r: Repl, input: str, verb: str, place: str) -> End needs { s
                 if !(run(mut r, std.sys.Fs.read_text("${r.work}/after")?, "last", "repl")? is .Well) { return .Badly }
                 std.sys.Fs.write_atomic("${r.work}/input", input)?
             },
-            10 | 13 | 20 | 23 => {
+            10 | 13 | 16 | 20 | 23 => {
                 r.seen = before
                 let has_table: i32 = if code >= 20 { 1 } else { 0 }
                 note(r, input, part, place)?
-                is_ok = provide { std.mem.Arena } {
+                end = provide { std.mem.Arena } {
                     let path = std.ffi.CStr.from_str(library)?
-                    if verb == "table" { has_table == 0 || Load.take(path) == 0 } else { Load.step(path, has_table) == 0 }
+                    if verb == "table" { if has_table == 0 { 0 } else { Load.take(path) } } else { Load.step(path, has_table) }
                 }
                 let _ = try std.sys.Fs.remove(library)
-                if is_ok { std.sys.Fs.rename("${r.work}/next", "${r.work}/session")? }
+                if end == 0 { std.sys.Fs.rename("${r.work}/next", "${r.work}/session")? }
                 // The functions of this line do not count after a failure, and an old table does not have them.
-                if code == 23 && !is_ok || code == 13 { Load.forget() }
+                if code == 23 && end != 0 || code == 13 || code == 16 { Load.forget() }
+                // After a Ctrl-C, no code ran that could fail or that has an answer.
+                if code == 16 && end != 4 { tell_why(r, 60) }
             },
             _ => return .Badly,
         }
-        if !is_ok {
-            tell_why(r)
+        if end != 0 {
+            if end != 4 { tell_why(r, 5) }
             return .Badly
         }
         continue(part + 1)
@@ -492,17 +508,18 @@ typedef int32_t (*step)(const uint8_t *text, size_t size);
 static step table;
 
 // While the REPL waits, Ctrl-C removes the text that is not complete. While Bloonk compiles a line, that line does not run any more.
-// While the code runs, it ends the program, and `bloonk repl` starts it again.
+// While the code runs, it ends the program, and `bloonk repl` starts it again. Gives 4 when it came before the code.
 static int32_t run(step f, const uint8_t *text, size_t size) {
     signal(SIGINT, SIG_DFL);
-    int32_t result = f(text, size);
+    // Only now no signal can come between this question and the code.
+    int32_t result = is_stopped ? 4 : f(text, size);
     signal(SIGINT, stop);
     return result;
 }
 
 int32_t host_step(const char *path, int32_t has_table) {
     step f = (step)find(path, "bloonk_step");
-    if (!f || is_stopped) return 1;
+    if (!f) return 1;
     if (has_table) table = f;
     return run(f, 0, 0);
 }
@@ -553,24 +570,28 @@ static void stop_read(int number) {
     }
 }
 
-// The length of the next line, -1 at the end, -2 when it is longer than `size`, or -3 after a Ctrl-C of a person.
+// The length of the next line, -1 at the end, -2 when it is longer than `size`, or -3 after a Ctrl-C of a person, also one that comes
+// before the terminal has its usual mode again. A later one stays for `run`.
 int64_t host_line(const char *prompt, uint8_t *out, size_t size) {
+    int is_person = isatty(0);
     is_stopped = 0;
     // `signal` would start the read again.
-    struct sigaction on_stop = {.sa_handler = isatty(0) ? stop_read : SIG_IGN}, old;
+    struct sigaction on_stop = {.sa_handler = is_person ? stop_read : SIG_IGN}, old;
     struct itimerval none = {{0, 0}, {0, 0}};
     sigaction(SIGALRM, &on_stop, &old);
     sigaction(SIGINT, &on_stop, 0);
-    int64_t n = read_line(prompt, out, size);
+    // One that came before `stop_read` was ready does not end a read.
+    int64_t n = is_person && is_stopped ? -1 : read_line(prompt, out, size);
+    if (!is_person) is_stopped = 0;
     signal(SIGINT, stop);
     setitimer(ITIMER_REAL, &none, 0);
     sigaction(SIGALRM, &old, 0);
-    if (n == -1 && is_stopped) {
-        putchar('\n');
+    if (is_person && is_stopped) {
+        is_stopped = 0;
+        if (n == -1) putchar('\n');
         fflush(stdout);
         n = -3;
     }
-    is_stopped = 0;
     return n;
 }
 

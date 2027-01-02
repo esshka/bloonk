@@ -158,7 +158,8 @@ priv fn play_part(mut g: Program, mut out: str, mut session: str, line: str, par
     steps = ready_steps
     let checked = top.clone()
     if !steps.is_empty() { checked.push(line_function(steps[0].at, steps)) }
-    check_defined(checked)?
+    let no_limit: Option<u64> = .None
+    check_defined(checked, mut no_limit)?
     load_functions(mut g, top)?
     g.aliases = aliases.clone()
     let scope = part_scope()
@@ -217,7 +218,7 @@ priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>, why: str = "needs the
                 if is_text { return }
             }
             match head {
-                "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "deftest" | "defproperty" | "defmodel" | "require" | "ns" | "provide" | "defer"
+                "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "deftrait" | "deftest" | "defproperty" | "defmodel" | "require" | "ns" | "provide" | "defer"
                 | "errdefer" | "mut" | "?" | "pmap" | "pvalues" | "race" | "with-timeout" | "atom" | "deref" | "swap!" | "reset!"
                 | "ref" | "dosync" | "alter" | "commute" | "ref-set" | "ensure" | "sandbox" => fail problem(f.at, "`${head}` ${why}"),
                 _ => (),
@@ -260,9 +261,9 @@ priv fn is_tasks_option(options: Vec<Form>) -> bool {
         || options.len() == 4 && options[2].kind is .Key(k) && k == "fails" && options[3].kind is .Vector(xs) && xs.all({ x => is_sym(x, "std.sys.IoError") }) && is_tasks_option([options[0].clone(), options[1].clone()])
 }
 
-/// `analyze` finds the mistakes in each form. Names that nobody defines are Blood's work elsewhere, so this looks for them too.
-priv fn check_defined(forms: Vec<Form>, limit: Option<u64> = .None) fails { Error } {
-    let module = analyze(forms, [], limit)?
+/// `analyze` finds the mistakes in each form. Names that nobody defines are Blood's work elsewhere, so this looks for them too. `left` is as in `analyze_within`.
+priv fn check_defined(forms: Vec<Form>, mut left: Option<u64>) fails { Error } {
+    let module = analyze_within(forms, [], mut left)?
     let known: Vec<str> = []
     for item in module.items { if item is .Fn(d) { known.push(d.name.clone()) } }
     for item in module.items {
@@ -351,6 +352,7 @@ priv fn load_functions(mut g: Program, forms: Vec<Form>) fails { Error } {
     g.core = Map.new()
     for f in forms {
         let .List(items) = f.kind else { continue }
+        if head_name(f) == IMPL { fail problem(f.at, "`${form_text(items[2])}` is a trait of Blood. Traits are for types, and this code has only plain data: use a `defprotocol`") }
         if head_name(f) != "defn" { continue }
         let .Sym(name) = items[1].kind else { continue }
         let from: u64 = if items[2].kind is .Text(_) { 3 } else { 2 }

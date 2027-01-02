@@ -33,7 +33,8 @@ priv fn answers_of(text: str) -> Vec<bloonk.data.Known> {
     for l in text.lines() { if heard_line(l) is .Some(x) { lines.push(x.clone()) } }
     lines.sort_by_key { l => l.0 }
     let values: Map<u64, Result<bloonk.data.Val, bloonk.data.Bad>> = Map.new()
-    for (_, h) in lines { if h is .End { id, value } { values.insert(id, if value is .Ok(.Sym(s)) && s == bloonk.data.ANY { unknown.clone() } else { value.clone() }) } }
+    let ends: Map<u64, u64> = Map.new()
+    for (n, h) in lines { if h is .End { id, value } { ends.insert(id, n); values.insert(id, if value is .Ok(.Sym(s)) && s == bloonk.data.ANY { unknown.clone() } else { value.clone() }) } }
     // What a task asks before it has the answer to another question is a part of that one.
     let open: Map<u64, u64> = Map.new()
     let jobs: Map<u64, u64> = Map.new()
@@ -46,12 +47,18 @@ priv fn answers_of(text: str) -> Vec<bloonk.data.Known> {
                     open.insert(job, id)
                     jobs.insert(id, job)
                 }
-                out.push(bloonk.data.Known { name: bloonk.data.clojure_name(name), args: args.clone(), value: values.lookup(id) ?? unknown.clone() })
+                out.push(bloonk.data.Known { name: bloonk.data.clojure_name(name), args: args.clone(), value: values.lookup(id) ?? unknown.clone(), from: id, to: ends.lookup(id) ?? std.u64.MAX, only_looks: only_looks_outside(name) })
             },
             .End { id, .. } => { if jobs.lookup(id) is .Some(job) { let _ = open.shift_remove(job) } },
         }
     }
     out
+}
+
+/// True for a question that changes no later answer, so a draft can leave it out. The machine prints by itself and never asks for it.
+priv fn only_looks_outside(name: str) -> bool {
+    ["std.sys.Clock.", "std.sys.Env.", "std.sys.Random."].any({ x => name.starts_with(x) })
+        || ["Fs.read_text", "Fs.read", "Fs.exists", "Fs.list", "Fs.stat", "Stdio.write_out", "Stdio.eprintln"].any({ x => name == "std.sys.${x}" })
 }
 
 /// `[3 :ask 1 "std.sys.Fs.read_text" ["a.txt"]]`, `[4 :got 3 "text"]` or `[4 :missed 3 "what is wrong" {}]`, with the number of the line first.

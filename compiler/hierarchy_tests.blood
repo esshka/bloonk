@@ -39,6 +39,16 @@ test "the parts of a vector, the better methods first" {
     assert m.contains("(match (bloonk.data/method_number \"m\" bloonk-arg [{:a 1} [:my-app.x/y 1] [:my-app.x/circle 1] [:my-app.x/shape 1]] [\"\" \"2 3\" \"\" \"\"] {:my-app.x/circle #{:my-app.x/shape} :my-app.x/x #{:my-app.x/circle :my-app.x/y}} []) 0 (m-method-4 bloonk-arg1) 1 (m-method-3 bloonk-arg1) 2 (m-method-2 bloonk-arg1) 3 (m-method-1 bloonk-arg1) :else (throw ")
 }
 
+test "the program works out a `prefer-method` with a call" {
+    let code = "(derive ::x ::a) (derive ::x ::b) (derive ::y ::z) (defn g [x] x) (defmulti m identity) (defmethod m ::a [x] 1) (defmethod m ::b [x] 2)"
+    assert !fact_form("${code} (prefer-method m ::b ::a)", 2)?.contains("method_number")
+    let m = fact_form("${code} (prefer-method m ::z ::y) (prefer-method m (g ::b) ::a)", 2)?
+    // The other tags come too: nobody knows what `g` gives.
+    assert m.contains("[\"1\" \"\"] {:my-app.x/x #{:my-app.x/a :my-app.x/b} :my-app.x/a #{} :my-app.x/b #{} :my-app.x/y #{:my-app.x/z} :my-app.x/z #{}} [[:my-app.x/z :my-app.x/y] [(g :my-app.x/b) :my-app.x/a]])")
+    // A mistake in the call is one, also when nobody needs the answer.
+    assert fact_form("(defmulti m identity) (prefer-method m (nope) 1)", 1)?.contains("(nope)")
+}
+
 test "`:default` names another value, and it can have a place in the hierarchy" {
     let m = fact_form("(defmulti m :k :default 7) (defmethod m :default [x] 1) (defmethod m 7 [x] 2)", 1)?
     assert m.contains("(match bloonk-arg :default (m-for-default bloonk-arg1) :else (m-method-2 bloonk-arg1))")
@@ -129,4 +139,15 @@ test "the program of a macro has the facts that it needs" {
     let texts: Vec<str> = []
     for name in ["one", "two", "three"] { texts.push(std.text.join([form_text(f) for f in macro_file(forms, [MacroKey { key: name.clone(), name: name.clone() }])? if is_fact(f)], " ")) }
     assert texts == ["(derive ::a ::b) (prefer-method m 1 2)", "(derive ::a ::b)", ""]
+}
+
+test "the code of a `prefer-method` value cannot need its multimethod, or the outside world" {
+    let start = "(defmulti m :k) (defmethod m ::a [x] 1) (defmethod m ::b [x] 2) (derive ::x ::a) (derive ::x ::b) (defprotocol P (q [x])) (extend-type String P (q [_] (m {})))"
+    for (code, said) in [
+        ("(defn g [] (m {:k ::a}))", "calls `m`"), ("(defn h [] (m {:k ::a})) (defn g [] [(h)])", "calls `m`"), ("(defmulti n :k) (defmethod n 1 [x] (m x)) (defn g [] (n 1))", "calls `m`"), ("(defn g [] (q \"\"))", "calls `m`"),
+        ("(defn g [] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println 1) ::b)", "cannot use the outside world, and `g` does"), ("(defn g ([m] m) ([] (g ::b)))", ""),
+    ] {
+        let got = try { fact_form("${start} ${code} (prefer-method m (g) ::a)", 1)? }
+        assert if got is .Err(e) { !said.is_empty() && e.message.contains(said) } else { said.is_empty() }
+    }
 }

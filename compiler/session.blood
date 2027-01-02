@@ -15,7 +15,7 @@ priv fn line_parts(forms: Vec<Form>) -> Vec<Vec<Form>> {
 
 priv fn is_definition(f: Form) -> bool {
     match head_name(f) {
-        "defn" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" => true,
+        "defn" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" | "deftrait" => true,
         name => name == VALUE || name == REIFIED || is_fact(f),
     }
 }
@@ -149,6 +149,7 @@ priv fn opened_types(top: Vec<Form>, steps: Vec<Form>, above: u32) -> (Vec<Form>
 /// The body of `main` in place of `(main "a" "b")`: in Blood, only the start of a program can call `main`.
 priv fn inline_main(step: Form, forms: Vec<Form>) -> Form {
     let .List(call) = step.kind else { return step.clone() }
+    if head_name(step) == RAN { return list(step.at, [call[0].clone(), inline_main(call[1], forms)]) }
     if head_name(step) != "main" { return step.clone() }
     for f in forms {
         let .List(xs) = f.kind else { continue }
@@ -173,18 +174,20 @@ priv fn inline_main(step: Form, forms: Vec<Form>) -> Form {
     step.clone()
 }
 
-/// The function that runs `steps` and shows the last value. It gives 0, or 1 after a failure, which it shows too.
+/// The function that runs `steps` and shows the last value. It gives 0, or 1 after a failure, which it shows too. With `RAN` in it, it
+/// gives 0 and shows nothing: the drafts come next.
 priv fn line_function(at: Pos, steps: Vec<Form>) -> Form {
     let e = sym(at, "bloonk-part1")
+    let is_compared = steps.any({ f => head_name(f) == RAN })
     let body = [sym(at, "try")].to_vec()
     for i in 0..steps.len() {
-        let is_shown = i + 1 == steps.len() && head_name(steps[i]) != "bloonk_session/put" && head_name(steps[i]) != "throw"
+        let is_shown = i + 1 == steps.len() && head_name(steps[i]) != "bloonk_session/put" && head_name(steps[i]) != "throw" && !is_compared
         body.push(if is_shown { list(steps[i].at, [sym(steps[i].at, "bloonk_session/show"), steps[i].clone()]) } else { steps[i].clone() })
     }
     body.push(Form { at, kind: .Int("0") })
     let message = list(at, [sym(at, "ex-message"), e.clone()])
     let data = list(at, [sym(at, "ex-data"), e.clone()])
-    body.push(list(at, [sym(at, "catch"), sym(at, "Exception"), move e, list(at, [sym(at, "bloonk_session/show_failure"), move message, move data]), Form { at, kind: .Int("1") }]))
+    body.push(list(at, [sym(at, "catch"), sym(at, "Exception"), move e, list(at, [sym(at, if is_compared { "bloonk_session/note_failure" } else { "bloonk_session/show_failure" }), move message, move data]), Form { at, kind: .Int(if is_compared { "0" } else { "1" }) }]))
     list(at, [sym(at, "defn"), sym(at, LINE), Form { at, kind: .Vector([]) }, Form { at, kind: .Key("-") }, sym(at, "i32"), list(at, move body)])
 }
 
@@ -287,7 +290,7 @@ priv fn pages_of(s: Session) -> Vec<Page> needs { std.sys.Fs } fails { std.Malfo
 /// The new text of the session goes to `next`, and the host makes it `session` when the code ran well.
 /// With `with_names`, the library also has the table for lines that run directly. Without `hears`, it writes down no questions.
 priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library: str, with_names: bool, hears: bool = true) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
     let whole = "${input}${text}"
@@ -318,6 +321,13 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
         return SAME
     }
     if !group.is_empty() && is_for_stopped(group, old)? { return answer_stopped(work, s, asking_of(work, s, text, input, part)?, group[0])? }
+    let draft_line = if group.is_empty() { "" } else { draft_word(group, old)? }
+    let first = group.get_cloned(0)
+    if !draft_line.is_empty() && first is .Some(f) {
+        let a = asking_of(work, s, text, input, part)?
+        let .Some(code) = drafted_code(work, s, a, draft_line, f, old)? else { return answer_drafts(work, s, a, draft_line, f)? }
+        group = [move code]
+    }
     let forms = with_new(old, group, ns)?
     if group.len() == 1 && head_name(group[0]) == "ns" && form_text(forms[0]) == form_text(with_new(old, [], ns)?[0]) {
         tell(s, "nil")?
@@ -337,6 +347,7 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     let noted_key = "${ns}\n${noted_text(sources_key(s.root, needed)?, noted)}${std.text.join(forms_for_others(source.head, mine_opened, needed), "\n")}"
     let is_noted = std.sys.Fs.exists(noted_path)? && (!hears || std.sys.Fs.read_text(noted_path)? == noted_key)
     let known = read_known(known_path)?
+    known.insert(TASKS_COUNT.clone(), "yes")
     if is_changed || !is_noted { known = lasting(known) }
     let count = known.len()
     write_runtime(source.folder)?
@@ -351,12 +362,12 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
         files.push(lifted_types(if is_plain_file && is_noted { x.forms.clone() } else { expand_file(x, needed)? })?)
     }
     for f in both(files, [mine_opened.clone()]) { add_names(mut w, f)? }
-    mine_opened = fitting_lines(w, mine_opened, source.below[1].above)?
+    mine_opened = fitting_lines(w, mine_opened, source.below[1].above, if input.is_empty() { std.u32.MAX } else { source.below[0].above })?
     for f in both(files, [mine_opened.clone()]) { add_methods(mut w, f)? }
     let top = open_in(w, mine_opened)?
     let last = top.pop() ?? list(top[0].at, [])
     let steps: Vec<Form> = if last.kind is .List(xs) { [xs[i].clone() for i in 1..xs.len()] } else { [] }
-    let has_names = with_names && !steps.is_empty()
+    let has_names = with_names && !steps.is_empty() && draft_line.is_empty()
     let names_form = names_function(top[0].at, ns, top)?
     if !steps.is_empty() { top.push(line_function(steps[0].at, both([list(steps[0].at, [sym(steps[0].at, "bloonk_session/begin")])], [inline_main(f, top) for f in steps]))) }
     if has_names { top.push(names_form) }
@@ -380,7 +391,10 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     let (emitted, is_complete) = generate_with(source.folder, made, "a REPL", module, mut known, noted)?
     std.sys.Fs.write_atomic(made, emitted.text)?
     if is_changed || !is_noted || known.len() != count { std.sys.Fs.write_atomic(known_path, known_text(known))? }
-    if input.is_empty() { return NO_PART }
+    if input.is_empty() {
+        tell_missing(top)
+        return NO_PART
+    }
     let origin = Origin { shown: s.place.clone(), source: whole, made: made.clone(), marks: emitted.marks.clone(), below: below(s, input) }
     if steps.is_empty() || !is_complete {
         // Blood does not check a file with nothing in it, such as one with only a `require`.
@@ -401,13 +415,19 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
             return 1
         }
     }
+    if draft_line == "draft" && first is .Some(f) {
+        add_draft(work, s, text, input, f)?
+        return SAME
+    }
     let stays = !names.is_empty() || is_extended || group.any({ f => head_name(f) == "def" || is_require(f) })
     let next = if stays { "${text.trim_end()}\n${group_text(input, mine, group)}${kept}" } else { text.clone() }
     std.sys.Fs.write_atomic(std.path.join(work, if steps.is_empty() { "session" } else { "next" }), next)?
     if !steps.is_empty() {
+        if !draft_line.is_empty() { return RUN_COMPARED }
         let code = if stays && (changes_names(group, old) || !kept.is_empty()) { RUN_NEW } else { RUN }
         return if has_names { code + HAS_TABLE } else { code }
     }
+    if group.any({ f => head_name(f) == "deftrait" }) { tell_missing(top) }
     for name in names { tell(s, "#'${told_var(source.head, name)}")? }
     // A `require` shows nothing to a person, but an editor waits for a value.
     if names.is_empty() && (is_extended && !group.all({ f => head_name(f) == REIFIED }) || !s.mark.is_empty()) { tell(s, "nil")? }
@@ -488,7 +508,7 @@ priv fn make_needed(work: str, root: str, sources: Vec<Source>, files: Vec<Vec<F
             std.sys.Fs.make_dir_all(t.source.folder)?
             std.sys.Fs.write_atomic(t.made, t.emitted.text)?
         }
-        let (done, is_ok) = try { generate_all(outlines, true, asks)? } catch {
+        let (done, is_ok) = try { generate_all(outlines, true, asks, true)? } catch {
             // The caller knows where the lines of the session come from.
             Wrong { file, at, message } => if file == files.len() { fail problem(at, message) } else { fail show_error(here[file], at, message) },
             _ => ?,

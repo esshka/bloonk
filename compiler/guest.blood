@@ -14,20 +14,49 @@ priv const MOST_DEFINITIONS: u64 = 2000
 /// Each `defmulti` looks at all facts of `derive`, and at each two of its methods. This needs about two seconds.
 priv const MOST_FACTS: u64 = 16_000_000
 
+/// What the sandbox around this one pays for the work before the first step, in steps: for each text, for each of its letters, for each
+/// letter of a macro, for the work of `pay`, and for each step that becomes ready. Measured: ten steps need about one microsecond.
+priv const TEXT_PRICE: u64 = 1000
+priv const LETTER_PRICE: u64 = 10
+priv const MACRO_PRICE: u64 = 36
+priv const WORK_PRICE: u64 = 5
+priv const CODE_PRICE: u64 = 10
+
 /// Runs `text` with at most `steps` steps. `answer` gets each effect that the code does not handle itself: its name, the number
 /// of its values, and the values. Before the first step, it is known that the program has an answer for each of them.
 pub fn run_guest(text: str, steps: i64, effects: Vec<(str, u64)>, answer: (str, u64, Vec<bloonk.data.Val>) -> Result<bloonk.data.Val, bloonk.data.Bad>) -> bloonk.data.Val fails { bloonk.data.Bad } {
     let g = new_program([])
-    let n = try { guest_code(mut g, text, effects)? } catch {
+    let price: u64 = 0
+    let made = try guest_code(mut g, text, effects, bloonk.data.steps_around()? ?? std.u64.MAX, mut price)
+    bloonk.data.pay_around(price)?
+    let n = try { made? } catch {
         Error { at, message } => fail bloonk.data.Bad { message: "line ${at.line}, column ${at.col}: ${message}", data: .Nil },
     }
-    let out = ""
-    with_no_reify(try bloonk.data.play(g.ready, g.values, { name, count, args =>
-        if args.any({ x => bloonk.data.has_reified(x) }) { .Err(bloonk.data.bad(NO_REIFY)) } else {
-            // Its lists come first: the code of a lazy sequence can make a `reify`.
-            with_no_reify(match checked_answer(effects, name, count) ?? answer(name, count, args) { .Ok(v) => try bloonk.data.without_lazy(v.clone()), .Err(e) => .Err(e.clone()) })
+    let m = bloonk.data.begin_guest(g.ready, bloonk.data.code_value(g.ready, n, []), std.num.max(steps, 1).to_u64())?
+    let done: Option<Result<bloonk.data.Val, bloonk.data.Bad>> = .None
+    while done is .None {
+        done = bloonk.data.guest_steps(g.ready, g.values, { name, count, args =>
+            if args.any({ x => bloonk.data.has_reified(x) }) { .Err(bloonk.data.bad(NO_REIFY)) } else {
+                // Its lists come first: the code of a lazy sequence can make a `reify`.
+                with_no_reify(match move checked_answer(effects, name, count) ?? answer(name, count, args) { .Ok(v) => try bloonk.data.without_lazy(move v), .Err(e) => .Err(move e) })
+            }
+        }, mut m)
+        if done is .None {
+            let had = g.ready.len()
+            let _ = try load_wanted(mut g, bloonk.data.wanted(m))
+            bloonk.data.add_codes(g.ready, mut m, had)
         }
-    }, bloonk.data.code_value(g.ready, n, []), [], mut out, .Some(std.num.max(steps, 1).to_u64())))?
+    }
+    bloonk.data.end_guest(move m)?
+    with_no_reify(done ?? .Ok(.Nil))?
+}
+
+/// Adds the code of a function of `core` that only the program around the sandbox names.
+priv fn load_wanted(mut g: Program, name: str) fails { Error } {
+    // That limit is for the text of the code.
+    g.made = 0
+    load_core(mut g, [sym(Pos { line: 1, col: 1 }, name)])?
+    make_ready(mut g)?
 }
 
 /// The failure for a wrong number of values. With a `handle` for the same name somewhere, `check_performs` did not look at it.
@@ -39,15 +68,20 @@ priv fn checked_answer(effects: Vec<(str, u64)>, name: str, count: u64) -> Optio
 /// Its methods are only in its own program, and another program can have a type with the same name.
 priv const NO_REIFY: str = "the value of a `reify` cannot go into a sandbox or out of it: give plain data"
 
-priv fn with_no_reify(r: Result<bloonk.data.Val, bloonk.data.Bad>) -> Result<bloonk.data.Val, bloonk.data.Bad> {
-    let v = match r { .Ok(v) => v.clone(), .Err(e) => bloonk.data.kept(e.data) }
-    if bloonk.data.has_reified(v) { .Err(bloonk.data.bad(NO_REIFY)) } else { r.clone() }
+priv fn with_no_reify(move r: Result<bloonk.data.Val, bloonk.data.Bad>) -> Result<bloonk.data.Val, bloonk.data.Bad> {
+    // A copy of a big value would need the memory before the steps count it.
+    let is_out = match r { .Ok(v) => bloonk.data.has_reified(v), .Err(e) => bloonk.data.has_reified(bloonk.data.kept(e.data)) }
+    if is_out { .Err(bloonk.data.bad(NO_REIFY)) } else { move r }
 }
 
-/// Makes the steps of `text`. Gives the number of the code that runs all of it.
-priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 fails { Error } {
+/// Makes the steps of `text`. Gives the number of the code that runs all of it. `price` becomes what this work costs, also after a
+/// failure, and work that costs more than `most` stops.
+priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>, most: u64, mut price: u64) -> u64 fails { Error } {
     let start = Pos { line: 1, col: 1 }
+    price = TEXT_PRICE
     if text.len() > LONGEST { fail problem(start, "this code is too long for a sandbox: it can have ${LONGEST} characters") }
+    price += text.len() * LETTER_PRICE
+    if price >= most { fail problem(start, TOO_MUCH) }
     let digest = std.hash.blake3(std.bytes.of_str(text))
     g.mark = "${bloonk.data.HELD_CODE}-${std.text.fmt_hex_u64(std.bytes.load_u64_le(digest, 0), 16)}${std.text.fmt_hex_u64(std.bytes.load_u64_le(digest, 8), 16)}"
     let mine = read(text)?
@@ -64,9 +98,14 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
         if head_name(f) == "defmacro" || head_name(f) == "def" && !defines_function(f) { fail problem(f.at, "a sandbox has no `${head_name(f)}`: use `defn` and `let`") }
         refuse(f, true, g.aliases, "cannot be used in a sandbox")?
     }
-    let all = with_effects(expand_all(with_new([ns.clone()], group, "user")?, [], Map.new(), .Some(MOST_MACROS))?.forms, ["perform", "handle", "println", PRINTLN])?
+    let letters = std.num.min(MOST_MACROS, (most - price) / MACRO_PRICE)
+    let left: Option<u64> = .Some(letters)
+    let expanded = try expand_within(with_new([ns.clone()], group, "user")?, [], Map.new(), mut left)
+    // With fewer steps than such work can need, the sandbox around this one ends here.
+    price += if letters < MOST_MACROS && left is .Some(0) { most } else { (letters - (left ?? 0)) * MACRO_PRICE }
+    let all = with_effects(expanded?.forms, ["perform", "handle", "println", PRINTLN])?
     for f in all { if place_as_value(f, "println") is .Some(at) { fail problem(at, "in a sandbox, `println` can only be the first word of a call") } }
-    check_facts(all)?
+    price += check_facts(all)?
     let top: Vec<Form> = []
     let body = [sym(start, "do")].to_vec()
     let own = top_names(all)
@@ -79,12 +118,18 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
     let steps = list(start, body)
     let opened = open_alone(both(top, [steps.clone()]))?
     // Each `satisfies?` becomes a text with all types of its protocol.
-    if texts(opened).len() > MOST_MACROS { fail problem(start, TOO_MUCH) }
+    let size = texts(opened).len()
+    price += size / 8
+    if size > MOST_MACROS { fail problem(start, TOO_MUCH) }
     steps = opened.pop() ?? steps
     top = opened
     check_effects(both(top, [steps.clone()]), effects)?
     let checked = both(top, [line_function(start, [steps.clone()])])
-    check_defined(checked, .Some(MOST_WORK))?
+    let work = std.num.min(MOST_WORK, std.u64.saturating_sub(most, price) / WORK_PRICE)
+    left = .Some(work)
+    let is_known = try check_defined(checked, mut left)
+    price += if work < MOST_WORK && is_known is .Err(e) && e.message == TOO_MUCH { most } else { (work - (left ?? 0)) * WORK_PRICE }
+    is_known?
     load_functions(mut g, top)?
     load_core(mut g, checked)?
     let scope = part_scope()
@@ -92,7 +137,10 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
     g.codes.push(PageCode { name: "sandbox", own: "", params: [], has_rest: false, body: move ready, is_core: false, is_inner: false })
     let n = g.codes.len() - 1
     make_ready(mut g)?
-    for c in g.ready { for s in c.steps { if s is .Traffic(_, _) | .Plain("println", _) { fail problem(start, NO_CHANNELS) } } }
+    for c in g.ready {
+        price += c.steps.len() * CODE_PRICE
+        for s in c.steps { if s is .Traffic(_, _) | .Plain("println", _) { fail problem(start, NO_CHANNELS) } }
+    }
     n
 }
 
@@ -133,10 +181,11 @@ priv fn check_guest(f: Form, is_data: bool) fails { Error } {
     }
 }
 
-priv fn check_facts(forms: Vec<Form>) fails { Error } {
+/// Gives what this work costs in steps.
+priv fn check_facts(forms: Vec<Form>) -> u64 fails { Error } {
     let facts: Vec<Pos> = []
     for f in forms { note_facts(f, mut facts) }
-    if facts.is_empty() { return }
+    if facts.is_empty() { return 0 }
     let sizes: Map<str, u64> = Map.new()
     let preferred: u64 = 0
     for f in forms {
@@ -147,6 +196,7 @@ priv fn check_facts(forms: Vec<Form>) fails { Error } {
     // Each two of its methods can look at each `prefer-method`, which is less work than a fact.
     for n in sizes.values() { work += (facts.len() + n) * (facts.len() + n + n * preferred / 4) }
     if work > MOST_FACTS { fail problem(facts[0], "this code has too many `derive` for a sandbox, or too many methods next to them") }
+    work / 4
 }
 
 /// Also the ones in the function of a `:hierarchy`.

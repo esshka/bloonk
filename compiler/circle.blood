@@ -12,11 +12,12 @@ priv const MOST_ROUNDS: u64 = 100
 priv struct Wrong { file: u64, at: Pos, message: str }
 
 /// `outlines` are the files with only their signatures, and they are on the disk. Gives them and `false` when Blood cannot load the package.
-priv fn generate_all(outlines: Vec<Translated>, has_threads: bool, noted: Option<Noted> = .None) -> (Vec<Translated>, bool)
+priv fn generate_all(outlines: Vec<Translated>, has_threads: bool, noted: Option<Noted> = .None, is_repl: bool = false) -> (Vec<Translated>, bool)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { NotOurs, Wrong, std.Malformed, std.sys.IoError }
 {
     let known: Map<str, str> = Map.new()
+    if is_repl { known.insert(TASKS_COUNT.clone(), "yes") }
     let out = outlines.clone()
     for t in out { note_signatures(mut known, t.module.name, t.emitted.text) }
     let rounds: u64 = 0
@@ -59,5 +60,6 @@ priv fn emit_known(t: Translated, mut known: Map<str, str>, machine: Option<Vec<
         adapted = adapt(t.module, known, machine, noted)
     }
     if adapted.problem is .Some(e) { fail e.clone() }
+    if adapted.module.items.any({ i => i is .Fn(d) && starts_tasks_in_clause(d) }) { known.insert(TASKS_COUNT.clone(), "yes") }
     .Some(emit(adapted.module, "${t.source.stem}.bloonk"))
 }

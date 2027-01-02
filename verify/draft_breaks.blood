@@ -1,0 +1,65 @@
+/// The breaks of `mutants.blood` for versions of a function on live data.
+namespace verified.mutants
+
+fn draft_breaks() -> Vec<Break> { [
+    Break {
+        what: "a draft gets an answer of code that it changes", file: "compiler/drafts.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"{ name => is_old_answer(name, changed, spaces) }"#,
+        broken: r#"{ name => name.is_empty() && is_old_answer(name, changed, spaces) }"#,
+    },
+    Break {
+        what: "a draft gets an answer of a Blood file that calls it", file: "compiler/drafts.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"{ "${l} ${d.name} ${d.number}" }"#,
+        broken: r#"{ l.clone() }"#,
+    },
+    Break {
+        what: "a draft goes over a change in the file", file: "compiler/drafts.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"if old != d.base {"#,
+        broken: r#"if d.base.is_empty() {"#,
+    },
+    Break {
+        what: "a draft removes the text that says what the function does", file: "compiler/drafts.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"let has_doc = is_doc_first(old)? &&"#,
+        broken: r#"let has_doc = old.is_empty() && is_doc_first(old)? &&"#,
+    },
+    Break {
+        what: "a letter of two bytes moves the place of a draft", file: "compiler/drafts.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"while out < text.len() && (text.byte(out) & 0xC0) == 0x80 { out += 1 }"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "a comparison shows drafts that the line cannot reach", file: "compiler/drafts.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"if words.any({ w => changed.contains(w) }) { out"#,
+        broken: r#"if !words.is_empty() { out"#,
+    },
+    Break {
+        what: "nothing waits after a `compare-drafts` whose line fails", file: "compiler/draft_session.blood", check: .Dev,
+        right: r#"    if !said[1].is_empty() { return }"#,
+        broken: r#"    if said[1] != "?" { return }"#,
+    },
+    Break {
+        what: "a draft takes data that its types refuse", file: "compiler/told_types.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"    if kind.kind is .Nil { return f.clone() }"#,
+        broken: r#"    if !(kind.kind is .Int(_)) { return f.clone() }"#,
+    },
+    Break {
+        what: "a typed local of a `loop` takes each value of a `recur`", file: "compiler/told_types.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"        if head == "loop" { body ="#,
+        broken: r#"        if head == "loo" { body ="#,
+    },
+    Break {
+        what: "a draft gets an answer from after a write that it leaves out", file: "runtime/trace.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"m.answers[k].to < m.answers[i].from { break true }"#,
+        broken: r#"m.answers[k].to < 0 { break true }"#,
+    },
+    Break {
+        what: "a draft reads after its write what was there before", file: "runtime/trace.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"            if m.answers[i].to < m.changed_at { continue }"#,
+        broken: "",
+    },
+    Break {
+        what: "a draft gets the answer for another value", file: "runtime/trace.blood", check: .Laws("compiler/drafts_tests.blood"),
+        right: r#"(is_exact || !(asked[i] is .Sym(name) && name == ANY))"#,
+        broken: r#"!(asked[i] is .Sym(name) && name == ANY)"#,
+    },
+] }

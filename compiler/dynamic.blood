@@ -288,9 +288,6 @@ priv fn own_test(mut a: Adapter, n: Node, live: Vec<str>) -> Node {
     }
 }
 
-/// Each value is one more block inside of the one before it. Blood refuses much fewer of them, and the code for more could overflow the stack.
-priv const MOST_CHOICES: u64 = 200
-
 /// `(or a b c)` gives the first value that is true, and `(and a b c)` the first that is not, or the last.
 priv fn first_of(mut a: Adapter, at: Pos, op: str, args: Vec<Node>, from: u64) -> Node {
     if from + 1 == args.len() { return args[from].clone() }
@@ -415,10 +412,6 @@ priv fn val_form(mut a: Adapter, n: Node) -> Option<Node> {
         .Infix { op, args } => {
             if op != "&&" && op != "||" { return val_operator(mut a, at, op, args) }
             if !gives_val(mut a, args) { return .None }
-            if args.len() > MOST_CHOICES {
-                fault(mut a, at, "this `${if op == "||" { "or" } else { "and" }}` has ${args.len()} values, and more than ${MOST_CHOICES} are too many: put the values into a vector, and use `some` or `every?`")
-                return .Some(Node { at, expr: .Unit })
-            }
             .Some(first_of(mut a, at, op, args, 0))
         },
         .Prefix { op, arg } => {

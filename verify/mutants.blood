@@ -54,8 +54,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     let temp = std.path.join(std.sys.temp_dir(), "bloonk-mutants-${std.sys.Process.pid()}")
     let all = breaks()
     all.append_move(method_breaks())
+    all.append_move(trait_breaks())
     all.append_move(flow_breaks())
     all.append_move(library_breaks())
+    all.append_move(count_breaks())
+    all.append_move(machine_breaks())
+    all.append_move(draft_breaks())
     let answers = provide { std.tasks.PoolTasks } {
         std.tasks.for_n_bounded(all.len(), AT_ONCE) { i =>
             let copy = "${temp}-${i}"
@@ -226,7 +230,7 @@ fn breaks() -> Vec<Break> { [
         broken: r#""#,
     },
     Break {
-        what: "assoc makes the new values before the old struct", file: "compiler/adapt.blood", check: .Programs(4),
+        what: "assoc makes the new values before the old struct", file: "compiler/adapt.blood", check: .Programs(2),
         right: r#"if base.is_empty() || base[0].expr is .Name(_) || fields.all({ f => is_fixed_value(f.value) }) {"#,
         broken: r#"if fields.len() > 0 || is_still(n) {"#,
     },
@@ -314,8 +318,8 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "a loop on the page mixes its values", file: "compiler/lower.blood", check: .Laws("compiler/play_tests.blood"),
-        right: r#".Put(m.targets[items.len() - 1 - i])"#,
-        broken: r#".Put(m.targets[i - 1])"#,
+        right: r#".Put(m.targets[moves[moves.len() - 1 - k] - 1])"#,
+        broken: r#".Put(m.targets[moves[k] - 1])"#,
     },
     Break {
         what: "the machine keeps half of the work that failed", file: "runtime/machine.blood", check: .Laws("compiler/play_tests.blood"),
@@ -394,7 +398,7 @@ fn breaks() -> Vec<Break> { [
         broken: r#"if is_fixed(out[k]) && i > 99 { out[k] = named_form(mut w, out[k]) }"#,
     },
     Break {
-        what: "filter keeps all inside of a Blood function", file: "compiler/plan.blood", check: .Inside(1),
+        what: "filter keeps all inside of a Blood function", file: "compiler/plan.blood", check: .Inside(3),
         right: r#"if !(keep.expr is .Bool(true)) {"#,
         broken: r#"if keep.expr is .Unit {"#,
     },

@@ -26,6 +26,8 @@ priv struct Types {
     /// The ones of all files that are known.
     protocols: Vec<Protocol>
     extensions: Vec<Extension>
+    traits: Vec<Protocol>
+    typed: Vec<str>
     /// The records of these files, by their full names in Blood.
     records: Map<str, str>
     /// The paths of the files.
@@ -40,7 +42,7 @@ priv struct Types {
 }
 
 /// The forms with a meaning in this file.
-priv const TYPE_FORMS: [str; 7] = ["defprotocol", "defrecord", "extend-type", "extend-protocol", "instance?", "satisfies?", REIFIED]
+priv const TYPE_FORMS: [str; 8] = ["deftrait", "defprotocol", "defrecord", "extend-type", "extend-protocol", "instance?", "satisfies?", REIFIED]
 
 /// `forms` with only functions in place of protocols and records.
 priv fn open_types(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } {
@@ -55,7 +57,11 @@ priv fn open_types(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } {
                 for new in record_functions(t, f)? { out.push(new.clone()) }
                 for new in method_functions(t, f)? { out.push(new.clone()) }
             },
-            "extend-type" | "extend-protocol" | "bloonk-reified" => { for new in method_functions(t, f)? { out.push(new.clone()) } },
+            "deftrait" => { for new in trait_forms(f)? { out.push(new.clone()) } },
+            "extend-type" | "extend-protocol" | "bloonk-reified" => {
+                for new in method_functions(t, f)? { out.push(new.clone()) }
+                for new in impl_forms(w, t, f)? { out.push(new.clone()) }
+            },
             _ => out.push(typed_form(t, f)?),
         }
     }
@@ -72,7 +78,7 @@ priv fn has_type_form(f: Form) -> bool {
 
 priv fn types_in(w: World, forms: Vec<Form>) -> Types fails { Error } {
     Types {
-        head: read_head(forms)?, protocols: w.protocols.clone(), extensions: [], records: w.records.clone(), homes: [head.path.clone() for (head, _) in w.scopes], is_whole: w.is_whole,
+        head: read_head(forms)?, protocols: w.protocols.clone(), extensions: [], traits: w.traits.clone(), typed: w.typed.clone(), records: w.records.clone(), homes: [head.path.clone() for (head, _) in w.scopes], is_whole: w.is_whole,
         last: Map.new(), types: [], ends: Map.new(),
     }
 }
@@ -165,7 +171,7 @@ priv fn is_fitting(t: Types, f: Form, parts: Vec<Form>) -> bool { (try extension
 
 /// The methods that `f` has. In each of the three forms, a name starts a new group of them.
 priv fn extensions_in(t: Types, f: Form) -> Vec<Extension> fails { Error } {
-    let .List(xs) = f.kind else { return [] }
+    let .List(xs) = without_traits(t, f).kind else { return [] }
     let word = head_name(f)
     let from = groups_from(f) ?? return []
     if xs.len() < from { fail problem(f.at, if word == "defrecord" { "write this as `(defrecord Name [field ..] Protocol (method [this] ..))`" } else { "`${word}` needs a name" }) }
@@ -205,9 +211,10 @@ priv fn protocol_name(t: Types, f: Form) -> str fails { Error } {
     if f.kind is .Sym(name) {
         let full = full_name_in(t.head, name, f.at)?
         if t.protocols.any({ p => p.path == full }) { return full }
+        if for_types_only(t, name, full) is .Some(why) { fail problem(f.at, why) }
         if name == "Object" { fail problem(f.at, "a record or a `reify` cannot have methods of `Object`, such as `toString`") }
         if name.contains("/") || name.contains(".") || referred(t.head.aliases, name) is .Some(_) { fail problem(f.at, "there is no `(defprotocol ${last_part(name.replace("/", "."))} ..)` ${where_named(t.homes, name, full)}") }
-        fail problem(f.at, "there is no `(defprotocol ${name} ..)` in this file. One of another file needs the name from `:as` or `:refer`, such as `t/${name}`")
+        fail problem(f.at, "there is no `(defprotocol ${name} ..)` or `(deftrait ${name} ..)` in this file. One of another file needs the name from `:as` or `:refer`, such as `t/${name}`")
     }
     fail problem(f.at, "this must be the name of a protocol")
 }
@@ -219,6 +226,8 @@ priv fn type_path(t: Types, f: Form) -> str fails { Error } {
     let own = "${t.head.path}.${(try munge(name, f.at)).ok() ?? ""}"
     if t.records.lookup(own) is .Some(record) { return record }
     if kind_name(name) is .Some(kind) { return kind }
+    if (try full_name_in(t.head, name, f.at)).ok() is .Some(x) && t.typed.contains(x) { fail problem(f.at, "`${name}` is a type of its own, and protocols and `instance?` are for plain data: use a `deftrait`, or a `defrecord` for the type") }
+    for (kind, other) in TYPE_PAIRS { if other == name { fail problem(f.at, "`${name}` is a type, and protocols and `instance?` are for plain data: write `${kind}`, or use a `deftrait`") } }
     let full = unalias(t.head.aliases, name)
     if full.contains(".") && is_upper(last_part(full)) {
         let far = path(full, f.at)?

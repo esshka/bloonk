@@ -128,8 +128,9 @@ test "what a sandbox makes of a small text" {
     for code in ["(ns user (:require [clojure.test :refer [are]])) (are [x] (= x (+ ${big})) ${big})", "(-> [x] (clojure.test/are (= x 1) 1))", "(clojure.test/are [x] (= x 1) 1)"] { assert in_sandbox(code).contains("are` cannot be used in a sandbox") }
     // The function comes again for each test.
     let condp = "(condp (fn [a b] (= a (+ b ${std.text.join(["1" for _ in 0..200], " ")}))) 7 ${std.text.join(["1 2" for _ in 0..40], " ")} 3)"
-    assert (try expand_all(read(condp)?, [], Map.new(), .Some(10_000))) is .Err(e) && e.message == "this code has too many macros for a sandbox"
-    assert (try expand_all(read(condp)?, [], Map.new(), .Some(1_000_000))) is .Ok(_)
+    let (few, many): (Option<u64>, Option<u64>) = (.Some(10_000), .Some(1_000_000))
+    assert (try expand_within(read(condp)?, [], Map.new(), mut few)) is .Err(e) && e.message == "this code has too many macros for a sandbox"
+    assert (try expand_within(read(condp)?, [], Map.new(), mut many)) is .Ok(_)
     assert in_sandbox("(condp = 3 1 2 3 4)") == "4"
 }
 

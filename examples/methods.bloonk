@@ -34,6 +34,13 @@
 (defmethod describe ::thing [_] "a thing")
 (prefer-method describe ::rect ::shape)
 
+; A value of `prefer-method` can be a call.
+(defn main-tag [] ::rect)
+(defmulti corners :kind)
+(defmethod corners ::shape [_] 0)
+(defmethod corners ::rect [_] 4)
+(prefer-method corners (main-tag) ::shape)
+
 ; Each part of a vector counts by itself.
 (defmulti hit (fn [a b] [(:kind a) (:kind b)]))
 (defmethod hit [::shape ::shape] [_ _] :bump)
@@ -66,6 +73,7 @@
   (is (thrown? Exception (join 1 "b"))))
 
 (deftest tags
+  (is (= (map corners [{:kind ::circle} {:kind ::square}]) [0 4]))
   (is (= (map describe [{:kind ::circle} {:kind ::square} {:kind ::cloud} {}]) ["a shape" "a rectangle" "a thing" "a thing"]))
   (is (= [(hit {:kind ::circle} {:kind ::circle}) (hit {:kind ::circle} {:kind ::square})] [:roll :bump]))
   (is (= [(isa? ::circle ::shape) (isa? ::shape ::circle) (isa? [::square 1] [::rect 1])] [true false true]))

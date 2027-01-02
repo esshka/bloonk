@@ -16,6 +16,18 @@
   (is (= (describe 5) "age 5"))
   (is (= (describe -1) "an age cannot be negative: -1")))
 
+; A `throw` can stand in the place of a value.
+(defn label [user]
+  (str "user " (or (:name user) (throw (ex-info "no name" {:user user}))) "!"))
+
+(defn stand-in [part]
+  {:part part :price (throw (ex-info "not ready" {:part part}))})
+
+(deftest a-throw-as-a-value
+  (is (= (label {:name "Ann"}) "user Ann!"))
+  (is (= (try (label {:id 1}) (catch Exception e (ex-message e))) "no name"))
+  (is (= (try (stand-in :door) (catch Exception e (:part (ex-data e)))) :door)))
+
 ; Work with data that does not fit is a failure too.
 (defn total [xs]
   (try

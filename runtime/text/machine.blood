@@ -51,6 +51,8 @@ pub enum Step {
     JumpIf(u64),
     JumpIfNot(u64),
     Call(u64),
+    /// The same with values that are still in their places, see `lent.blood`.
+    Lent(str, Vec<Option<u64>>),
     /// A function of `call_plain`.
     Plain(str, u64),
     /// After a failure, the code goes on there with the failure on the stack.
@@ -147,8 +149,9 @@ priv enum Waits {
 }
 
 /// `left` is what the steps can still cost. `.None` is no limit, and then nobody counts. After `unseen` more of it, `cost.blood`
-/// looks how much data there is.
-priv struct Thread { job: u64, ticket: u64, calls: Vec<Call>, stack: Vec<Val>, waits: Waits, wait: u64, place: str, is_stopped: bool, left: Option<u64>, unseen: u64, why: str }
+/// looks how much data there is. `book` is the place of the book in `count.blood`, or 0 when nobody else counts these steps.
+/// `asked` and `wants` are for `given.blood`.
+priv struct Thread { job: u64, ticket: u64, calls: Vec<Call>, stack: Vec<Val>, waits: Waits, wait: u64, place: str, is_stopped: bool, left: Option<u64>, unseen: u64, why: str, book: u64, asked: Option<Vec<str>> = .None, wants: str = "" }
 
 pub linear struct Machine {
     priv hub: Hub
@@ -169,10 +172,16 @@ pub linear struct Machine {
     priv answers: Vec<Known>
     priv taken: Vec<bool>
     priv taken_first: u64
+    /// The code is not the one that got the answers, see `known_answer`.
+    priv in_order: bool
+    priv changed_at: u64
+    priv is_exact: bool
+    /// What the main task can still pay at its end.
+    priv left: u64
 }
 
 priv fn new_machine(codes: Vec<Code>, stop_at: u64 = std.u64.MAX) -> Machine {
-    Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), is_loud: [], out: "", steps: 0, stop_at, failure: .None, failed_at: 0, ran: [false for _ in codes], answers: [], taken: [], taken_first: 0 }
+    Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), is_loud: [], out: "", steps: 0, stop_at, failure: .None, failed_at: 0, ran: [false for _ in codes], answers: [], taken: [], taken_first: 0, in_order: false, changed_at: 0, is_exact: false, left: 0 }
 }
 
 /// The failure in the data of a `catch`.
@@ -197,9 +206,9 @@ pub fn play_main(files: Vec<Vec<Code>>, main: str, leaf: (str, u64, Vec<Val>) ->
 
 /// Calls `f`, and runs all tasks that it starts. What they print goes to `out`. `leaf` also answers each effect that the code
 /// does not handle: then it gets the name and the number of the values.
-pub fn play(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, f: Val, args: Vec<Val>, mut out: str, limit: Option<u64> = .None) -> Val fails { Bad } {
+pub fn play(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, f: Val, args: Vec<Val>, mut out: str) -> Val fails { Bad } {
     let m = new_machine(codes)
-    let result = run_all(codes, values, leaf, mut m, f, args, limit)
+    let result = run_all(codes, values, leaf, mut m, f, args)
     out.push(m.out)
     end_machine(move m)
     result?
@@ -210,15 +219,15 @@ pub fn end_machine(move m: Machine) {
     drop_hub(move h)
 }
 
-priv fn run_all(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, mut m: Machine, f: Val, args: Vec<Val>, limit: Option<u64>) -> Result<Val, Bad> {
-    if (try begin_main(codes, mut m, f, args, limit)) is .Err(e) { return .Err(e.clone()) }
+priv fn run_all(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, mut m: Machine, f: Val, args: Vec<Val>) -> Result<Val, Bad> {
+    if (try begin_main(codes, mut m, f, args, .None)) is .Err(e) { return .Err(e.clone()) }
     go_steps(codes, values, leaf, mut m) ?? .Ok(.Nil)
 }
 
 /// The first task, with the call of `f`.
 priv fn begin_main(codes: Vec<Code>, mut m: Machine, f: Val, args: Vec<Val>, limit: Option<u64>) fails { Bad } {
     m.hub.clock = .Some(0)
-    let main = Thread { job: 1, ticket: 0, calls: [], stack: [], waits: .No, wait: 0, place: "", is_stopped: false, left: limit, unseen: LOOK_AFTER, why: NO_STEPS }
+    let main = Thread { job: 1, ticket: 0, calls: [], stack: [], waits: .No, wait: 0, place: "", is_stopped: false, left: limit, unseen: LOOK_AFTER, why: NO_STEPS, book: 0 }
     begin_whole(codes, mut main, f, args.clone())?
     m.threads.push(move main)
 }
@@ -236,12 +245,15 @@ priv fn go_steps(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<V
                 is_idle = false
                 ended = run_some(codes, values, leaf, mut m, mut t)
             }
-            if m.steps == m.stop_at {
+            if m.steps == m.stop_at || !t.wants.is_empty() {
                 m.threads.push(move t)
                 return .None
             }
             if ended is .Some(r) {
-                if t.ticket == 0 { result = .Some(r.clone()) } else { end_task(mut m.hub, t.ticket, kept_result(r)) }
+                if t.ticket == 0 {
+                    m.left = unused_steps(t)
+                    result = .Some(r.clone())
+                } else { end_task(mut m.hub, t.ticket, kept_result(r)) }
                 continue
             }
             m.threads.insert(i, move t) ?? ()
@@ -292,7 +304,7 @@ priv fn take_answer(mut h: Hub, mut t: Thread, waits: Waits, i: u64, x: Option<K
 /// Runs `t` until it ends or waits, but not for ever, so that all tasks have their turn.
 priv fn run_some(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, mut m: Machine, mut t: Thread) -> Option<Result<Val, Bad>> {
     for _ in 0..2000u64 {
-        if m.steps == m.stop_at { return .None }
+        if m.steps == m.stop_at || !t.wants.is_empty() { return .None }
         m.steps += 1
         let _ = try pay(mut t, 1)
         if t.unseen == 0 { look(mut t) }
@@ -329,13 +341,14 @@ priv fn give(mut t: Thread, move v: Val) fails { Bad } {
 /// A function of the runtime.
 priv fn give_call(mut t: Thread, name: str, f: Val, move args: Vec<Val>) fails { Bad } {
     if t.left is .Some(left) {
+        check_given(f, args)?
         if made_by(name, args)? > MOST_DATA { stop(mut t, NO_ROOM)? }
         pay(mut t, cost_of(name, args, left)?)?
         if split_size(name, args)? > MOST_DATA { stop(mut t, NO_ROOM)? }
     }
-    let v = call(f, move args)?
     // A function from the program around a sandbox can give a lazy sequence too. One from `core` gives it only as the whole value.
     let is_from_core = f is .Fn(it) && it.held.len() == 1 && it.held[0] is .Text(own) && own == it.name
+    let v = if t.left is .Some(_) && f is .Fn(_) && (!is_from_core || args.any({ x => x is .Fn(_) })) { call_around(mut t, f, args)? } else { call(f, move args)? }
     give(mut t, if t.left is .Some(_) && (v is .Lazy(_) || !is_from_core) { without_lazy(move v)? } else { move v })?
 }
 
@@ -400,8 +413,13 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
         return t.calls.push(move c)
     }
     if is_code(it) { fail bad(NOT_HERE) }
+    if t.left is .Some(_) && it.held.is_empty() && is_from_bloonk(it) && !is_step_of_program(it, args) {
+        let code = helper_code(codes, it.name)
+        if code is .Fn(_) { return begin_call(codes, mut t, code, move args)? }
+        if asks_for(mut t, it.name, f, args) { return }
+    }
     if t.left is .Some(_) && gives_lazy(f) {
-        match try with_lists(f) {
+        match (lent_steps<Val>(mut t) { try with_lists(f) }) {
             .Ok(g) => return begin_call(codes, mut t, g, move args)?,
             .Err(e) => {
                 // All these items were made, and the code can catch this failure and call again.
@@ -428,10 +446,15 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
     let other = lazy_name(it.name, lent(args))
     if !other.is_empty() {
         let code = helper_code(codes, other)
+        if code is .Nil && (other.ends_with("-step'") || other == "into-with'") && asks_for(mut t, other, f, args) { return }
         // A compiled program has these functions as code of Blood.
         return if code is .Fn(_) { begin_call(codes, mut t, code, move args)? } else { give_call(mut t, it.name, f, move args)? }
     }
     if prepare(codes, mut t, it.name, f, args) { return }
+    // These are code in `core/functions.bloonk`.
+    let helper: str = match it.name { "map" if n > 2 => "map-many'", "reduce" if n == 2 => "reduce-first'", "sort" if n == 2 => "sort-with'", _ => "" }
+    let code = if helper.is_empty() { Val.Nil } else { helper_code(codes, helper) }
+    if !helper.is_empty() && code is .Nil && asks_for(mut t, helper, f, args) { return }
     match it.name {
         "map" | "filter" if n == 2 => walk(mut t, if it.name == "map" { .Map } else { .Filter }, args[0], items(args[1])?),
         "reduce" if n == 3 => {
@@ -450,10 +473,8 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
             for x in items(args[n - 1])? { all.push(x.clone()) }
             begin_call(codes, mut t, args[0], move all)?
         },
-        // These are code in `core/functions.bloonk`.
-        "map" if n > 2 => begin_call(codes, mut t, helper_code(codes, "map-many'"), [args[0].clone(), .List([args[i].clone() for i in 1..n])])?,
-        "reduce" if n == 2 => begin_call(codes, mut t, helper_code(codes, "reduce-first'"), move args)?,
-        "sort" if n == 2 => begin_call(codes, mut t, helper_code(codes, "sort-with'"), move args)?,
+        "map" if n > 2 => begin_call(codes, mut t, code, [args[0].clone(), .List([args[i].clone() for i in 1..n])])?,
+        "reduce" | "sort" if n == 2 => begin_call(codes, mut t, code, move args)?,
         _ => give_call(mut t, it.name, f, move args)?,
     }
 }
@@ -581,7 +602,12 @@ priv fn step_code(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<
     match codes[n].steps[at] {
         .Push(v) => give(mut t, v.clone())?,
         .Value(name) => give(mut t, values.lookup(name) ?? .Nil)?,
-        .Get(i) => { let v = t.calls[k].places[i].clone(); give(mut t, move v)? },
+        .Get(i) => {
+            // A test needs no copy.
+            let is_test = at + 1 < codes[n].steps.len() && codes[n].steps[at + 1] is .JumpUnless(_)
+            let v: Val = if is_test { .Bool(is_true(t.calls[k].places[i])) } else { t.calls[k].places[i].clone() }
+            give(mut t, move v)?
+        },
         .Put(i) => t.calls[k].places[i] = t.stack.pop() ?? .Nil,
         .Pull(i, number) => { let v = item(t.calls[k].places[i], number)?; give(mut t, move v)? },
         .HasCount(i, number, or_more) => t.stack.push(.Bool(has_count(t.calls[k].places[i], number.to_i64(), or_more))),
@@ -602,6 +628,7 @@ priv fn step_code(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<
             let f = t.stack.pop() ?? .Nil
             begin_call(codes, mut t, f, move args)?
         },
+        .Lent(name, from) => step_lent(codes, mut t, k, name, from)?,
         .Plain(name, count) => {
             let args = pop_many(mut t, count)
             if !prepare(codes, mut t, name, .Sym(name.clone()), args) { step_plain(codes, mut m, mut t, name, move args)? }
@@ -627,7 +654,7 @@ priv fn step_code(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<
         .Handle => begin_handle(codes, mut t)?,
         .Perform(op, count) => {
             let args = pop_many(mut t, count)
-            if !perform(codes, mut t, op, args)? { give(mut t, (known_answer(mut m, op, args) ?? leaf(op, count, args))?)? }
+            if !perform(codes, mut t, op, args)? { give(mut t, (known_answer(mut m, op, args) ?? lent_steps<Val>(mut t) { leaf(op, count, args) })?)? }
         },
     }
 }

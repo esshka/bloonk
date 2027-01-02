@@ -193,6 +193,68 @@ expect '(provide [h/Memory] (share 7))' 1 '(quot n by) is (quot 7 0)
 sed 's/(quot n by)/(+ n by)/' $file >new && mv new $file
 expect '(go-on)' 0 "\`share\` starts again
 7"
+# Versions of a function on live data. Only the code of the file asks the world outside, and only once.
+cat >draft.bloonk <<'END2'
+(ns dev.draft)
+; The price ) of one.
+(defn price
+  "Cents."
+  [item]
+  (/ (:total item) (:count item))) ; after
+(defn logged [path :- str item] {:needs [std.sys.Fs] :fails [std.sys.IoError std.Malformed]}
+  (let [old (? (std.sys.Fs/read_text path))]
+    (? (std.sys.Fs/write_atomic path (str old "x")))
+    [(count old) (price item)]))
+(defn bill [n :- i64] :- i64 (+ 1 (rate n)))
+(defn rate [n :- i64] :- i64 (* n 2))
+(defn lone [] 1)
+END2
+file=draft.bloonk
+printf x >log.txt
+expect '(drafts)' 0 'no drafts'
+expect '(draft price [item] (let [n (:count item)] (if (= n 0) 0 (/ (:total item) n)))) (draft price [item] (:total item))' 0 'draft 1 of price
+draft 2 of price'
+expect '(draft price [item] (nope item))' 1 'unbound_name: nope'
+expect '(draft nope [item] 1)' 1 'there is no `(defn nope ..)`'
+expect '(compare-drafts (logged "log.txt" {:total 6 :count 2}))' 0 'file  [1 3]
+1     [1 3]
+2     [1 6]'
+[ "$(cat log.txt)" = xx ] || { wrong=1; echo "WRONG: a draft wrote a file"; }
+expect '(compare-drafts (logged "log.txt" {:total 6 :count 0}))' 0 'file  failed: a number cannot be divided by zero, at price, draft.bloonk:6
+1     [2 0]
+2     [2 6]'
+[ "$(cat log.txt)" = xxx ] || { wrong=1; echo "WRONG: a draft wrote a file after a failure"; }
+expect '(at price item)' 0 '{:total 6, :count 0}'
+expect '(draft price [item] 7) (compare-drafts)' 0 '3     [2 7]'
+expect '(compare-drafts (+ 1 2))' 1 'this code uses no function that has a draft'
+# A failure that stops the program.
+expect '(draft rate [n :- i64] :- i64 1) (compare-drafts (bill 9223372036854775807))' 1 'file  failed: the result is too big for a whole number, at rate, draft.bloonk:12
+1     2'
+expect '(draft rate [n :- i64] :- str "a")' 1 'type_mismatch'
+# The file gets a draft, and all around it stays. Then the program goes on with it.
+expect '(compare-drafts (price {:total 1 :count 0}))' 0 '1     0'
+chmod 444 $file
+expect '(keep-draft price 1)' 1 '`draft.bloonk` is read-only'
+chmod 664 $file
+sed 's/^(defn price/; more\
+(defn price/' $file >new && cat new >$file
+sed 's/^  (\/ (:total item) (:count item)))/(let [n (:count item)] (if (= n 0) 0 (\/ (:total item) n))))/' $file | perl -0pe 's/\[item\]\n/[item] /' >want
+expect '(keep-draft price 1)' 0 'draft 1 of price is in draft.bloonk'
+cmp want $file || { wrong=1; echo "WRONG: the text around a draft"; diff want $file; }
+[ "$(ls -l $file | cut -c1-10)" = -rw-rw-r-- ] || { wrong=1; echo "WRONG: the rights of the file"; }
+expect '(go-on)' 0 "\`price\` starts again
+0"
+expect '(keep-draft price 2)' 1 '`price` has no draft 2'
+# It does not go over a change, and not into code that Blood refuses then.
+sed 's/(\* n 2)/(* n 3)/' $file >new && cat new >$file
+cp $file want
+expect '(keep-draft rate 1)' 1 'is not the one from before this draft any more'
+expect '(drop-drafts rate) (draft lone [a] a)' 0 'draft 1 of lone'
+echo '(defn calls-lone [] (lone))' | tee -a want >>$file
+expect '(keep-draft lone 1)' 1 'with this draft the code is refused, so `draft.bloonk` stays as it is'
+cmp want $file || { wrong=1; echo "WRONG: a refused draft is in the file"; }
+expect '(calls-lone)' 0 1
+expect '(defn drafts [] "mine") (drafts)' 0 '"mine"'
 file=main.bloonk
 
 # The tests run after a change of the code that they need. The next answer has the news, once.

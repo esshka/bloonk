@@ -1,0 +1,106 @@
+/// Tests for the work of a machine: what it copies in a loop, and what it does with functions of the program around a sandbox.
+namespace bloonk
+
+priv const SLOW: str = "failed: the code needs more steps than it can have"
+priv const BIG: str = "failed: the code needs more memory than it can have"
+priv const NO_END: str = "failed: this sequence has no end: use `take` to get a part of it"
+
+/// Each answer is a function of the program. The ones in `partial` are the same as in a compiled program.
+priv fn given(text: str, steps: i64 = 100_000) -> str {
+    let out = try run_guest(text, steps, [("once", 0), ("again", 0), ("endless", 0), ("sum", 0), ("sorted", 0), ("each", 0), ("check", 0), ("steps", 0), ("two", 0), ("pairs", 0), ("open", 0)]) { name, _, _ => try given_answer(name) }
+    match out { .Ok(v) => bloonk.data.edn(v), .Err(e) => "failed: ${e.message}" }
+}
+
+priv fn given_answer(name: str) -> bloonk.data.Val fails { bloonk.data.Bad } {
+    let again = bloonk.data.function("repeatedly", 1, true, { move _held, move args => try bloonk.data.core_repeatedly(args[0], bloonk.data.rest_from(args, 1)) }, [])
+    match name {
+        "once" => bloonk.data.partial([again, .Int(1)]),
+        "again" => again,
+        "endless" => bloonk.data.partial([bloonk.data.core("reduce"), bloonk.data.core("+"), .Int(0), bloonk.data.run("range", [])?]),
+        "sum" => bloonk.data.partial([bloonk.data.core("reduce"), bloonk.data.core("+")]),
+        "sorted" => bloonk.data.partial([bloonk.data.core("sort")]),
+        "each" => bloonk.data.partial([bloonk.data.core("map")]),
+        "check" => bloonk.data.function("every?", 2, false, { move _held, move args => try is_each(args[0], args[1]) }, []),
+        "two" => bloonk.data.comp([bloonk.data.run("filter", [bloonk.data.core("pos?")])?, bloonk.data.run("map", [bloonk.data.core("range")])?, bloonk.data.run("map", [bloonk.data.core("count")])?]),
+        "pairs" => bloonk.data.comp([bloonk.data.run("map", [bloonk.data.core("list")])?, bloonk.data.function("cat", 1, false, { move _held, move args => try bloonk.data.core_cat(args[0]) }, []), bloonk.data.run("map", [bloonk.data.core("inc")])?]),
+        "open" => bloonk.data.run("map", [bloonk.data.partial([bloonk.data.core("nth"), bloonk.data.run("range", [])?])])?,
+        _ => bloonk.data.run("map", [bloonk.data.core("inc")])?,
+    }
+}
+
+priv fn is_each(f: bloonk.data.Val, xs: bloonk.data.Val) -> bloonk.data.Val fails { bloonk.data.Bad } { .Bool(bloonk.data.is_true(bloonk.data.val(bloonk.data.core_every_QMARK_(f, xs)?))) }
+
+/// What `text` gives when a loop reads 200 times from the vector `xs` and the map `m`. One copy for each time needs 40,000 steps.
+priv fn with_reads(read: str) -> str { given("(let [xs (vec (range 200)) m (zipmap xs xs)] (loop [i 0 n 0] (if (< i 200) (recur (inc i) (+ n ${read})) n)))", 15_000) }
+
+test "a loop does not copy the vector that it reads" {
+    for read in ["(nth xs i)", "(get xs i)", "(xs i)"] { assert with_reads(read) == "19900" }
+    for read in ["(first xs)", "(if xs 0 1)"] { assert with_reads(read) == "0" }
+    assert with_reads("(count (subvec xs i (+ i 1)))") == "200"
+}
+
+test "a loop does not copy the map that it reads" {
+    for read in ["(m i)", "(get m i)"] { assert with_reads(read) == "19900" }
+    for read in ["(if (contains? m i) 1 0)", "(:a m 1)", "(if (:a m) 0 1)"] { assert with_reads(read) == "200" }
+    // A value that stays the same costs nothing.
+    assert given("(loop [xs (vec (range 300)) i 0] (if (< i 300) (recur xs (inc i)) (count xs)))", 15_000) == "300"
+}
+
+test "a collection of a loop grows in its place" {
+    assert given("(count (loop [i 0 out []] (if (< i 300) (recur (inc i) (conj out i)) out)))", 15_000) == "300"
+    assert given("(count (loop [i 0 out {}] (if (< i 300) (recur (inc i) (assoc out i i)) out)))", 15_000) == "300"
+    assert given("(count (loop [i 0 out #{}] (if (< i 300) (recur (inc i) (conj out i)) out)))", 15_000) == "300"
+    // The value from before is another one.
+    assert given("(let [v [1 2] w (conj v 3) m {1 1} k (assoc m 2 2)] [v w (count m) (count k)])") == "[[1 2] [1 2 3] 1 2]"
+    assert given("(loop [i 0 a [0] b [1]] (if (< i 2) (recur (inc i) a (conj a i)) [a b]))") == "[[0] [0 1]]"
+    assert given("(let [xs [1]] [(loop [i 0 out xs] (if (< i 2) (recur (inc i) (conj out xs)) out)) xs])") == "[[1 [1] [1]] [1]]"
+    assert given("(handle (loop [out []] (if (< (count out) 2) (recur (conj out (perform :ask))) out)) (:ask [k] [(k 1) (k 2)]))") == "[[[1 1] [1 2]] [[2 1] [2 2]]]"
+}
+
+test "what grows in its place is not free" {
+    // The items alone are 10,000 parts.
+    for more in ["(conj out xs)", "(assoc out i xs)"] { assert given("(let [xs (vec (range 200))] (loop [i 0 out []] (if (< i 50) (recur (inc i) ${more}) 1)))", 8_000) == SLOW }
+    for more in ["(conj out [1 2 3])", "(conj out xs)", "(conj out (str i \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"))", "(assoc out (count out) xs)"] {
+        let code = "(let [xs (vec (range 200))] (loop [i 0 out []] (recur (inc i) ${more})))"
+        assert given(code, 20_000) == SLOW
+    }
+    assert given("(loop [i 0 x []] (if (< i 500) (recur (inc i) (conj [] x)) 1))", 1_000_000).contains("nested too deep")
+    assert given("(loop [i 0 a [] b []] (if (< i 500) (recur (inc i) (conj a 1) [b]) 1))", 1_000_000).contains("nested too deep")
+}
+
+priv fn first_of_sorted(n: u64, steps: i64) -> str { given("(:a (first (sort-by :a < (map (fn [i] {:a (rem (* i 7919) 10007)}) (range ${n})))))", steps) }
+
+test "a sort with a comparison of the user does not copy the lists" {
+    assert first_of_sorted(300, 600_000) == "0"
+}
+
+test "a function of Bloonk from the program runs as steps" {
+    assert given("((perform :once) (perform :endless))") == NO_END && given("((perform :endless))") == NO_END
+    assert given("[((perform :once) (fn [] 5)) ((perform :again) 2 (fn [] 1)) (take 2 ((perform :again) (fn [] 3)))]") == "[[5] [1 1] [3 3]]"
+    assert given("[((perform :check) odd? [1 3]) ((perform :check) (fn [x] (< x 2)) [1 3])]") == "[true false]"
+    // Nobody would count these in Blood code.
+    for code in ["((perform :once) (partial range 3000000000))", "((perform :again) 1000000000 inc)"] { assert given(code, 1_000_000) == BIG }
+    assert given("(loop [] ((perform :once) inc) (recur))").contains("cannot take 0 values")
+    assert given("(loop [] ((perform :once) (fn [] 1)) (recur))") == SLOW
+}
+
+test "a `partial` of `reduce`, `sort` and `map` needs no help from the code" {
+    assert given("((perform :sum) [1 2 3])") == "6" && given("((perform :sum) 4 [1 2 3])") == "10" && given("((perform :sum) [])") == "0"
+    assert given("((perform :sorted) > [1 3 2])") == "[3 2 1]" && given("((perform :each) + [1 2] [3 4])") == "[4 6]"
+    assert given("(into [] ((perform :each) (fn [x] (* 2 x))) [1 2])") == "[2 4]"
+    // A function of the code with such a name is another one.
+    assert given("(defn sort-with' [f xs] :mine) (defn repeatedly [x] :mine) [((perform :sorted) > [1 3 2]) ((perform :once) (fn [] 1)) (repeatedly 1)]") == "[[3 2 1] [1] :mine]"
+}
+
+test "code of Blood gets no function for much work" {
+    assert given("[(into [] (perform :steps) [1 2]) (((perform :steps) conj) [] 4)]") == "[[2 3] [5]]"
+    for f in ["(partial range)", "range", "(comp (partial repeat 9) inc)", "[reduce]"] { assert given("(((perform :steps) ${f}) 5 9)") == "failed: this function cannot run here" }
+}
+
+test "each step of a `comp` of the program gets the next one" {
+    assert given("[(into [] (perform :two) [1 -2 3]) (transduce (perform :two) + 0 [1 2]) (into #{} (comp (map inc) (perform :two)) [1 2])]") == "[[1 3] 3 #{2 3}]"
+    assert given("[(into [] (perform :pairs) [1 2]) (transduce (perform :pairs) + 0 [1 2]) (reduce ((perform :pairs) conj) [] [5])]") == "[[2 3] 5 [6]]"
+    // What the code gives to one of them still must be light, and nothing with no end comes along.
+    for code in ["(((perform :two) (partial range)) 1 3000000000)", "(((perform :pairs) (partial repeat 3)) 1 2)"] { assert given(code) == "failed: this function cannot run here" }
+    assert given("(((perform :steps) (perform :open)) [] 1)") == "failed: this function cannot run here"
+}

@@ -3,7 +3,8 @@
   (:require [clojure.string :as str]))
 
 (defn run [code :- str steps :- i64] :- str
-  (try (pr-str (sandbox code {:steps steps} (:echo [x] x) (:run [inner] (sandbox inner {:steps 1000})))) (catch Exception e (ex-message e))))
+  (try (pr-str (sandbox code {:steps steps} (:echo [x] x) (:run [inner] (sandbox inner {:steps 1000}))
+      (:repeatedly [] repeatedly) (:once [] (partial repeatedly 1)) (:endless [] (partial reduce + 0 (iterate inc 1))))) (catch Exception e (ex-message e))))
 
 ; Vectors that all have the same hash, and so have all lists of them.
 (defn twins [] :- str "[[0 575889606261290611][1 5873539845245655598][2 6522400099528782640][3 -5512987931314409685][4 5846591880988379062][5 2254678303822472518][6 9168584119000481617][7 -4876559727077414224][8 -7446637646946053383][9 4482183862823974698][10 806726081501112001][11 7136871158098192719][12 -8803911486671546002][13 -28626521371311368][14 3251321585143466976][15 -7562975388915844731][16 9015513469332152791][17 -5164360265062160477][18 -245058522610638457][19 -2370179823833934161][20 3269862221386709265][21 -5476166029057028461][22 -6299689684514806137][23 -2100828372061464120][24 -5291971201017955542][25 -1894115662776158561][26 8602793277108887431][27 -7124811358246242083][28 -7731075345453088110][29 -5081108631596855377][30 -1364549771202156281][31 -4326693564124461881][32 4895950321475827898][33 2389934758985049788][34 -1499462073035702600][35 9173611636565749814][36 7859833994116134047][37 -2389162560662799959][38 -5081850192375798354][39 -5797135688543883204]]")
@@ -30,6 +31,16 @@
    ["(range 1e17 2e17 1)" "more memory than it can have"]
    ["(loop [x []] (recur [x x]))" "more memory than it can have"]
    ["(loop [s \"a\"] (recur (str s s)))" "more memory than it can have"]
+   ["((perform :once) (perform :endless))" "this sequence has no end: use `take` to get a part of it"]
+   ["((perform :once) (partial range 3000000000))" "more memory than it can have"]
+   ["((perform :repeatedly) 3000000000 inc)" "more memory than it can have"]
+   ["(loop [] ((perform :repeatedly) 9 (fn [] 1)) (recur))" "more steps than it can have"]
+   ["(loop [out []] (recur (conj out [1 2 3])))" "more memory than it can have"]
+   ["(loop [i 0 out {}] (recur (inc i) (assoc out i [i])))" "more memory than it can have"]
+   ["(let [xs (vec (range 1000))] (loop [out #{}] (recur (conj out (conj xs (count out))))))" "more memory than it can have"]
+   ["(loop [i 0 x []] (recur (inc i) (conj [] x)))" "the data is nested too deep"]
+   ["(let [xs (vec (range 50000))] (loop [i 0 out []] (if (< i (count xs)) (recur (inc i) (conj out (nth xs i))) (count out))))" "50000"]
+   ["(count (sort-by :a < (map (fn [i] {:a (rem (* i 7919) 10007)}) (range 10000))))" "10000"]
    ["(defn f [x] (+ 1 (f x))) (f (range 1000))" "more memory than it can have"]
    ["(count (format \"%999999s%999999s%999999s%999999s%999999s%999999s%999999s%999999s%999999s\" 1 1 1 1 1 1 1 1 1))" "more memory than it can have"]
    ["(loop [x []] (recur [x]))" "the data is nested too deep"]

@@ -1,0 +1,15 @@
+(ns shop.my-prices)
+
+(deftrait Priced
+  (price-of [self] :- i64)
+  (twice [self] :- i64 (* 2 (price-of self)))
+  (half! [(mut self)] :- unit {:fails [bloonk.data.Bad]}
+    (throw (ex-info "no half" {:price (price-of self)}))))
+
+(defstruct Cup [size :- i64])
+
+(extend-type Cup Priced (price-of [c] (:size c)))
+(extend-type i64 Priced (price-of [n] n))
+
+(defn sum [xs :- (Vec T)] :- i64 {:types [(T Priced)]}
+  (reduce + 0 (map price-of xs)))

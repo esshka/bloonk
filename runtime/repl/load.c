@@ -52,17 +52,18 @@ typedef int32_t (*step)(const uint8_t *text, size_t size);
 static step table;
 
 // While the REPL waits, Ctrl-C removes the text that is not complete. While Bloonk compiles a line, that line does not run any more.
-// While the code runs, it ends the program, and `bloonk repl` starts it again.
+// While the code runs, it ends the program, and `bloonk repl` starts it again. Gives 4 when it came before the code.
 static int32_t run(step f, const uint8_t *text, size_t size) {
     signal(SIGINT, SIG_DFL);
-    int32_t result = f(text, size);
+    // Only now no signal can come between this question and the code.
+    int32_t result = is_stopped ? 4 : f(text, size);
     signal(SIGINT, stop);
     return result;
 }
 
 int32_t host_step(const char *path, int32_t has_table) {
     step f = (step)find(path, "bloonk_step");
-    if (!f || is_stopped) return 1;
+    if (!f) return 1;
     if (has_table) table = f;
     return run(f, 0, 0);
 }
@@ -113,24 +114,28 @@ static void stop_read(int number) {
     }
 }
 
-// The length of the next line, -1 at the end, -2 when it is longer than `size`, or -3 after a Ctrl-C of a person.
+// The length of the next line, -1 at the end, -2 when it is longer than `size`, or -3 after a Ctrl-C of a person, also one that comes
+// before the terminal has its usual mode again. A later one stays for `run`.
 int64_t host_line(const char *prompt, uint8_t *out, size_t size) {
+    int is_person = isatty(0);
     is_stopped = 0;
     // `signal` would start the read again.
-    struct sigaction on_stop = {.sa_handler = isatty(0) ? stop_read : SIG_IGN}, old;
+    struct sigaction on_stop = {.sa_handler = is_person ? stop_read : SIG_IGN}, old;
     struct itimerval none = {{0, 0}, {0, 0}};
     sigaction(SIGALRM, &on_stop, &old);
     sigaction(SIGINT, &on_stop, 0);
-    int64_t n = read_line(prompt, out, size);
+    // One that came before `stop_read` was ready does not end a read.
+    int64_t n = is_person && is_stopped ? -1 : read_line(prompt, out, size);
+    if (!is_person) is_stopped = 0;
     signal(SIGINT, stop);
     setitimer(ITIMER_REAL, &none, 0);
     sigaction(SIGALRM, &old, 0);
-    if (n == -1 && is_stopped) {
-        putchar('\n');
+    if (is_person && is_stopped) {
+        is_stopped = 0;
+        if (n == -1) putchar('\n');
         fflush(stdout);
         n = -3;
     }
-    is_stopped = 0;
     return n;
 }
 

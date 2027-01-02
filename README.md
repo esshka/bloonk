@@ -59,7 +59,7 @@ blood build bloonk.main -o bloonk
 ./bloonk run examples/hello.bloonk
 ```
 
-Bloonk is tested on macOS with Apple silicon. On Linux, the unit tests and the main checks pass in a Debian container, but not all checks run there yet.
+Bloonk is tested on macOS with Apple silicon. On Linux, the unit tests and the main checks of 0.37.0 passed in a Debian container. Not all checks run there yet, and nobody ran 0.38.0 there.
 
 To start your own program, make a folder with two files:
 
@@ -94,7 +94,7 @@ user=> (map older years)
 
 `./bloonk nrepl` does the same for your editor. It is an nREPL server, so tools for Clojure can connect to it. The [guide](GUIDE.md#editors) shows how, for VS Code with Calva.
 
-`./bloonk dev FILE.bloonk` keeps your program alive, and takes each change of your files. From another terminal, `./bloonk eval FILE.bloonk '(older years)'` asks it, and a call answers in 0.02 seconds. A failure shows its place and its values, and the program waits there: you can ask inside of the call, repair the code, and go on. Your tests run by themselves after each save. The [guide](GUIDE.md#a-live-program) has the rest.
+`./bloonk dev FILE.bloonk` keeps your program alive, and takes each change of your files. From another terminal, `./bloonk eval FILE.bloonk '(older years)'` asks it, and a call answers in 0.02 seconds. A failure shows its place and its values, and the program waits there: you can ask inside of the call, repair the code, and go on. You can also keep drafts of a function, compare them on this data, and write the best one into the file. Your tests run by themselves after each save. With `./bloonk dev --page FILE.bloonk`, a page in your browser shows what lives in the program, and what your agent does now. The [guide](GUIDE.md#a-live-program) has the rest.
 
 ## For coding agents
 
@@ -147,6 +147,7 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | `loop`, `cond`, `case`, `if-let`, `for`, `doseq`, `->`, `some->`, `letfn` | |
 | [lazy sequences](GUIDE.md#lazy-sequences): `lazy-seq`, `iterate`, `cycle`, `(range)`, `(for [x (range)] ..)` | `realized?` |
 | [protocols and records](GUIDE.md#protocols-and-records): `defprotocol`, `defrecord`, `extend-type`, `reify` | methods of `Object`, such as `toString` |
+| [traits](GUIDE.md#traits-protocols-for-types), which are protocols for types: `deftrait`, and `extend-type` with your types and the traits of Blood | |
 | [methods](GUIDE.md#methods): `defmulti`, `defmethod`, also [in other files](GUIDE.md#methods-in-other-files), and [`derive`, `isa?`, `prefer-method`](GUIDE.md#tags-that-are-a-kind-of-other-tags) | `remove-method`, `methods` |
 | about 170 [functions of Clojure](GUIDE.md#functions-and-macros-of-clojure): `range`, `sort-by`, `group-by`, `update`, `format` .. | |
 | [transducers](GUIDE.md#transducers): `transduce`, `(into [] (map f) xs)`, `reduced`. The compiler makes one loop from the steps | `random-sample` |
@@ -154,7 +155,7 @@ A proof is about the model, not about other code. The [guide](GUIDE.md#proofs) e
 | [libraries](GUIDE.md#other-libraries-of-clojure): `clojure.set`, `clojure.walk`, `clojure.data`, `clojure.math`, `clojure.edn`, `clojure.pprint`, and `testing` and `are` of `clojure.test` | `clojure.zip`, `clojure.data.json` |
 | a REPL: `bloonk repl FILE.bloonk`, with `(doc map)`, `(apropos "sort")` and the Tab key | |
 | a server for editors: `bloonk nrepl`. It completes names, and shows what they do and where they are | |
-| a live program that takes each change of the files: `bloonk dev`, `bloonk eval` | |
+| a live program that takes each change of the files: `bloonk dev`, `bloonk eval`, and [a page](GUIDE.md#a-page-to-watch) that shows it to people | |
 | a failure that shows its place and its values, and tests that run after each save | |
 | [a plugin](#for-coding-agents) for Claude Code and Codex | |
 | WebAssembly: `bloonk build FILE.bloonk --target wasm` | |
@@ -186,6 +187,7 @@ The [guide](GUIDE.md) has every form, and a list of the [differences from Clojur
 | [transducers](examples/transducers.bloonk) | the same steps for many results |
 | [records](examples/records.bloonk) | records, protocols and `reify` |
 | [shapes](examples/shapes.bloonk) | structs, enums, types with rules, JSON |
+| [traits](examples/traits.bloonk) | functions for types: `deftrait`, `extend-type` with `Show` and `Ord` |
 | [functions](examples/functions.bloonk) | functions that you store, pass and return |
 | [daily](examples/daily.bloonk) | `{:keys [a]}`, `& more`, `if-let`, `case`, `doseq` |
 | [orders](examples/orders.bloonk) | `for`, `update`, `group-by`, `sort-by`, `some->` |
@@ -223,6 +225,7 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | The REPL of the website gives the same answers as Clojure | [random sessions](test/repl.clj) and [expressions](test/random.clj) run in both | tested |
 | Code in the text of a Blood function gives the same as in Clojure | the same [fixed forms](test/forms.clj) and random [expressions](test/random.clj) run in both | tested |
 | A live program never answers with old code | [files that change](test/dev.sh), also with mistakes in them | tested |
+| Only somebody with the address sees the page of `bloonk dev --page`, and no visitor stops a question | [wrong, slow and silent visitors](test/watch.mjs), and a real browser | tested |
 | The skills for agents say what is true | [each example in them](test/skills.mjs) runs | tested |
 | An editor gets the same answers as from the nREPL server of Clojure | [the same messages](test/nrepl.clj) go to both | tested |
 | Each name of Clojure in Bloonk has a text with the right parameters, and each example with an answer is true | [the names in the compiler and all calls](test/docs.clj). These examples run in Clojure, in a program and on the website | tested |

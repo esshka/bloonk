@@ -1,0 +1,286 @@
+/// What the page of `bloonk dev --page` shows, and who can see it. This file is only text and data, `watch_server.blood` has the
+/// sockets. The page itself is `watch.html`: after a change there, run `runtime/embed.sh`.
+///
+/// The server writes down the questions while they run. All else that the page shows comes from the files of each REPL.
+namespace bloonk
+
+/// The page shows so many questions.
+priv const MOST_ASKED: u64 = 200
+
+/// So many bytes of the start of a text stay, and as many of its end.
+priv const END_BYTES: u64 = 4000
+
+/// The same for a value, and for all values together.
+priv const VALUE_BYTES: u64 = 10_000
+priv const VALUES_BYTES: u64 = 1_000_000
+
+/// The start and the end of a text that can be very long.
+priv struct Clipped { head: str, tail: str, lost: u64 }
+
+priv fn empty_text() -> Clipped { Clipped { head: "", tail: "", lost: 0 } }
+
+priv fn add_text(mut c: Clipped, text: str) {
+    let n: u64 = if c.tail.is_empty() && c.lost == 0 { letter_start(text, END_BYTES - c.head.len()) } else { 0 }
+    c.head.push(text[..n])
+    c.tail.push(text[n..])
+    // With room for two ends, most texts are only added.
+    if c.tail.len() <= 2 * END_BYTES { return }
+    let from = letter_start(c.tail, c.tail.len() - END_BYTES)
+    c.lost += from
+    c.tail = c.tail[from..].clone()
+}
+
+/// `at`, or the start of the letter that has this byte in it.
+priv fn letter_start(text: str, at: u64) -> u64 {
+    let i = std.num.min(at, text.len())
+    while i > 0 && i < text.len() && (text.byte(i) & 0xC0) == 0x80 { i -= 1 }
+    i
+}
+
+priv fn kept_text(c: Clipped) -> str { if c.lost == 0 { "${c.head}${c.tail}" } else { "${c.head}\n.. ${c.lost} bytes are not here ..\n${c.tail}" } }
+
+priv fn short_text(text: str) -> str {
+    let c = empty_text()
+    add_text(mut c, text)
+    kept_text(c)
+}
+
+/// A question that runs or is over.
+priv struct WatchedLine {
+    n: u64
+    to: To
+    who: str
+    file: str
+    code: Clipped
+    out: Clipped
+    err: Clipped
+    value: Clipped
+    /// When it began: for a person in milliseconds, and for its time in nanoseconds.
+    at: i64
+    began: u64
+    took: Option<u64>
+    /// `runs`, `good`, `bad` or `stopped`.
+    end: str
+    /// The tick of its last change.
+    changed: u64
+}
+
+/// The REPL of a file, and the folder with its session.
+priv struct WatchedRepl { shown: str, work: str, is_broken: bool }
+
+/// What the server writes down for the page.
+priv struct Watched {
+    /// False without `--page`, and then nothing else here is used.
+    is_on: bool
+    /// Grows with each change, so the page gets only what is new.
+    tick: u64
+    count: u64
+    questions: Vec<WatchedLine>
+    programs: Vec<WatchedRepl>
+    /// The server loads the files now.
+    is_loading: bool
+    /// The mistakes that it found then.
+    trouble: Clipped
+    /// A `SeenAll` as JSON, and the tick of its last change.
+    live: str
+    live_tick: u64
+}
+
+priv fn new_watched(is_on: bool) -> Watched { Watched { is_on, tick: 1, count: 0, questions: [], programs: [], is_loading: false, trouble: empty_text(), live: "null", live_tick: 0 } }
+
+priv fn begin_question(mut w: Watched, to: To, who: str, file: str, code: str, at: i64, began: u64) {
+    w.tick += 1
+    w.count += 1
+    let kept = empty_text()
+    add_text(mut kept, code.trim())
+    w.questions.push(WatchedLine {
+        n: w.count, to: to.clone(), who: who.clone(), file: file.clone(), code: move kept, out: empty_text(), err: empty_text(), value: empty_text(),
+        at, began, took: .None, end: "runs", changed: w.tick,
+    })
+    if w.questions.len() > MOST_ASKED { let _ = try w.questions.remove(0) }
+}
+
+/// Keeps what the answer `entries` to `to` says. An editor gets other answers at the same time, which are not from the code that runs.
+priv fn hear_question(mut w: Watched, to: To, entries: Vec<Entry>) {
+    if to.client == WATCHER { for e in entries { if e.key == "err" && e.value is .Text(text) { add_text(mut w.trouble, text) } } }
+    if w.questions.is_empty() { return }
+    let i = w.questions.len() - 1
+    if w.questions[i].took is .Some(_) || w.questions[i].to.client != to.client || w.questions[i].to.session != to.session || w.questions[i].to.id != to.id { return }
+    for e in entries {
+        let .Text(text) = e.value else { continue }
+        match e.key {
+            "out" => add_text(mut w.questions[i].out, text),
+            "err" => add_text(mut w.questions[i].err, text),
+            "value" => add_text(mut w.questions[i].value, "${if w.questions[i].value.head.is_empty() { "" } else { "\n" }}${text}"),
+            _ => continue,
+        }
+        w.tick += 1
+        w.questions[i].changed = w.tick
+    }
+}
+
+priv fn end_question(mut w: Watched, end: str, now: u64) {
+    if w.questions.is_empty() { return }
+    let i = w.questions.len() - 1
+    w.tick += 1
+    w.questions[i].took = .Some(now - w.questions[i].began)
+    w.questions[i].end = end.clone()
+    w.questions[i].changed = w.tick
+}
+
+/// A question as the page gets it. `ms` is its time, until now when it still runs.
+@derive(std.Json)
+priv struct SeenQuestion { n: u64, who: str, file: str, code: str, out: str, err: str, value: str, at: i64, ms: u64, end: str }
+
+@derive(std.Json)
+priv struct SeenName { name: str, kind: str, lists: Vec<str>, doc: str, is_sent: bool }
+
+/// `has_repl` is false for a file that only another one needs.
+@derive(std.Json)
+priv struct SeenFile { file: str, ns: str, has_repl: bool, is_broken: bool, names: Vec<SeenName> }
+
+@derive(std.Json)
+priv struct SeenValue { file: str, name: str, text: str, is_cut: bool }
+
+@derive(std.Json)
+priv struct SeenWait { file: str, story: str }
+
+@derive(std.Json)
+priv struct SeenTests { file: str, passed: u64, failed: Vec<str>, is_refused: bool, text: str }
+
+/// A version of a function that somebody tries.
+@derive(std.Json)
+priv struct SeenDraft { file: str, name: str, number: u64, code: str }
+
+/// What lives in the program. `trouble` is why the code of a file is not there.
+@derive(std.Json)
+priv struct SeenAll { trouble: str, files: Vec<SeenFile>, values: Vec<SeenValue>, waits: Vec<SeenWait>, tests: Vec<SeenTests>, is_testing: bool, drafts: Vec<SeenDraft> }
+
+/// All that the page gets: the questions that changed after the tick `since`, and what lives in the program when that changed.
+/// A question can begin after somebody read the time `now`.
+priv fn watched_json(w: Watched, since: u64, now: u64) -> str {
+    let questions: Vec<SeenQuestion> = [SeenQuestion {
+        n: q.n, who: q.who.clone(), file: q.file.clone(), code: kept_text(q.code), out: kept_text(q.out), err: kept_text(q.err), value: kept_text(q.value),
+        at: q.at, ms: (q.took ?? std.u64.saturating_sub(now, q.began)) / 1_000_000, end: q.end.clone(),
+    } for q in w.questions if q.changed > since || q.took is .None]
+    "{\"tick\":${w.tick},\"count\":${w.count},\"is_loading\":${w.is_loading},\"questions\":${std.json.encode(questions)},\"live\":${if w.live_tick > since { w.live } else { "null" }}}"
+}
+
+/// The functions and macros in `forms`.
+priv fn seen_names(forms: Vec<Form>, is_sent: bool) -> Vec<SeenName> {
+    let out: Vec<SeenName> = []
+    for f in forms {
+        for n in names_of(f) {
+            if n.kind != "function" && n.kind != "macro" { continue }
+            let new = SeenName { name: n.name.clone(), kind: n.kind.clone(), lists: n.lists.clone(), doc: first_text_line(own_doc(f) ?? if n.doc.starts_with("([") { "" } else { n.doc.clone() }), is_sent }
+            put_name(mut out, new)
+        }
+    }
+    out
+}
+
+/// The last definition of a name counts.
+priv fn put_name(mut out: Vec<SeenName>, move new: SeenName) {
+    if out.find_index({ o => o.name == new.name }) is .Some(i) { out[i] = new } else { out.push(new) }
+}
+
+/// The text after the name in `(defn f "text" [x] ..)`. In a `Named`, the types stand before it.
+priv fn own_doc(f: Form) -> Option<str> { if f.kind is .List(xs) && xs.len() > 2 && xs[2].kind is .Text(t) && head_name(f) != "defrecord" && head_name(f) != "defprotocol" { .Some(t.clone()) } else { .None } }
+
+priv fn first_text_line(text: str) -> str { text.trim().lines().get_cloned(0) ?? "" }
+
+/// The file of a REPL, and the names of its `def` values. `text` is the session: `lines` lines of the file, and then what somebody sent.
+/// What somebody sent hides the same name in the file.
+priv fn seen_program(shown: str, text: str, lines: u64) -> (SeenFile, Vec<str>) {
+    let all = text.split("\n")
+    let cut = std.num.min(lines, all.len())
+    let own = read_loose(std.text.join([all[i].clone() for i in 0..cut], "\n"))
+    let sent = read_loose(std.text.join([all[i].clone() for i in cut..all.len()], "\n"))
+    let names = seen_names(own, false)
+    let values: Vec<str> = []
+    for f in sent {
+        for n in names_of(f) {
+            values.retain { v => v != n.name }
+            if head_name(f) == "def" && !defines_function(f) { values.push(n.name.clone()) }
+        }
+    }
+    for n in seen_names(sent, true) { put_name(mut names, n.clone()) }
+    (SeenFile { file: shown.clone(), ns: if own.is_empty() { "user" } else { name_of_ns(own) }, has_repl: true, is_broken: false, names: [n.clone() for n in names if !values.contains(n.name)] }, values)
+}
+
+/// A file that another one needs.
+priv fn seen_file(shown: str, text: str) -> SeenFile {
+    let forms = read_loose(text)
+    SeenFile { file: shown.clone(), ns: name_of_ns(forms), has_repl: false, is_broken: false, names: seen_names(forms, false) }
+}
+
+/// The values `names` in `saved`, the file that a REPL keeps them in. `room` is how many bytes all values can still have.
+priv fn seen_values(shown: str, saved: str, names: Vec<str>, mut room: u64) -> Vec<SeenValue> {
+    let .Some(.Map(all)) = (try bloonk.data.read_saved(saved)).ok() else { return [] }
+    let out: Vec<SeenValue> = []
+    for name in names {
+        let .Some(v) = all.get_cloned(.Text(name.clone())) else { continue }
+        let text = bloonk.data.edn(v)
+        let n = letter_start(text, std.num.min(VALUE_BYTES, room))
+        room -= n
+        out.push(SeenValue { file: shown.clone(), name: name.clone(), text: text[..n].clone(), is_cut: n < text.len() })
+    }
+    out
+}
+
+priv fn seen_tests(shown: str, t: Tested) -> SeenTests { SeenTests { file: shown.clone(), passed: t.passed, failed: t.failed.clone(), is_refused: t.is_refused, text: short_text(t.text) } }
+
+/// What a request asks for.
+@derive(std.Eq, std.Show)
+priv enum Wish {
+    Page,
+    /// What changed after this tick.
+    News(u64),
+    /// Only a number of HTTP.
+    No(u64),
+}
+
+/// `head` is a request up to its empty line. Without the key, each answer is the same, so it says nothing about the page.
+/// A page of somebody else can send its visitors here by a name of its own, and then `Host` has that name.
+priv fn wish_of(head: str, port: u64, key: str) -> Wish {
+    let lines = head.split("\r\n")
+    let words = lines[0].split(" ")
+    let hosts: Vec<str> = [l[5..].trim().clone() for l in lines if std.text.ascii_lower_str(l).starts_with("host:")]
+    if hosts.len() != 1 || hosts[0] != "127.0.0.1:${port}" && hosts[0] != "localhost:${port}" { return .No(403) }
+    if words.len() != 3 { return .No(403) }
+    let parts = words[1].split("/")
+    if parts.len() < 3 || !parts[0].is_empty() || !is_same_key(parts[1], key) { return .No(403) }
+    if words[0] != "GET" { return .No(405) }
+    if parts.len() > 3 { return .No(404) }
+    if parts[2].is_empty() { return .Page }
+    if !parts[2].starts_with("news?since=") { return .No(404) }
+    if (try std.num.parse_u64(parts[2]["news?since=".len()..])).ok() is .Some(n) { .News(n) } else { .No(404) }
+}
+
+/// Needs the same time for each wrong key.
+priv fn is_same_key(got: str, key: str) -> bool {
+    if got.len() != key.len() { return false }
+    let out: u8 = 0
+    for i in 0..key.len() { out = out | (got.byte(i) ^ key.byte(i)) }
+    out == 0
+}
+
+/// An answer of HTTP. Only the script and the style with `nonce` can run, and the page can ask only this server.
+priv fn http_text(status: u64, kind: str, nonce: str, body: str) -> str {
+    let word = match status { 200 => "OK", 403 => "Forbidden", 404 => "Not Found", _ => "Method Not Allowed" }
+    let lines: Vec<str> = [
+        "HTTP/1.1 ${status} ${word}", "Content-Length: ${body.len()}", "Connection: close", "Cache-Control: no-store", "Referrer-Policy: no-referrer",
+        "X-Content-Type-Options: nosniff", "Cross-Origin-Resource-Policy: same-origin",
+        "Content-Security-Policy: default-src 'none'; connect-src 'self'; img-src data:; ${if nonce.is_empty() { "" } else { "script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; " }}base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    ]
+    if status == 405 { lines.push("Allow: GET") }
+    if !kind.is_empty() { lines.push("Content-Type: ${kind}; charset=utf-8") }
+    "${std.text.join(lines, "\r\n")}\r\n\r\n${body}"
+}
+
+/// The words of the command without the `--page` of `bloonk dev`, and if it was there.
+priv fn without_page(args: Vec<str>) -> (Vec<str>, bool) {
+    if args.len() != 3 || args[0] != "dev" { return (args.clone(), false) }
+    let rest = [a.clone() for a in args if a != "--page"]
+    (rest, rest.len() == 2)
+}

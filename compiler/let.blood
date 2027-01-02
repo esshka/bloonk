@@ -48,6 +48,7 @@ priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail
         if is_loop { same.push(Binding { at: name_at, name: out.clone(), keys: [], labels: [], ty: ty.clone(), is_guess: ty is .None, init: name_node(name_at, out) }) }
         let is_guess = ty is .None
         if is_guess { ty = literal_type(init) }
+        if is_guess && gives_no_type(init) { ty = .Some(VAL); is_guess = false }
         bindings.push(Binding { at: name_at, name: move out, keys: move outs, labels: move keys, ty: move ty, is_guess, init: move init })
     }
     let target = s.target

@@ -6,6 +6,9 @@ namespace bloonk
 
 priv const KEPT: str = "bloonk.data.Kept"
 priv const TASKS: str = "std.tasks.Tasks"
+/// In the signatures that Bloonk knows, this stands for a program where a clause of a `sandbox` can start tasks. Only there, each task
+/// takes the turn of its clause with it, see `runtime/count.blood`.
+priv const TASKS_COUNT: str = "bloonk.tasks count"
 
 /// What `own_task` made: the function `name`, and how to call it.
 priv struct Made {
@@ -57,7 +60,7 @@ priv fn concurrent(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
     s.target = .None
     let out: Expr = match head {
         "pmap" => {
-            let source = node(mut s, items[2], false)?
+            let source = as_value(node(mut s, items[2], false)?)
             let kept = s.locals.len()
             let f = items[1]
             let traffic = std.mem.replace(mut s.traffic, .None)
@@ -236,6 +239,12 @@ priv fn own_task(mut a: Adapter, body: Node, ty: str, item: Option<Binding>, is_
         a.fails = []
         stop = stop_type(mut a, at, failures)
         new = own_slot(mut a, stopped(at, stop, failures, opened_task(opens, code)), .Some(returns.clone()), .Keep, [])
+    }
+    if a.known.contains(TASKS_COUNT) {
+        let turn = fresh(mut a, "turn")
+        lets.push(binding(at, turn, .None, call(at, "bloonk.data.task_turn", [])))
+        params.push(Param { at, name: turn.clone(), ty: "u64", mode: .Borrow })
+        new = Node { at, expr: .Do([Node { at, expr: .Code("bloonk.data.begin_task_turn(${turn})") }, Node { at, expr: .Code("defer bloonk.data.end_task_turn(${turn})") }, new]) }
     }
     let name = fresh(mut a, "task")
     let needs = a.needs.clone()

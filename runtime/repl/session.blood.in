@@ -115,6 +115,12 @@ priv fn tell(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 /// `Bad` is here because each line must be ready for it: a layer can fail when it starts.
 pub fn show(v: bloonk.data.Val) needs { std.sys.Stdio } fails { bloonk.data.Bad, std.sys.IoError } { tell(bloonk.data.edn(v))? }
 
+/// The code in `(compare-drafts CODE)` has the value `v`. `compiler/draft_session.blood` shows it next to the ones of the drafts.
+pub fn ran(v: bloonk.data.Val) needs { std.sys.Fs } fails { bloonk.data.Bad, std.sys.IoError } {
+    write_heard()
+    std.sys.Fs.write_atomic(RAN, bloonk.data.edn(v))?
+}
+
 /// Runs one line with no compiler: 0 when it ran, 1 after a failure, 2 when it needs the compiler, and 3 after a `def`.
 /// `names` is what `names_function` of the compiler makes.
 pub fn run(names: bloonk.data.Val, bytes: [u8]) -> i32 needs { std.sys.Fs, std.sys.Stdio } {
@@ -162,6 +168,8 @@ priv fn is_direct(names: bloonk.data.Val, v: bloonk.data.Val) -> bool {
         .List(xs) => {
             if xs.is_empty() { return false }
             let is_form = xs[0] is .Sym(word) && find(names, word) is .None && (word == "if" && (xs.len() == 3 || xs.len() == 4) || word == "do" && xs.len() > 1)
+            // Only the compiler sees a number with 32 bits, see `with_short_ints`.
+            if xs[0] is .Sym(word) && word == "format" && xs.any({ x => x is .List(call) && !call.is_empty() && call[0] is .Sym(w) && (w == "compare" || w == "int") }) { return false }
             let can_call = xs[0] is .Sym(_) | .Key(_) | .List(_) | .Vector(_) | .Map(_) | .Set(_)
             if !is_form && !(can_call && is_direct(names, xs[0])) { return false }
             for i in 1..xs.len() { if !is_direct(names, xs[i]) { return false } }
@@ -211,10 +219,14 @@ priv fn eval(names: bloonk.data.Val, v: bloonk.data.Val) -> bloonk.data.Val fail
     }
 }
 
+priv fn write_heard() needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(HEARD, change_state<str>({ mut s => std.mem.take(mut s.heard) })) }
+
+pub fn show_failure(message: str, data: bloonk.data.Val) needs { std.sys.Fs, std.sys.Stdio } { std.sys.Stdio.eprintln(note_failure(message, data)) }
+
 /// The file is for `compiler/why.blood`, which looks for the reason.
-pub fn show_failure(message: str, data: bloonk.data.Val) needs { std.sys.Fs, std.sys.Stdio } {
-    let _ = try std.sys.Fs.write_atomic(HEARD, change_state<str>({ mut s => std.mem.take(mut s.heard) }))
+pub fn note_failure(message: str, data: bloonk.data.Val) -> str needs { std.sys.Fs } {
+    write_heard()
     let text = if data is .Nil { "failed: ${message}" } else { "failed: ${message} ${bloonk.data.edn(data)}" }
-    std.sys.Stdio.eprintln(text)
     let _ = try std.sys.Fs.write_atomic(FAILED, text)
+    text
 }

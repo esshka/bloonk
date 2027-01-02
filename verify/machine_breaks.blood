@@ -1,0 +1,45 @@
+/// The breaks of `mutants.blood` for what a machine copies, and for functions of the program around a sandbox.
+namespace verified.mutants
+
+fn machine_breaks() -> Vec<Break> { [
+    Break {
+        what: "a loop in a machine copies the collection that it reads", file: "runtime/lent.blood", check: .Laws("compiler/lend_tests.blood"),
+        right: r#"    if !(if name.is_empty() { is_lookup(all) } else { only_looks(name, all) }) { return false }"#,
+        broken: r#"    if n > 0 { return false }"#,
+    },
+    Break {
+        what: "a collection grows in a place that the code still needs", file: "runtime/lent.blood", check: .Laws("compiler/lend_tests.blood"),
+        right: r#"    if next is .None || n < 2 || !(from[0] is .Some(a) && next is .Some(b) && a == b) { return false }"#,
+        broken: r#"    if n < 2 || from[0] is .None { return false }"#,
+    },
+    Break {
+        what: "a collection of a sandbox grows for free", file: "runtime/lent.blood", check: .Laws("compiler/lend_tests.blood"),
+        right: r#"    if t.left is .Some(_) { pay(mut t, 1 + weights(all, 0)?)? }"#,
+        broken: "",
+    },
+    Break {
+        what: "a `recur` in a machine copies a value that stays the same", file: "compiler/lower.blood", check: .Laws("compiler/lend_tests.blood"),
+        right: r#"at == m.targets[i - 1])]"#,
+        broken: r#"at != at)]"#,
+    },
+    Break {
+        what: "nobody counts a function of Bloonk that the program gives to a sandbox", file: "runtime/given.blood", check: .Laws("compiler/lend_tests.blood"),
+        right: r#"    if before.contains(name) { return false }"#,
+        broken: r#"    if before.is_empty() { return false }"#,
+    },
+    Break {
+        what: "Blood code gets a function of a sandbox for much work", file: "runtime/given.blood", check: .Laws("compiler/lend_tests.blood"),
+        right: r#"    if !args.all({ x => is_light(x) }) { fail bad(NOT_HERE) }"#,
+        broken: "",
+    },
+    Break {
+        what: "a step of a `comp` of the program gets no next step", file: "runtime/given.blood", check: .Laws("compiler/lend_tests.blood"),
+        right: r#"            !is_from_bloonk(f) || !gives_lazy(v)"#,
+        broken: r#"            !is_from_bloonk(f)"#,
+    },
+    Break {
+        what: "a `mapcat` of the program calls code of the machine", file: "runtime/given.blood", check: .Laws("compiler/lend_tests.blood"),
+        right: r#"f.name == "cat" && args.len() == 1"#,
+        broken: r#"f.name == "cat" && args.is_empty()"#,
+    },
+] }

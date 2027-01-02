@@ -1,0 +1,148 @@
+/// The files behind `drafts.blood`: the drafts of a session, what its last run said, and the `.bloonk` file that gets the best draft.
+namespace bloonk
+
+/// The call around the code of `(compare-drafts CODE)`: it keeps the value and does not show it, see `runtime/repl/session.blood.in`.
+priv const RAN: str = "bloonk_session/ran"
+
+priv fn read_drafts(work: str) -> Vec<Draft> needs { std.sys.Fs } { drafts_in((try std.sys.Fs.read_text(std.path.join(work, "drafts"))).ok() ?? "") }
+
+priv fn write_drafts(work: str, all: Vec<Draft>) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(std.path.join(work, "drafts"), std.json.encode(all))? }
+
+/// The code that Blood has to see for the line `f`. `.None` when the line needs no compiler.
+priv fn drafted_code(work: str, s: Session, a: Asking, word: str, f: Form, old: Vec<Form>) -> Option<Form> needs { std.sys.Fs } fails { Error, std.Malformed, std.sys.IoError } {
+    if word == "draft" { return .Some(defn_of(f, old)?) }
+    let .List(xs) = f.kind else { return .None }
+    if word != COMPARE || xs.len() == 1 { return .None }
+    check_compared(f)?
+    let line = Asking { input: compared_code(a.input, f), part: 0, ..a.clone() }
+    if reached(line, read_drafts(work), blood_callers(s.root, a.blood, read_head(old)?.name)?)?.is_empty() { fail problem(xs[1].at, NOT_REACHED) }
+    for name in ["ran", "failed"] { remove_quiet(std.path.join(work, name)) }
+    .Some(list(f.at, [sym(f.at, RAN), xs[1].clone()]))
+}
+
+priv const NOT_REACHED: str = "this code uses no function that has a draft: `(draft name [parameters] code)` makes one, and `(drafts)` shows all"
+
+/// Keeps the draft `f` after Blood said yes to it.
+priv fn add_draft(work: str, s: Session, text: str, input: str, f: Form) needs { std.sys.Fs, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let all = with_draft(read_drafts(work), f, input, text, if s.shown.is_empty() { 0 } else { s.lines })?
+    write_drafts(work, all)?
+    let d = all[all.len() - 1]
+    tell(s, "draft ${d.number} of ${d.name}")?
+}
+
+/// Answers the other lines about drafts. They run no code of the user.
+priv fn answer_drafts(work: str, s: Session, a: Asking, word: str, f: Form) -> u8
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
+{
+    let all = read_drafts(work)
+    match word {
+        "keep-draft" => return keep_draft(work, s, a.session, draft_to_keep(f, all)?, f.at)?,
+        "drop-drafts" => {
+            write_drafts(work, without_drafts(f, all)?)?
+            tell(s, "nil")?
+        },
+        _ if word == COMPARE => {
+            let path = std.path.join(work, "stopped")
+            let waiting: Vec<Asking> = if std.sys.Fs.exists(path)? { (try std.json.decode<Vec<Asking>>(std.sys.Fs.read_text(path)?)).ok() ?? [] } else { [] }
+            if waiting.is_empty() { fail problem(f.at, "no program waits at a failure here: write `(compare-drafts CALL)`") }
+            let first = waiting[0].clone()
+            let now = asking_of(work, Session { place: first.place.clone(), ..s.clone() }, a.session, first.input, first.part)?
+            let callers = blood_callers(s.root, now.blood, read_head(read(a.session)?)?.name)?
+            let some = reached(now, all, callers)?
+            if some.is_empty() { fail problem(f.at, "the line that failed uses no function that has a draft: `(draft name [parameters] code)` makes one, and `(drafts)` shows all") }
+            tell(s, compared(first, now, some, callers, "", MOST_TOLD)?)?
+        },
+        _ => {
+            if f.kind is .List(xs) && xs.len() != 1 { fail problem(f.at, "write this as `(drafts)`") }
+            tell(s, listed_drafts(all))?
+        },
+    }
+    SAME
+}
+
+/// The Blood files in `lines`, see `blood_lines`, that call the file `ns` of the session, also through others.
+priv fn blood_callers(root: str, lines: str, ns: str) -> Vec<str> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    if lines.is_empty() { return [] }
+    let codes = blood_codes(root)?
+    let files = own_files(root)?.0
+    let all = sources_in(files)?
+    let calls = all_behind(codes, files, all)
+    // What changes with this file also calls it.
+    let other = [if x.head.name == ns { Source { text: "", ..x.clone() } } else { x.clone() } for x in all]
+    let out: Vec<str> = []
+    for l in lines.lines() {
+        let space = l.split(" ")[0]
+        let called = behind(codes, files, space)
+        if hash_of(all, called, 1, calls) != hash_of(other, called, 1, calls) { out.push(space.clone()) }
+    }
+    out
+}
+
+/// The line that the host ran for a `(compare-drafts CODE)`, and the session. `.None` after another line.
+priv fn compared_line(work: str) -> Option<(Session, Asking)> needs { std.sys.Fs, std.sys.Stdio } fails { Error, Shown, std.Malformed, std.sys.IoError } {
+    let running = std.sys.Fs.read_text(std.path.join(work, "running"))?
+    if !running.contains(COMPARE) { return .None }
+    let end = running.find("\n") ?? return .None
+    let space = running.find(" ") ?? return .None
+    let input = running[end + 1..].clone()
+    let text = std.sys.Fs.read_text(std.path.join(work, "session"))?
+    let group = line_parts(read(input)?)[std.num.parse_u64(running[..space]) ?? 0].clone()
+    if draft_word(group, read(text)?)? != COMPARE { return .None }
+    let s = Session { place: running[space + 1..end].clone(), ..read_session(work)? }
+    .Some((s.clone(), asking_of(work, s, text, compared_code(input, group[0]), 0)?))
+}
+
+/// Shows what the code of the file said, and what the drafts say to the same line. After a failure of the file, the program waits there.
+priv fn tell_compared(work: str, s: Session, line: Asking) needs { std.sys.Fs, std.sys.Stdio } fails { Error, std.Malformed, std.sys.IoError } {
+    let said: Vec<str> = []
+    for name in ["heard", "ran", "failed"] {
+        let path = std.path.join(work, name)
+        said.push((try std.sys.Fs.read_text(path)).ok() ?? "")
+        remove_quiet(path)
+    }
+    let a = Asking { heard: said[0].clone(), ..line.clone() }
+    let callers = blood_callers(s.root, a.blood, read_head(read(a.session)?)?.name)?
+    tell(s, compared(a, a, reached(a, read_drafts(work), callers)?, callers, if said[1].is_empty() { said[2] } else { said[1] }, MOST_TOLD)?)?
+    if !said[1].is_empty() { return }
+    let path = std.path.join(work, "stopped")
+    remove_quiet(path)
+    let (told, _) = why(mut a, said[2], MOST_TOLD)?
+    if a.stop is .None { return }
+    write_story(work, line.input, "${said[2]}\n${told}")?
+    let all: Vec<Asking> = [move a]
+    std.sys.Fs.write_atomic(path, std.json.encode(all))?
+}
+
+/// Puts the draft into the file of the session. Blood sees the new text first, and after a mistake nothing changes.
+priv fn keep_draft(work: str, s: Session, text: str, d: Draft, at: Pos) -> u8
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Error, NotOurs, std.Malformed, std.sys.IoError }
+{
+    if s.shown.is_empty() { fail problem(at, "this REPL has no file: start it with `bloonk repl FILE.bloonk`") }
+    let path = std.path.join(s.root, std.path.join(s.folder, "${s.stem}.bloonk"))
+    let disk = std.sys.Fs.read_text(path)?
+    let new = with_kept(disk, d, s.shown, at)?
+    // The rename at the end asks only the folder.
+    let mode = std.sys.Fs.stat(path)?.mode
+    if mode != 0 && mode & 0o200 == 0 { fail problem(at, "`${s.shown}` is read-only, so the draft cannot go into it") }
+    let about_path = std.path.join(work, "about")
+    let before = std.sys.Fs.read_text(about_path)?
+    let end = try { reload(work, s, text, new, true)? } catch { Shown {} => 1, _ => ? }
+    if end != NO_PART {
+        std.sys.Stdio.eprintln("bloonk: with this draft the code is refused, so `${s.shown}` stays as it is")
+        return 1
+    }
+    errdefer {
+        let _ = try std.sys.Fs.write_atomic(about_path, before)
+        let _ = try std.sys.Fs.write_atomic(std.path.join(work, "session"), text)
+    }
+    // Blood needed some time, and an editor can write too.
+    if std.sys.Fs.read_text(path)? != disk { fail problem(at, "`${s.shown}` changed at this moment: write this line again") }
+    // This writes next to the file first, and keeps its rights.
+    let written = try std.os.replace_file(path, std.bytes.of_str(new), std.os.Durability.Synced)
+    if written is .Err(e) { fail std.sys.io_of(e.code, path) }
+    write_drafts(work, read_drafts(work).filter({ x => x.name != d.name }))?
+    tell(s, "draft ${d.number} of ${d.name} is in ${s.shown}")?
+    DONE
+}

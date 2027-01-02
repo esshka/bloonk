@@ -168,6 +168,7 @@ priv fn add_facts(mut w: World, forms: Vec<Form>) fails { Error } {
                 w.preferred.any({ p => p.multi == multi && (p.first == second || above_second.contains(p.first)) && (p.second == first || above_first.contains(p.second)) })
             }
             if is_said { fail problem(f.at, "`${second}` is preferred to `${first}` already") }
+            for i in 2..4 { if has_unsure(xs[i]) { check_preferred(w, head, xs[i], multi)? } }
             w.preferred.push(Preferred { multi, home: head.path.clone(), first, second, pair: Form { at: f.at, kind: .Vector([unquoted(xs[i]) for i in 2..4]) } })
         }
     }
@@ -252,12 +253,14 @@ priv fn is_in_tree(t: Tree, f: Form) -> bool { if f.kind is .Vector(xs) { xs.any
 
 /// The code that picks one of `methods`, or runs `code`. `calls` are the calls of them.
 priv fn picked_by_tags(at: Pos, t: Tree, said: Vec<Preferred>, name: str, kind: Form, methods: Vec<Method>, calls: Vec<Form>, code: Form) -> Form {
+    // Only the program knows the value of a call.
+    let is_open = has_open_pair(said) || methods.any({ m => has_unsure(m.value) })
     // In a `match`, `:else` is no value.
-    if !methods.all({ m => !val_pattern(m.value).is_empty() }) || t.tags.forms.contains(":else") || t.tags.forms.len() > MOST_VALUES {
+    if is_open || !methods.all({ m => !val_pattern(m.value).is_empty() }) || t.tags.forms.contains(":else") || t.tags.forms.len() > MOST_VALUES {
         let order = best_first(t, said, methods)
         let sorted = [methods[i].clone() for i in order]
         let rivals = [text_form(at, std.text.join(["${j}" for j in i + 1..sorted.len() if can_meet(t, sorted[i].value, sorted[j].value) && !wins(t, said, sorted[i], sorted[j])], " ")) for i in 0..sorted.len()]
-        let which = list(at, [sym(at, "bloonk.data/method_number"), text_form(at, name), kind.clone(), Form { at, kind: .Vector([m.value.clone() for m in sorted]) }, Form { at, kind: .Vector(rivals) }, parents_table(at, t, sorted), Form { at, kind: .Vector([p.pair.clone() for p in said if methods.any({ m => has_unsure(m.value) })]) }])
+        let which = list(at, [sym(at, "bloonk.data/method_number"), text_form(at, name), kind.clone(), Form { at, kind: .Vector([m.value.clone() for m in sorted]) }, Form { at, kind: .Vector(rivals) }, parents_table(at, t, sorted, is_open), Form { at, kind: .Vector([p.pair.clone() for p in said if is_open]) }])
         return numbered(at, which, [calls[i].clone() for i in order], code)
     }
     // All values are simple, so it is known which method each tag gets.
@@ -319,13 +322,12 @@ priv fn best_first(t: Tree, said: Vec<Preferred>, methods: Vec<Method>) -> Vec<u
 
 /// `{::circle #{::shape}}`: the parents of each tag that has one of the values of `methods` above it. With all that is above it, a long
 /// chain would be too much code.
-priv fn parents_table(at: Pos, t: Tree, methods: Vec<Method>) -> Form {
+priv fn parents_table(at: Pos, t: Tree, methods: Vec<Method>, is_open: bool) -> Form {
     let tops: Vec<str> = []
     for m in methods { note_tags(m.value, mut tops) }
-    let some_unsure = methods.any({ m => has_unsure(m.value) })
     let entries: Vec<Form> = []
     for (x, f) in t.tags.forms.entries() {
-        if !some_unsure && !tops.any({ top => is_above(t, top, x) }) { continue }
+        if !is_open && !tops.any({ top => is_above(t, top, x) }) { continue }
         entries.push(f.clone())
         entries.push(tag_set(at, t, t.tags.parents.lookup(x) ?? []))
     }
@@ -333,6 +335,9 @@ priv fn parents_table(at: Pos, t: Tree, methods: Vec<Method>) -> Form {
 }
 
 priv fn has_unsure(f: Form) -> bool { if f.kind is .Vector(xs) { xs.any({ x => has_unsure(x) }) } else { is_unsure(f) } }
+
+/// True when `(prefer-method f (g) ::a)` is one of `said`.
+priv fn has_open_pair(said: Vec<Preferred>) -> bool { said.any({ p => has_unsure(p.pair) }) }
 
 priv fn note_tags(f: Form, mut out: Vec<str>) {
     if f.kind is .Vector(xs) { for x in xs { note_tags(x, mut out) } }
@@ -416,6 +421,46 @@ priv fn refuse_own_keys(f: Form, why: str) fails { Error } {
     match f.kind {
         .Key(k) if k.starts_with(":") => fail problem(f.at, "`:${k}` needs the namespace of a file, and ${why}: write the full name, such as `:my.app/${k[1..]}`"),
         .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { refuse_own_keys(x, why)? } },
+        _ => (),
+    }
+}
+
+/// The program works out the value `f` of a `prefer-method` each time when `multi` picks a method. So its code cannot call `multi`, which would
+/// never end, and `multi` cannot need the outside world for it.
+priv fn check_preferred(w: World, home: Head, f: Form, multi: str) fails { Error } {
+    let (todo, seen): (Vec<(Head, Form)>, Set<str>) = ([(home.clone(), f.clone())], Set.new())
+    while (try todo.pop()).ok() is .Some((head, code)) {
+        let (used, hidden): (Vec<str>, Vec<str>) = ([], [])
+        note_whole_names(code, mut used)
+        note_locals(code, mut hidden)
+        for name in used {
+            let full = (try full_name_in(head, name, f.at)).ok() ?? continue
+            if hidden.contains(name) || !seen.insert(full.clone()) { continue }
+            if full == multi { fail problem(f.at, "the code of this value calls `${last_part(name.replace("/", "."))}`, which needs the value to pick a method: write the value itself, such as `::shape`") }
+            for i in 0..w.files.len() {
+                let own = w.scopes[i].0.clone()
+                for d in w.files[i] {
+                    let .List(xs) = d.kind else { continue }
+                    if xs.len() < 3 || !(xs[1].kind is .Sym(_)) { continue }
+                    // A method of a protocol.
+                    if head_name(d).starts_with("extend-") || head_name(d) == "defrecord" { for x in xs { if head_name(x) == last_part(name.replace("/", ".")) { todo.push((own.clone(), x.clone())) } } }
+                    let is_method = head_name(d) == "defmethod"
+                    if !is_method && head_name(d) != "defn" && head_name(d) != "defmulti" || (try full_name_in(own, form_text(xs[1]), d.at)).ok() != Option.Some(full.clone()) { continue }
+                    if !is_method && home_of(full) != own.path { continue }
+                    if xs.any({ x => option_of(x, "needs") is .Some(_) || x.kind is .List(ys) && ys.any({ y => option_of(y, "needs") is .Some(_) }) }) { fail problem(f.at, "the value of a `prefer-method` cannot use the outside world, and `${last_part(name.replace("/", "."))}` does: write the value itself, such as `::shape`") }
+                    todo.push((own.clone(), d.clone()))
+                }
+            }
+        }
+    }
+}
+
+/// As `note_names`, with `a/f` for a name of another file.
+priv fn note_whole_names(f: Form, mut out: Vec<str>) {
+    if is_quoted(f) { return }
+    match f.kind {
+        .Sym(name) => if !out.contains(name) { out.push(name.clone()) },
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { note_whole_names(x, mut out) } },
         _ => (),
     }
 }

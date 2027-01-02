@@ -7,6 +7,39 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Added
+
+- Try versions of a function on live data, in the REPL, with `bloonk eval` and in editors. `(draft price [item] ..)` keeps a version and changes no file, and `(compare-drafts (report items))` shows what the code of the file and each draft say. After a failure, `(compare-drafts)` takes the data of the failure. A draft never reads or writes anything: it gets the answers that your program got. `(keep-draft price 2)` writes the best one into the file, `(drafts)` shows all, and `(drop-drafts price)` forgets them. The [guide](GUIDE.md#try-versions-of-a-function-on-live-data) has the rest.
+- `bloonk dev --page main.bloonk` also shows a [page](GUIDE.md#a-page-to-watch) for people who watch, and prints its address. It has the files with their functions, the `def` values, the failure that waits, the tests, and the last 200 questions of `bloonk eval` and of editors, with the one that runs now. Nobody can run code from it. Only this computer can open it, and only with the key in the address.
+- Write traits, which are protocols for values with types: `(deftrait Priced (price [self] :- i64))` and `(extend-type Item Priced (price [x] (:cents x)))`. Blood picks the code before the program runs. A trait can have default code, and a type can be a `defstruct`, a `defenum`, a type of Blood, a number or a text. `{:types [(T Priced)]}` makes a function for each type with the trait. The [guide](GUIDE.md#traits-protocols-for-types) says when to use a trait and when a protocol.
+- Give your types the traits of Blood: `(extend-type Item Show (show [x out] ..))` for `str` and `println`, `Ord` for `<`, `Hash`, `Eq`, and the traits of your Blood files.
+
+### Changed
+
+- The name `deftrait` is a form now. If your code has a function or a local with this name, rename it.
+- `extend-type` with a `defstruct` or `i64` and a protocol says what to write. When Blood misses a trait, its hint shows the `extend-type`.
+- When a clause of a `sandbox` runs another `sandbox`, the steps of the inner one come from what the outer one has left, and the inner one never gets more than that. To read and check the inner text costs steps too: about 1,000 for a short one, 10 for each letter of a long one, and more for many macros. When nothing is left, the outer code ends with `the code needs more steps than it can have`, which it cannot catch. This counts on each way: functions, function values, methods, `reify`, services, layers and tasks. Before, each inner sandbox had its own `:steps`, and nobody counted them together. If your program does this, give the outer one enough `:steps` for all code inside of it. A program with no `sandbox` in a clause works as before.
+- `sandbox` uses `std.sync.latch_process_seed` of Blood to count its steps. If your program calls this function itself before its first `sandbox`, each `sandbox` is a failure that says so: remove the call.
+- In a `sandbox`, a function of Clojure in an answer, such as `repeatedly` or `(partial reduce +)`, runs as a part of the code. Its steps count now, and it can call the functions of the code. Give the code more `:steps` when it needs them. A function that `juxt`, `complement` or `(map f)` of your program made refuses a function such as `(partial range)` from the code: `this function cannot run here`.
+
+### Faster
+
+- On the web page, in a `sandbox` and in the story after a failure, a loop does not copy a collection to read it with `get`, `nth`, `count`, `first`, a keyword and the like, or to add to it in a `recur` with `conj` or `assoc`. Such loops need time for their items and not for the items times the size.
+- So `sort` and `sort-by` with a comparison of your own are fast there too: `(sort-by :a < xs)` for 2,500 maps on the page needed 9 seconds, and now about half a second. In a `sandbox`, they need much fewer steps.
+
+### Fixed
+
+- `prefer-method` with a call or a macro as a value works, such as `(prefer-method area (main-tag) ::shape)`, also in another file than the `defmulti`. Before, it did nothing in most cases. A value whose code calls `area` or uses the outside world is refused.
+- `+`, `-`, `*`, `max`, `min`, `and` and `or` can have 2,000 values. Before, more than about 65 gave a message of Blood about deep code, and 600 crashed the compiler. More than 2,000 have a message of Bloonk.
+- A `throw` can stand in each place of a value: in a vector, a map or a set, in `str`, `+` or `not`, and as the value of a local. Before, Blood refused it with a message about types. The values before it run first, as in Clojure. The [guide](GUIDE.md#failures) has three places that still do not work.
+- `(format "%x" (compare 1 2))` is `ffffffff`, as in Clojure, where `compare` and `int` give a number with 32 bits. This counts for a call that stands in the `format`.
+- `bloonk check other.bloonk` and the other commands work when a Blood file in the package calls `main.bloonk`, and no command made the Blood code of `main.bloonk` yet.
+- In a terminal, `Ctrl-C` right after the start of a line always stops this line. Before, the REPL sometimes lost it, and a line with no end went on until the next `Ctrl-C`.
+- In a REPL, a failure of data that does not fit a type, such as `"a"` for an `i64`, shows the call with its values, and the program waits there.
+- In a `sandbox`, `((perform :f) (perform :g))` with `(partial repeatedly 1)` and `(partial reduce + 0 (iterate inc 1))` ends with `this sequence has no end`. Before, it ran for ever, and `:steps` did not stop it. The same is true for the other functions of Clojure that call a function.
+- A `(partial reduce +)`, `(partial sort)` or `(partial map)` of your program works in a `sandbox` whose code does not use `reduce`, `sort` or `map` itself. Before, it said `wanted a function, found nil`.
+- A `sandbox` counts a big answer of your program before it copies it.
+
 ## [0.37.0] - 2027-01-02
 
 ### Changed

@@ -37,6 +37,11 @@ pub struct Known {
     pub args: Vec<Val>
     /// It fails with `outside` when nobody knows the answer.
     pub value: Result<Val, Bad>
+    /// When the program asked this, and when it had the answer.
+    pub from: u64 = 0
+    pub to: u64 = std.u64.MAX
+    /// It changes no other answer.
+    pub only_looks: bool = false
 }
 
 /// `leaf` fails with this for work that a machine cannot do. No `catch` of the code gets it.
@@ -58,8 +63,11 @@ priv fn step_now(codes: Vec<Code>, c: Call, back: u64) -> Option<Step> {
 }
 
 /// A machine that can run `f`, with steps that cost `most` at most, see `cost.blood`.
-pub fn begin_steps(codes: Vec<Code>, f: Val, args: Vec<Val>, most: u64, answers: Vec<Known> = []) -> Machine fails { Bad } {
+/// With `in_order`, the code can be another one than the code that got `answers`.
+pub fn begin_steps(codes: Vec<Code>, f: Val, args: Vec<Val>, most: u64, answers: Vec<Known> = [], in_order: bool = false) -> Machine fails { Bad } {
     let m = new_machine(codes)
+    m.in_order = in_order
+    m.is_exact = in_order
     m.answers = answers.clone()
     m.taken = [false for _ in answers]
     let begun = try begin_main(codes, mut m, f, args, .Some(most))
@@ -83,7 +91,14 @@ priv fn known_answer(mut m: Machine, op: str, args: Vec<Val>) -> Option<Result<V
     // A function of the user that a machine cannot run has all its values in one list.
     let all: Vec<Val> = if args.len() == 1 && args[0] is .List(xs) { xs.clone() } else { args.clone() }
     for i in m.taken_first..m.answers.len() {
-        if m.taken[i] || !is_same_name(m.answers[i].name, name) || !(is_same_args(m.answers[i].args, args) || is_same_args(m.answers[i].args, all)) { continue }
+        if m.taken[i] || !is_same_name(m.answers[i].name, name) || !(is_same_args(m.answers[i].args, args, m.is_exact) || is_same_args(m.answers[i].args, all, m.is_exact)) { continue }
+        if m.in_order {
+            // This is how it was before a write that the steps did already.
+            if m.answers[i].to < m.changed_at { continue }
+            // The steps did not do a write that came before this.
+            if (for k in m.taken_first..i { if !m.taken[k] && !m.answers[k].only_looks && m.answers[k].to < m.answers[i].from { break true } } else { false }) { return .None }
+            if !m.answers[i].only_looks { m.changed_at = std.num.max(m.changed_at, m.answers[i].from) }
+        }
         m.taken[i] = true
         while m.taken_first < m.taken.len() && m.taken[m.taken_first] { m.taken_first += 1 }
         return .Some(m.answers[i].value.clone())
@@ -94,15 +109,18 @@ priv fn known_answer(mut m: Machine, op: str, args: Vec<Val>) -> Option<Result<V
 /// `full` is `name`, or `name` after a namespace.
 pub fn is_same_name(full: str, name: str) -> bool { full == name || full.len() > name.len() && full.ends_with(name) && full.byte(full.len() - name.len() - 1) == '.' }
 
-/// A value that is not plain data stands as `ANY` in an answer.
-priv fn is_same_args(asked: Vec<Val>, args: Vec<Val>) -> bool {
+/// A value that is not plain data stands as `ANY` in an answer. Other code can have another value there, so with `is_exact` it is never the same.
+priv fn is_same_args(asked: Vec<Val>, args: Vec<Val>, is_exact: bool) -> bool {
     if asked.len() != args.len() { return false }
-    for i in 0..args.len() { if asked[i] != args[i] && !(asked[i] is .Sym(name) && name == ANY) { return false } }
+    for i in 0..args.len() { if asked[i] != args[i] && (is_exact || !(asked[i] is .Sym(name) && name == ANY)) { return false } }
     true
 }
 
-/// The steps get no more answers from what `is_old` says yes to: its code is another one now.
-pub fn forget_answers(mut m: Machine, is_old: (str) -> bool) { for i in m.taken_first..m.answers.len() { if is_old(m.answers[i].name) { m.taken[i] = true } } }
+/// The code of the program changes. Its steps get no more answers from what `is_old` says yes to: its code is another one now.
+pub fn forget_answers(mut m: Machine, is_old: (str) -> bool) {
+    m.is_exact = true
+    for i in m.taken_first..m.answers.len() { if is_old(m.answers[i].name) { m.taken[i] = true } }
+}
 
 /// The number of the step that failed last.
 pub fn failed_step(m: Machine) -> u64 { m.failed_at }
@@ -184,6 +202,12 @@ priv fn next_call(codes: Vec<Code>, t: Thread) -> (str, Vec<Val>) {
     match c.kind {
         .Code => match step_now(codes, c, 0) {
             .Some(.Call(count)) if n > count => (called_name(t.stack[n - count - 1]), last_of(t.stack, count)),
+            .Some(.Lent(name, from)) => {
+                let made = last_of(t.stack, on_stack(from))
+                let all = owned(values_of(c.places, made, from))
+                let called = if name.is_empty() { called_name(next_of(mut all)) } else { name.clone() }
+                (called, all)
+            },
             .Some(.Plain(name, count) | .Perform(name, count)) if n >= count => (name.clone(), last_of(t.stack, count)),
             _ => ("", []),
         },

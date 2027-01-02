@@ -119,6 +119,7 @@ priv fn send_now(mut c: Client) needs { std.os.Libc, std.sys.Net } {
 }
 
 priv fn reply(desk: std.sync.Mutex<Desk>, to: To, entries: Vec<Entry>) needs { std.os.Libc, std.sys.Net, std.sys.Stdio } {
+    desk.with { mut d => { if d.watched.is_on { hear_question(mut d.watched, to, entries) } } }
     if to.client == WATCHER {
         for e in entries { if (e.key == "err" || e.key == "out") && e.value is .Text(text) { let _ = try std.sys.Stdio.write_out(text) } }
         return

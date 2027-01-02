@@ -1,0 +1,170 @@
+namespace bloonk
+
+const OF_BLOOD: [(str, str); 4] = [
+    ("std.Show", "pub trait std.Show\n  fn show(x: Self, mut s: str)"),
+    ("std.Show.show", "fn std.Show.show(x: Self, mut s: str)"),
+    ("r.Rated", "pub trait r.Rated\n  fn pick(move x: Self, all: Vec<Self>, n: Stars) -> Option<Self> fails { Bad }"),
+    ("r.Rated.pick", "fn r.Rated.pick(move x: Self, all: Vec<Self>, n: Stars) -> Option<Self> fails { Bad }"),
+]
+const MORE_OF_BLOOD: [(str, str); 4] = [("std.sys.Stdio.write_out", "fn std.sys.Stdio.write_out(s: str) needs { std.sys.Stdio }"), ("r.Stars", "pub struct r.Stars"), ("r.Bad", "pub struct r.Bad"), ("std.Map", "pub struct std.Map<K, V>")]
+
+/// The whole file after all stages, with the table in place of Blood.
+priv fn with_traits(source: str) -> str fails { Error } {
+    let known: Map<str, str> = Map.new()
+    let module = analyze(read("(ns t.a)\n${source}")?)?
+    loop {
+        let out = adapt(module, known)
+        if out.asks.is_empty() {
+            if out.problem is .Some(e) { fail e.clone() }
+            return emit(out.module, "a").text.replace("bloonk.data.", "")
+        }
+        for name in out.asks {
+            known.insert(name.clone(), "")
+            for (path, text) in OF_BLOOD { if path == name { known.insert(name.clone(), text.clone()) } }
+            for (path, text) in MORE_OF_BLOOD { if path == name { known.insert(name.clone(), text.clone()) } }
+        }
+    }
+}
+
+priv fn no_trait(source: str) -> str {
+    try { with_traits(source)? } catch { Error { at, message } => "${at.line}:${at.col} ${message}" }
+}
+
+const PRICED: str = "(deftrait Priced \"Costs.\" (price \"In cents.\" [self] :- i64) (most [self other :- Self] :- Self (if (> (price self) 1) self other)))\n(defstruct Item [n :- i64])\n"
+
+test "a trait has no code, and each of its functions is one of the file" {
+    let out = with_traits(PRICED)?
+    assert out.contains("/// Costs.\npub trait Priced {\n    /// In cents.\n    fn price(r#self: Self) -> i64\n    fn most(r#self: Self, other: Self) -> Self\n}")
+    assert out.contains("/// In cents.\npub fn price<Self_: Priced + std.Clone>(r#self: Self_) -> i64 {\n    Priced.price(r#self)\n}")
+    assert out.contains("pub fn most_by_default<Self_: Priced + std.Clone>(r#self: Self_, other: Self_) -> Self_ {\n    if (price(r#self) > 1) {\n        r#self.clone()")
+}
+
+test "a type gets the types from the trait, and the default code" {
+    let out = with_traits("${PRICED}(extend-type Item Priced (price [x] (:n x)))")?
+    assert out.contains("impl Priced for Item {\n    fn price(x: Item) -> i64 {\n        x.n.clone()\n    }\n    fn most(r#self: Item, other: Item) -> Item {\n        most_by_default(r#self, other)\n    }\n}")
+    // A `_` in the trait needs a name there.
+    let unused = with_traits("(deftrait P (f [_ (mut x) :- i64] :- i64 x)) (extend-type i64 P)")?
+    assert unused.contains("fn f(bloonk_arg0: Self, mut x: i64) -> i64") && unused.contains("impl P for i64 {\n    fn f(bloonk_arg0: i64, mut x: i64) -> i64 {\n        f_by_default(bloonk_arg0, mut x)\n")
+}
+
+test "a trait of Blood gives its types, and how its values go in" {
+    let out = with_traits("(defstruct Item [n :- i64])\n(extend-type Item Show (show [x out] nil) r/Rated (pick [x xs n] x))")?
+    assert out.contains("impl std.Show for Item {\n    fn show(x: Item, mut out: str) {")
+    assert out.contains("impl r.Rated for Item {\n    fn pick(move x: Item, xs: Vec<Item>, n: r.Stars) -> Option<Item> fails { r.Bad } {")
+}
+
+test "a `recur` goes back to the start of the function" {
+    let out = with_traits("${PRICED}(extend-type Item Priced (price [x] (if (= (:n x) 0) 7 (recur (Item {:n 0})))))")?
+    assert out.contains("loop (x: Item = x.clone()) {")
+}
+
+test "a later `extend-type` takes the place of the one before it, also from another file" {
+    let twice = with_traits("${PRICED}(extend-type Item Priced (price [x] 1)) (extend-type t.a/Item t.a/Priced (price [x] 2))")?
+    assert twice.split("impl ").len() == 2 && twice.contains("        2\n")
+    let files = [read("(ns s.a) (deftrait P (f [x])) (defstruct Cup [n :- i64]) (extend-type Cup P (f [_] 1)) (extend-type i64 P (f [_] 1))")?, read("(ns s.b (:require [s.a :as a :refer [P]])) (defstruct Cup [n :- i64]) (extend-type a/Cup P (f [_] 2)) (extend-type Cup P (f [_] 2))")?]
+    let w = new_world(true)
+    for f in files { add_names(mut w, f)? }
+    for f in files { add_methods(mut w, f)? }
+    let shown = [std.text.join([form_text(f) for f in open_in(w, x)? if head_name(f) == IMPL], " ") for x in files]
+    assert shown[0] == "(bloonk-impl i64 P (f [_] 1))"
+    assert shown[1] == "(bloonk-impl a/Cup s.a.P (f [_] 2)) (bloonk-impl Cup s.a.P (f [_] 2))"
+}
+
+test "default code of another file" {
+    let files = [read("(ns my-app.a) (deftrait P (f [(move x) y :- i64] 1))")?, read("(ns my-app.b (:require [my-app.a :as a])) (extend-type i64 a/P)")?]
+    let w = new_world(true)
+    for f in files { add_names(mut w, f)? }
+    for f in files { add_methods(mut w, f)? }
+    assert form_text(open_in(w, files[1])?[1]) == "(bloonk-impl i64 my_app.a.P (f [(move x) y] (my-app.a/f-by-default x y)))"
+}
+
+test "the outline of a file has its traits, and no code for types" {
+    let m = analyze(read("(ns t.a) ${PRICED}(extend-type Item Priced (price [x] 1))")?)?
+    let text = emit(outline(m), "a").text
+    assert text.contains("pub trait Priced {") && !text.contains("impl ")
+}
+
+test "what traits refuse" {
+    let item = "(extend-type Item Priced"
+    for (code, want) in [
+        ("${item})", "4:19 `Item` needs `price` of `Priced` too: the trait has no default code for it"),
+        ("${item} (price [x] 1) (cost [x] 1))", "4:40 the trait `Priced` has no function `cost`"),
+        ("${item} (price [x y] 1))", "`price` of `Priced` takes 1 value, and not 2"),
+        ("${item} (price ([x] 1)))", "with one list of parameters"),
+        ("${item} (price [x :- Item] 1))", "4:36 the trait has the types already"),
+        ("${item} (price [x] :- i64 1))", "the trait has the types already"),
+        ("${item} (price [x] {:fails [a.B]} 1))", "stand in the trait"),
+        ("${item} (price [x] 1) (price [x] 2))", "this function is here twice"),
+        ("${item} (price [x] (println 1) 2))", "`price` uses `std.sys.Stdio`, and a function of a trait cannot use the outside world"),
+        ("${item} (price [x] (throw (ex-info \"a\" {}))))", "this can fail with `bloonk.data.Bad`, and `price` of the trait cannot: write `{:fails [bloonk.data.Bad]}` after its types in `Priced`"),
+        ("(extend-type Item std.Show (shows [x s] nil))", "the trait `std.Show` has no function `shows`"),
+        ("(extend-type Item std.Show (show [x] nil))", "`show` of `std.Show` takes 2 values, and not 1"),
+        ("(extend-type Item std.Map (show [x] nil))", "there is no trait `std.Map`"),
+        ("(extend-type Item o.b/Nope (show [x] nil))", "there is no trait `o.b.Nope`. A trait is from a `deftrait` or from Blood code. A protocol is from a `defprotocol` in a file of the `:require`"),
+        ("(extend-type i64 Show (show [x s] nil))", "4:14 `i64` and `std.Show` are both from Blood"),
+        ("(extend-type (Vec Item) Show (show [x s] nil))", "`(Vec Item)` and `std.Show` are both from Blood"),
+        ("(defstruct L [n :- i64] {:linear true}) (extend-type L Priced (price [x] 1))", "use normal functions for a `:linear` type"),
+        ("(defn price [x] 1)", "`price` is defined twice"),
+        ("(deftrait p (f [x]))", "a type name starts with a capital letter"),
+        ("(deftrait)", "`deftrait` needs a name"),
+        ("(deftrait P f)", "write a function of a trait as"),
+        ("(deftrait P (f []))", "needs a first value, whose type picks the code"),
+        ("(deftrait P (f [x :- i64]))", "the first value of a function of a trait is of the type itself"),
+        ("(deftrait P (f [x & y]))", "cannot have `& more`"),
+        ("(deftrait P (f [x] [x y]))", "has one list of parameters"),
+        ("(deftrait P (f ([x]) ([x y])))", "has one list of parameters"),
+        ("(deftrait P (f [x] \"doc\"))", "comes before its parameters: `(f \"doc\" [self])`"),
+        ("(deftrait P (f [x] {:needs [a.B]}))", "a function of a trait cannot use the outside world: use a `defservice`"),
+        ("(deftrait P (f [x] {:pre [x]}))", "the options here are `:fails`"),
+        ("(deftrait P (f [x]) (f [x]))", "this function is here twice"),
+        ("(deftrait P (say-it! [x] :- i64 (println 1) 1))", "`say-it!` uses `std.sys.Stdio`, and a function of a trait cannot use the outside world"),
+        ("(defn f [] (deftrait P (f [x])))", "`deftrait` can only be at the top level"),
+        ("(bloonk-impl)", "kept for the compiler"),
+    ] { assert no_trait("${PRICED}${code}").contains(want) }
+    // As in a `defn`, a text can be the value.
+    assert with_traits("(deftrait P (f [x] :- str \"a\"))")?.contains("fn f_by_default")
+}
+
+test "a trait is for types, and a protocol for plain data" {
+    let start = "${PRICED}(defprotocol Shape (area [x])) (defrecord Dot [r])"
+    for (code, want) in [
+        ("(extend-type String Priced (price [x] 1))", "`String` is plain data, and `Priced` is a trait, which is for types: write `str`"),
+        ("(extend-type Object Priced (price [x] 1))", "`Val` is the type of all plain data"),
+        ("(extend-type Dot Priced (price [x] 1))", "make the type with `defstruct`, or the trait with `defprotocol`"),
+        ("(extend-type Dot std.Show (show [x s] nil))", "`Show` is a trait, which is for types"),
+        ("(extend-type Item Shape (area [x] 1))", "`Item` is a type of its own, and protocols and `instance?` are for plain data"),
+        ("(extend-type i64 Shape (area [x] 1))", "`i64` is a type, and protocols and `instance?` are for plain data: write `Long`"),
+        ("(extend-protocol Priced Item (price [x] 1))", "`Priced` is a trait, which is for types, and works only as `(extend-type SomeType Priced"),
+        ("(defrecord R [] Priced (price [x] 1))", "`Priced` is a trait, which is for types"),
+        ("(defn f [] (reify Priced (price [x] 1)))", "`Priced` is a trait, which is for types"),
+        ("(defrecord R [] std.Show (show [x s] 1))", "`std.Show` is a trait, which is for types"),
+        ("(defrecord R [] std.sys.Fs (show [x s] 1))", "there is no `(defprotocol Fs ..)`"),
+        ("(defn f [x] (satisfies? Priced x))", "`Priced` is a trait, which is for types"),
+    ] { assert no_trait("${start}${code}").contains(want) }
+    // One form can have both kinds only when the type fits both, and a protocol with the name of a trait of Blood stays one.
+    assert form_text(open_alone(read("(ns t.a) (defprotocol Show (show [x])) (extend-type String Show (show [x] 1))")?)?[2]) == "(defn show-for-String [x] 1)"
+}
+
+test "the types of earlier lines fit a trait that has changed" {
+    let text = "(ns t.a) (deftrait P (f [x]) (g [x n :- i64] :- i64) (h [x] 1)) (defstruct A [n :- i64])\n(extend-type A P (f [x] 1) (g [x] 2) (old [x] 3))"
+    let forms = open_alone(read(text)?, 1)?
+    assert form_text(forms[forms.len() - 1]) == "(bloonk-impl A P (f [x] 1) (g [x n] bloonk-missing) (h [x] (h-by-default x)))"
+    assert missing_notes(forms) == ["bloonk: `A` has no `g` of the new `P`, and a call of it stops the program: send its `extend-type` again"].to_vec()
+    assert emit(adapt(analyze(forms)?, Map.new()).module, "a").text.contains("fn g(x: A, n: i64) -> i64 {\n        assert false\n    }")
+    assert no_trait(text["(ns t.a) ".len()..]).contains("`g` of `P` takes 2 values, and not 1")
+}
+
+test "Blood talks about traits in the words of Bloonk" {
+    for (said, want) in [
+        ("  hint: write `impl my_app.a.Priced for std.Vec<my_app.Item> { ... }`", "  hint: write `(extend-type (std.Vec my-app.Item) my-app.a.Priced ..)`"),
+        ("  hint: write `impl a.Priced for bloonk.data.Val { ... }`", "  hint: this is plain data, and `a.Priced` is for types: give the value its type"),
+        ("  hint: add a `T: a.Priced` bound on the type parameter", "  hint: write `{:types [(T a.Priced)]}`"),
+        ("  hint: add a `Self_: bloonk.data.Data` bound on the type parameter", "  hint: default code knows only that the type has this trait"),
+        ("[load] rejected unbound_name: Self_ (a.bloonk) at a.bloonk:3:31", "so it cannot read or change a field"),
+        ("[check] rejected orphan_impl: impl defines", "the trait or the type must be of this package"),
+        ("[contract] rejected type_mismatch: impl is missing required method `unordered` of trait `std.Ord`", "needs each function of a trait from Blood"),
+        ("[load] rejected duplicate_definition: demo.a.Show_for_Q (first declared at a:1:1)", "a type has each trait only once"),
+    ] { assert with_way_out("${said}\n").contains(want) }
+    assert !with_way_out("[load] rejected duplicate_definition: `demo.a.area_for_Dot` is declared in a and b\n").contains("bloonk:")
+    assert with_way_out("  hint: call it\n") == "  hint: call it\n" && with_way_out("") == ""
+}

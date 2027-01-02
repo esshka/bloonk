@@ -7,6 +7,9 @@ namespace bloonk
 priv const NO_SERVER: u8 = 2
 priv const TOO_SLOW: u8 = 3
 
+/// Tells the server who asks.
+priv const EVAL_CLIENT: str = "bloonk eval"
+
 /// The seconds that code can run without a `--timeout`.
 priv const LIMIT: i64 = 60
 
@@ -52,7 +55,7 @@ priv fn ask_server(port: u16, file: str, code: str, how: str) -> u8 needs { std.
         std.sys.Stdio.eprintln("bloonk: the server on port ${port} is not from Bloonk: ${how}")
         return NO_SERVER
     }
-    send_message(fd, [entry("op", "eval"), entry("id", "1"), entry("file", file), entry("code", code)])?
+    send_message(fd, [entry("op", "eval"), entry("id", "1"), entry("client", EVAL_CLIENT), entry("file", file), entry("code", code)])?
     hear_answer(fd)?
 }
 

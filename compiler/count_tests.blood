@@ -1,0 +1,172 @@
+/// Tests for the steps of a sandbox inside of another one.
+namespace bloonk
+
+priv const ENDS: str = "failed: the code needs more steps than it can have"
+
+/// What the sandbox inside of `in_outer` can have for itself.
+priv const INSIDE_STEPS: i64 = 50_000_000
+
+priv fn says(out: Result<bloonk.data.Val, bloonk.data.Bad>) -> str { match out { .Ok(v) => bloonk.data.edn(v), .Err(e) => "failed: ${e.message}" } }
+
+/// `:run` has a sandbox of its own, and this one has the same effects.
+priv fn run_inside(code: bloonk.data.Val, depth: u64) -> Result<bloonk.data.Val, bloonk.data.Bad> {
+    if depth > 5 { return .Err(bloonk.data.bad("too deep")) }
+    try run_guest("${code}", INSIDE_STEPS, [("run", 1)]) { _, _, args => run_inside(args[0], depth + 1) }
+}
+
+/// The value of a function of the program that runs its text in a sandbox.
+priv fn runner() -> bloonk.data.Val { bloonk.data.function("t.main/run", 1, false, { move _held, move args => run_inside(args[0], 1) }, []) }
+
+/// A lazy sequence of the program with `n` items, and each one is the work of a sandbox.
+priv fn late_items(n: i64) -> Result<bloonk.data.Val, bloonk.data.Bad> { try bloonk.data.map_later(runner(), bloonk.data.val([bloonk.data.Val.Text(loop_of(1000)) for _ in 0..n])) }
+
+priv fn in_outer(code: str, steps: i64) -> str {
+    says(try run_guest(code, steps, [("run", 1), ("give", 0), ("late", 1), ("parts", 0)]) { name, _, args => match name {
+        "run" => run_inside(args[0], 1),
+        "late" => late_items(if args[0] is .Int(n) { n } else { 0 }),
+        "parts" => .Ok(bloonk.data.partial([bloonk.data.core("map"), runner()])),
+        _ => .Ok(runner()),
+    } })
+}
+
+priv fn loop_of(n: i64) -> str { "(loop [i 0] (if (< i ${n}) (recur (inc i)) i))" }
+
+/// The fewest steps that are enough for `code`.
+priv fn least(code: str) -> i64 {
+    let low: i64 = 0
+    let high: i64 = 100_000_000
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if in_outer(code, mid) == ENDS { low = mid } else { high = mid }
+    }
+    high
+}
+
+test "the sandbox around pays for the steps of the one inside" {
+    let own = least(loop_of(5000))
+    let inside = least("(perform :run \"${loop_of(5000)}\")")
+    assert own > 50_000 && inside > own && inside < own + 3000
+    // For two of them, twice as much, also in different ways to get there.
+    let two = least("[(perform :run \"${loop_of(5000)}\") ((perform :give) \"${loop_of(5000)}\")]")
+    assert two > 2 * own && two < 2 * inside + 100
+}
+
+test "each way to a sandbox inside counts" {
+    let text = bloonk.data.edn(.Text(loop_of(1000)))
+    for code in [
+        "(perform :run ${text})", "((perform :give) ${text})", "(first (map (perform :give) [${text}]))", "(apply (perform :give) [${text}])", "((partial (perform :give)) ${text})",
+        "((comp inc (perform :give)) ${text})", "(reduce (fn [a f] (f ${text})) 0 [(perform :give)])", "(first (perform :late 1))", "((perform :parts) [${text}])", "(mapv (perform :give) [${text}])",
+        "(perform :run \"(perform :run ${text.replace("\"", "\\\"")})\")", "(update {:a ${text}} :a (perform :give))", "(handle (perform :run ${text}) (:other [k] 1))",
+    ] {
+        assert in_outer(code, 10_000) == ENDS
+        assert !in_outer(code, 100_000).contains("failed")
+    }
+}
+
+test "no `catch` takes the end of the steps around it" {
+    let code = "(try (perform :run \"(loop [] (recur))\") (catch Exception _ 1) (finally 2))"
+    assert in_outer(code, 100_000) == ENDS
+    assert in_outer("(perform :run \"${code.replace("\"", "\\\"")}\")", 100_000) == ENDS
+}
+
+test "a sandbox inside ends at its own steps, and the one around it goes on" {
+    let out = says(try run_guest("(try (perform :run) (catch Exception e (ex-message e)))", 100_000, [("run", 0)]) { _, _, _ => try run_guest("(loop [] (recur))", 1000, []) { _, _, _ => .Ok(.Nil) } })
+    assert out == "\"the code needs more steps than it can have\""
+}
+
+test "a sandbox inside gets no more steps than the one around it has" {
+    let marks = std.sync.Atomic.new(0u64)
+    for steps in [10_000i64, 100_000] {
+        let _ = says(try run_guest("(perform :run)", steps, [("run", 0)]) { _, _, _ =>
+            try run_guest("(do ${loop_of(1000)} (perform :mark))", INSIDE_STEPS, [("mark", 0)]) { _, _, _ =>
+                let _ = marks.fetch_add(1, std.sync.Ordering.SeqCst)
+                .Ok(.Nil)
+            }
+        })
+    }
+    assert marks.load(std.sync.Ordering.SeqCst) == 1
+}
+
+test "the end of the memory inside costs only the steps that ran" {
+    let code = "(try (perform :run \"(loop [x []] (recur [x x]))\") (catch Exception e (ex-message e)))"
+    assert in_outer(code, 3_000_000) == "\"the code needs more memory than it can have\""
+}
+
+test "the work before the first step costs steps too" {
+    // Each `inc` is work for the macro, and the code runs in few steps.
+    let small = least("(perform :run \"(+ 1 2)\")")
+    let large = least("(perform :run \"(-> 1 ${std.text.join(["inc" for _ in 0..100u64], " ")})\")")
+    assert small > 1000 && small < 2000 && large > small + 15_000
+    assert least("(perform :run \"${std.text.join(["(defn f${i} [x] x)" for i in 0..100u64], "")} 1\")") > small + 15_000
+    // Also when the code is refused: then the same text again and again costs as much.
+    let wrong = "(try (perform :run \"(-> 1 ${std.text.join(["inc" for _ in 0..100u64], " ")}) (nope)\") (catch Exception _ 1))"
+    assert least(wrong) > 15_000 && in_outer("(dotimes [_ 100] ${wrong})", 1_000_000) == ENDS
+    assert in_outer("(try (perform :run \"(\") (catch Exception e (ex-message e)))", 5000) == "\"line 1, column 1: this bracket is never closed\""
+}
+
+test "a text that is too much work ends the sandbox around it soon" {
+    let one = "(into [] (comp (partition-all 1) (map (fn [x] "
+    let code = "${std.text.join([one.clone() for _ in 0..14u64], "")}1${std.text.join(["))) [1])" for _ in 0..14u64], "")}"
+    let text = "(try (perform :run ${bloonk.data.edn(.Text(code))}) (catch Exception e (ex-message e)))"
+    assert in_outer(text, 50_000) == ENDS
+    assert in_outer(text, 90_000_000).contains("too much work for a sandbox before its first step")
+}
+
+test "a sandbox with no other one around it pays nothing for its text" {
+    assert in_outer("(+ 1 2)", 100) == "3" && in_outer("1", 10) == "1"
+}
+
+priv fn in_tasks(code: str, steps: i64) -> str needs { std.tasks.Tasks } {
+    says(try run_guest("(perform :all)", steps, [("all", 0)]) { _, _, _ =>
+        let turn = bloonk.data.task_turn()
+        let ends = std.tasks.par_map([1u64, 2, 3]) { _ =>
+            bloonk.data.begin_task_turn(turn)
+            let out = says(run_inside(.Text(code.clone()), 1))
+            bloonk.data.end_task_turn(turn)
+            out
+        }
+        .Ok(.Vector([bloonk.data.Val.Text(x.clone()) for x in ends]))
+    })
+}
+
+test "two tasks in a clause use the same steps" {
+    let one = least("(perform :run \"${loop_of(5000)}\")")
+    provide { std.tasks.PoolTasks } {
+        assert in_tasks(loop_of(5000), 3 * one + 1000) == "[\"5000\" \"5000\" \"5000\"]"
+        assert in_tasks(loop_of(5000), 2 * one) == ENDS
+    }
+}
+
+test "sandboxes next to each other do not count for each other" {
+    let ends = provide { std.tasks.PoolTasks } { std.tasks.par_map([i for i in 0..40i64]) { i => in_outer("(perform :run \"(+ ${i} (perform :run \\\"${loop_of(1000)}\\\"))\")", 100_000) } }
+    for i in 0..40u64 { assert ends[i] == "${1000 + i}" }
+}
+
+/// The Blood code of `source`, and if a clause in it can start tasks. `counts` as after another file said so.
+priv fn with_clauses(source: str, counts: bool) -> (str, bool) fails { Error } {
+    let known: Map<str, str> = Map.new()
+    if counts { known.insert(TASKS_COUNT.clone(), "yes") }
+    let module = analyze(read("(ns t.a)\n${source}")?)?
+    loop {
+        let out = adapt(module, known)
+        if out.asks.is_empty() {
+            if out.problem is .Some(e) { fail e.clone() }
+            return (emit(out.module, "a").text, out.module.items.any({ i => i is .Fn(d) && starts_tasks_in_clause(d) }))
+        }
+        for name in out.asks { known.insert(name.clone(), "") }
+    }
+}
+
+test "a task takes the turn of its clause with it, but only in a program that needs this" {
+    let needs = "{:needs [std.tasks.Tasks]}"
+    let plain = "(defn f [xs :- (Vec i64)] :- (Vec i64) ${needs} (pmap (fn [x] (+ x 1)) xs))"
+    let (out, is_needed) = with_clauses(plain, false)?
+    assert !is_needed && !out.contains("turn")
+    let (new, _) = with_clauses(plain, true)?
+    assert new.contains("let bloonk_turn_0 = bloonk.data.task_turn();") && new.contains("bloonk_each_2(xs, bloonk_turn_0)")
+    assert new.contains("pub fn bloonk_task_1(x: i64, bloonk_turn_0: u64) -> i64 {\n    bloonk.data.begin_task_turn(bloonk_turn_0);\n    defer bloonk.data.end_task_turn(bloonk_turn_0);\n    (x + 1)\n}")
+    assert with_clauses("${plain}(defn g [c :- str] ${needs} (sandbox c (:x [n :- i64] (f [n]))))", false)?.1
+    assert !with_clauses("${plain}(defn g [c :- str] ${needs} (f [1]) (sandbox c (:x [n] n)))", false)?.1
+    // Who knows what its layer does.
+    assert with_clauses("(defservice S (op [n])) (defn g [c :- str] {:needs [S]} (sandbox c (:x [n] (S/op n))))", false)?.1
+}

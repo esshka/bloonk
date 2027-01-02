@@ -156,6 +156,7 @@ test "what is not plain data is refused" {
     // The prefix must not hide such a name.
     for name in ["bloonk.data/method_number", "bloonk.data/holding", "bloonk-fn", "str/join", "clojure.core/inc"] { assert in_sandbox("(clojure.core/${name} 0)") == "failed: line 1, column 2: `clojure.core/${name}` cannot be used in a sandbox" }
     assert in_sandbox("(map clojure.core/bloonk.data/holding [1])").ends_with("cannot be used in a sandbox")
+    assert in_sandbox("(deftrait P (f [x])) 1").ends_with("`deftrait` cannot be used in a sandbox") && in_sandbox("(extend-type A Show (show [x s] 1)) 1").contains("`std.Show` is a trait of Blood")
     for name in ["let", "defn", "def", "when", "map-many'"] { assert in_sandbox("(clojure.core/${name} [a 1] a)") == "failed: line 1, column 2: only a function can have its full name here: write `${name}`" }
     assert in_sandbox("(clojure.core/println 1)").contains("does not allow `:println`") && in_sandbox("(map clojure.core/inc (clojure.core/take-while pos? [1 0]))") == "[2]"
     // The reader writes some of these names, and data can have the others.

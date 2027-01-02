@@ -75,6 +75,7 @@ priv fn call_plain(name: str, move args: Vec<Val>) -> Val fails { Bad } {
         "after" if n == 2 => after(args[0], place_in(args[1]))?,
         "by_name" if n == 1 => by_name(args[0].clone())?,
         "opened_map" if n == 1 => opened_map(args[0].clone()),
+        "fitted" if n == 3 => fitted_value(args[0], args[1], is_true(args[2]))?,
         // What `println` prints, for a sandbox.
         "shown" => .Text(std.text.join([print(v) for v in args], " ")),
         _ => fail bad("`${name}` cannot run here"),
@@ -82,3 +83,49 @@ priv fn call_plain(name: str, move args: Vec<Val>) -> Val fails { Bad } {
 }
 
 priv fn place_in(v: Val) -> u64 { if v is .Int(i) && i > 0 { i.to_u64() } else { 0 } }
+
+/// `v` as the compiled code gets it in a typed place, or its failure there. `kind` is from `kind_of` of the compiler. With `is_exact`,
+/// a value that only the compiled code knows ends the steps.
+priv fn fitted_value(v: Val, kind: Val, is_exact: bool) -> Val fails { Bad } {
+    match kind {
+        .Key(name) => match name {
+            "str" => val(to<str>(v)?),
+            "bool" => val(to<bool>(v)?),
+            "i64" => val(to<i64>(v)?),
+            "i32" => val(to<i32>(v)?),
+            "u8" => val(to<u8>(v)?),
+            "u32" => val(to<u32>(v)?),
+            "u64" => val(to<u64>(v)?),
+            "f64" => val(to<f64>(v)?),
+            _ => if is_exact { fail unsure("this needs the rules of a type") } else { v.clone() },
+        },
+        .Vector(ks) if ks.len() > 1 => match ks[0] {
+            .Key(k) if k == "option" => if v is .Nil { .Nil } else { fitted_value(v, ks[1], is_exact)? },
+            .Key(k) if k == "vec" => {
+                // Its code is steps, and nobody runs them here.
+                if v is .Lazy(l) && is_for_machine(l) { if is_exact { fail unsure("this needs all items of a lazy sequence") } else { return v.clone() } }
+                .Vector([fitted_value(x, ks[1], is_exact)? for x in to<Vec<Val>>(v)?])
+            },
+            .Key(k) if k == "set" => if v is .Set(xs) { set_from([fitted_value(x, ks[1], is_exact)? for x in xs.keys_view()]) } else { fail wrong("a set", v) },
+            .Key(k) if k == "map" && ks.len() == 3 => {
+                if !(v is .Map(_) | .Record(_)) { fail wrong("a map", v) }
+                let out: Vec<Val> = []
+                for entry in items(v)? { if entry is .Vector(both) { out.append_move([fitted_value(both[0], ks[1], is_exact)?, fitted_value(both[1], ks[2], is_exact)?].to_vec()) } }
+                table(move out)
+            },
+            _ => {
+                if !(v is .Map(_) | .Record(_)) { fail wrong("a map", v) }
+                let out: Vec<Val> = []
+                for i in 0..ks.len() / 2 {
+                    let key = Val.Key("${ks[i * 2 + 1]}")
+                    let x = try { fitted_value(get(v, key), ks[i * 2 + 2], is_exact)? } catch { Bad { message, is_outside: false, .. } => fail bad("`${edn(key)}`: ${message}"), _ => ? }
+                    out.append_move([move key, move x].to_vec())
+                }
+                table(move out)
+            },
+        },
+        _ => v.clone(),
+    }
+}
+
+priv fn unsure(message: str) -> Bad { Bad { is_outside: true, ..bad("${message}, and only the compiled code knows them") } }

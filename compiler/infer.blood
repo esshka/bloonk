@@ -382,6 +382,7 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
         .Pass(x) | .Spread(x) | .Provide { body: x, .. } => type_of(mut a, x),
         .IfSome { .. } => type_of(mut a, opened_if(mut a, n)),
         .Let { bindings, body } => {
+            if typed_chain(mut a, n, .None) is .Some(new) { return type_of(mut a, new) }
             for b in bindings { push_binding(mut a, b) }
             let ty = type_of(mut a, body)
             a.locals.truncate(kept)

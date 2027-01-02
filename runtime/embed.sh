@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 out=${1:-text}
 mkdir -p "$out"
-for name in data dict record lazy flow derive edn function atom pattern string math pprint core format channel chan_tasks mult chan_flow machine traffic codes handler cost lazy_steps plain trace held heap trie table grow held_core refs; do
+for name in data dict record lazy flow derive edn function atom pattern string math pprint core format channel chan_tasks mult chan_flow count machine traffic codes handler cost count_steps lazy_steps lent given plain trace held heap trie table grow held_core refs; do
     {
         echo '/// Made by `runtime/embed.sh`: do not change it here.'
         echo 'namespace bloonk'
@@ -40,7 +40,7 @@ done
     echo '/// The line that defines `path` in the runtime. Empty when it has no such name.'
     echo 'priv fn runtime_signature(path: str) -> str {'
     echo '    match path["bloonk.data.".len()..] {'
-    for name in data dict record lazy flow derive edn function atom pattern string math pprint core format channel chan_tasks mult chan_flow machine traffic codes held heap trie table grow held_core refs; do cat $name.blood; done | cat - ../core/functions.blood ../core/libraries.blood | awk '
+    for name in data dict record lazy flow derive edn function atom pattern string math pprint core format channel chan_tasks mult chan_flow count machine traffic codes held heap trie table grow held_core refs; do cat $name.blood; done | cat - ../core/functions.blood ../core/libraries.blood | awk '
         function give() { if (sig != "") printf "        \"%s\" => \"%s\",\n", name, sig; sig = "" }
         /^    fails \{ bloonk\.data\.Bad \}/ { if (sig != "" && open) sig = sig " fails { Bad }" }
         { give() }
@@ -95,6 +95,15 @@ done
         echo '"###;'
     done
 } >"$out/repl.blood"
+# The page of `bloonk dev --page`, see `compiler/watch.blood`.
+{
+    echo '/// Made by `runtime/embed.sh`: do not change it here.'
+    echo 'namespace bloonk'
+    echo
+    echo 'priv const WATCH_PAGE: str = r###"'
+    cat ../compiler/watch.html
+    echo '"###;'
+} >"$out/watch.blood"
 # What `(doc map)` and an editor say, see `compiler/docs.blood`.
 {
     echo '/// Made by `runtime/embed.sh`: do not change it here.'

@@ -1,0 +1,67 @@
+/// `+`, `or` and others with many values. Each value would be one more call or block inside of the one before it, and Blood refuses about 65
+/// of them. So a long one becomes short ones after each other. The machine has no such limit, so `lower.blood` does not need this.
+namespace bloonk
+
+/// More values than this become short chains of `SHORT_CHAIN` values.
+priv const LONG_CHAIN: u64 = 32
+priv const SHORT_CHAIN: u64 = 16
+priv const MOST_CHAIN: u64 = 2_000
+
+/// The form for `(head ..)` in `items`. `.None` for a short one, and for a function whose values do not nest.
+priv fn short_chains(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Form> fails { Error } {
+    let n = items.len() - 1
+    let is_choice = head == "and" || head == "or"
+    if n <= LONG_CHAIN || !is_choice && !["+", "-", "*", "max", "min"].any({ w => w == head }) { return .None }
+    if n > MOST_CHAIN { fail problem(at, "this `${head}` has ${n} values, and more than ${MOST_CHAIN} are too many: put the values into a vector, and use `${if head == "or" { "some" } else if head == "and" { "every?" } else { "reduce" }}`") }
+    if is_choice {
+        // `(or (or a b) (or c d))`: here the last value has a place of its own, so a `recur` can stand there.
+        let groups = [list(at, both([items[0].clone()], [items[i].clone() for i in k * SHORT_CHAIN + 1..std.num.min(items.len(), (k + 1) * SHORT_CHAIN + 1)])) for k in 0..(n + SHORT_CHAIN - 1) / SHORT_CHAIN]
+        return .Some(joined_list(at, [items[0].clone()], groups))
+    }
+    // `(let [t (+ a b) t2 (+ t c)] (+ t2 d))`. A number alone gets its type from the values next to it, so the first part has one of these.
+    let first = for i in 1..items.len() { if !(items[i].kind is .Int(_) | .Float(_)) { break i } } else { items.len() }
+    if first > n && n <= 250 { return .None }
+    let pairs: Vec<Form> = []
+    let part: Vec<Form> = [items[0].clone()]
+    for i in 1..items.len() {
+        if part.len() > SHORT_CHAIN && (i > first || i > 2 * LONG_CHAIN) {
+            s.parts += 1
+            let name = sym(at, "bloonk-chain${s.parts}")
+            pairs.append_move([name.clone(), list(at, std.mem.replace(mut part, [items[0].clone(), name]))].to_vec())
+        }
+        part.push(items[i].clone())
+    }
+    if pairs.is_empty() { return .None }
+    .Some(list(at, [sym(at, "let"), Form { at, kind: .Vector(move pairs) }, list(at, move part)]))
+}
+
+priv fn is_chain(n: Node) -> bool { n.expr is .Let { bindings, .. } && !bindings.is_empty() && bindings[0].name.starts_with("bloonk_chain") }
+
+/// The values of the whole chain that `short_chains` made `n` from.
+priv fn chain_values(n: Node) -> Vec<Node> {
+    let .Let { bindings, body } = n.expr else { return [] }
+    let out: Vec<Node> = []
+    for x in both([b.init.clone() for b in bindings], [body.clone()]) {
+        let all: Vec<Node> = match x.expr { .Infix { args, .. } => args.clone(), .Call { args, .. } => if args.len() == 2 && args[1].expr is .Vector(xs) { xs.clone() } else { [] }, _ => [] }
+        out.append_move(all.filter({ v => !(v.expr is .Name(name) && name.starts_with("bloonk_chain")) }))
+    }
+    out
+}
+
+/// `n` with the type of the whole chain on each part: the first numbers alone do not tell it. `ty` is the type of the place. `.None` when
+/// `n` needs none.
+priv fn typed_chain(mut a: Adapter, n: Node, ty: Option<str>) -> Option<Node> {
+    if !is_chain(n) { return .None }
+    let .Let { bindings, body } = n.expr else { return .None }
+    if !bindings[0].is_guess { return .None }
+    let all = chain_values(n)
+    let types = types_to_data(mut a, all)
+    if types.any({ t => is_val(t) }) { return .None }
+    // As for the values of a short one, see `own_slot`.
+    let near: Option<str> = if ty is .Some(t) && is_scalar(t) { ty.clone() } else { .None }
+    for i in 0..all.len() { if near is .None && !lacks_type(all[i]) && !is_block_number(all[i]) { near = complete(types[i]) } }
+    for t in types { if near is .None && t is .Some(x) && is_scalar(x) && x != "i64" { near = t.clone() } }
+    let .Some(own) = near else { return .None }
+    if !is_scalar(own) { return .None }
+    .Some(Node { at: n.at, expr: .Let { bindings: [Binding { ty: near.clone(), is_guess: false, ..b.clone() } for b in bindings], body: body.clone() } })
+}

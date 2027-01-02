@@ -1,0 +1,544 @@
+/// `deftrait`, and `extend-type` for a trait: what `defprotocol` is for plain data, for values with types.
+///
+/// A trait becomes a trait of Blood with no code, and a function for each of its functions, so that `(price item)` is a normal call.
+/// Inside a trait, Blood can neither copy a `Self` nor give it to most functions. So default code is a function too, and each type
+/// without code of its own calls it.
+namespace bloonk
+
+pub struct Trait {
+    pub at: Pos
+    pub name: str
+    pub doc: str
+    /// The functions, with no body.
+    pub ops: Vec<Defn>
+}
+
+/// The functions of one type for one trait.
+pub struct Impl {
+    pub at: Pos
+    pub path: str
+    pub ty: str
+    /// `adapt` takes their types from the trait.
+    pub ops: Vec<Defn>
+}
+
+/// What `open_types` makes from `deftrait` and `extend-type`.
+priv const TRAIT: str = "bloonk-trait"
+priv const IMPL: str = "bloonk-impl"
+
+/// The code of a function that the type of an earlier line of a REPL does not have, because the trait has changed.
+priv const MISSING: str = "bloonk-missing"
+
+/// The type parameter of the functions that a trait makes.
+priv const SELF: str = "Self_"
+
+/// The traits that each Blood file knows by their short names, as in `:derive`.
+priv const SHORT_TRAITS: [str; 4] = ["Eq", "Hash", "Ord", "Show"]
+
+/// The methods after the name of one trait in an `extend-type`.
+priv struct Group {
+    at: Pos
+    home: str
+    /// The full name of the trait.
+    path: str
+    ty: Form
+    /// The trait and the type with full names.
+    key: str
+    methods: Vec<Form>
+}
+
+/// `(price "doc" [self] :- i64 {:fails [..]} body ..)`
+priv struct Op {
+    at: Pos
+    name: str
+    doc: Vec<Form>
+    params: Vec<Form>
+    returns: Vec<Form>
+    options: Vec<Form>
+    body: Vec<Form>
+}
+
+priv fn traits_in(forms: Vec<Form>) -> Vec<Protocol> fails { Error } {
+    let home = read_head(forms)?.path
+    [Protocol { path: "${home}.${munge(type_word(f)?, f.at)?}", form: f.clone() } for f in forms if head_name(f) == "deftrait"]
+}
+
+/// The full names of the types with fields, variants or rules in a file.
+priv fn typed_in(forms: Vec<Form>) -> Vec<str> fails { Error } {
+    let home = read_head(forms)?.path
+    ["${home}.${munge(type_word(f)?, f.at)?}" for f in forms if ["defstruct", "defenum", "deftype"].any({ word => word == head_name(f) })]
+}
+
+/// The full name of the trait that `f` means after the type `ty`. `.None` for a protocol, and for a mistake that `protocol_name` tells.
+priv fn trait_path(t: Types, f: Form, ty: Form) -> Option<str> {
+    let .Sym(name) = f.kind else { return .None }
+    let full = (try full_name_in(t.head, name, f.at)).ok() ?? return .None
+    if full.starts_with("std.") || t.traits.any({ p => p.path == full }) { return .Some(full) }
+    if t.protocols.any({ p => p.path == full }) { return .None }
+    let is_far = name.contains("/") || name.contains(".") || referred(t.head.aliases, name) is .Some(_)
+    if !is_far && SHORT_TRAITS.any({ x => x == name }) { return .Some("std.${name}") }
+    if is_far && !is_plain_data(t, ty) && !t.homes.contains(home_of(full)) { .Some(full) } else { .None }
+}
+
+/// True for a record and for a name such as `String`, which protocols have.
+priv fn is_plain_data(t: Types, ty: Form) -> bool {
+    let .Sym(name) = ty.kind else { return ty.kind is .Nil }
+    kind_name(name) is .Some(_) || (try full_name_in(t.head, name, ty.at)).ok() is .Some(full) && t.records.contains(full)
+}
+
+/// `f` without its methods for traits.
+priv fn without_traits(t: Types, f: Form) -> Form {
+    let .List(xs) = f.kind else { return f.clone() }
+    if head_name(f) != "extend-type" || xs.len() < 2 { return f.clone() }
+    let out = [xs[0].clone(), xs[1].clone()].to_vec()
+    let is_out = false
+    for i in 2..xs.len() {
+        if !(xs[i].kind is .List(_)) { is_out = trait_path(t, xs[i], xs[1]) is .Some(_) }
+        if !is_out { out.push(xs[i].clone()) }
+    }
+    list(f.at, out)
+}
+
+/// The methods for traits in `f`.
+priv fn trait_groups(t: Types, f: Form) -> Vec<Group> fails { Error } {
+    let .List(xs) = f.kind else { return [] }
+    if head_name(f) != "extend-type" || xs.len() < 2 { return [] }
+    let out: Vec<Group> = []
+    let is_in = false
+    for i in 2..xs.len() {
+        if xs[i].kind is .List(_) {
+            if is_in { out[out.len() - 1].methods.push(with_short_name(xs[i])) }
+            continue
+        }
+        let found = trait_path(t, xs[i], xs[1])
+        is_in = found is .Some(_)
+        let .Some(path) = found else { continue }
+        check_typed(t, xs[1], path)?
+        let own = [last_part(x) for x in t.typed if home_of(x) == t.head.path]
+        let ty = fill(type_name(t.head.aliases, xs[1])?, own, ["${t.head.path}.${x}" for x in own])
+        if path.starts_with("std.") && is_of_blood(ty) {
+            fail problem(xs[1].at, "`${form_text(xs[1])}` and `${path}` are both from Blood, and one of the two must be yours: put the value into a `defstruct` of your own, or make a trait with `deftrait`")
+        }
+        out.push(Group { at: xs[i].at, home: t.head.path.clone(), key: "${path} ${ty}", path, ty: xs[1].clone(), methods: [] })
+    }
+    out
+}
+
+/// True for a type that each package has.
+priv fn is_of_blood(ty: str) -> bool {
+    let head = type_head(ty)
+    is_scalar(head) || head.starts_with("std.") || [UNIT, "str", "Vec", "Map", "Set", "Option", "Result", "Box"].any({ x => x == head })
+}
+
+/// The names of Java for plain data, and the types of Blood.
+priv const TYPE_PAIRS: [(str, str); 4] = [("String", "str"), ("Long", "i64"), ("Double", "f64"), ("Boolean", "bool")]
+
+/// A trait is for types, and `ty` can be plain data.
+priv fn check_typed(t: Types, ty: Form, path: str) fails { Error } {
+    if !is_plain_data(t, ty) { return }
+    let name = form_text(ty)
+    let what = "`${name}` is plain data, and `${bloonk.data.clojure_name(last_part(path))}` is a trait, which is for types"
+    for (kind, other) in TYPE_PAIRS { if kind == last_part(name) { fail problem(ty.at, "${what}: write `${other}`") } }
+    fail problem(ty.at, if kind_name(name) is .Some(_) { "${what}: `Val` is the type of all plain data" } else { "${what}: make the type with `defstruct`, or the trait with `defprotocol`" })
+}
+
+/// What to say when the trait `full` stands in the place of a protocol. `.None` for another name.
+priv fn for_types_only(t: Types, name: str, full: str) -> Option<str> {
+    if !t.traits.any({ p => p.path == full }) && !SHORT_TRAITS.any({ x => full == "std.${x}" }) { return .None }
+    .Some("`${name}` is a trait, which is for types, and works only as `(extend-type SomeType ${name} (method [x] ..))`. For plain data, such as records and `reify`, use a `defprotocol`")
+}
+
+priv const TRAIT_SHAPE: str = "write a function of a trait as `(name [self x :- type] :- type)`, and its default code after that"
+
+priv fn read_trait_op(f: Form) -> Op fails { Error } {
+    let .List(xs) = f.kind else { fail problem(f.at, TRAIT_SHAPE) }
+    if xs.len() < 2 { fail problem(f.at, TRAIT_SHAPE) }
+    let .Sym(name) = xs[0].kind else { fail problem(f.at, TRAIT_SHAPE) }
+    let i: u64 = 1
+    let doc: Vec<Form> = []
+    if xs[1].kind is .Text(_) && xs.len() > 2 {
+        doc.push(xs[1].clone())
+        i = 2
+    }
+    if !lists_of(xs, i).is_empty() { fail problem(f.at, "a function of a trait has one list of parameters: give the other one a name of its own") }
+    let .Vector(given) = xs[i].kind else { fail problem(xs[i].at, TRAIT_SHAPE) }
+    if given.any({ x => is_sym(x, "&") }) { fail problem(xs[i].at, "a function of a trait cannot have `& more`") }
+    let params = given.clone()
+    if params.is_empty() { fail problem(xs[i].at, "a function of a trait needs a first value, whose type picks the code") }
+    let first = type_at(params, 1)
+    if first.is_empty() {
+        params.insert(1, Form { at: params[0].at, kind: .Key("-") }) ?? ()
+        params.insert(2, sym(params[0].at, "Self")) ?? ()
+    } else if !is_sym(first[1], "Self") { fail problem(first[1].at, "the first value of a function of a trait is of the type itself: write only its name") }
+    // The calls that Bloonk writes need a name for each value.
+    for k in 0..params.len() { if is_sym(params[k], "_") { params[k] = sym(params[k].at, "bloonk-arg${k}") } }
+    i += 1
+    let returns = type_at(xs, i)
+    i += returns.len()
+    let options: Vec<Form> = []
+    // As in a `defn`, a map at the end is a value. But with these words it is meant for the trait.
+    if i < xs.len() && xs[i].kind is .Map(entries) && (i + 1 < xs.len() || !entries.is_empty() && entries[0].kind is .Key(k) && ["fails", "needs", "pre", "post"].any({ x => x == k })) {
+        if option_of(xs[i], "needs") is .Some(_) { fail problem(xs[i].at, NO_WORLD) }
+        check_options(xs[i], ["fails"])?
+        options.push(xs[i].clone())
+        i += 1
+    }
+    let body = [xs[k].clone() for k in i..xs.len()]
+    // The second list of a `defprotocol` looks the same.
+    if returns.is_empty() && options.is_empty() && body.len() > 0 && body[0].kind is .Vector(names) && !names.is_empty() && names.all({ x => x.kind is .Sym(_) }) {
+        fail problem(body[0].at, "a function of a trait has one list of parameters: give the other one a name of its own. For default code that gives this vector, write `(vector ..)`")
+    }
+    if body.len() == 1 && body[0].kind is .Text(_) && !(returns.len() == 2 && is_sym(returns[1], "str")) {
+        fail problem(body[0].at, "the doc of a function of a trait comes before its parameters: `(${name} \"doc\" [self])`")
+    }
+    Op { at: f.at, name: name.clone(), doc, params, returns, options, body }
+}
+
+priv fn trait_ops(f: Form) -> Vec<Op> fails { Error } {
+    let .List(xs) = f.kind else { return [] }
+    let out: Vec<Op> = []
+    for i in 2..xs.len() {
+        if i == 2 && xs[i].kind is .Text(_) { continue }
+        let op = read_trait_op(xs[i])?
+        if out.any({ o => o.name == op.name }) { fail problem(op.at, "this function is here twice") }
+        out.push(move op)
+    }
+    out
+}
+
+/// `f` with the type parameter in place of `Self`.
+priv fn with_self(f: Form) -> Form {
+    if is_quoted(f) { return f.clone() }
+    let kind: Kind = match f.kind {
+        .Sym(name) if name == "Self" => .Sym(SELF),
+        .List(xs) => .List([with_self(x) for x in xs]),
+        .Vector(xs) => .Vector([with_self(x) for x in xs]),
+        .Map(xs) => .Map([with_self(x) for x in xs]),
+        .Set(xs) => .Set([with_self(x) for x in xs]),
+        _ => f.kind.clone(),
+    }
+    Form { at: f.at, kind }
+}
+
+/// The names in `params`, with no types.
+priv fn bare_params(params: Vec<Form>) -> Vec<Form> {
+    let out: Vec<Form> = []
+    let i: u64 = 0
+    while i < params.len() {
+        out.push(params[i].clone())
+        i += 1 + type_at(params, i + 1).len()
+    }
+    out
+}
+
+/// `params` as the values of a call. A `(move x)` moves at its last use.
+priv fn passed_on(params: Vec<Form>) -> Vec<Form> { [if p.kind is .List(xs) && xs.len() == 2 && is_sym(xs[0], "move") { xs[1].clone() } else { p.clone() } for p in bare_params(params)] }
+
+priv fn default_name(name: str) -> str { "${name}-by-default" }
+
+/// The trait with no code, and the functions that it makes.
+priv fn trait_forms(f: Form) -> Vec<Form> fails { Error } {
+    let .List(xs) = f.kind else { return [] }
+    let name = type_word(f)?
+    let bare = [sym(f.at, TRAIT), xs[1].clone()].to_vec()
+    if xs.len() > 2 && xs[2].kind is .Text(_) { bare.push(xs[2].clone()) }
+    let made: Vec<Form> = []
+    for o in trait_ops(f)? {
+        let at = o.at
+        let params = Form { at, kind: .Vector(o.params.clone()) }
+        bare.push(list(at, both(both(both([sym(at, o.name)], o.doc), [params.clone()]), both(o.returns, o.options))))
+        let options: Vec<Form> = [Form { at, kind: .Key("types") }, Form { at, kind: .Vector([list(at, [sym(at, SELF), sym(at, name)])]) }]
+        for x in o.options { if x.kind is .Map(entries) { options.append_move(entries.clone()) } }
+        let head = both(both([with_self(params)].to_vec(), [with_self(x) for x in o.returns]), [Form { at, kind: .Map(options) }])
+        made.push(list(at, both(both([sym(at, "defn"), sym(at, o.name)], o.doc), both(head, [joined_list(at, [sym(at, "${name}/${o.name}")], passed_on(o.params))]))))
+        if !o.body.is_empty() { made.push(list(at, both(both([sym(at, "defn"), sym(at, default_name(o.name))], head), [with_self(x) for x in o.body]))) }
+    }
+    both([list(f.at, bare)], made)
+}
+
+/// The functions of the traits in the `extend-type` `f`, with a call of the default code for each one that is not there. A later one
+/// for the same type and trait takes the place of this one, as for protocols.
+priv fn impl_forms(w: World, t: Types, f: Form) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    for g in trait_groups(t, f)? {
+        let is_last = true
+        for x in w.impls { if x.key == g.key { is_last = x.home == g.home && x.at == g.at } }
+        if !is_last { continue }
+        let methods = g.methods.clone()
+        if find_trait(t, g.path) is .Some(form) {
+            let ops = trait_ops(form)?
+            let home = home_of(g.path)
+            check_group(g, ops, last_part(g.path))?
+            for o in ops {
+                if methods.any({ m => head_name(m) == o.name }) { continue }
+                let code = joined_list(g.at, [sym(g.at, called_from(w, t.head.path, home, default_name(o.name)))], [with_place(x, g.at) for x in passed_on(o.params)])
+                methods.push(list(g.at, [sym(g.at, o.name), Form { at: g.at, kind: .Vector([with_place(x, g.at) for x in bare_params(o.params)]) }, code]))
+            }
+        }
+        let path = if home_of(g.path) == t.head.path { last_part(g.path) } else { g.path.clone() }
+        out.push(joined_list(g.at, [sym(g.at, IMPL), g.ty.clone(), sym(g.at, path)], methods))
+    }
+    out
+}
+
+/// A name or a `(mut name)` from another file.
+priv fn with_place(f: Form, at: Pos) -> Form { if f.kind is .List(xs) { list(at, [with_place(x, at) for x in xs]) } else { Form { at, kind: f.kind.clone() } } }
+
+priv fn find_trait(t: Types, path: str) -> Option<Form> {
+    for p in t.traits { if p.path == path { return .Some(p.form.clone()) } }
+    .None
+}
+
+/// The methods of `g` must be the functions of its trait.
+priv fn check_group(g: Group, ops: Vec<Op>, name: str) fails { Error } {
+    for m in g.methods {
+        let found = [o.clone() for o in ops if o.name == head_name(m)]
+        if found.is_empty() { fail problem(m.at, "the trait `${name}` has no function `${head_name(m)}`") }
+        let (n, want) = (method_count(m)?, bare_params(found[0].params).len())
+        if n != want { fail problem(m.at, "`${head_name(m)}` of `${name}` takes ${want} value${if want == 1 { "" } else { "s" }}, and not ${n}") }
+    }
+    let gone = ["`${o.name}`" for o in ops if o.body.is_empty() && !g.methods.any({ m => head_name(m) == o.name })]
+    if !gone.is_empty() { fail problem(g.at, "`${form_text(g.ty)}` needs ${std.text.join(gone, ", ")} of `${name}` too: the trait has no default code for ${if gone.len() == 1 { "it" } else { "them" }}") }
+}
+
+priv fn method_count(m: Form) -> u64 fails { Error } {
+    if m.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Vector(params) { return bare_params(params).len() }
+    fail problem(m.at, METHOD_SHAPE)
+}
+
+priv const METHOD_SHAPE: str = "write a function of a trait here as `(name [x] body ..)`, with one list of parameters"
+
+/// The `extend-type` `f` from an earlier line of a REPL, for the trait of now: without the methods that do not fit any more, and with a
+/// stop for the ones that it has no code for.
+priv fn fitting_traits(t: Types, f: Form) -> Form fails { Error } {
+    let groups = (try trait_groups(t, f)).ok() ?? return f.clone()
+    if groups.is_empty() { return f.clone() }
+    let .List(xs) = without_traits(t, f).kind else { return f.clone() }
+    let out = xs.clone()
+    for g in groups {
+        out.push(sym(g.at, g.path))
+        let .Some(form) = find_trait(t, g.path) else { out.append_move(g.methods.clone()); continue }
+        for o in trait_ops(form)? {
+            let same = [m.clone() for m in g.methods if head_name(m) == o.name && (try method_count(m)).ok() == Option.Some(bare_params(o.params).len())]
+            if !same.is_empty() { out.append_move(same) } else if o.body.is_empty() {
+                out.push(list(g.at, [sym(g.at, o.name), Form { at: g.at, kind: .Vector([with_place(x, g.at) for x in bare_params(o.params)]) }, sym(g.at, MISSING)]))
+            }
+        }
+    }
+    list(f.at, out)
+}
+
+priv fn tell_missing(forms: Vec<Form>) needs { std.sys.Stdio } { for note in missing_notes(forms) { std.sys.Stdio.eprintln(note) } }
+
+/// A note for each function that a type of an earlier line does not have any more.
+priv fn missing_notes(forms: Vec<Form>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in forms {
+        let .List(xs) = f.kind else { continue }
+        if head_name(f) != IMPL { continue }
+        let gone = ["`${head_name(x)}`" for x in xs if x.kind is .List(ys) && is_sym(ys[ys.len() - 1], MISSING)]
+        if !gone.is_empty() { out.push("bloonk: `${form_text(xs[1])}` has no ${std.text.join(gone, ", ")} of the new `${last_part(form_text(xs[2]))}`, and a call of it stops the program: send its `extend-type` again") }
+    }
+    out
+}
+
+/// `Self` is a word of Blood, so `type_name` gives another spelling.
+priv fn self_type(ty: str) -> str { fill(ty, ["r#Self"], ["Self"]) }
+
+priv fn analyze_trait(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
+    let .Sym(name) = parts[1].kind else { fail problem(at, "this must be a name") }
+    let i: u64 = 2
+    let doc = if parts.len() > 2 && parts[2].kind is .Text(text) { i = 3; text.clone() } else { "" }
+    let ops: Vec<Defn> = []
+    for k in i..parts.len() {
+        let op = read_op(mut s, parts[k])?
+        ops.push(Defn { params: [Param { ty: self_type(p.ty), ..p.clone() } for p in op.params], returns: self_type(op.returns), ..op })
+    }
+    Item.Trait(Trait { at, name: munge(name, parts[1].at)?, doc, ops })
+}
+
+/// `(bloonk-impl Item Priced (price [x] ..) ..)`
+priv fn analyze_impl(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
+    if parts.len() < 3 { fail problem(at, "names that start with `bloonk-` are kept for the compiler") }
+    let ops: Vec<Defn> = []
+    for i in 3..parts.len() {
+        let op = impl_op(mut s, parts[i])?
+        if ops.any({ o => o.name == op.name }) { fail problem(op.at, "this function is here twice") }
+        ops.push(move op)
+    }
+    Item.Impl(Impl { at, path: type_name(s.aliases, parts[2])?, ty: type_name(s.aliases, parts[1])?, ops })
+}
+
+/// Like `layer_op`, and a `recur` can go back to its start.
+priv fn impl_op(mut s: Scope, f: Form) -> Defn fails { Error } {
+    let .List(xs) = f.kind else { fail problem(f.at, METHOD_SHAPE) }
+    if xs.len() < 2 { fail problem(f.at, METHOD_SHAPE) }
+    let .Sym(name) = xs[0].kind else { fail problem(f.at, METHOD_SHAPE) }
+    let .Vector(forms) = xs[1].kind else { fail problem(xs[1].at, METHOD_SHAPE) }
+    let hint = "the trait has the types already: write only the names here"
+    for x in forms { if x.kind is .Key(_) { fail problem(x.at, hint) } }
+    if xs.len() > 2 && xs[2].kind is .Key(k) && k == "-" { fail problem(xs[2].at, hint) }
+    if xs.len() > 3 && xs[2].kind is .Map(_) { fail problem(xs[2].at, "the options of a function of a trait, such as `{:fails [..]}`, stand in the trait") }
+    let kept = s.locals.len()
+    let opened = open_params(mut s, forms)?
+    if opened.has_rest { fail problem(xs[1].at, "a function of a trait cannot have `& more`") }
+    // Only such a parameter, and the loop of a `recur`, has no type here.
+    let params = [Param { ty: "", ..p.clone() } for p in analyze_params(mut s, opened.params)?]
+    s.target = .Some(params.len())
+    s.recurs_to_fn = false
+    let body = inner_frame(mut s, { mut s => try {
+        let code = if is_sym(xs[xs.len() - 1], MISSING) { Node { at: f.at, expr: .Code("assert false") } } else { sequence(mut s, f.at, open_body(f.at, opened.lets, xs, 2), 0, true)? }
+        if s.recurs_to_fn {
+            name_all(mut s, mut params)
+            loop_over(f.at, params, code)
+        } else { code }
+    } })?
+    s.locals.truncate(kept)
+    Defn {
+        at: f.at, name: munge(name, xs[0].at)?, doc: "", types: [], params: move params, returns: "",
+        needs: [], fails: [], pre: [], post: [], body: move body,
+    }
+}
+
+/// The signature of each function of `t`, for calls from its own file.
+priv fn trait_signatures(ns: str, t: Trait) -> Vec<Signature> {
+    [Signature {
+        path: "${ns}.${t.name}.${o.name}", generics: ["Self"], modes: [p.mode for p in o.params], types: [p.ty.clone() for p in o.params],
+        returns: o.returns.clone(), needs: [], fails: o.fails.clone(), has_rest: false,
+    } for o in t.ops]
+}
+
+priv fn adapt_impl(mut a: Adapter, v: Impl) -> Impl {
+    if find_type(a, v.ty) is .Some(def) && def.is_linear && !v.path.starts_with("std.") { fault(mut a, v.at, "a value of `${v.ty}` must be closed once, and the functions of a trait make copies: use normal functions for a `:linear` type") }
+    Impl { ops: [adapt_impl_op(mut a, v, o) for o in v.ops], ..v.clone() }
+}
+
+/// `adapt_item`, which tells the user of default code to add `:needs`. A trait cannot have it.
+priv fn adapt_any(mut a: Adapter, item: Item) -> Item {
+    let is_first = a.problem is .None
+    let out = adapt_item(mut a, item)
+    if is_first && item is .Fn(d) && d.types.any({ x => x.name == SELF }) && !a.needs.is_empty() { a.problem = .Some(problem(d.at, no_world(d.name[..d.name.rfind("_by_default") ?? d.name.len()], a.needs))) }
+    out
+}
+
+priv fn no_world(name: str, needs: Vec<str>) -> str { "`${bloonk.data.clojure_name(name.replace("r#", ""))}` uses ${std.text.join(["`${x}`" for x in needs], ", ")}, and ${NO_WORLD}" }
+
+priv const NO_WORLD: str = "a function of a trait cannot use the outside world: use a `defservice` for that, or give it the values that it needs"
+
+/// One function of a type, with the types from the trait.
+priv fn adapt_impl_op(mut a: Adapter, v: Impl, o: Defn) -> Defn {
+    let name = bloonk.data.clojure_name(o.name.replace("r#", ""))
+    let .Some(f) = find_function(mut a, "${v.path}.${o.name}", a.ns) else {
+        let home = find_path(mut a, candidates(v.path, a.ns)) ?? ""
+        fault(mut a, o.at, if (a.known.lookup(home) ?? "").contains("trait ") { "the trait `${home}` has no function `${name}`" } else {
+            "there is no trait `${v.path}`. A trait is from a `deftrait` or from Blood code. A protocol is from a `defprotocol` in a file of the `:require`, and only for plain data"
+        })
+        return o.clone()
+    }
+    if f.types.len() != o.params.len() {
+        fault(mut a, o.at, "`${name}` of `${v.path}` takes ${f.types.len()} value${if f.types.len() == 1 { "" } else { "s" }}, and not ${o.params.len()}")
+        return o.clone()
+    }
+    let is_own = is_own_function(a, f)
+    a.locals = []
+    let params: Vec<Param> = []
+    for i in 0..o.params.len() {
+        let ty = fill(if is_own { f.types[i].clone() } else { absolute(mut a, f.types[i], f.path, ["Self"]) }, ["Self"], [v.ty.clone()])
+        let mode = f.modes[i]
+        a.locals.push(Local { name: o.params[i].name.clone(), is_borrowed: !(mode is .Take), can_change: !(mode is .Borrow), ty: .Some(ty.clone()) })
+        params.push(Param { ty, mode, ..o.params[i].clone() })
+    }
+    let returns = fill(if is_own { f.returns.clone() } else { absolute(mut a, f.returns, f.path, ["Self"]) }, ["Self"], [v.ty.clone()])
+    a.needs = []
+    a.fails = []
+    a.hub = hub_of(a.locals)
+    a.store = store_of(a.locals)
+    let is_unit = returns == UNIT
+    let body = own_slot(mut a, with_loop_types(o.body, params), if is_unit { .None } else { .Some(returns.clone()) }, if is_unit { .Drop } else { .Keep }, [])
+    if !a.needs.is_empty() { fault(mut a, o.at, no_world(o.name, a.needs)) }
+    let allowed = [row_name(mut a, x, f) for x in f.fails]
+    let missing = without_all(a.fails, allowed)
+    if !missing.is_empty() {
+        fault(mut a, o.at, "this can fail with ${std.text.join(["`${x}`" for x in missing], ", ")}, and `${name}` of the trait cannot: write `{:fails [${std.text.join(join_names(allowed, missing), " ")}]}` after its types in `${v.path}`, or `catch` the failure here")
+    }
+    Defn { params, returns, fails: allowed, body, ..o.clone() }
+}
+
+/// `n` with the types of `params` in the loop that `impl_op` made for a `recur`.
+priv fn with_loop_types(n: Node, params: Vec<Param>) -> Node {
+    match n.expr {
+        .Loop { bindings, body } if !bindings.is_empty() && bindings[0].ty == Option.Some("") =>
+            Node { at: n.at, expr: .Loop { bindings: [Binding { ty: .Some(params[i].ty.clone()), ..bindings[i].clone() } for i in 0..bindings.len()], body: body.clone() } },
+        .Frame { has_go, body } => Node { at: n.at, expr: .Frame { has_go, body: with_loop_types(body, params) } },
+        .Store(body) => Node { at: n.at, expr: .Store(with_loop_types(body, params)) },
+        _ => n.clone(),
+    }
+}
+
+/// `(Vec i64)` for `Vec<i64>`, and `Val` for its full name.
+priv fn lisp_type(ty: str) -> str {
+    if ty == VAL { return "Val" }
+    let args = type_args(ty)
+    let head = bloonk.data.clojure_name(type_head(ty))
+    if args.is_empty() { head } else { "(${head} ${std.text.join([lisp_type(x) for x in args], " ")})" }
+}
+
+/// What Blood says about traits, with the forms of Bloonk.
+priv fn with_trait_words(output: str) -> str {
+    let out = ""
+    for l in output.lines() {
+        let at = l.find(" for ") ?? l.len()
+        out.push(if l.starts_with(HINT_IMPL) && at < l.len() {
+            let path = bloonk.data.clojure_name(l[HINT_IMPL.len()..at].clone())
+            let ty = lisp_type(l[at + " for ".len()..l.find(" { ...") ?? l.len()])
+            if ty == "()" { "  hint: this is `nil`, which has no trait: give the function a value" } else if ty == "Val" { "  hint: this is plain data, and `${path}` is for types: give the value its type, such as `(let [x :- SomeType x] ..)`, or `(def x :- SomeType ..)` in a REPL" } else { "  hint: write `(extend-type ${ty} ${path} ..)`" }
+        } else if l.starts_with("${HINT_BOUND}${SELF}: ") {
+            "  hint: default code knows only that the type has this trait: use the functions of the trait, or write this code in each `extend-type`"
+        } else if l.starts_with(HINT_BOUND) {
+            let words = l[HINT_BOUND.len()..l.find("` bound") ?? l.len()].clone().split(": ")
+            "  hint: write `{:types [(${words[0]} ${bloonk.data.clojure_name(words[words.len() - 1])})]}`"
+        } else { l })
+        out.push("\n")
+    }
+    if out.contains("unbound_name: ${SELF} ") || out.lines().any({ l => l.contains("unknown_field") && l.contains("_by_default)") }) { out.push("bloonk: default code knows only that the type has its trait, so it cannot read or change a field: write this code in each `extend-type`\n") }
+    if out.contains("rejected orphan_impl") { out.push("bloonk: in an `extend-type`, the trait or the type must be of this package: put the value into a `defstruct` of your own, or make a trait with `deftrait`\n") }
+    if out.contains("impl is missing required method") { out.push("bloonk: an `extend-type` needs each function of a trait from Blood that has no code there\n") }
+    if out.lines().any({ l => l.contains("overlapping_impl") || l.contains("ambiguous_impl") || is_trait_twice(l) }) { out.push("bloonk: a type has each trait only once: from its `:derive`, from an `extend-type`, or from Blood code\n") }
+    out
+}
+
+/// True for two definitions of `a.Show_for_Item`, as Blood calls the code of a type for a trait. A method of a protocol is `a.show_for_Item`.
+priv fn is_trait_twice(l: str) -> bool {
+    let start = l[..l.find("_for_") ?? 0].clone()
+    l.contains("duplicate_definition") && is_upper(last_part(start.replace("`", ".")))
+}
+
+priv const HINT_IMPL: str = "  hint: write `impl "
+priv const HINT_BOUND: str = "  hint: add a `"
+
+priv fn emit_trait(mut w: Writer, t: Trait) {
+    enter(mut w, t.at)
+    emit_doc(mut w, t.doc)
+    put(mut w, "pub trait ${t.name} {")
+    w.indent += 1
+    for o in t.ops { emit_op(mut w, o) }
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+    leave(mut w)
+}
+
+priv fn emit_impl(mut w: Writer, v: Impl) {
+    enter(mut w, v.at)
+    put(mut w, "impl ${v.path} for ${v.ty} {")
+    w.indent += 1
+    for o in v.ops {
+        emit_op(mut w, o)
+        put(mut w, " ")
+        block(mut w, o.body, if o.returns == UNIT { .Drop } else { .Value })
+    }
+    w.indent -= 1
+    start_line(mut w)
+    put(mut w, "}")
+    leave(mut w)
+}

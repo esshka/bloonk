@@ -343,6 +343,28 @@ priv fn own_try(mut a: Adapter, body: Node, catches: Vec<Catch>, ty: Option<str>
     .Handled { body: move new_body, arms: move arms, passes_on }
 }
 
+/// `n` for a place that needs a value. In Blood, a block that only throws has no type. So this one seems to have another way, and the code
+/// around it is still checked.
+priv fn as_value(move n: Node) -> Node {
+    if !gives_no_type(n) { return n }
+    let name = "bloonk_thrown"
+    let init = Node { at: n.at, expr: .If { cond: Node { at: n.at, expr: .Bool(true) }, yes: n.clone(), no: Node { at: n.at, expr: .Unit } } }
+    let value = Binding { at: n.at, name: name.clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: move init }
+    Node { at: n.at, expr: .Let { bindings: [move value], body: name_node(n.at, name) } }
+}
+
+/// Also for `(when x (throw ..))`, which throws or gives `nil`.
+priv fn gives_no_type(n: Node) -> bool {
+    always_fails(n) || n.expr is .If { yes, no, .. } && (always_fails(yes) && no.expr is .Unit || yes.expr is .Unit && always_fails(no))
+}
+
+/// The same for all but the last `rest` ones.
+priv fn as_values(move xs: Vec<Node>, rest: u64 = 0) -> Vec<Node> {
+    let out = xs
+    for i in 0..std.u64.saturating_sub(out.len(), rest) { if gives_no_type(out[i]) { out[i] = as_value(out[i].clone()) } }
+    out
+}
+
 /// `body`, and then `step` in each case.
 priv fn own_finally(mut a: Adapter, at: Pos, step: Node, body: Node, ty: Option<str>, end: Want, live: Vec<str>) -> Expr {
     let before = std.mem.replace(mut a.fails, [])
@@ -367,8 +389,9 @@ priv fn own_finally(mut a: Adapter, at: Pos, step: Node, body: Node, ty: Option<
 priv fn always_fails(n: Node) -> bool {
     match n.expr {
         .Fail(_) => true,
-        .Do(xs) => always_fails(xs[xs.len() - 1]),
-        .Let { body, .. } | .Loop { body, .. } | .Provide { body, .. } | .Frame { body, .. } | .Sync(body) | .Store(body) => always_fails(body),
+        .Do(xs) => xs.any({ x => always_fails(x) }),
+        .Let { bindings, body } | .Loop { bindings, body } => bindings.any({ b => always_fails(b.init) }) || always_fails(body),
+        .Provide { body, .. } | .Frame { body, .. } | .Sync(body) | .Store(body) => always_fails(body),
         .If { yes, no, .. } | .IfSome { yes, no, .. } => always_fails(yes) && always_fails(no),
         .Match { arms, .. } => arms.all({ m => always_fails(m.body) }),
         .Try { body, catches } => always_fails(body) && catches.all({ c => always_fails(c.body) }),

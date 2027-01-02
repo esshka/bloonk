@@ -160,6 +160,12 @@ priv fn names_of(f: Form) -> Vec<Named> {
             }
             out
         },
+        "deftrait" => {
+            let ops = (try trait_ops(f)).ok() ?? []
+            both([Named { kind: "class", ..own.clone() }].to_vec(), [with_lists(Named {
+                name: o.name.clone(), doc: if !o.doc.is_empty() && o.doc[0].kind is .Text(t) { t.clone() } else { "" }, line: o.at.line.to_u64(), column: o.at.col.to_u64(), ..own.clone()
+            }, [both(both([Form { at: o.at, kind: .Vector(o.params.clone()) }], o.returns), o.options)]) for o in ops])
+        },
         "defrecord" => {
             let fields: str = if from < xs.len() { bare_list(xs[from]) } else { "[]" }
             [Named { kind: "class", doc: "A record with the fields `${fields}`.", ..own.clone() }, Named { name: "->${name}", lists: [fields.clone()], doc: "Makes a `${name}` from the values of its fields.", ..own.clone() },

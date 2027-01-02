@@ -241,13 +241,18 @@ priv fn runtime_signature(path: str) -> str {
         "one_flow" => "pub fn one_flow(_to: Val, xf: Val, xs: Val, _place: str) -> Val fails { Bad }",
         "work" => "pub fn work(c: Chan, move turn: Val, place: str) -> Val fails { Bad }",
         "break_flow" => "pub fn break_flow(c: Chan, e: Bad)",
+        "Book" => "pub struct Book",
+        "steps_around" => "pub fn steps_around() -> Option<u64> fails { Bad }",
+        "task_turn" => "pub fn task_turn() -> u64",
+        "begin_task_turn" => "pub fn begin_task_turn(turn: u64)",
+        "end_task_turn" => "pub fn end_task_turn(turn: u64)",
         "Code" => "pub struct Code",
         "Group" => "pub enum Group",
         "Step" => "pub enum Step",
         "Traffic" => "pub enum Traffic",
         "failure_in" => "pub fn failure_in(v: Val) -> Bad",
         "play_main" => "pub fn play_main(files: Vec<Vec<Code>>, main: str, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>) fails { Bad }",
-        "play" => "pub fn play(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, f: Val, args: Vec<Val>, mut out: str, limit: Option<u64> = .None) -> Val fails { Bad }",
+        "play" => "pub fn play(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, f: Val, args: Vec<Val>, mut out: str) -> Val fails { Bad }",
         "end_machine" => "pub fn end_machine(move m: Machine)",
         "failure_value" => "pub fn failure_value(e: Bad) -> Val",
         "code_name" => "pub fn code_name(codes: Vec<Code>, v: Val) -> Option<str>",
@@ -1514,13 +1519,16 @@ priv struct Scope {
 
 priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.clone() } }
 
-/// `others` are the functions with more than one list of parameters in the other files. `limit` is for code that nobody trusts.
-pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = [], limit: Option<u64> = .None) -> Module fails { Error } {
+/// The same for code that nobody trusts. `left` is how much work it can be, and then how much is left, also after a failure.
+priv fn analyze_within(whole: Vec<Form>, others: Vec<Lists>, mut left: Option<u64>) -> Module fails { Error } {
     let head = read_head(whole)?
     let (forms, lists) = split_lists(head.path, open_alone(whole)?)?
     let top: Vec<Bound> = []
+    let values: Vec<str> = []
     for i in 1..forms.len() {
+        if head_name(forms[i]) == IMPL { continue }
         let bound = top_name(forms[i])?
+        if head_name(forms[i]) == VALUE { values.push(bound.name.clone()) }
         check_free(top, bound, forms[i].at, "this file")?
         if referred(head.aliases, bound.name) is .Some(_) { fail problem(forms[i].at, "`${bound.name}` is in the `:refer` of this file already") }
         if bound.name == "Chan" && head.needed.contains(ASYNC) { fail problem(forms[i].at, "`Chan` is the type of a channel in this file: use a different name") }
@@ -1537,9 +1545,7 @@ pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = [], limit: Option<u64> = .
     if top.any({ b => b.name == "self" }) && !head.aliases.any({ a => a.name == "self" }) { head.aliases.push(Alias { name: "self", out: "${head.path}.r#self", is_name: true }) }
     let macros = macro_names(forms)?
     for a in head.aliases { if a.is_name && !library_macro(head.aliases, a.name).is_empty() { macros.push(a.name.clone()) } }
-    let values = [top[i - 1].name.clone() for i in 1..forms.len() if head_name(forms[i]) == VALUE]
     let items: Vec<Item> = []
-    let left = limit
     for i in 1..forms.len() {
         if head_name(forms[i]) == "defmacro" { continue }
         let form = expand(forms[i])?
@@ -1553,8 +1559,9 @@ pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = [], limit: Option<u64> = .
         let .Sym(kind) = parts[0].kind else { continue }
         match kind {
             "defn" => {
-                items.push(analyze_fn(mut s, form.at, parts)?)
+                let made = try analyze_fn(mut s, form.at, parts)
                 left = s.left
+                items.push(made?)
             },
             _ if kind == VALUE => items.push(analyze_value(s, form.at, parts)?),
             "deftest" => items.push(analyze_test(mut s, form.at, parts)?),
@@ -1562,6 +1569,8 @@ pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = [], limit: Option<u64> = .
             "defproperty" => items.append_move(analyze_property(s, form.at, parts)?),
             "defservice" => items.push(analyze_service(mut s, form.at, parts)?),
             "deflayer" => items.push(analyze_layer(mut s, form.at, parts)?),
+            _ if kind == TRAIT => items.push(analyze_trait(mut s, form.at, parts)?),
+            _ if kind == IMPL => items.push(analyze_impl(mut s, form.at, parts)?),
             _ => items.push(.Type(analyze_type(mut s, form.at, kind, parts)?)),
         }
     }
@@ -1572,11 +1581,11 @@ priv fn is_sym(f: Form, name: str) -> bool { f.kind is .Sym(s) && s == name }
 
 /// The name that a top-level form defines. A Blood test keeps its name as plain text.
 priv fn top_name(f: Form) -> Bound fails { Error } {
-    let only = "only `defn`, `defmulti`, `defmethod`, `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `derive`, `underive`, `prefer-method`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `defproperty` and `defmodel` can be at the top level for now"
+    let only = "only `defn`, `defmulti`, `defmethod`, `defprotocol`, `defrecord`, `extend-type`, `extend-protocol`, `derive`, `underive`, `prefer-method`, `defmacro`, `deftest`, `defstruct`, `defenum`, `deftype`, `defservice`, `deflayer`, `deftrait`, `defproperty` and `defmodel` can be at the top level for now"
     let .List(parts) = f.kind else { fail problem(f.at, only) }
     if parts.is_empty() { fail problem(f.at, only) }
     let .Sym(kind) = parts[0].kind else { fail problem(f.at, only) }
-    let is_type = kind == "defstruct" || kind == "defenum" || kind == "deftype" || kind == "defservice" || kind == "deflayer"
+    let is_type = kind == "defstruct" || kind == "defenum" || kind == "deftype" || kind == "defservice" || kind == "deflayer" || kind == TRAIT
     let is_value = kind == "defn" || kind == "deftest" || kind == "defproperty" || kind == "defmodel" || kind == "defmacro" || kind == VALUE
     if !is_type && !is_value { fail problem(f.at, only) }
     if parts.len() < 2 { fail problem(f.at, "this form needs a name") }
@@ -1752,7 +1761,7 @@ priv fn bind(mut s: Scope, name: str, at: Pos) -> str fails { Error } {
 /// The Blood spelling of a name that the user makes.
 priv fn binder(name: str, at: Pos) -> str fails { Error } {
     if is_form(name) { fail problem(at, "`${name}` is a built-in form: use a different name") }
-    if name == TABLE || name == REST || name == LINE || name == NAMES || name.starts_with("bloonk-part") || name.starts_with("bloonk-arg") { return munge(name, at)? }
+    if name == TABLE || name == REST || name == LINE || name == NAMES || name.starts_with("bloonk-part") || name.starts_with("bloonk-chain") || name.starts_with("bloonk-arg") { return munge(name, at)? }
     if name.starts_with("bloonk_") || name.starts_with("bloonk-") {
         fail problem(at, "names that start with `bloonk-` are kept for the compiler")
     }
@@ -1868,23 +1877,23 @@ priv fn node_of(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
             .Name(resolve(s, name, at)?)
         },
         .Key(name) => .Key(name.clone()),
-        .Vector(xs) => .Vector(nodes(mut s, xs, 0)?),
-        .Map(xs) => .Table(nodes(mut s, xs, 0)?),
-        .Set(xs) => return call(at, "bloonk.data.set_from", [Node { at, expr: .Vector(nodes(mut s, xs, 0)?) }]),
+        .Vector(xs) => .Vector(values(mut s, xs, 0)?),
+        .Map(xs) => .Table(values(mut s, xs, 0)?),
+        .Set(xs) => return call(at, "bloonk.data.set_from", [Node { at, expr: .Vector(values(mut s, xs, 0)?) }]),
         .List(items) => {
             if items.is_empty() { return quoted_node(f) }
             match items[0].kind {
                 .Sym(head) => analyze_list(mut s, at, head, items, tail)?,
                 .Key(field) => {
                     if items.len() != 2 && items.len() != 3 { fail problem(at, "`:${field}` takes a struct or a map, and maybe a value for when nothing is there") }
-                    let base = node(mut s, items[1], false)?
+                    let base = as_value(node(mut s, items[1], false)?)
                     if items.len() == 3 {
-                        .Core { name: "get", args: [move base, Node { at, expr: .Key(field.clone()) }, node(mut s, items[2], false)?] }
+                        .Core { name: "get", args: [move base, Node { at, expr: .Key(field.clone()) }, as_value(node(mut s, items[2], false)?)] }
                     } else {
                         .Field { base: move base, name: field_name(field), key: field.clone() }
                     }
                 },
-                .List(_) | .Vector(_) | .Map(_) | .Set(_) => .Core { name: "call", args: nodes(mut s, items, 0)? },
+                .List(_) | .Vector(_) | .Map(_) | .Set(_) => .Core { name: "call", args: values(mut s, items, 0)? },
                 _ => fail problem(items[0].at, "this is not a function"),
             }
         },
@@ -1910,6 +1919,9 @@ priv fn nodes(mut s: Scope, forms: Vec<Form>, from: u64) -> Vec<Node> fails { Er
     for i in from..forms.len() { out.push(node(mut s, forms[i], false)?) }
     out
 }
+
+/// The same, for places that need a value.
+priv fn values(mut s: Scope, forms: Vec<Form>, from: u64) -> Vec<Node> fails { Error } { as_values(nodes(mut s, forms, from)?) }
 
 priv fn arguments(mut s: Scope, items: Vec<Form>) -> Vec<Node> fails { Error } { nodes(mut s, items, 1)? }
 
@@ -1963,7 +1975,7 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
             return quoted_node(items[1]).expr
         },
         "unquote" | "unquote-splicing" => fail problem(at, "`~` works only inside a `` ` ``"),
-        "ns" | "defn" | "defmulti" | "defmethod" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" => fail problem(at, "`${head}` can only be at the top level"),
+        "ns" | "defn" | "defmulti" | "defmethod" | "defmacro" | "deftest" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" | "deftrait" => fail problem(at, "`${head}` can only be at the top level"),
         "instance?" | "satisfies?" => fail problem(at, "`${head}` takes the name of a type and a value"),
         "&" => fail problem(at, "`&` is not a function"),
         _ if head.starts_with("bloonk.data/pull") => return pulled(mut s, at, head, items)?,
@@ -1987,25 +1999,29 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
     if n == 1 && is_type_path(head) && items[1].kind is .Map(entries) {
         return .Build { path: resolve(s, head, items[0].at)?, fields: field_inits(mut s, entries, 0)?, base: [] }
     }
-    if is_value(s, head) { return .Core { name: "call", args: nodes(mut s, items, 0)? } }
+    if is_value(s, head) { return .Core { name: "call", args: values(mut s, items, 0)? } }
     if built_in(s, head) is .Some(head) {
+        if short_chains(mut s, at, head, items)? is .Some(f) { return node(mut s, f, tail)?.expr }
         if tail && n > 0 && (head == "and" || head == "or") && goes_back(items[n]) { return node(mut s, last_apart(mut s, at, items), true)?.expr }
+        if head == "format" && with_short_ints(at, items, { w => !is_free_name(s, w) }) is .Some(f) { return node(mut s, f, false)?.expr }
         if ref_form(mut s, at, head, items)? is .Some(expr) { return expr }
         if collection(mut s, at, head, items)? is .Some(expr) { return expr }
         if operator(mut s, at, head, items)? is .Some(expr) { return expr }
         if head == "throw" {
             if n != 1 { fail problem(at, "`throw` takes one failure, such as `(ex-info \"what is wrong\" {})`") }
-            return .Fail(node(mut s, items[1], false)?)
+            let failure = node(mut s, items[1], false)?
+            return if always_fails(failure) { failure.expr } else { .Fail(move failure) }
         }
         if is_effect(at, head, items) { fail problem(at, "`${head}` works only in code that a `sandbox` runs, and on the web page") }
         if is_core(head) {
-            let args = Node { at, expr: .Vector(still_arguments(mut s, items)?) }
+            let args = Node { at, expr: .Vector(as_values(still_arguments(mut s, items)?)) }
             return .Call { target: "bloonk.data.run", args: [Node { at, expr: .Text(head.clone()) }, move args] }
         }
-        if core_path(head) is .Some(path) { return .Call { target: path, args: arguments(mut s, items)? } }
+        if core_path(head) is .Some(path) { return .Call { target: path, args: values(mut s, items, 1)? } }
     }
     let target = if find_local(s, head) is .None && find_lists(s, at, head)? is .Some(l) { pick_list(s, at, head, l, n)? } else { resolve(s, head, items[0].at)? }
     let args = still_arguments(mut s, items)?
+    if target.starts_with("bloonk.data.") { args = as_values(move args) }
     if target.starts_with(STRING_HOME) { args = [as_data(x) for x in args] }
     .Call { target: move target, args: move args }
 }
@@ -2038,6 +2054,8 @@ priv fn operator(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     }
     if !is_ok { fail problem(at, "`${head}` cannot take ${n} values here") }
     let args = still_arguments(mut s, items)?
+    // The last value of `and` and `or` can be a `throw`, as the end of an `if`.
+    args = as_values(move args, if head == "and" || head == "or" { 1 } else { 0 })
     let one = Node { at, expr: .Int("1") }
     .Some(match head {
         "str" => .Join(move args),
@@ -2082,6 +2100,41 @@ priv fn print_parts(at: Pos, args: Vec<Node>) -> Vec<Node> {
     }
     out.push(Node { at, expr: .Text("\n") })
     out
+}
+
+/// More values than this become short chains of `SHORT_CHAIN` values.
+priv const LONG_CHAIN: u64 = 32
+
+priv const SHORT_CHAIN: u64 = 16
+
+priv const MOST_CHAIN: u64 = 2_000
+
+/// The form for `(head ..)` in `items`. `.None` for a short one, and for a function whose values do not nest.
+priv fn short_chains(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<Form> fails { Error } {
+    let n = items.len() - 1
+    let is_choice = head == "and" || head == "or"
+    if n <= LONG_CHAIN || !is_choice && !["+", "-", "*", "max", "min"].any({ w => w == head }) { return .None }
+    if n > MOST_CHAIN { fail problem(at, "this `${head}` has ${n} values, and more than ${MOST_CHAIN} are too many: put the values into a vector, and use `${if head == "or" { "some" } else if head == "and" { "every?" } else { "reduce" }}`") }
+    if is_choice {
+        // `(or (or a b) (or c d))`: here the last value has a place of its own, so a `recur` can stand there.
+        let groups = [list(at, both([items[0].clone()], [items[i].clone() for i in k * SHORT_CHAIN + 1..std.num.min(items.len(), (k + 1) * SHORT_CHAIN + 1)])) for k in 0..(n + SHORT_CHAIN - 1) / SHORT_CHAIN]
+        return .Some(joined_list(at, [items[0].clone()], groups))
+    }
+    // `(let [t (+ a b) t2 (+ t c)] (+ t2 d))`. A number alone gets its type from the values next to it, so the first part has one of these.
+    let first = for i in 1..items.len() { if !(items[i].kind is .Int(_) | .Float(_)) { break i } } else { items.len() }
+    if first > n && n <= 250 { return .None }
+    let pairs: Vec<Form> = []
+    let part: Vec<Form> = [items[0].clone()]
+    for i in 1..items.len() {
+        if part.len() > SHORT_CHAIN && (i > first || i > 2 * LONG_CHAIN) {
+            s.parts += 1
+            let name = sym(at, "bloonk-chain${s.parts}")
+            pairs.append_move([name.clone(), list(at, std.mem.replace(mut part, [items[0].clone(), name]))].to_vec())
+        }
+        part.push(items[i].clone())
+    }
+    if pairs.is_empty() { return .None }
+    .Some(list(at, [sym(at, "let"), Form { at, kind: .Vector(move pairs) }, list(at, move part)]))
 }
 
 priv const CHAN: str = "bloonk.data.Chan"
@@ -2427,7 +2480,7 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
     if n == 3 && (head == "into" || head == "transduce") || n == 4 && head == "transduce" { return one_loop(mut s, at, head, items)? }
     if n >= 3 && head == "update" { return .Some(updated(mut s, at, items)?) }
     if n == 1 && (head == "reduced" || head == "reduced?" || head == "unreduced" || head == "ensure-reduced") {
-        return .Some(.Call { target: "bloonk.data.${if head == "reduced?" { "is_reduced" } else { head.replace("-", "_") }}", args: arguments(mut s, items)? })
+        return .Some(.Call { target: "bloonk.data.${if head == "reduced?" { "is_reduced" } else { head.replace("-", "_") }}", args: values(mut s, items, 1)? })
     }
     if n == 2 && head == "into" && !(items[1].kind is .Vector(_) | .Map(_) | .Set(_)) {
         let (kept, names, bindings) = held(mut s, [items[1].clone(), items[2].clone()])?
@@ -2471,7 +2524,7 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
     }
     .Some(match head {
         "map" | "filter" | "remove" => {
-            let source = node(mut s, items[2], false)?
+            let source = as_value(node(mut s, items[2], false)?)
             let (names, body) = inline_fn(mut s, items[1], 1, head)?
             let item = names[0].clone()
             if head == "map" {
@@ -2482,34 +2535,34 @@ priv fn collection(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
             }
         },
         "reduce" => {
-            let init = node(mut s, items[2], false)?
-            let source = node(mut s, items[3], false)?
+            let init = as_value(node(mut s, items[2], false)?)
+            let source = as_value(node(mut s, items[3], false)?)
             let (names, body) = inline_fn(mut s, items[1], 2, head)?
             let acc = Binding { at: init.at, name: names[0].clone(), keys: [], labels: [], ty: literal_type(init), is_guess: true, init: move init }
             .Fold { acc: move acc, item: names[1].clone(), source: move source, body: move body, ends: .Loop }
         },
         // With no map there, this is a new one.
-        "assoc" if has_field_names(items) && (items[1].kind is .Nil || items[1].kind is .Map(xs) && xs.is_empty()) => .Table(nodes(mut s, items, 2)?),
+        "assoc" if has_field_names(items) && (items[1].kind is .Nil || items[1].kind is .Map(xs) && xs.is_empty()) => .Table(values(mut s, items, 2)?),
         "assoc" if has_field_names(items) => {
             let muts = s.muts
-            let base = node(mut s, items[1], false)?
+            let base = as_value(node(mut s, items[1], false)?)
             let fields = field_inits(mut s, items, 2)?
             .Build { path: "", fields: move fields, base: [if s.muts > muts { block_of(base) } else { base }] }
         },
         "assoc" | "conj" => {
-            .Core { name: head.clone(), args: still_arguments(mut s, items)? }
+            .Core { name: head.clone(), args: as_values(still_arguments(mut s, items)?) }
         },
         "swap!" => {
-            let args = arguments(mut s, items)?
+            let args = values(mut s, items, 1)?
             name_update(s, items, mut args)
             .Core { name: head.clone(), args: move args }
         },
         "ex-info" => {
-            let args = arguments(mut s, items)?
+            let args = values(mut s, items, 1)?
             if n == 1 { args.push(Node { at, expr: .Unit }) }
             .Call { target: "bloonk.data.ex_info", args: move args }
         },
-        _ => .Core { name: head.clone(), args: arguments(mut s, items)? },
+        _ => .Core { name: head.clone(), args: values(mut s, items, 1)? },
     })
 }
 
@@ -2546,12 +2599,20 @@ priv fn held(mut s: Scope, forms: Vec<Form>) -> (u64, Vec<str>, Vec<Binding>) fa
     let names: Vec<str> = []
     let bindings: Vec<Binding> = []
     for i in 0..forms.len() {
-        let init = node(mut s, forms[i], false)?
+        let init = as_value(node(mut s, forms[i], false)?)
         s.parts += 1
         names.push("bloonk_part${s.parts}")
         bindings.push(Binding { at: forms[i].at, name: names[i].clone(), keys: [], labels: [], ty: if i == 0 { .Some(VAL) } else { .None }, is_guess: i > 0, init })
     }
     (kept, names, bindings)
+}
+
+/// `(format' "%x" (compare a b) " 1 ")` for `(format "%x" (compare a b))`. In Clojure, these two give a number with 32 bits, and only a call
+/// that stands here says so. `is_own` is true for a name that the user made.
+priv fn with_short_ints(at: Pos, items: Vec<Form>, is_own: (str) -> bool) -> Option<Form> {
+    let places = ["${i - 1}" for i in 2..items.len() if ["compare", "int"].any({ w => w == without_home(head_name(items[i])) }) && !is_own(head_name(items[i]))]
+    if places.is_empty() { return .None }
+    .Some(joined_list(at, [sym(at, "${CLOJURE}format'")], both([items[i].clone() for i in 1..items.len()], [text_form(at, " ${std.text.join(places, " ")} ")])))
 }
 
 /// True for a function whose body can go straight into a loop.
@@ -2624,6 +2685,9 @@ priv fn has_field_names(items: Vec<Form>) -> bool {
 priv fn call(at: Pos, target: str, move args: Vec<Node>) -> Node { Node { at, expr: .Call { target: target.clone(), args: move args } } }
 
 priv fn name_node(at: Pos, name: str) -> Node { Node { at, expr: .Name(name.clone()) } }
+
+/// The call around the code of `(compare-drafts CODE)`: it keeps the value and does not show it, see `runtime/repl/session.blood.in`.
+priv const RAN: str = "bloonk_session/ran"
 
 /// True for a form such as `(when x "a")`, which can give `nil`.
 priv fn can_be_nil(n: Node) -> bool {
@@ -2783,15 +2847,27 @@ pub struct Expanded {
 }
 
 /// Expands the forms of a file. The result is complete when `asks` is empty.
-pub fn expand_all(forms: Vec<Form>, names: Vec<str>, known: Map<str, Form>, limit: Option<u64> = .None) -> Expanded fails { Error } {
+pub fn expand_all(forms: Vec<Form>, names: Vec<str>, known: Map<str, Form>) -> Expanded fails { Error } {
+    let no_limit: Option<u64> = .None
+    expand_within(forms, names, known, mut no_limit)?
+}
+
+/// The same for code that nobody trusts. `left` is how many letters its macros can have, and then how many are left, also after a failure.
+priv fn expand_within(forms: Vec<Form>, names: Vec<str>, known: Map<str, Form>, mut left: Option<u64>) -> Expanded fails { Error } {
     let aliases = if !forms.is_empty() && head_name(forms[0]) == "ns" { read_head(forms)?.aliases } else { [] }
     let others = [a.name.clone() for a in aliases if a.is_name && names.contains(a.name)]
-    let x = Expander { core: bloonk.core.bloonk_table(), names: names.clone(), known: known.clone(), asks: [], left: limit, aliases: move aliases, referred: move others, hidden: [], deep: 0 }
+    let x = Expander { core: bloonk.core.bloonk_table(), names: names.clone(), known: known.clone(), asks: [], left, aliases: move aliases, referred: move others, hidden: [], deep: 0 }
     let out: Vec<Form> = []
     for f in forms {
         // As the last form of a file, for a REPL.
         if head_name(f) == "comment" { continue }
-        if head_name(f) == "defmacro" { out.push(f.clone()) } else { push_top(mut out, expand_form(mut x, f, 0)?) }
+        if head_name(f) == "defmacro" {
+            out.push(f.clone())
+            continue
+        }
+        let made = try expand_form(mut x, f, 0)
+        left = x.left
+        push_top(mut out, made?)
     }
     Expanded { forms: move out, asks: x.asks.clone() }
 }
@@ -2909,7 +2985,11 @@ priv const TOO_MANY: str = "this code has too many macros for a sandbox"
 
 priv fn spend(mut x: Expander, f: Form, size: u64) fails { Error } {
     let .Some(left) = x.left else { return }
-    if size > left { fail problem(f.at, TOO_MANY) }
+    if size > left {
+        // The macro has made its text already.
+        x.left = .Some(0)
+        fail problem(f.at, TOO_MANY)
+    }
     x.left = .Some(left - size)
 }
 
@@ -3142,6 +3222,42 @@ priv fn thrown(f: Form) -> Form fails { Error } {
 
 priv fn free_catch(c: Catch) -> Vec<str> { without_all(without_all(free(c.body), c.keys), [c.name.clone()]) }
 
+/// `n` for a place that needs a value. In Blood, a block that only throws has no type. So this one seems to have another way, and the code
+/// around it is still checked.
+priv fn as_value(move n: Node) -> Node {
+    if !gives_no_type(n) { return n }
+    let name = "bloonk_thrown"
+    let init = Node { at: n.at, expr: .If { cond: Node { at: n.at, expr: .Bool(true) }, yes: n.clone(), no: Node { at: n.at, expr: .Unit } } }
+    let value = Binding { at: n.at, name: name.clone(), keys: [], labels: [], ty: .Some(VAL), is_guess: false, init: move init }
+    Node { at: n.at, expr: .Let { bindings: [move value], body: name_node(n.at, name) } }
+}
+
+/// Also for `(when x (throw ..))`, which throws or gives `nil`.
+priv fn gives_no_type(n: Node) -> bool {
+    always_fails(n) || n.expr is .If { yes, no, .. } && (always_fails(yes) && no.expr is .Unit || yes.expr is .Unit && always_fails(no))
+}
+
+/// The same for all but the last `rest` ones.
+priv fn as_values(move xs: Vec<Node>, rest: u64 = 0) -> Vec<Node> {
+    let out = xs
+    for i in 0..std.u64.saturating_sub(out.len(), rest) { if gives_no_type(out[i]) { out[i] = as_value(out[i].clone()) } }
+    out
+}
+
+/// True when `n` never ends with a value.
+priv fn always_fails(n: Node) -> bool {
+    match n.expr {
+        .Fail(_) => true,
+        .Do(xs) => xs.any({ x => always_fails(x) }),
+        .Let { bindings, body } | .Loop { bindings, body } => bindings.any({ b => always_fails(b.init) }) || always_fails(body),
+        .Provide { body, .. } | .Frame { body, .. } | .Sync(body) | .Store(body) => always_fails(body),
+        .If { yes, no, .. } | .IfSome { yes, no, .. } => always_fails(yes) && always_fails(no),
+        .Match { arms, .. } => arms.all({ m => always_fails(m.body) }),
+        .Try { body, catches } => always_fails(body) && catches.all({ c => always_fails(c.body) }),
+        _ => false,
+    }
+}
+
 /// `(first .. rest ..)`
 priv fn joined_list(at: Pos, move first: Vec<Form>, move rest: Vec<Form>) -> Form {
     let out = first
@@ -3185,10 +3301,10 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     if !is_into {
         adds = adds_of(mut s, mut bindings, items[2])?
         let first = if items.len() == 5 { items[3].clone() } else { start_of(items[2], adds)? }
-        to = node(mut s, first, false)?
+        to = as_value(node(mut s, first, false)?)
         if !is_still(to) { to = name_node(at, kept_node(mut s, mut bindings, to, .None)) }
     }
-    let source = node(mut s, items[items.len() - 1], false)?
+    let source = as_value(node(mut s, items[items.len() - 1], false)?)
     if !(source.expr is .Name(_) | .Vector(_) | .Unit) { source = name_node(source.at, kept_node(mut s, mut bindings, source, .None)) }
     let acc = new_part(mut s)
     let item = new_part(mut s)
@@ -3322,7 +3438,7 @@ priv fn new_part(mut s: Scope) -> str {
 
 /// A local before the loop with the value of `f`.
 priv fn kept_value(mut s: Scope, mut bindings: Vec<Binding>, f: Form, ty: Option<str>) -> str fails { Error } {
-    let init = node(mut s, f, false)?
+    let init = as_value(node(mut s, f, false)?)
     kept_node(mut s, mut bindings, init, ty)
 }
 
@@ -3560,20 +3676,53 @@ priv const MOST_DEFINITIONS: u64 = 2000
 /// Each `defmulti` looks at all facts of `derive`, and at each two of its methods. This needs about two seconds.
 priv const MOST_FACTS: u64 = 16_000_000
 
+/// What the sandbox around this one pays for the work before the first step, in steps: for each text, for each of its letters, for each
+/// letter of a macro, for the work of `pay`, and for each step that becomes ready. Measured: ten steps need about one microsecond.
+priv const TEXT_PRICE: u64 = 1000
+
+priv const LETTER_PRICE: u64 = 10
+
+priv const MACRO_PRICE: u64 = 36
+
+priv const WORK_PRICE: u64 = 5
+
+priv const CODE_PRICE: u64 = 10
+
 /// Runs `text` with at most `steps` steps. `answer` gets each effect that the code does not handle itself: its name, the number
 /// of its values, and the values. Before the first step, it is known that the program has an answer for each of them.
 pub fn run_guest(text: str, steps: i64, effects: Vec<(str, u64)>, answer: (str, u64, Vec<bloonk.data.Val>) -> Result<bloonk.data.Val, bloonk.data.Bad>) -> bloonk.data.Val fails { bloonk.data.Bad } {
     let g = new_program([])
-    let n = try { guest_code(mut g, text, effects)? } catch {
+    let price: u64 = 0
+    let made = try guest_code(mut g, text, effects, bloonk.data.steps_around()? ?? std.u64.MAX, mut price)
+    bloonk.data.pay_around(price)?
+    let n = try { made? } catch {
         Error { at, message } => fail bloonk.data.Bad { message: "line ${at.line}, column ${at.col}: ${message}", data: .Nil },
     }
-    let out = ""
-    with_no_reify(try bloonk.data.play(g.ready, g.values, { name, count, args =>
-        if args.any({ x => bloonk.data.has_reified(x) }) { .Err(bloonk.data.bad(NO_REIFY)) } else {
-            // Its lists come first: the code of a lazy sequence can make a `reify`.
-            with_no_reify(match checked_answer(effects, name, count) ?? answer(name, count, args) { .Ok(v) => try bloonk.data.without_lazy(v.clone()), .Err(e) => .Err(e.clone()) })
+    let m = bloonk.data.begin_guest(g.ready, bloonk.data.code_value(g.ready, n, []), std.num.max(steps, 1).to_u64())?
+    let done: Option<Result<bloonk.data.Val, bloonk.data.Bad>> = .None
+    while done is .None {
+        done = bloonk.data.guest_steps(g.ready, g.values, { name, count, args =>
+            if args.any({ x => bloonk.data.has_reified(x) }) { .Err(bloonk.data.bad(NO_REIFY)) } else {
+                // Its lists come first: the code of a lazy sequence can make a `reify`.
+                with_no_reify(match move checked_answer(effects, name, count) ?? answer(name, count, args) { .Ok(v) => try bloonk.data.without_lazy(move v), .Err(e) => .Err(move e) })
+            }
+        }, mut m)
+        if done is .None {
+            let had = g.ready.len()
+            let _ = try load_wanted(mut g, bloonk.data.wanted(m))
+            bloonk.data.add_codes(g.ready, mut m, had)
         }
-    }, bloonk.data.code_value(g.ready, n, []), [], mut out, .Some(std.num.max(steps, 1).to_u64())))?
+    }
+    bloonk.data.end_guest(move m)?
+    with_no_reify(done ?? .Ok(.Nil))?
+}
+
+/// Adds the code of a function of `core` that only the program around the sandbox names.
+priv fn load_wanted(mut g: Program, name: str) fails { Error } {
+    // That limit is for the text of the code.
+    g.made = 0
+    load_core(mut g, [sym(Pos { line: 1, col: 1 }, name)])?
+    make_ready(mut g)?
 }
 
 /// The failure for a wrong number of values. With a `handle` for the same name somewhere, `check_performs` did not look at it.
@@ -3585,15 +3734,20 @@ priv fn checked_answer(effects: Vec<(str, u64)>, name: str, count: u64) -> Optio
 /// Its methods are only in its own program, and another program can have a type with the same name.
 priv const NO_REIFY: str = "the value of a `reify` cannot go into a sandbox or out of it: give plain data"
 
-priv fn with_no_reify(r: Result<bloonk.data.Val, bloonk.data.Bad>) -> Result<bloonk.data.Val, bloonk.data.Bad> {
-    let v = match r { .Ok(v) => v.clone(), .Err(e) => bloonk.data.kept(e.data) }
-    if bloonk.data.has_reified(v) { .Err(bloonk.data.bad(NO_REIFY)) } else { r.clone() }
+priv fn with_no_reify(move r: Result<bloonk.data.Val, bloonk.data.Bad>) -> Result<bloonk.data.Val, bloonk.data.Bad> {
+    // A copy of a big value would need the memory before the steps count it.
+    let is_out = match r { .Ok(v) => bloonk.data.has_reified(v), .Err(e) => bloonk.data.has_reified(bloonk.data.kept(e.data)) }
+    if is_out { .Err(bloonk.data.bad(NO_REIFY)) } else { move r }
 }
 
-/// Makes the steps of `text`. Gives the number of the code that runs all of it.
-priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 fails { Error } {
+/// Makes the steps of `text`. Gives the number of the code that runs all of it. `price` becomes what this work costs, also after a
+/// failure, and work that costs more than `most` stops.
+priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>, most: u64, mut price: u64) -> u64 fails { Error } {
     let start = Pos { line: 1, col: 1 }
+    price = TEXT_PRICE
     if text.len() > LONGEST { fail problem(start, "this code is too long for a sandbox: it can have ${LONGEST} characters") }
+    price += text.len() * LETTER_PRICE
+    if price >= most { fail problem(start, TOO_MUCH) }
     let digest = std.hash.blake3(std.bytes.of_str(text))
     g.mark = "${bloonk.data.HELD_CODE}-${std.text.fmt_hex_u64(std.bytes.load_u64_le(digest, 0), 16)}${std.text.fmt_hex_u64(std.bytes.load_u64_le(digest, 8), 16)}"
     let mine = read(text)?
@@ -3610,9 +3764,14 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
         if head_name(f) == "defmacro" || head_name(f) == "def" && !defines_function(f) { fail problem(f.at, "a sandbox has no `${head_name(f)}`: use `defn` and `let`") }
         refuse(f, true, g.aliases, "cannot be used in a sandbox")?
     }
-    let all = with_effects(expand_all(with_new([ns.clone()], group, "user")?, [], Map.new(), .Some(MOST_MACROS))?.forms, ["perform", "handle", "println", PRINTLN])?
+    let letters = std.num.min(MOST_MACROS, (most - price) / MACRO_PRICE)
+    let left: Option<u64> = .Some(letters)
+    let expanded = try expand_within(with_new([ns.clone()], group, "user")?, [], Map.new(), mut left)
+    // With fewer steps than such work can need, the sandbox around this one ends here.
+    price += if letters < MOST_MACROS && left is .Some(0) { most } else { (letters - (left ?? 0)) * MACRO_PRICE }
+    let all = with_effects(expanded?.forms, ["perform", "handle", "println", PRINTLN])?
     for f in all { if place_as_value(f, "println") is .Some(at) { fail problem(at, "in a sandbox, `println` can only be the first word of a call") } }
-    check_facts(all)?
+    price += check_facts(all)?
     let top: Vec<Form> = []
     let body = [sym(start, "do")].to_vec()
     let own = top_names(all)
@@ -3625,12 +3784,18 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
     let steps = list(start, body)
     let opened = open_alone(both(top, [steps.clone()]))?
     // Each `satisfies?` becomes a text with all types of its protocol.
-    if texts(opened).len() > MOST_MACROS { fail problem(start, TOO_MUCH) }
+    let size = texts(opened).len()
+    price += size / 8
+    if size > MOST_MACROS { fail problem(start, TOO_MUCH) }
     steps = opened.pop() ?? steps
     top = opened
     check_effects(both(top, [steps.clone()]), effects)?
     let checked = both(top, [line_function(start, [steps.clone()])])
-    check_defined(checked, .Some(MOST_WORK))?
+    let work = std.num.min(MOST_WORK, std.u64.saturating_sub(most, price) / WORK_PRICE)
+    left = .Some(work)
+    let is_known = try check_defined(checked, mut left)
+    price += if work < MOST_WORK && is_known is .Err(e) && e.message == TOO_MUCH { most } else { (work - (left ?? 0)) * WORK_PRICE }
+    is_known?
     load_functions(mut g, top)?
     load_core(mut g, checked)?
     let scope = part_scope()
@@ -3638,7 +3803,10 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
     g.codes.push(PageCode { name: "sandbox", own: "", params: [], has_rest: false, body: move ready, is_core: false, is_inner: false })
     let n = g.codes.len() - 1
     make_ready(mut g)?
-    for c in g.ready { for s in c.steps { if s is .Traffic(_, _) | .Plain("println", _) { fail problem(start, NO_CHANNELS) } } }
+    for c in g.ready {
+        price += c.steps.len() * CODE_PRICE
+        for s in c.steps { if s is .Traffic(_, _) | .Plain("println", _) { fail problem(start, NO_CHANNELS) } }
+    }
     n
 }
 
@@ -3679,10 +3847,11 @@ priv fn check_guest(f: Form, is_data: bool) fails { Error } {
     }
 }
 
-priv fn check_facts(forms: Vec<Form>) fails { Error } {
+/// Gives what this work costs in steps.
+priv fn check_facts(forms: Vec<Form>) -> u64 fails { Error } {
     let facts: Vec<Pos> = []
     for f in forms { note_facts(f, mut facts) }
-    if facts.is_empty() { return }
+    if facts.is_empty() { return 0 }
     let sizes: Map<str, u64> = Map.new()
     let preferred: u64 = 0
     for f in forms {
@@ -3693,6 +3862,7 @@ priv fn check_facts(forms: Vec<Form>) fails { Error } {
     // Each two of its methods can look at each `prefer-method`, which is less work than a fact.
     for n in sizes.values() { work += (facts.len() + n) * (facts.len() + n + n * preferred / 4) }
     if work > MOST_FACTS { fail problem(facts[0], "this code has too many `derive` for a sandbox, or too many methods next to them") }
+    work / 4
 }
 
 /// Also the ones in the function of a `:hierarchy`.
@@ -3897,6 +4067,7 @@ priv fn add_facts(mut w: World, forms: Vec<Form>) fails { Error } {
                 w.preferred.any({ p => p.multi == multi && (p.first == second || above_second.contains(p.first)) && (p.second == first || above_first.contains(p.second)) })
             }
             if is_said { fail problem(f.at, "`${second}` is preferred to `${first}` already") }
+            for i in 2..4 { if has_unsure(xs[i]) { check_preferred(w, head, xs[i], multi)? } }
             w.preferred.push(Preferred { multi, home: head.path.clone(), first, second, pair: Form { at: f.at, kind: .Vector([unquoted(xs[i]) for i in 2..4]) } })
         }
     }
@@ -3981,12 +4152,14 @@ priv fn is_in_tree(t: Tree, f: Form) -> bool { if f.kind is .Vector(xs) { xs.any
 
 /// The code that picks one of `methods`, or runs `code`. `calls` are the calls of them.
 priv fn picked_by_tags(at: Pos, t: Tree, said: Vec<Preferred>, name: str, kind: Form, methods: Vec<Method>, calls: Vec<Form>, code: Form) -> Form {
+    // Only the program knows the value of a call.
+    let is_open = has_open_pair(said) || methods.any({ m => has_unsure(m.value) })
     // In a `match`, `:else` is no value.
-    if !methods.all({ m => !val_pattern(m.value).is_empty() }) || t.tags.forms.contains(":else") || t.tags.forms.len() > MOST_VALUES {
+    if is_open || !methods.all({ m => !val_pattern(m.value).is_empty() }) || t.tags.forms.contains(":else") || t.tags.forms.len() > MOST_VALUES {
         let order = best_first(t, said, methods)
         let sorted = [methods[i].clone() for i in order]
         let rivals = [text_form(at, std.text.join(["${j}" for j in i + 1..sorted.len() if can_meet(t, sorted[i].value, sorted[j].value) && !wins(t, said, sorted[i], sorted[j])], " ")) for i in 0..sorted.len()]
-        let which = list(at, [sym(at, "bloonk.data/method_number"), text_form(at, name), kind.clone(), Form { at, kind: .Vector([m.value.clone() for m in sorted]) }, Form { at, kind: .Vector(rivals) }, parents_table(at, t, sorted), Form { at, kind: .Vector([p.pair.clone() for p in said if methods.any({ m => has_unsure(m.value) })]) }])
+        let which = list(at, [sym(at, "bloonk.data/method_number"), text_form(at, name), kind.clone(), Form { at, kind: .Vector([m.value.clone() for m in sorted]) }, Form { at, kind: .Vector(rivals) }, parents_table(at, t, sorted, is_open), Form { at, kind: .Vector([p.pair.clone() for p in said if is_open]) }])
         return numbered(at, which, [calls[i].clone() for i in order], code)
     }
     // All values are simple, so it is known which method each tag gets.
@@ -4048,13 +4221,12 @@ priv fn best_first(t: Tree, said: Vec<Preferred>, methods: Vec<Method>) -> Vec<u
 
 /// `{::circle #{::shape}}`: the parents of each tag that has one of the values of `methods` above it. With all that is above it, a long
 /// chain would be too much code.
-priv fn parents_table(at: Pos, t: Tree, methods: Vec<Method>) -> Form {
+priv fn parents_table(at: Pos, t: Tree, methods: Vec<Method>, is_open: bool) -> Form {
     let tops: Vec<str> = []
     for m in methods { note_tags(m.value, mut tops) }
-    let some_unsure = methods.any({ m => has_unsure(m.value) })
     let entries: Vec<Form> = []
     for (x, f) in t.tags.forms.entries() {
-        if !some_unsure && !tops.any({ top => is_above(t, top, x) }) { continue }
+        if !is_open && !tops.any({ top => is_above(t, top, x) }) { continue }
         entries.push(f.clone())
         entries.push(tag_set(at, t, t.tags.parents.lookup(x) ?? []))
     }
@@ -4062,6 +4234,9 @@ priv fn parents_table(at: Pos, t: Tree, methods: Vec<Method>) -> Form {
 }
 
 priv fn has_unsure(f: Form) -> bool { if f.kind is .Vector(xs) { xs.any({ x => has_unsure(x) }) } else { is_unsure(f) } }
+
+/// True when `(prefer-method f (g) ::a)` is one of `said`.
+priv fn has_open_pair(said: Vec<Preferred>) -> bool { said.any({ p => has_unsure(p.pair) }) }
 
 priv fn note_tags(f: Form, mut out: Vec<str>) {
     if f.kind is .Vector(xs) { for x in xs { note_tags(x, mut out) } }
@@ -4149,9 +4324,80 @@ priv fn refuse_own_keys(f: Form, why: str) fails { Error } {
     }
 }
 
+/// The program works out the value `f` of a `prefer-method` each time when `multi` picks a method. So its code cannot call `multi`, which would
+/// never end, and `multi` cannot need the outside world for it.
+priv fn check_preferred(w: World, home: Head, f: Form, multi: str) fails { Error } {
+    let (todo, seen): (Vec<(Head, Form)>, Set<str>) = ([(home.clone(), f.clone())], Set.new())
+    while (try todo.pop()).ok() is .Some((head, code)) {
+        let (used, hidden): (Vec<str>, Vec<str>) = ([], [])
+        note_whole_names(code, mut used)
+        note_locals(code, mut hidden)
+        for name in used {
+            let full = (try full_name_in(head, name, f.at)).ok() ?? continue
+            if hidden.contains(name) || !seen.insert(full.clone()) { continue }
+            if full == multi { fail problem(f.at, "the code of this value calls `${last_part(name.replace("/", "."))}`, which needs the value to pick a method: write the value itself, such as `::shape`") }
+            for i in 0..w.files.len() {
+                let own = w.scopes[i].0.clone()
+                for d in w.files[i] {
+                    let .List(xs) = d.kind else { continue }
+                    if xs.len() < 3 || !(xs[1].kind is .Sym(_)) { continue }
+                    // A method of a protocol.
+                    if head_name(d).starts_with("extend-") || head_name(d) == "defrecord" { for x in xs { if head_name(x) == last_part(name.replace("/", ".")) { todo.push((own.clone(), x.clone())) } } }
+                    let is_method = head_name(d) == "defmethod"
+                    if !is_method && head_name(d) != "defn" && head_name(d) != "defmulti" || (try full_name_in(own, form_text(xs[1]), d.at)).ok() != Option.Some(full.clone()) { continue }
+                    if !is_method && home_of(full) != own.path { continue }
+                    if xs.any({ x => option_of(x, "needs") is .Some(_) || x.kind is .List(ys) && ys.any({ y => option_of(y, "needs") is .Some(_) }) }) { fail problem(f.at, "the value of a `prefer-method` cannot use the outside world, and `${last_part(name.replace("/", "."))}` does: write the value itself, such as `::shape`") }
+                    todo.push((own.clone(), d.clone()))
+                }
+            }
+        }
+    }
+}
+
+/// As `note_names`, with `a/f` for a name of another file.
+priv fn note_whole_names(f: Form, mut out: Vec<str>) {
+    if is_quoted(f) { return }
+    match f.kind {
+        .Sym(name) => if !out.contains(name) { out.push(name.clone()) },
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { note_whole_names(x, mut out) } },
+        _ => (),
+    }
+}
+
+/// `Vec` in `Vec<i64>`.
+priv fn type_head(ty: str) -> str {
+    let t = bare(ty)
+    if t.starts_with("[") { return "Vec" }
+    t[..t.find("<") ?? t.len()].clone()
+}
+
+priv fn bare(ty: str) -> str {
+    let t = ty.trim()
+    if t.starts_with("view ") { t[5..].trim() } else { t }
+}
+
 priv fn last_part(path: str) -> str {
     let parts = path.split(".")
     parts[parts.len() - 1].clone()
+}
+
+/// Puts types in place of the names of type parameters.
+priv fn fill(ty: str, params: Vec<str>, values: Vec<str>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < ty.len() {
+        let end = i
+        while end < ty.len() && (is_word(ty.byte(end)) || ty.byte(end) == '.' || ty.byte(end) == '#') { end += 1 }
+        if end == i { end = i + 1 }
+        let word = ty[i..end]
+        let at = params.len()
+        for p in 0..params.len() {
+            if params[p] == word { at = p }
+        }
+        out.push(if at < values.len() { values[at].clone() } else { word })
+        i = end
+    }
+    out
 }
 
 /// Each name that the code gives to a value, in any place.
@@ -4311,6 +4557,27 @@ priv fn gives_all(name: str, count: u64) -> bool {
     }
 }
 
+priv fn make_call(mut g: Program, mut m: Maker, items: Vec<Form>) fails { Error } {
+    let start = m.steps.len()
+    let from = [lend(mut g, mut m, items[0])?].to_vec()
+    let name = ""
+    if m.steps.len() == start + 1 && m.steps[start] is .Push(f) && bloonk.data.runtime_name(f) is .Some(word) {
+        name = word.clone()
+        let _ = try m.steps.pop()
+        let _ = try m.notes.spots.pop()
+        from.clear()
+    }
+    for i in 1..items.len() { from.push(lend(mut g, mut m, items[i])?) }
+    put_step(mut m, if name.is_empty() && from.all({ p => p is .None }) { .Call(items.len() - 1) } else { .Lent(name, from) })
+}
+
+/// The place of `f`. `.None` when its value is on the stack.
+priv fn lend(mut g: Program, mut m: Maker, f: Form) -> Option<u64> fails { Error } {
+    if f.kind is .Sym(name) && place_of_name(m, name) is .Some(at) { return .Some(at) }
+    make(mut g, mut m, f, true)?
+    .None
+}
+
 /// The names in `{:keys [a b]}`, or nothing for a plain name.
 priv fn binding_keys(f: Form) -> Vec<str> fails { Error } {
     if f.kind is .Sym(_) { return [] }
@@ -4358,6 +4625,7 @@ priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail
         if is_loop { same.push(Binding { at: name_at, name: out.clone(), keys: [], labels: [], ty: ty.clone(), is_guess: ty is .None, init: name_node(name_at, out) }) }
         let is_guess = ty is .None
         if is_guess { ty = literal_type(init) }
+        if is_guess && gives_no_type(init) { ty = .Some(VAL); is_guess = false }
         bindings.push(Binding { at: name_at, name: move out, keys: move outs, labels: move keys, ty: move ty, is_guess, init: move init })
     }
     let target = s.target
@@ -4743,6 +5011,65 @@ priv fn part_scope() -> Scope {
     Scope { top: [], aliases: [], locals: [], target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: [], values: [], parts: 0, muts: 0, traffic: .None, makes_refs: false, in_sync: false, lists: [], deep: 0, left: .None, roots: [] }
 }
 
+/// The names that a `let`, a `fn` or another form in `f` gives to its values. They hide functions.
+priv fn note_locals(f: Form, mut out: Vec<str>) {
+    if is_quoted(f) { return }
+    let .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) = f.kind else { return }
+    note_own_locals(f, xs, mut out)
+    for x in xs { note_locals(x, mut out) }
+}
+
+/// The same for `f` alone, which has the parts `xs`.
+priv fn note_own_locals(f: Form, xs: Vec<Form>, mut out: Vec<str>) {
+    match head_name(f) {
+        "let" | "loop" | "if-let" | "when-let" | "if-some" | "when-some" | "for" | "doseq" | "dotimes" => if xs.len() > 1 && xs[1].kind is .Vector(all) { note_pairs(all, mut out) },
+        name if name == "go-loop" || name.ends_with("/go-loop") => if xs.len() > 1 && xs[1].kind is .Vector(all) { note_pairs(all, mut out) },
+        "fn" | "defn" | "defmacro" | "defproperty" => note_params(xs, 1, mut out),
+        // The value that picks a method can be a vector too.
+        "defmethod" => note_params(xs, 3, mut out),
+        "defrecord" | "extend-type" | "extend-protocol" | "reify" | "deflayer" | "defmodel" => {
+            note_params(xs, 2, mut out)
+            for x in xs {
+                if x.kind is .List(ys) { note_params(ys, 1, mut out) }
+                if x.kind is .Map(ys) { note_pairs(ys, mut out) }
+            }
+        },
+        "handle" | "sandbox" => { for x in xs { if x.kind is .List(ys) && !ys.is_empty() && ys[0].kind is .Key(_) { note_params(ys, 1, mut out) } } },
+        "letfn" => if xs.len() > 1 && xs[1].kind is .Vector(all) {
+            for x in all {
+                let .List(ys) = x.kind else { continue }
+                if !ys.is_empty() { note_names(ys[0], mut out) }
+                note_params(ys, 1, mut out)
+            }
+        },
+        "as->" | "catch" => if xs.len() > 2 { note_names(xs[2], mut out) },
+        "match" => { for i in 1..xs.len() / 2 { note_names(xs[i * 2], mut out) } },
+        _ => (),
+    }
+}
+
+/// The names in `[a 1 b :- i64 2 :let [c 3]]`.
+priv fn note_pairs(all: Vec<Form>, mut out: Vec<str>) {
+    let pairs = without_types(all)
+    for i in 0..pairs.len() / 2 + pairs.len() % 2 {
+        note_names(pairs[i * 2], mut out)
+        if pairs[i * 2].kind is .Key(k) && k == "let" && i * 2 + 1 < pairs.len() && pairs[i * 2 + 1].kind is .Vector(more) { note_pairs(more, mut out) }
+    }
+}
+
+/// The names in the first `[a b :- i64]` of `xs`, or in each list such as `([a] a)`.
+priv fn note_params(xs: Vec<Form>, from: u64, mut out: Vec<str>) {
+    for i in from..xs.len() {
+        if xs[i].kind is .List(ys) && !ys.is_empty() && ys[0].kind is .Vector(ps) { for p in without_types(ps) { note_names(p, mut out) } }
+        if xs[i].kind is .Vector(ps) {
+            for p in without_types(ps) { note_names(p, mut out) }
+            break
+        }
+    }
+}
+
+priv fn without_types(xs: Vec<Form>) -> Vec<Form> { [xs[i].clone() for i in 0..xs.len() if type_at(xs, i).is_empty() && (i == 0 || type_at(xs, i - 1).is_empty())] }
+
 /// Makes the steps of one function.
 priv struct Maker {
     /// The names that the code sees now, and their places. The last one of a name counts.
@@ -4875,15 +5202,17 @@ priv fn make_steps(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { E
             if head == FOR { return make_for(mut g, mut m, items)? }
             if head == DOSEQ { return make_walk(mut g, mut m, items)? }
             if !head.is_empty() && !is_own && make_form(mut g, mut m, f, head, items, wants)? { return }
+            if head == "format" && !is_own && with_short_ints(f.at, items, { w => is_bound(g, m, w) }) is .Some(new) { return make(mut g, mut m, new, wants)? }
             // A `fn` in one of these belongs to the function around it.
             let word: str = match head { "mapv" if items.len() == 3 => "map", "filterv" if items.len() == 3 => "filter", _ => head.clone() }
             let is_loop = !is_own && (items.len() == 3 && (word == "map" || word == "filter") || items.len() == 4 && word == "reduce")
+            if !is_loop { return make_call(mut g, mut m, items)? }
             // These two give a vector in each case.
-            let is_vector = is_loop && word != head && g.core.contains(WHOLE)
+            let is_vector = word != head && g.core.contains(WHOLE)
             if is_vector { push_value(mut m, bloonk.data.core("vec")) }
-            if is_loop { push_value(mut m, bloonk.data.core(word)) } else { make(mut g, mut m, items[0], true)? }
+            push_value(mut m, bloonk.data.core(word))
             for i in 1..items.len() {
-                if is_loop && i == 1 && inner_code(items[i]) is .Some(n) { make_close(mut g, mut m, n, true)? } else { make(mut g, mut m, items[i], true)? }
+                if i == 1 && inner_code(items[i]) is .Some(n) { make_close(mut g, mut m, n, true)? } else { make(mut g, mut m, items[i], true)? }
             }
             put_step(mut m, .Call(items.len() - 1))
             if is_vector { put_step(mut m, .Call(1)) }
@@ -5068,8 +5397,10 @@ priv fn make_form(mut g: Program, mut m: Maker, f: Form, head: str, items: Vec<F
         },
         "let" | "loop" => make_let(mut g, mut m, head == "loop", items, wants)?,
         "recur" => {
-            for i in 1..items.len() { make(mut g, mut m, items[i], true)? }
-            for i in 1..items.len() { put_step(mut m, .Put(m.targets[items.len() - 1 - i])) }
+            // `(recur xs (inc i))` must not copy `xs`.
+            let moves = [i for i in 1..items.len() if !(items[i].kind is .Sym(name) && place_of_name(m, name) is .Some(at) && at == m.targets[i - 1])]
+            for i in moves { make(mut g, mut m, items[i], true)? }
+            for k in 0..moves.len() { put_step(mut m, .Put(m.targets[moves[moves.len() - 1 - k] - 1])) }
             put_step(mut m, .Jump(m.start))
         },
         "match" => make_match(mut g, mut m, items, wants)?,
@@ -5532,7 +5863,7 @@ priv fn picking_function(f: Form, m: MultiParts, methods: Vec<Method>, tree: Tre
         // Its value can also have a place in the hierarchy.
         if !is_default || is_in_tree(tree, x.value) { others.push(x.clone()) }
     }
-    if others.any({ m => has_below(tree, m.value) }) {
+    if others.any({ m => has_below(tree, m.value) }) || has_open_pair(said) {
         code = picked_by_tags(at, tree, said, multi_name(f)?, kind, others, [call_with(first, sym(m.at, m.name), args) for m in others], code)
     } else if !others.is_empty() && others.all({ m => !val_pattern(m.value).is_empty() }) {
         let arms = [sym(at, "match"), kind.clone()].to_vec()
@@ -5658,7 +5989,7 @@ priv fn is_form(name: str) -> bool {
         "ns" | "defn" | "defmulti" | "defmethod" | "deftest" | "if" | "do" | "let" | "loop" | "recur" | "?" | "is" | "&" => true,
         "if-let" | "defmacro" | "quote" | "unquote" | "unquote-splicing" => true,
         "mut" | "match" | "fn" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" => true,
-        "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" | "instance?" | "satisfies?" => true,
+        "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" | "instance?" | "satisfies?" | "deftrait" => true,
         "defservice" | "deflayer" | "provide" | "defer" | "errdefer" | "try" | "catch" | "finally" => true,
         _ => is_core_macro(name),
     }
@@ -5855,7 +6186,7 @@ priv fn top_names(forms: Vec<Form>) -> Vec<str> {
         if head_name(f).starts_with("def") && f.kind is .List(items) && items.len() > 1 && items[1].kind is .Sym(name) {
             out.push(name.clone())
             if head_name(f) == "defrecord" { out.append_move(["->${name}", "map->${name}"].to_vec()) }
-            if head_name(f) == "defprotocol" { for x in items { if !head_name(x).is_empty() { out.push(head_name(x)) } } }
+            if head_name(f) == "defprotocol" || head_name(f) == "deftrait" { for x in items { if !head_name(x).is_empty() { out.push(head_name(x)) } } }
         }
     }
     out
@@ -6076,6 +6407,8 @@ pub enum Item {
     Property(Property),
     Service(Service),
     Layer(Layer),
+    Trait(Trait),
+    Impl(Impl),
     /// Only `adapt` makes it.
     Split(Split),
     /// `fails` comes from `adapt`.
@@ -6202,6 +6535,11 @@ priv fn literal_type(n: Node) -> Option<str> {
 priv struct World {
     protocols: Vec<Protocol>
     extensions: Vec<Extension>
+    traits: Vec<Protocol>
+    /// The methods for traits, in the order of their files.
+    impls: Vec<Group>
+    /// The full names of the types that are no plain data.
+    typed: Vec<str>
     /// The full names, by their names in Blood.
     records: Map<str, str>
     /// The full names.
@@ -6213,16 +6551,20 @@ priv struct World {
     preferred: Vec<Preferred>
     /// What the names in the code of each file mean.
     scopes: Vec<(Head, Vec<str>)>
+    /// The forms of each of them.
+    files: Vec<Vec<Form>>
     /// All files of the program are here. So a name that is in none of them is a mistake.
     is_whole: bool
 }
 
-priv fn new_world(is_whole: bool) -> World { World { protocols: [], extensions: [], records: Map.new(), multis: [], methods: [], tags: no_tags(), trees: Map.new(), preferred: [], scopes: [], is_whole } }
+priv fn new_world(is_whole: bool) -> World { World { protocols: [], extensions: [], traits: [], impls: [], typed: [], records: Map.new(), multis: [], methods: [], tags: no_tags(), trees: Map.new(), preferred: [], scopes: [], files: [], is_whole } }
 
 /// Adds the names that other files can use.
 priv fn add_names(mut w: World, forms: Vec<Form>) fails { Error } {
     let head = read_head(forms)?
     w.protocols.append_move(protocols_in(forms)?)
+    w.traits.append_move(traits_in(forms)?)
+    w.typed.append_move(typed_in(forms)?)
     for (path, name) in records_in(forms)? { w.records.insert(path.clone(), name.clone()) }
     for f in forms {
         if head_name(f) != "defmulti" { continue }
@@ -6231,13 +6573,14 @@ priv fn add_names(mut w: World, forms: Vec<Form>) fails { Error } {
         w.multis.push(multi)
     }
     w.scopes.push((head, top_names(forms)))
+    w.files.push(forms.clone())
 }
 
 /// Adds the methods, after the names of all files.
 priv fn add_methods(mut w: World, forms: Vec<Form>) fails { Error } {
     check_homes(w, forms)?
     let t = types_in(w, forms)?
-    for f in forms { w.extensions.append_move(extensions_in(t, f)?) }
+    for f in forms { w.extensions.append_move(extensions_in(t, f)?); w.impls.append_move(trait_groups(t, f)?) }
     w.methods.append_move(methods_in(forms, w.multis)?)
     add_facts(mut w, forms)?
 }
@@ -6255,10 +6598,12 @@ priv fn open_alone(whole: Vec<Form>, above: u32 = std.u32.MAX) -> Vec<Form> fail
     open_in(w, forms)?
 }
 
-/// `forms` of a session. After its line `above` come the earlier ones, and the types can be others since then.
-priv fn fitting_lines(w: World, forms: Vec<Form>, above: u32) -> Vec<Form> fails { Error } {
+/// `forms` of a session. After its line `above` come the earlier ones, and the types can be others since then. The line of now can
+/// change a trait of the file too, and its types come after `file`.
+priv fn fitting_lines(w: World, forms: Vec<Form>, above: u32, file: u32 = std.u32.MAX) -> Vec<Form> fails { Error } {
     let t = types_in(w, forms)?
-    [if f.at.line > above { fitting(t, f) } else { f.clone() } for f in forms]
+    let out = [if f.at.line > above { fitting(t, f) } else { f.clone() } for f in forms]
+    [if f.at.line > std.num.min(above, file) { fitting_traits(t, f)? } else { f.clone() } for f in out]
 }
 
 /// The full name of a function or a type that the file with `head` calls `name`.
@@ -6285,7 +6630,11 @@ priv fn check_homes(w: World, forms: Vec<Form>) fails { Error } {
     let homes = [s.0.path.clone() for s in w.scopes]
     let gone = [n.clone() for n in head.needed if !is_outside(n) && !homes.contains((try path(n, forms[0].at)).ok() ?? "")]
     if gone.is_empty() { return }
-    for f in forms {
+    let t = types_in(w, forms)?
+    for whole in forms {
+        // A trait and its type can be from Blood code.
+        let f = without_traits(t, whole)
+        if head_name(f) == "extend-type" && f.kind is .List(xs) && xs.len() == 2 { continue }
         let word = head_name(f)
         let .List(xs) = f.kind else { continue }
         let end: u64 = if word == "defmethod" || word == "prefer-method" { std.num.min(xs.len(), 2) } else if word == "defrecord" || word == REIFIED || word.starts_with("extend-") { xs.len() } else { 1 }
@@ -6617,7 +6966,7 @@ priv fn refuse(f: Form, is_top: bool, aliases: Vec<Alias>, why: str = "needs the
                 if is_text { return }
             }
             match head {
-                "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "deftest" | "defproperty" | "defmodel" | "require" | "ns" | "provide" | "defer"
+                "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "deftrait" | "deftest" | "defproperty" | "defmodel" | "require" | "ns" | "provide" | "defer"
                 | "errdefer" | "mut" | "?" | "pmap" | "pvalues" | "race" | "with-timeout" | "atom" | "deref" | "swap!" | "reset!"
                 | "ref" | "dosync" | "alter" | "commute" | "ref-set" | "ensure" | "sandbox" => fail problem(f.at, "`${head}` ${why}"),
                 _ => (),
@@ -6660,9 +7009,9 @@ priv fn is_tasks_option(options: Vec<Form>) -> bool {
         || options.len() == 4 && options[2].kind is .Key(k) && k == "fails" && options[3].kind is .Vector(xs) && xs.all({ x => is_sym(x, "std.sys.IoError") }) && is_tasks_option([options[0].clone(), options[1].clone()])
 }
 
-/// `analyze` finds the mistakes in each form. Names that nobody defines are Blood's work elsewhere, so this looks for them too.
-priv fn check_defined(forms: Vec<Form>, limit: Option<u64> = .None) fails { Error } {
-    let module = analyze(forms, [], limit)?
+/// `analyze` finds the mistakes in each form. Names that nobody defines are Blood's work elsewhere, so this looks for them too. `left` is as in `analyze_within`.
+priv fn check_defined(forms: Vec<Form>, mut left: Option<u64>) fails { Error } {
+    let module = analyze_within(forms, [], mut left)?
     let known: Vec<str> = []
     for item in module.items { if item is .Fn(d) { known.push(d.name.clone()) } }
     for item in module.items {
@@ -6699,6 +7048,7 @@ priv fn load_functions(mut g: Program, forms: Vec<Form>) fails { Error } {
     g.core = Map.new()
     for f in forms {
         let .List(items) = f.kind else { continue }
+        if head_name(f) == IMPL { fail problem(f.at, "`${form_text(items[2])}` is a trait of Blood. Traits are for types, and this code has only plain data: use a `defprotocol`") }
         if head_name(f) != "defn" { continue }
         let .Sym(name) = items[1].kind else { continue }
         let from: u64 = if items[2].kind is .Text(_) { 3 } else { 2 }
@@ -7190,7 +7540,7 @@ priv fn check_names(items: Vec<Form>) fails { Error } {
         "defmethod" => check_parameters([items[i].clone() for i in 3..items.len()])?,
         // Another list is code: `(f [a b])`.
         "sandbox" | "handle" => { for f in items { if f.kind is .List(xs) && xs.len() > 1 && xs[0].kind is .Key(_) { check_parameters(xs)? } } },
-        "reify" | "extend-type" | "extend-protocol" | "defrecord" | "deflayer" => {
+        "reify" | "extend-type" | "extend-protocol" | "defrecord" | "deftrait" | "deflayer" => {
             let has_code = false
             for f in items { if f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Vector(_) { has_code = true; check_parameters(xs)? } }
             if has_code && parts[parts.len() - 1] == "defrecord" && items.len() > 2 && items[2].kind is .Vector(fields) {
@@ -7717,6 +8067,8 @@ priv struct Types {
     /// The ones of all files that are known.
     protocols: Vec<Protocol>
     extensions: Vec<Extension>
+    traits: Vec<Protocol>
+    typed: Vec<str>
     /// The records of these files, by their full names in Blood.
     records: Map<str, str>
     /// The paths of the files.
@@ -7731,7 +8083,7 @@ priv struct Types {
 }
 
 /// The forms with a meaning in this file.
-priv const TYPE_FORMS: [str; 7] = ["defprotocol", "defrecord", "extend-type", "extend-protocol", "instance?", "satisfies?", REIFIED]
+priv const TYPE_FORMS: [str; 8] = ["deftrait", "defprotocol", "defrecord", "extend-type", "extend-protocol", "instance?", "satisfies?", REIFIED]
 
 /// `forms` with only functions in place of protocols and records.
 priv fn open_types(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } {
@@ -7746,7 +8098,11 @@ priv fn open_types(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } {
                 for new in record_functions(t, f)? { out.push(new.clone()) }
                 for new in method_functions(t, f)? { out.push(new.clone()) }
             },
-            "extend-type" | "extend-protocol" | "bloonk-reified" => { for new in method_functions(t, f)? { out.push(new.clone()) } },
+            "deftrait" => { for new in trait_forms(f)? { out.push(new.clone()) } },
+            "extend-type" | "extend-protocol" | "bloonk-reified" => {
+                for new in method_functions(t, f)? { out.push(new.clone()) }
+                for new in impl_forms(w, t, f)? { out.push(new.clone()) }
+            },
             _ => out.push(typed_form(t, f)?),
         }
     }
@@ -7763,7 +8119,7 @@ priv fn has_type_form(f: Form) -> bool {
 
 priv fn types_in(w: World, forms: Vec<Form>) -> Types fails { Error } {
     Types {
-        head: read_head(forms)?, protocols: w.protocols.clone(), extensions: [], records: w.records.clone(), homes: [head.path.clone() for (head, _) in w.scopes], is_whole: w.is_whole,
+        head: read_head(forms)?, protocols: w.protocols.clone(), extensions: [], traits: w.traits.clone(), typed: w.typed.clone(), records: w.records.clone(), homes: [head.path.clone() for (head, _) in w.scopes], is_whole: w.is_whole,
         last: Map.new(), types: [], ends: Map.new(),
     }
 }
@@ -7856,7 +8212,7 @@ priv fn is_fitting(t: Types, f: Form, parts: Vec<Form>) -> bool { (try extension
 
 /// The methods that `f` has. In each of the three forms, a name starts a new group of them.
 priv fn extensions_in(t: Types, f: Form) -> Vec<Extension> fails { Error } {
-    let .List(xs) = f.kind else { return [] }
+    let .List(xs) = without_traits(t, f).kind else { return [] }
     let word = head_name(f)
     let from = groups_from(f) ?? return []
     if xs.len() < from { fail problem(f.at, if word == "defrecord" { "write this as `(defrecord Name [field ..] Protocol (method [this] ..))`" } else { "`${word}` needs a name" }) }
@@ -7896,9 +8252,10 @@ priv fn protocol_name(t: Types, f: Form) -> str fails { Error } {
     if f.kind is .Sym(name) {
         let full = full_name_in(t.head, name, f.at)?
         if t.protocols.any({ p => p.path == full }) { return full }
+        if for_types_only(t, name, full) is .Some(why) { fail problem(f.at, why) }
         if name == "Object" { fail problem(f.at, "a record or a `reify` cannot have methods of `Object`, such as `toString`") }
         if name.contains("/") || name.contains(".") || referred(t.head.aliases, name) is .Some(_) { fail problem(f.at, "there is no `(defprotocol ${last_part(name.replace("/", "."))} ..)` ${where_named(t.homes, name, full)}") }
-        fail problem(f.at, "there is no `(defprotocol ${name} ..)` in this file. One of another file needs the name from `:as` or `:refer`, such as `t/${name}`")
+        fail problem(f.at, "there is no `(defprotocol ${name} ..)` or `(deftrait ${name} ..)` in this file. One of another file needs the name from `:as` or `:refer`, such as `t/${name}`")
     }
     fail problem(f.at, "this must be the name of a protocol")
 }
@@ -7910,6 +8267,8 @@ priv fn type_path(t: Types, f: Form) -> str fails { Error } {
     let own = "${t.head.path}.${(try munge(name, f.at)).ok() ?? ""}"
     if t.records.lookup(own) is .Some(record) { return record }
     if kind_name(name) is .Some(kind) { return kind }
+    if (try full_name_in(t.head, name, f.at)).ok() is .Some(x) && t.typed.contains(x) { fail problem(f.at, "`${name}` is a type of its own, and protocols and `instance?` are for plain data: use a `deftrait`, or a `defrecord` for the type") }
+    for (kind, other) in TYPE_PAIRS { if other == name { fail problem(f.at, "`${name}` is a type, and protocols and `instance?` are for plain data: write `${kind}`, or use a `deftrait`") } }
     let full = unalias(t.head.aliases, name)
     if full.contains(".") && is_upper(last_part(full)) {
         let far = path(full, f.at)?
@@ -8262,7 +8621,7 @@ priv fn ref_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
         return .Some(.Sync(body))
     }
     if head == "ref" { s.makes_refs = true }
-    let args = arguments(mut s, items)?
+    let args = values(mut s, items, 1)?
     if n > 1 { name_update(s, items, mut args) }
     .Some(.Core { name: match head { "ensure" => "deref", "commute" => "alter", _ => head.clone() }, args: move args })
 }
@@ -8402,7 +8761,7 @@ priv fn lifted_form(mut l: Lifter, word: str, xs: Vec<Form>, seen: Vec<Seen>) ->
         },
         "defn" | "defmacro" | "defproperty" => lifted_lists(mut l, xs, 2, seen)?,
         "defmethod" => lifted_lists(mut l, xs, 3, seen)?,
-        "defrecord" | "extend-type" | "extend-protocol" | "deflayer" | "defmodel" => {
+        "defrecord" | "extend-type" | "extend-protocol" | "deftrait" | "deflayer" | "defmodel" => {
             let out: Vec<Form> = []
             for x in xs {
                 if x.kind is .Vector(params) { see_params(mut inner, params, level) }
@@ -8941,7 +9300,7 @@ priv fn analyze_provide(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails {
 
 priv fn is_definition(f: Form) -> bool {
     match head_name(f) {
-        "defn" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" => true,
+        "defn" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" | "deftrait" => true,
         name => name == VALUE || name == REIFIED || is_fact(f),
     }
 }
@@ -9045,18 +9404,20 @@ priv fn latest(forms: Vec<Form>) -> Vec<Form> {
     out
 }
 
-/// The function that runs `steps` and shows the last value. It gives 0, or 1 after a failure, which it shows too.
+/// The function that runs `steps` and shows the last value. It gives 0, or 1 after a failure, which it shows too. With `RAN` in it, it
+/// gives 0 and shows nothing: the drafts come next.
 priv fn line_function(at: Pos, steps: Vec<Form>) -> Form {
     let e = sym(at, "bloonk-part1")
+    let is_compared = steps.any({ f => head_name(f) == RAN })
     let body = [sym(at, "try")].to_vec()
     for i in 0..steps.len() {
-        let is_shown = i + 1 == steps.len() && head_name(steps[i]) != "bloonk_session/put" && head_name(steps[i]) != "throw"
+        let is_shown = i + 1 == steps.len() && head_name(steps[i]) != "bloonk_session/put" && head_name(steps[i]) != "throw" && !is_compared
         body.push(if is_shown { list(steps[i].at, [sym(steps[i].at, "bloonk_session/show"), steps[i].clone()]) } else { steps[i].clone() })
     }
     body.push(Form { at, kind: .Int("0") })
     let message = list(at, [sym(at, "ex-message"), e.clone()])
     let data = list(at, [sym(at, "ex-data"), e.clone()])
-    body.push(list(at, [sym(at, "catch"), sym(at, "Exception"), move e, list(at, [sym(at, "bloonk_session/show_failure"), move message, move data]), Form { at, kind: .Int("1") }]))
+    body.push(list(at, [sym(at, "catch"), sym(at, "Exception"), move e, list(at, [sym(at, if is_compared { "bloonk_session/note_failure" } else { "bloonk_session/show_failure" }), move message, move data]), Form { at, kind: .Int(if is_compared { "0" } else { "1" }) }]))
     list(at, [sym(at, "defn"), sym(at, LINE), Form { at, kind: .Vector([]) }, Form { at, kind: .Key("-") }, sym(at, "i32"), list(at, move body)])
 }
 
@@ -9087,6 +9448,13 @@ pub enum Mode {
     Borrow
     Change
     Take
+}
+
+priv fn is_scalar(ty: str) -> bool {
+    match ty {
+        "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" | "f64" | "f32" | "f16" | "bool" => true,
+        _ => false,
+    }
 }
 
 priv const TASKS: str = "std.tasks.Tasks"
@@ -9122,7 +9490,7 @@ priv fn concurrent(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
     s.target = .None
     let out: Expr = match head {
         "pmap" => {
-            let source = node(mut s, items[2], false)?
+            let source = as_value(node(mut s, items[2], false)?)
             let kept = s.locals.len()
             let f = items[1]
             let traffic = std.mem.replace(mut s.traffic, .None)
@@ -9158,6 +9526,390 @@ priv const TASK_F: str = "bloonk_task_f"
 priv fn binding(at: Pos, name: str, ty: Option<str>, init: Node) -> Binding {
     Binding { at, name: name.clone(), keys: [], labels: [], ty: ty.clone(), is_guess: false, init: init.clone() }
 }
+
+pub struct Trait {
+    pub at: Pos
+    pub name: str
+    pub doc: str
+    /// The functions, with no body.
+    pub ops: Vec<Defn>
+}
+
+/// The functions of one type for one trait.
+pub struct Impl {
+    pub at: Pos
+    pub path: str
+    pub ty: str
+    /// `adapt` takes their types from the trait.
+    pub ops: Vec<Defn>
+}
+
+/// What `open_types` makes from `deftrait` and `extend-type`.
+priv const TRAIT: str = "bloonk-trait"
+
+priv const IMPL: str = "bloonk-impl"
+
+/// The code of a function that the type of an earlier line of a REPL does not have, because the trait has changed.
+priv const MISSING: str = "bloonk-missing"
+
+/// The type parameter of the functions that a trait makes.
+priv const SELF: str = "Self_"
+
+/// The traits that each Blood file knows by their short names, as in `:derive`.
+priv const SHORT_TRAITS: [str; 4] = ["Eq", "Hash", "Ord", "Show"]
+
+/// The methods after the name of one trait in an `extend-type`.
+priv struct Group {
+    at: Pos
+    home: str
+    /// The full name of the trait.
+    path: str
+    ty: Form
+    /// The trait and the type with full names.
+    key: str
+    methods: Vec<Form>
+}
+
+/// `(price "doc" [self] :- i64 {:fails [..]} body ..)`
+priv struct Op {
+    at: Pos
+    name: str
+    doc: Vec<Form>
+    params: Vec<Form>
+    returns: Vec<Form>
+    options: Vec<Form>
+    body: Vec<Form>
+}
+
+priv fn traits_in(forms: Vec<Form>) -> Vec<Protocol> fails { Error } {
+    let home = read_head(forms)?.path
+    [Protocol { path: "${home}.${munge(type_word(f)?, f.at)?}", form: f.clone() } for f in forms if head_name(f) == "deftrait"]
+}
+
+/// The full names of the types with fields, variants or rules in a file.
+priv fn typed_in(forms: Vec<Form>) -> Vec<str> fails { Error } {
+    let home = read_head(forms)?.path
+    ["${home}.${munge(type_word(f)?, f.at)?}" for f in forms if ["defstruct", "defenum", "deftype"].any({ word => word == head_name(f) })]
+}
+
+/// The full name of the trait that `f` means after the type `ty`. `.None` for a protocol, and for a mistake that `protocol_name` tells.
+priv fn trait_path(t: Types, f: Form, ty: Form) -> Option<str> {
+    let .Sym(name) = f.kind else { return .None }
+    let full = (try full_name_in(t.head, name, f.at)).ok() ?? return .None
+    if full.starts_with("std.") || t.traits.any({ p => p.path == full }) { return .Some(full) }
+    if t.protocols.any({ p => p.path == full }) { return .None }
+    let is_far = name.contains("/") || name.contains(".") || referred(t.head.aliases, name) is .Some(_)
+    if !is_far && SHORT_TRAITS.any({ x => x == name }) { return .Some("std.${name}") }
+    if is_far && !is_plain_data(t, ty) && !t.homes.contains(home_of(full)) { .Some(full) } else { .None }
+}
+
+/// True for a record and for a name such as `String`, which protocols have.
+priv fn is_plain_data(t: Types, ty: Form) -> bool {
+    let .Sym(name) = ty.kind else { return ty.kind is .Nil }
+    kind_name(name) is .Some(_) || (try full_name_in(t.head, name, ty.at)).ok() is .Some(full) && t.records.contains(full)
+}
+
+/// `f` without its methods for traits.
+priv fn without_traits(t: Types, f: Form) -> Form {
+    let .List(xs) = f.kind else { return f.clone() }
+    if head_name(f) != "extend-type" || xs.len() < 2 { return f.clone() }
+    let out = [xs[0].clone(), xs[1].clone()].to_vec()
+    let is_out = false
+    for i in 2..xs.len() {
+        if !(xs[i].kind is .List(_)) { is_out = trait_path(t, xs[i], xs[1]) is .Some(_) }
+        if !is_out { out.push(xs[i].clone()) }
+    }
+    list(f.at, out)
+}
+
+/// The methods for traits in `f`.
+priv fn trait_groups(t: Types, f: Form) -> Vec<Group> fails { Error } {
+    let .List(xs) = f.kind else { return [] }
+    if head_name(f) != "extend-type" || xs.len() < 2 { return [] }
+    let out: Vec<Group> = []
+    let is_in = false
+    for i in 2..xs.len() {
+        if xs[i].kind is .List(_) {
+            if is_in { out[out.len() - 1].methods.push(with_short_name(xs[i])) }
+            continue
+        }
+        let found = trait_path(t, xs[i], xs[1])
+        is_in = found is .Some(_)
+        let .Some(path) = found else { continue }
+        check_typed(t, xs[1], path)?
+        let own = [last_part(x) for x in t.typed if home_of(x) == t.head.path]
+        let ty = fill(type_name(t.head.aliases, xs[1])?, own, ["${t.head.path}.${x}" for x in own])
+        if path.starts_with("std.") && is_of_blood(ty) {
+            fail problem(xs[1].at, "`${form_text(xs[1])}` and `${path}` are both from Blood, and one of the two must be yours: put the value into a `defstruct` of your own, or make a trait with `deftrait`")
+        }
+        out.push(Group { at: xs[i].at, home: t.head.path.clone(), key: "${path} ${ty}", path, ty: xs[1].clone(), methods: [] })
+    }
+    out
+}
+
+/// True for a type that each package has.
+priv fn is_of_blood(ty: str) -> bool {
+    let head = type_head(ty)
+    is_scalar(head) || head.starts_with("std.") || [UNIT, "str", "Vec", "Map", "Set", "Option", "Result", "Box"].any({ x => x == head })
+}
+
+/// The names of Java for plain data, and the types of Blood.
+priv const TYPE_PAIRS: [(str, str); 4] = [("String", "str"), ("Long", "i64"), ("Double", "f64"), ("Boolean", "bool")]
+
+/// A trait is for types, and `ty` can be plain data.
+priv fn check_typed(t: Types, ty: Form, path: str) fails { Error } {
+    if !is_plain_data(t, ty) { return }
+    let name = form_text(ty)
+    let what = "`${name}` is plain data, and `${bloonk.data.clojure_name(last_part(path))}` is a trait, which is for types"
+    for (kind, other) in TYPE_PAIRS { if kind == last_part(name) { fail problem(ty.at, "${what}: write `${other}`") } }
+    fail problem(ty.at, if kind_name(name) is .Some(_) { "${what}: `Val` is the type of all plain data" } else { "${what}: make the type with `defstruct`, or the trait with `defprotocol`" })
+}
+
+/// What to say when the trait `full` stands in the place of a protocol. `.None` for another name.
+priv fn for_types_only(t: Types, name: str, full: str) -> Option<str> {
+    if !t.traits.any({ p => p.path == full }) && !SHORT_TRAITS.any({ x => full == "std.${x}" }) { return .None }
+    .Some("`${name}` is a trait, which is for types, and works only as `(extend-type SomeType ${name} (method [x] ..))`. For plain data, such as records and `reify`, use a `defprotocol`")
+}
+
+priv const TRAIT_SHAPE: str = "write a function of a trait as `(name [self x :- type] :- type)`, and its default code after that"
+
+priv fn read_trait_op(f: Form) -> Op fails { Error } {
+    let .List(xs) = f.kind else { fail problem(f.at, TRAIT_SHAPE) }
+    if xs.len() < 2 { fail problem(f.at, TRAIT_SHAPE) }
+    let .Sym(name) = xs[0].kind else { fail problem(f.at, TRAIT_SHAPE) }
+    let i: u64 = 1
+    let doc: Vec<Form> = []
+    if xs[1].kind is .Text(_) && xs.len() > 2 {
+        doc.push(xs[1].clone())
+        i = 2
+    }
+    if !lists_of(xs, i).is_empty() { fail problem(f.at, "a function of a trait has one list of parameters: give the other one a name of its own") }
+    let .Vector(given) = xs[i].kind else { fail problem(xs[i].at, TRAIT_SHAPE) }
+    if given.any({ x => is_sym(x, "&") }) { fail problem(xs[i].at, "a function of a trait cannot have `& more`") }
+    let params = given.clone()
+    if params.is_empty() { fail problem(xs[i].at, "a function of a trait needs a first value, whose type picks the code") }
+    let first = type_at(params, 1)
+    if first.is_empty() {
+        params.insert(1, Form { at: params[0].at, kind: .Key("-") }) ?? ()
+        params.insert(2, sym(params[0].at, "Self")) ?? ()
+    } else if !is_sym(first[1], "Self") { fail problem(first[1].at, "the first value of a function of a trait is of the type itself: write only its name") }
+    // The calls that Bloonk writes need a name for each value.
+    for k in 0..params.len() { if is_sym(params[k], "_") { params[k] = sym(params[k].at, "bloonk-arg${k}") } }
+    i += 1
+    let returns = type_at(xs, i)
+    i += returns.len()
+    let options: Vec<Form> = []
+    // As in a `defn`, a map at the end is a value. But with these words it is meant for the trait.
+    if i < xs.len() && xs[i].kind is .Map(entries) && (i + 1 < xs.len() || !entries.is_empty() && entries[0].kind is .Key(k) && ["fails", "needs", "pre", "post"].any({ x => x == k })) {
+        if option_of(xs[i], "needs") is .Some(_) { fail problem(xs[i].at, NO_WORLD) }
+        check_options(xs[i], ["fails"])?
+        options.push(xs[i].clone())
+        i += 1
+    }
+    let body = [xs[k].clone() for k in i..xs.len()]
+    // The second list of a `defprotocol` looks the same.
+    if returns.is_empty() && options.is_empty() && body.len() > 0 && body[0].kind is .Vector(names) && !names.is_empty() && names.all({ x => x.kind is .Sym(_) }) {
+        fail problem(body[0].at, "a function of a trait has one list of parameters: give the other one a name of its own. For default code that gives this vector, write `(vector ..)`")
+    }
+    if body.len() == 1 && body[0].kind is .Text(_) && !(returns.len() == 2 && is_sym(returns[1], "str")) {
+        fail problem(body[0].at, "the doc of a function of a trait comes before its parameters: `(${name} \"doc\" [self])`")
+    }
+    Op { at: f.at, name: name.clone(), doc, params, returns, options, body }
+}
+
+priv fn trait_ops(f: Form) -> Vec<Op> fails { Error } {
+    let .List(xs) = f.kind else { return [] }
+    let out: Vec<Op> = []
+    for i in 2..xs.len() {
+        if i == 2 && xs[i].kind is .Text(_) { continue }
+        let op = read_trait_op(xs[i])?
+        if out.any({ o => o.name == op.name }) { fail problem(op.at, "this function is here twice") }
+        out.push(move op)
+    }
+    out
+}
+
+/// `f` with the type parameter in place of `Self`.
+priv fn with_self(f: Form) -> Form {
+    if is_quoted(f) { return f.clone() }
+    let kind: Kind = match f.kind {
+        .Sym(name) if name == "Self" => .Sym(SELF),
+        .List(xs) => .List([with_self(x) for x in xs]),
+        .Vector(xs) => .Vector([with_self(x) for x in xs]),
+        .Map(xs) => .Map([with_self(x) for x in xs]),
+        .Set(xs) => .Set([with_self(x) for x in xs]),
+        _ => f.kind.clone(),
+    }
+    Form { at: f.at, kind }
+}
+
+/// The names in `params`, with no types.
+priv fn bare_params(params: Vec<Form>) -> Vec<Form> {
+    let out: Vec<Form> = []
+    let i: u64 = 0
+    while i < params.len() {
+        out.push(params[i].clone())
+        i += 1 + type_at(params, i + 1).len()
+    }
+    out
+}
+
+/// `params` as the values of a call. A `(move x)` moves at its last use.
+priv fn passed_on(params: Vec<Form>) -> Vec<Form> { [if p.kind is .List(xs) && xs.len() == 2 && is_sym(xs[0], "move") { xs[1].clone() } else { p.clone() } for p in bare_params(params)] }
+
+priv fn default_name(name: str) -> str { "${name}-by-default" }
+
+/// The trait with no code, and the functions that it makes.
+priv fn trait_forms(f: Form) -> Vec<Form> fails { Error } {
+    let .List(xs) = f.kind else { return [] }
+    let name = type_word(f)?
+    let bare = [sym(f.at, TRAIT), xs[1].clone()].to_vec()
+    if xs.len() > 2 && xs[2].kind is .Text(_) { bare.push(xs[2].clone()) }
+    let made: Vec<Form> = []
+    for o in trait_ops(f)? {
+        let at = o.at
+        let params = Form { at, kind: .Vector(o.params.clone()) }
+        bare.push(list(at, both(both(both([sym(at, o.name)], o.doc), [params.clone()]), both(o.returns, o.options))))
+        let options: Vec<Form> = [Form { at, kind: .Key("types") }, Form { at, kind: .Vector([list(at, [sym(at, SELF), sym(at, name)])]) }]
+        for x in o.options { if x.kind is .Map(entries) { options.append_move(entries.clone()) } }
+        let head = both(both([with_self(params)].to_vec(), [with_self(x) for x in o.returns]), [Form { at, kind: .Map(options) }])
+        made.push(list(at, both(both([sym(at, "defn"), sym(at, o.name)], o.doc), both(head, [joined_list(at, [sym(at, "${name}/${o.name}")], passed_on(o.params))]))))
+        if !o.body.is_empty() { made.push(list(at, both(both([sym(at, "defn"), sym(at, default_name(o.name))], head), [with_self(x) for x in o.body]))) }
+    }
+    both([list(f.at, bare)], made)
+}
+
+/// The functions of the traits in the `extend-type` `f`, with a call of the default code for each one that is not there. A later one
+/// for the same type and trait takes the place of this one, as for protocols.
+priv fn impl_forms(w: World, t: Types, f: Form) -> Vec<Form> fails { Error } {
+    let out: Vec<Form> = []
+    for g in trait_groups(t, f)? {
+        let is_last = true
+        for x in w.impls { if x.key == g.key { is_last = x.home == g.home && x.at == g.at } }
+        if !is_last { continue }
+        let methods = g.methods.clone()
+        if find_trait(t, g.path) is .Some(form) {
+            let ops = trait_ops(form)?
+            let home = home_of(g.path)
+            check_group(g, ops, last_part(g.path))?
+            for o in ops {
+                if methods.any({ m => head_name(m) == o.name }) { continue }
+                let code = joined_list(g.at, [sym(g.at, called_from(w, t.head.path, home, default_name(o.name)))], [with_place(x, g.at) for x in passed_on(o.params)])
+                methods.push(list(g.at, [sym(g.at, o.name), Form { at: g.at, kind: .Vector([with_place(x, g.at) for x in bare_params(o.params)]) }, code]))
+            }
+        }
+        let path = if home_of(g.path) == t.head.path { last_part(g.path) } else { g.path.clone() }
+        out.push(joined_list(g.at, [sym(g.at, IMPL), g.ty.clone(), sym(g.at, path)], methods))
+    }
+    out
+}
+
+/// A name or a `(mut name)` from another file.
+priv fn with_place(f: Form, at: Pos) -> Form { if f.kind is .List(xs) { list(at, [with_place(x, at) for x in xs]) } else { Form { at, kind: f.kind.clone() } } }
+
+priv fn find_trait(t: Types, path: str) -> Option<Form> {
+    for p in t.traits { if p.path == path { return .Some(p.form.clone()) } }
+    .None
+}
+
+/// The methods of `g` must be the functions of its trait.
+priv fn check_group(g: Group, ops: Vec<Op>, name: str) fails { Error } {
+    for m in g.methods {
+        let found = [o.clone() for o in ops if o.name == head_name(m)]
+        if found.is_empty() { fail problem(m.at, "the trait `${name}` has no function `${head_name(m)}`") }
+        let (n, want) = (method_count(m)?, bare_params(found[0].params).len())
+        if n != want { fail problem(m.at, "`${head_name(m)}` of `${name}` takes ${want} value${if want == 1 { "" } else { "s" }}, and not ${n}") }
+    }
+    let gone = ["`${o.name}`" for o in ops if o.body.is_empty() && !g.methods.any({ m => head_name(m) == o.name })]
+    if !gone.is_empty() { fail problem(g.at, "`${form_text(g.ty)}` needs ${std.text.join(gone, ", ")} of `${name}` too: the trait has no default code for ${if gone.len() == 1 { "it" } else { "them" }}") }
+}
+
+priv fn method_count(m: Form) -> u64 fails { Error } {
+    if m.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Vector(params) { return bare_params(params).len() }
+    fail problem(m.at, METHOD_SHAPE)
+}
+
+priv const METHOD_SHAPE: str = "write a function of a trait here as `(name [x] body ..)`, with one list of parameters"
+
+/// The `extend-type` `f` from an earlier line of a REPL, for the trait of now: without the methods that do not fit any more, and with a
+/// stop for the ones that it has no code for.
+priv fn fitting_traits(t: Types, f: Form) -> Form fails { Error } {
+    let groups = (try trait_groups(t, f)).ok() ?? return f.clone()
+    if groups.is_empty() { return f.clone() }
+    let .List(xs) = without_traits(t, f).kind else { return f.clone() }
+    let out = xs.clone()
+    for g in groups {
+        out.push(sym(g.at, g.path))
+        let .Some(form) = find_trait(t, g.path) else { out.append_move(g.methods.clone()); continue }
+        for o in trait_ops(form)? {
+            let same = [m.clone() for m in g.methods if head_name(m) == o.name && (try method_count(m)).ok() == Option.Some(bare_params(o.params).len())]
+            if !same.is_empty() { out.append_move(same) } else if o.body.is_empty() {
+                out.push(list(g.at, [sym(g.at, o.name), Form { at: g.at, kind: .Vector([with_place(x, g.at) for x in bare_params(o.params)]) }, sym(g.at, MISSING)]))
+            }
+        }
+    }
+    list(f.at, out)
+}
+
+/// `Self` is a word of Blood, so `type_name` gives another spelling.
+priv fn self_type(ty: str) -> str { fill(ty, ["r#Self"], ["Self"]) }
+
+priv fn analyze_trait(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
+    let .Sym(name) = parts[1].kind else { fail problem(at, "this must be a name") }
+    let i: u64 = 2
+    let doc = if parts.len() > 2 && parts[2].kind is .Text(text) { i = 3; text.clone() } else { "" }
+    let ops: Vec<Defn> = []
+    for k in i..parts.len() {
+        let op = read_op(mut s, parts[k])?
+        ops.push(Defn { params: [Param { ty: self_type(p.ty), ..p.clone() } for p in op.params], returns: self_type(op.returns), ..op })
+    }
+    Item.Trait(Trait { at, name: munge(name, parts[1].at)?, doc, ops })
+}
+
+/// `(bloonk-impl Item Priced (price [x] ..) ..)`
+priv fn analyze_impl(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Error } {
+    if parts.len() < 3 { fail problem(at, "names that start with `bloonk-` are kept for the compiler") }
+    let ops: Vec<Defn> = []
+    for i in 3..parts.len() {
+        let op = impl_op(mut s, parts[i])?
+        if ops.any({ o => o.name == op.name }) { fail problem(op.at, "this function is here twice") }
+        ops.push(move op)
+    }
+    Item.Impl(Impl { at, path: type_name(s.aliases, parts[2])?, ty: type_name(s.aliases, parts[1])?, ops })
+}
+
+/// Like `layer_op`, and a `recur` can go back to its start.
+priv fn impl_op(mut s: Scope, f: Form) -> Defn fails { Error } {
+    let .List(xs) = f.kind else { fail problem(f.at, METHOD_SHAPE) }
+    if xs.len() < 2 { fail problem(f.at, METHOD_SHAPE) }
+    let .Sym(name) = xs[0].kind else { fail problem(f.at, METHOD_SHAPE) }
+    let .Vector(forms) = xs[1].kind else { fail problem(xs[1].at, METHOD_SHAPE) }
+    let hint = "the trait has the types already: write only the names here"
+    for x in forms { if x.kind is .Key(_) { fail problem(x.at, hint) } }
+    if xs.len() > 2 && xs[2].kind is .Key(k) && k == "-" { fail problem(xs[2].at, hint) }
+    if xs.len() > 3 && xs[2].kind is .Map(_) { fail problem(xs[2].at, "the options of a function of a trait, such as `{:fails [..]}`, stand in the trait") }
+    let kept = s.locals.len()
+    let opened = open_params(mut s, forms)?
+    if opened.has_rest { fail problem(xs[1].at, "a function of a trait cannot have `& more`") }
+    // Only such a parameter, and the loop of a `recur`, has no type here.
+    let params = [Param { ty: "", ..p.clone() } for p in analyze_params(mut s, opened.params)?]
+    s.target = .Some(params.len())
+    s.recurs_to_fn = false
+    let body = inner_frame(mut s, { mut s => try {
+        let code = if is_sym(xs[xs.len() - 1], MISSING) { Node { at: f.at, expr: .Code("assert false") } } else { sequence(mut s, f.at, open_body(f.at, opened.lets, xs, 2), 0, true)? }
+        if s.recurs_to_fn {
+            name_all(mut s, mut params)
+            loop_over(f.at, params, code)
+        } else { code }
+    } })?
+    s.locals.truncate(kept)
+    Defn {
+        at: f.at, name: munge(name, xs[0].at)?, doc: "", types: [], params: move params, returns: "",
+        needs: [], fails: [], pre: [], post: [], body: move body,
+    }
+}
+
+priv const NO_WORLD: str = "a function of a trait cannot use the outside world: use a `defservice` for that, or give it the values that it needs"
 
 /// `{:derive [Data]}`: the type can become a map, and a map can become the type.
 priv const DATA: str = "bloonk.data.Data"
@@ -9268,7 +10020,7 @@ priv fn field_inits(mut s: Scope, entries: Vec<Form>, from: u64) -> Vec<FieldIni
 /// `(match value pattern body ..)`
 priv fn analyze_match(mut s: Scope, at: Pos, items: Vec<Form>, tail: bool) -> Expr fails { Error } {
     if items.len() < 4 || items.len() % 2 != 0 { fail problem(at, "`match` takes a value, and then a pattern and a result for each case") }
-    let value = node(mut s, items[1], false)?
+    let value = as_value(node(mut s, items[1], false)?)
     let arms: Vec<Arm> = []
     let i: u64 = 2
     while i < items.len() {

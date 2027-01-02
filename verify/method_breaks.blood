@@ -3,6 +3,11 @@ namespace verified.mutants
 
 fn method_breaks() -> Vec<Break> { [
     Break {
+        what: "the value of a `prefer-method` calls its own multimethod", file: "compiler/hierarchy.blood", check: .Laws("compiler/hierarchy_tests.blood"),
+        right: r#"if has_unsure(xs[i]) { check_preferred"#,
+        broken: r#"if xs[i].kind is .Nil { check_preferred"#,
+    },
+    Break {
         what: "a file calls a method of another file as its own", file: "compiler/open.blood", check: .Laws("compiler/open_tests.blood"),
         right: r#"{ return "${head.name}/${name}" }"#,
         broken: r#"{ return name.clone() }"#,
@@ -11,6 +16,11 @@ fn method_breaks() -> Vec<Break> { [
         what: "the values of a `prefer-method` have full names in their own file", file: "compiler/multi.blood", check: .Laws("compiler/open_tests.blood"),
         right: r#"if p.home == head.path { p.clone() }"#,
         broken: r#"if p.home.is_empty() { p.clone() }"#,
+    },
+    Break {
+        what: "a `prefer-method` with a call does nothing", file: "compiler/hierarchy.blood", check: .Laws("compiler/hierarchy_tests.blood"),
+        right: r#"said.any({ p => has_unsure(p.pair) })"#,
+        broken: r#"said.any({ p => has_unsure(p.pair) && p.first.is_empty() })"#,
     },
     Break {
         what: "a `prefer-method` is no work for a sandbox", file: "compiler/guest.blood", check: .Laws("compiler/sandbox_tests.blood"),
@@ -83,13 +93,13 @@ fn method_breaks() -> Vec<Break> { [
         broken: r#"if is_better && !is_worse { worse[j].push(i); waits[i] += 1 }"#,
     },
     Break {
-        what: "two methods that fit are no failure", file: "runtime/function.blood", check: .Methods(4),
+        what: "two methods that fit are no failure", file: "runtime/function.blood", check: .Laws("runtime/data_tests.blood"),
         right: r#"        fail many_methods(name, v, "#,
         broken: r#"        if false { fail bad("") }
         let _ = many_methods(name, v, "#,
     },
     Break {
-        what: "nobody sees that two methods can meet", file: "compiler/hierarchy.blood", check: .Methods(4),
+        what: "nobody sees that two methods can meet", file: "compiler/hierarchy.blood", check: .Methods(2),
         right: r#"is_tag(b) && have_child(t, tag_text(a)"#,
         broken: r#"is_tag(b) && false && have_child(t, tag_text(a)"#,
     },
@@ -99,7 +109,7 @@ fn method_breaks() -> Vec<Break> { [
         broken: r#"(p.first == a)"#,
     },
     Break {
-        what: "the method for `:default ::x` forgets its place in the hierarchy", file: "compiler/multi.blood", check: .Methods(4),
+        what: "the method for `:default ::x` forgets its place in the hierarchy", file: "compiler/multi.blood", check: .Methods(2),
         right: r#"if !is_default || is_in_tree(tree, x.value)"#,
         broken: r#"if !is_default"#,
     },
@@ -217,8 +227,8 @@ fn method_breaks() -> Vec<Break> { [
     },
     Break {
         what: "the value of a `reify` leaves its sandbox", file: "compiler/guest.blood", check: .Laws("compiler/sandbox_tests.blood"),
-        right: r#"if bloonk.data.has_reified(v) { .Err"#,
-        broken: r#"if bloonk.data.has_reified(v) && r is .Err(_) { .Err"#,
+        right: r#"if is_out { .Err(bloonk.data.bad(NO_REIFY)) } else { move r }"#,
+        broken: r#"if is_out && r is .Err(_) { .Err(bloonk.data.bad(NO_REIFY)) } else { move r }"#,
     },
     Break {
         what: "all values of one `reify` have the same hash", file: "runtime/data.blood", check: .Laws("runtime/lazy_tests.blood"),
@@ -263,8 +273,8 @@ fn method_breaks() -> Vec<Break> { [
     },
     Break {
         what: "a lazy answer goes into a sandbox as it is", file: "compiler/guest.blood", check: .Laws("compiler/sandbox_tests.blood"),
-        right: r#".Ok(v) => try bloonk.data.without_lazy(v.clone())"#,
-        broken: r#".Ok(v) => .Ok(v.clone())"#,
+        right: r#".Ok(v) => try bloonk.data.without_lazy(move v)"#,
+        broken: r#".Ok(v) => .Ok(move v)"#,
     },
     Break {
         what: "a `partial` in a sandbox gets a lazy sequence of the program", file: "runtime/machine.blood", check: .Laws("compiler/sandbox_tests.blood"),

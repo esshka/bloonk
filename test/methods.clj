@@ -79,7 +79,10 @@
         prefers (reduce (fn [out [a b]]
                           (let [up (fn [x] (conj (set (ancestors h x)) x))]
                             (if (or (= a b) (some (fn [[p q]] (and (contains? (up b) p) (contains? (up a) q))) out)) out (conj out [a b]))))
-                        [] (let [side #(if (chance 2) (pick tags) (first (pick methods)))] (repeatedly (below 4) #(vector (side) (side)))))
+                        [] (let [side #(if (chance 2) (pick tags) (first (pick methods)))
+                                 ;; Without these, a preference decides nothing in most families.
+                                 tied (for [[a] methods [b] methods :when (and (not= a b) (not (isa? h a b)) (not (isa? h b a)) (some #(and (isa? h % a) (isa? h % b)) tags))] [a b])]
+                             (concat (when (seq tied) [(pick tied)]) (repeatedly (below 4) #(vector (side) (side))))))
         hierarchy (reduce (fn [f [word a b]] (list word f (code a) (code b))) '(make-hierarchy) changes)
         in-function? (chance 2)
         asks (distinct (concat tags (map first methods) [:default] (repeatedly 12 #(value tags 0))))
@@ -90,7 +93,7 @@
                              (when-not (nil? option) [:default (code option)])
                              (when own? [:hierarchy (list 'atom (if in-function? (list (symbol (str "tree" i))) hierarchy))]))]
                     (for [[v k] methods] (list 'defmethod m (if (= v default) (code v) (late v)) '[_] k))
-                    (for [[a b] prefers] (list 'prefer-method m (code a) (code b))))
+                    (for [[a b] prefers] (list 'prefer-method m (if (chance 2) (list 'identity (code a)) (late a)) (late b))))
      :asks (concat (for [a asks] [(list 'try-it m (code a)) (answers h prefers methods default a)])
                    (for [f '[parents ancestors descendants] t tags]
                      [(if own? (list f hierarchy (code t)) (list f (code t))) #{(@(resolve f) h t)}])

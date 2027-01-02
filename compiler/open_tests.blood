@@ -40,6 +40,9 @@ test "the values of a `prefer-method` have full names only in the other file" {
     let code = "(derive ::x ::y) (defn f [] ::y) (defmethod s/area (f) [_] 1) (prefer-method s/area (f) ::z)"
     let far = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s])) ${code}"].map({ t => t.replace("::", ":my-app.sq/") }))?
     assert far[0].contains("[[(my_app.sq.f) :my-app.sq/z]])")
+    // Also when each method has a value that Bloonk knows.
+    let known = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s])) ${code.replace("s/area (f) [_]", "s/area ::z [_]")}".replace("::", ":my-app.sq/")])?
+    assert known[0].contains("[[(my_app.sq.f) :my-app.sq/z]])")
     let own = opened(["(ns my-app.sq) (defmulti area :k) ${code.replace("s/area", "area").replace("::", ":my-app.sq/")}"])?
     assert own[0].contains("[[(f) :my-app.sq/z]])")
 }
@@ -119,7 +122,7 @@ test "a wrong name of another file" {
         ("(defmethod area 1 [_] 1)", "there is no `(defmulti area ..)` in this file. One of another file needs the name from `:as` or `:refer`"),
         ("(extend-type s/Dot s/Named (label [_] 1))", "there is no `(defrecord Dot ..)` in the file that `s/Dot` names"),
         ("(extend-type s/Dot-One s/Name (label [_] 1))", "there is no `(defprotocol Name ..)` in the file that `s/Name` names"),
-        ("(extend-type s/Dot-One Named (label [_] 1))", "there is no `(defprotocol Named ..)` in this file. One of another file needs"),
+        ("(extend-type s/Dot-One Named (label [_] 1))", "there is no `(defprotocol Named ..)` or `(deftrait Named ..)` in this file. One of another file needs"),
         ("(extend-type s/Dot-One s/Named (size [_] 1))", "the protocol `Named` has no method `size`"),
         ("(defn f [x] (instance? s/Dot x))", "there is no `(defrecord Dot ..)` in the file that `s/Dot` names"),
         ("(defn f [x] (instance? o.b.Dot x))", "there is no `(defrecord Dot ..)` for `o.b.Dot`: its file must be in the `:require` of this one"),

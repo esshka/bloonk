@@ -1,0 +1,91 @@
+/// Functions of Bloonk that the program around a sandbox gives to its code, such as `(partial repeatedly 1)`. Nobody counts what the
+/// Blood code of `repeatedly` does, so the machine runs the steps of the same function.
+namespace bloonk.data
+
+/// A machine that stops for code that it does not have, see `wanted`. It uses at most what the sandbox around it has left.
+pub fn begin_guest(codes: Vec<Code>, f: Val, steps: u64) -> Machine fails { Bad } {
+    let most = std.num.min(steps, steps_around()? ?? steps)
+    if most == 0 { fail bad(NO_STEPS) }
+    let place = book()
+    enter_turn(place, 0, most)?
+    errdefer { let _ = try leave_turn(place) }
+    let m = begin_steps(codes, f, [], most)?
+    m.left = most
+    m.threads[0].book = place
+    m.threads[0].asked = .Some([])
+    m
+}
+
+pub fn end_guest(move m: Machine) fails { Bad } {
+    let left = m.left
+    end_machine(move m)
+    let _ = settle_steps(book(), left)?
+    leave_turn(book())?
+}
+
+pub fn guest_steps(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>, mut m: Machine) -> Option<Result<Val, Bad>> { go_steps(codes, values, leaf, mut m) }
+
+/// The name of the function of `core` whose code the steps need now.
+pub fn wanted(m: Machine) -> str { if m.threads.is_empty() { "" } else { m.threads[0].wants.clone() } }
+
+/// The steps go on with more codes at the end, or without the one that they wanted.
+pub fn add_codes(codes: Vec<Code>, mut m: Machine, had: u64) {
+    m.threads[0].wants = ""
+    // The code had nothing lazy, and now it can have.
+    let whole = helper_code(codes, WHOLE)
+    if whole is .Fn(f) && code_of(codes, f) is .Some(n) && n >= had {
+        let c = no_call(.Comp)
+        c.items = [whole.clone()]
+        m.threads[0].calls.insert(0, move c) ?? ()
+    }
+    while m.ran.len() < codes.len() { m.ran.push(false) }
+    m.prints = who_prints(codes)
+    m.is_loud = []
+}
+
+/// Stops the steps for the code of `name`, and lets them call `f` after that. False when nobody gives it, or not again.
+priv fn asks_for(mut t: Thread, name: str, f: Val, args: Vec<Val>) -> bool {
+    let .Some(before) = t.asked else { return false }
+    if before.contains(name) { return false }
+    let asked = before.clone()
+    asked.push(name.clone())
+    t.asked = .Some(move asked)
+    t.wants = name.clone()
+    let c = no_call(.Grow)
+    c.f = f.clone()
+    c.items = args.clone()
+    c.at = args.len()
+    t.calls.push(move c)
+    true
+}
+
+/// The functions whose work can be much more than the size of their values.
+priv const HEAVY: [str; 13] = ["map", "filter", "reduce", "apply", "sort", "partial", "comp", "range", "repeat", "format", "replace", "interpose", "partition"]
+
+/// What `complement` or `juxt` of the program made has no steps. So it gets no function that it could call for much work.
+priv fn check_given(f: Val, args: Vec<Val>) fails { Bad } {
+    let .Fn(it) = f else { return }
+    if runtime_name(f) is .Some(_) || it.name.starts_with("clojure.string/") || !is_from_bloonk(it) { return }
+    if !args.all({ x => is_light(x) }) { fail bad(NOT_HERE) }
+}
+
+priv fn is_light(v: Val) -> bool {
+    match v {
+        .Fn(f) => {
+            if is_code(f) || f.name.starts_with("clojure.string/") { return true }
+            if runtime_name(v) is .Some(name) { return !HEAVY.any({ x => x == name }) }
+            if f.name == "partial" || f.name == "comp" || is_reduced(v) || is_hidden(v) { return !is_from_bloonk(f) || f.held.all({ x => is_light(x) }) }
+            // The program made it, as in the steps of its `comp`, and `check_given` saw what the code gave to it.
+            !is_from_bloonk(f) || !gives_lazy(v)
+        },
+        .List(xs) | .Vector(xs) => xs.all({ x => is_light(x) }),
+        .Set(xs) => xs.keys_view().all({ x => is_light(x) }),
+        .Map(m) => m.keys_view().all({ x => is_light(x) }) && m.values_view().all({ x => is_light(x) }),
+        .Record(r) | .Reified(r) => r.view().fields.values_view().all({ x => is_light(x) }),
+        .Lazy(l) => is_for_machine(l),
+        _ => true,
+    }
+}
+
+/// `cat` with a step of the program, as in a `(mapcat f)` of the program. The steps before it are Blood code too, and that cannot call steps of this machine.
+priv fn is_step_of_program(f: Function, args: Vec<Val>) -> bool { f.name == "cat" && args.len() == 1 && args[0] is .Fn(next) && !is_code(next) }

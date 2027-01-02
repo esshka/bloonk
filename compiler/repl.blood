@@ -9,6 +9,8 @@ priv const DONE: u8 = 0
 priv const RUN: u8 = 10
 /// The same, and the table of an earlier library is old after it.
 priv const RUN_NEW: u8 = 13
+/// The same, and the host asks for the drafts after the line, see `draft_session.blood`.
+priv const RUN_COMPARED: u8 = 16
 /// Comes on top of one of these two when the library has a table.
 priv const HAS_TABLE: u8 = 10
 priv const UNFINISHED: u8 = 11
@@ -36,8 +38,8 @@ priv struct Session {
 }
 
 /// The new text of the file, with the lines from before under it. A definition in the file is the newer one.
-priv fn reload(work: str, s: Session, text: str, file: str) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+priv fn reload(work: str, s: Session, text: str, file: str, is_quiet: bool = false) -> u8
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
     let session = Session { lines: std.num.max(file.trim_end().lines().len().to_u32(), 1), ..s.clone() }
@@ -62,6 +64,7 @@ priv fn reload(work: str, s: Session, text: str, file: str) -> u8
         let _ = compile(work, session, new, "", 0, "", false)?
         std.sys.Fs.write_atomic(std.path.join(work, "about"), about(session))?
         std.sys.Fs.write_atomic(std.path.join(work, "session"), new)?
+        if is_quiet { return NO_PART }
         if s.mark.is_empty() { std.sys.Stdio.write_out("${s.shown} is loaded\n")? } else { tell(s, "nil")? }
         NO_PART
     } catch {
@@ -130,7 +133,7 @@ priv fn tell(s: Session, text: str) needs { std.sys.Stdio } fails { std.sys.IoEr
 
 /// `bloonk repl [FILE.bloonk]`, or `bloonk repl --serve MARK [FILE.bloonk]` for `nrepl.blood`, which sends the text of the file.
 priv fn repl(args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { NoPackage, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
     // Ctrl-C goes to the host too, and only that one stops.
@@ -242,6 +245,7 @@ priv fn is_server_gone() -> bool needs { std.sys.Poll } {
 
 /// `bloonk repl --why WORK [crash]`: tells about the line that failed last. It is a process of its own, so nothing can go wrong here.
 priv fn tell_why(work: str, is_crash: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Error, Shown, std.Malformed, std.sys.IoError } {
+    if compared_line(work)? is .Some((s, line)) { return tell_compared(work, s, line)? }
     let stopped = std.path.join(work, "stopped")
     remove_quiet(stopped)
     // A signal can end the program before it writes this file. So the one of an earlier line must not stay.
@@ -262,6 +266,7 @@ priv fn tell_why(work: str, is_crash: bool) needs { std.sys.Fs, std.sys.Stdio } 
     if !told.is_empty() { std.sys.Stdio.eprintln(told) }
     if a.stop is .None { return }
     let all: Vec<Asking> = [move a]
+    write_story(work, input, "${failed}\n${told}")?
     std.sys.Fs.write_atomic(stopped, std.json.encode(all))?
     // Once is enough to learn it.
     let hinted = std.path.join(work, "hinted")
@@ -304,7 +309,7 @@ priv fn remove_all_but(folder: str, kept: Vec<str>) needs { std.sys.Fs } fails {
 
 /// Fills the session folder, and builds the host and the library with the state. Gives the host and the name of the namespace.
 priv fn prepare(work: str, session: Session, text: str) -> (str, str)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
     let lock = try { lock_package(std.path.join(session.root, "package.blood"))? } catch { NoPackage {} => fail Shown {}, _ => ? }
@@ -321,7 +326,7 @@ priv fn prepare(work: str, session: Session, text: str) -> (str, str)
         ("version", version.clone()),
         ("known", known_text(known)),
         ("bloonk_session.blood", REPL_SESSION),
-        ("bloonk_place.blood", "namespace bloonk_session\npub const SAVED: str = ${quoted(std.path.join(work, "saved.edn"))}\npub const HEARD: str = ${quoted(std.path.join(work, "heard"))}\npub const FAILED: str = ${quoted(std.path.join(work, "failed"))}\npub const MARK: str = ${quoted(session.mark)}\n"),
+        ("bloonk_place.blood", "namespace bloonk_session\npub const SAVED: str = ${quoted(std.path.join(work, "saved.edn"))}\npub const HEARD: str = ${quoted(std.path.join(work, "heard"))}\npub const FAILED: str = ${quoted(std.path.join(work, "failed"))}\npub const RAN: str = ${quoted(std.path.join(work, "ran"))}\npub const MARK: str = ${quoted(session.mark)}\n"),
         ("bloonk_raw.blood", "namespace bloonk_session\npub const RAW: u64 = 0\n"),
     ]
     for (name, content) in put { std.sys.Fs.write_atomic(std.path.join(work, name), content)? }
@@ -377,7 +382,7 @@ priv fn build_host(version: str) -> str
 /// `bloonk repl --line WORK PART LIBRARY TABLE PLACE`: compiles one part of the text that the host wrote to `input`.
 /// `TABLE` is `table` when the host needs a new one.
 priv fn repl_line(args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NoPackage, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
     let work = args[2]

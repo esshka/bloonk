@@ -1,0 +1,29 @@
+(ns shop.main
+  (:require [shop.my-prices :as p :refer [Priced price-of]]
+            [shop.rates :as r]))
+
+(defstruct Book [pages :- i64] {:derive [Data]})
+
+(extend-type Book
+  Priced (price-of [b] (:pages b))
+         (half! [b] (set-pages (mut b) (quot (:pages b) 2)))
+  r/Rated (stars [b] (if (> (:pages b) 500) (recur (Book {:pages 500})) (quot (:pages b) 100))))
+
+(defn set-pages [(mut b) :- Book n :- i64] :- unit
+  (std.mem/replace (mut b) (Book {:pages n})))
+
+; A type of Blood with a trait of Bloonk, and a file that loads later wins.
+(extend-type r/Hotel p/Priced (price-of [h] (:rooms h)))
+(extend-type i64 Priced (price-of [n] (* 10 n)))
+
+(defn worth [x :- T] :- i64 {:types [(T p/Priced r/Rated)]}
+  (* (price-of x) (r/Rated/stars x)))
+
+(defn book [n :- i64] :- Book (Book {:pages n}))
+
+(defn main []
+  (println (price-of (book 250)) (p/twice (book 250)) (p/sum [1 2]) (p/twice (p/Cup {:size 4})))
+  (println (worth (book 300)) (worth (r/Hotel {:rooms 20})) (r/best [(book 900) (book 100)]) (r/Rated/stars-text (book 200) "*"))
+  (let [b (book 250) c (p/Cup {:size 4})]
+    (p/half! (mut b))
+    (println (price-of b) (try (p/half! (mut c)) "halved" (catch Exception e [(ex-message e) (ex-data e)])))))

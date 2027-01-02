@@ -76,7 +76,7 @@ priv fn talk(mut r: Repl, name: str) needs { std.sys.Host, Load } fails { std.sy
 
 /// Answers a server: `eval 7 PLACE` or `load 7 PLACE`, and then 7 bytes. See `compiler/wire.blood` for the answers.
 priv fn serve(mut r: Repl, mark: str) needs { std.sys.Host, Load } fails { std.sys.IoError, std.Malformed } {
-    tell(mark, "r", "${std.sys.Process.pid()}")?
+    tell(mark, "r", "${std.sys.Process.pid()} ${r.work}")?
     loop {
         let .Some(head) = next_line("")? else { return }
         let words = head.split(" ")
@@ -136,9 +136,10 @@ priv fn run(mut r: Repl, input: str, verb: str, place: str) -> End needs { std.s
     match Load.run(std.bytes.of_str(input)) {
         0 => .Well,
         1 => {
-            tell_why(r)
+            tell_why(r, 5)
             .Badly
         },
+        4 => .Badly,
         3 => {
             let session = std.sys.Fs.read_text("${r.work}/session")?
             std.sys.Fs.write_atomic("${r.work}/session", "${session.trim_end()}\n${input.trim()}\n")?
@@ -151,14 +152,15 @@ priv fn run(mut r: Repl, input: str, verb: str, place: str) -> End needs { std.s
 /// Writes down what runs now. After a crash, nobody else knows it.
 priv fn note(r: Repl, input: str, part: u64, place: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic("${r.work}/running", "${part} ${place}\n${input}")? }
 
-/// Shows where the code failed, and with which values.
-priv fn tell_why(r: Repl) needs { std.sys.Process } {
+/// Shows where the code failed, and with which values. After a `(compare-drafts ..)`, shows what each version said.
+priv fn tell_why(r: Repl, seconds: u64) needs { std.sys.Process } {
     let c = std.sys.command(r.bloonk)
     c.args = ["repl", "--why", r.work.clone()]
-    c.stdout = .Inherit
-    c.stderr = .Inherit
-    c.timeout_ns = 5_000_000_000
-    let _ = try std.sys.Process.run_status(c)
+    // In the group of this program, so that Ctrl-C of a terminal ends it too.
+    let started = try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })
+    let .Ok(child) = move started else { return }
+    let _ = try std.sys.IoChild.wait_within(mut child, seconds * 1_000_000_000)
+    std.sys.IoChild.abort(move child)
 }
 
 /// Compiles and runs the parts of `input` one after another. The new library brings a table when there is none.
@@ -176,7 +178,7 @@ priv fn compile(mut r: Repl, input: str, verb: str, place: str) -> End needs { s
         c.stdout = .Inherit
         c.stderr = .Inherit
         let code: u8 = match std.sys.Process.run_status(c)?.status { .Code(n) => n, _ => 1 }
-        let is_ok = true
+        let end: i32 = 0
         match code {
             0 => Load.forget(),
             11 => return .Unfinished,
@@ -186,23 +188,25 @@ priv fn compile(mut r: Repl, input: str, verb: str, place: str) -> End needs { s
                 if !(run(mut r, std.sys.Fs.read_text("${r.work}/after")?, "last", "repl")? is .Well) { return .Badly }
                 std.sys.Fs.write_atomic("${r.work}/input", input)?
             },
-            10 | 13 | 20 | 23 => {
+            10 | 13 | 16 | 20 | 23 => {
                 r.seen = before
                 let has_table: i32 = if code >= 20 { 1 } else { 0 }
                 note(r, input, part, place)?
-                is_ok = provide { std.mem.Arena } {
+                end = provide { std.mem.Arena } {
                     let path = std.ffi.CStr.from_str(library)?
-                    if verb == "table" { has_table == 0 || Load.take(path) == 0 } else { Load.step(path, has_table) == 0 }
+                    if verb == "table" { if has_table == 0 { 0 } else { Load.take(path) } } else { Load.step(path, has_table) }
                 }
                 let _ = try std.sys.Fs.remove(library)
-                if is_ok { std.sys.Fs.rename("${r.work}/next", "${r.work}/session")? }
+                if end == 0 { std.sys.Fs.rename("${r.work}/next", "${r.work}/session")? }
                 // The functions of this line do not count after a failure, and an old table does not have them.
-                if code == 23 && !is_ok || code == 13 { Load.forget() }
+                if code == 23 && end != 0 || code == 13 || code == 16 { Load.forget() }
+                // After a Ctrl-C, no code ran that could fail or that has an answer.
+                if code == 16 && end != 4 { tell_why(r, 60) }
             },
             _ => return .Badly,
         }
-        if !is_ok {
-            tell_why(r)
+        if end != 0 {
+            if end != 4 { tell_why(r, 5) }
             return .Badly
         }
         continue(part + 1)

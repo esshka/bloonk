@@ -4,13 +4,13 @@ namespace bloonk
 pub const RUNTIME_CORE: str = r###"
 
 /// The names for `run_more`. `CORE` has the ones for `run`.
-pub const MORE: [str; 83] = [
+pub const MORE: [str; 84] = [
     "range", "into", "sort", "compare", "take", "drop", "take-last", "drop-last", "last", "butlast", "nth", "reverse", "distinct", "frequencies",
     "partition", "partition-all", "interleave", "interpose", "zipmap", "flatten", "split-at", "get-in", "assoc-in", "merge", "select-keys", "find", "key", "val",
     "max", "min", "abs", "even?", "odd?", "zero?", "pos?", "neg?", "identity", "keyword", "int", "long", "double", "number?", "integer?", "int?", "float?",
     "fn?", "ifn?", "coll?", "sequential?", "some?", "true?", "false?", "boolean", "subs", "hash-map", "hash-set", "vector", "repeat", "peek", "pop", "subvec",
     "replace", "seq", "not-empty", "empty", "ffirst", "parse-long", "parse-double", "bit-and", "bit-or", "bit-xor", "bit-not", "bit-shift-left", "bit-shift-right",
-    "list*", "==", "grouped'", "format", "record?", "reduced", "reduced?", "unreduced", "ensure-reduced",
+    "list*", "==", "grouped'", "format", "format'", "record?", "reduced", "reduced?", "unreduced", "ensure-reduced",
 ]
 
 pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
@@ -217,6 +217,7 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
             list_of([.Vector([args[i].to_owned() for i in 0..n - 1]), .Vector(last)])?
         },
         "format" if n > 0 => format(args)?,
+        "format'" if n > 1 => format(args[..n - 1], "${args[n - 1]}")?,
         "reduced" if n == 1 => reduced(args[0].to_owned()),
         "reduced?" if n == 1 => .Bool(is_reduced(args[0])),
         "unreduced" if n == 1 => unreduced(args[0].to_owned()),

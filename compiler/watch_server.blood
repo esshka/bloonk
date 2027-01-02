@@ -1,0 +1,180 @@
+/// The small web server behind `bloonk dev --page`, and the hooks where `nrepl.blood` tells it what happens.
+///
+/// It has tasks of its own, so a visitor who waits stops no question. Each connection is for one request.
+namespace bloonk
+
+/// So many requests get an answer at the same time. The others wait in the system.
+priv const ANSWERERS: u64 = 8
+
+/// A request with more bytes than this is not from the page.
+priv const MOST_REQUEST: u64 = 8192
+
+/// The values of a REPL are not read from a file with more bytes than this.
+priv const MOST_SAVED: u64 = 4_000_000
+
+/// When somebody looked at the files of the REPLs last, and how they were.
+priv struct LastLook { at: u64, key: u64 }
+
+/// A question begins, or the server loads its files.
+priv fn note_start(desk: std.sync.Mutex<Desk>, job: Job) needs { std.sys.Clock, std.sys.Fs } {
+    if desk.with({ d => !d.watched.is_on }) { return }
+    let found: Option<str> = try { shown_path(std.path.resolve(job.file)?)? }
+    let file = found ?? job.file.clone()
+    let at = std.sys.Clock.wall().ns / 1_000_000
+    let began = std.sys.Clock.now()
+    desk.with { mut d => {
+        d.watched.is_loading = job.to.client == WATCHER
+        if d.watched.is_loading { d.watched.trouble = empty_text() } else { begin_question(mut d.watched, job.to, job.who, if job.file.is_empty() { "" } else { file }, if job.is_load { "" } else { job.code }, at, began) }
+    } }
+}
+
+priv fn note_end(desk: std.sync.Mutex<Desk>, job: Job, end: str, all: Vec<Running>) needs { std.sys.Clock, std.sys.Fs } {
+    if desk.with({ d => !d.watched.is_on }) { return }
+    let programs = [WatchedRepl { shown: (try shown_path(r.path)).ok() ?? r.path.clone(), work: r.work.clone(), is_broken: r.is_broken } for r in all]
+    let now = std.sys.Clock.now()
+    desk.with { mut d => {
+        d.watched.is_loading = false
+        d.watched.programs = programs.clone()
+        if job.to.client != WATCHER { end_question(mut d.watched, end, now) }
+    } }
+}
+
+/// Opens the page on a port of its own, and answers until the server ends.
+priv fn serve_page(desk: std.sync.Mutex<Desk>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    if !desk.with({ d => d.watched.is_on }) { return }
+    try {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?.to_u64()
+        // 128 bits.
+        let key = new_session().replace("-", "")
+        std.sys.Stdio.write_out("The page of this server, only for this computer: http://127.0.0.1:${port}/${key}/\n")?
+        let look = std.sync.Mutex.new(LastLook { at: 0, key: 0 })
+        std.tasks.for_n_bounded(ANSWERERS, ANSWERERS) { _ => answer_visitors(desk, look, listener, port, key) }
+        let _ = std.sync.Mutex.into_inner(move look)
+    } catch { std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("bloonk: the page cannot start: `${path}`: ${kind}") }
+}
+
+priv fn answer_visitors(desk: std.sync.Mutex<Desk>, look: std.sync.Mutex<LastLook>, listener: std.os.Fd, port: u64, key: str)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.tasks.Tasks }
+{
+    loop {
+        let accepted = try std.sys.Net.accept_nonblocking(listener)
+        let .Ok(fd) = move accepted else {
+            // This one is gone, or there are too many open files. The next one can be well.
+            if (try std.tasks.sleep(std.time.millis(10))) is .Err(_) { break }
+            continue
+        }
+        // A visitor who sends nothing, or does not read, is gone after this time.
+        let _: Option<()> = try {
+            let head = with_timeout(std.time.millis(250)) { read_request(fd)? }
+            let answer = answer_to(desk, look, wish_of(head, port, key))
+            with_timeout(std.time.seconds(5)) { send_answer(fd, answer)? }
+        }
+        std.sys.Net.close_quiet(move fd)
+        continue
+    }
+}
+
+/// The request up to its empty line.
+priv fn read_request(fd: std.os.Fd) -> str needs { std.os.Libc, std.sys.Net, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError, std.tasks.Cancelled } {
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let size = try { std.sys.Net.recv_upto(fd, mut bytes, 4096)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.tasks.sleep(std.time.millis(5))?
+                continue
+            },
+            _ => ?,
+        }
+        let text = bytes.to_str()?
+        if (try text.find("\r\n\r\n")).ok() is .Some(end) { return text[..end].clone() }
+        if size == 0 || bytes.len() > MOST_REQUEST { fail std.Malformed { at: bytes.len() } }
+    }
+}
+
+priv fn send_answer(fd: std.os.Fd, answer: str) needs { std.os.Libc, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError, std.tasks.Cancelled } {
+    let bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(answer))
+    let from: u64 = 0
+    while from < bytes.len() {
+        from += try { std.sys.Net.send_from(fd, bytes, from)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.tasks.sleep(std.time.millis(5))?
+                0
+            },
+            _ => ?,
+        }
+    }
+}
+
+priv fn answer_to(desk: std.sync.Mutex<Desk>, look: std.sync.Mutex<LastLook>, wish: Wish) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    match wish {
+        .No(status) => http_text(status, "", "", ""),
+        .Page => {
+            let nonce = new_session()
+            http_text(200, "text/html", nonce, WATCH_PAGE.replace("{{nonce}}", nonce))
+        },
+        .News(since) => {
+            look.with { mut l => look_again(desk, mut l) }
+            let now = std.sys.Clock.now()
+            http_text(200, "application/json", "", desk.with { d => watched_json(d.watched, since, now) })
+        },
+    }
+}
+
+/// Reads the files of the REPLs again when they changed, two times a second at most. Nobody else waits for the lock of `l`.
+priv fn look_again(desk: std.sync.Mutex<Desk>, mut l: LastLook) needs { std.sys.Clock, std.sys.Fs } {
+    let now = std.sys.Clock.now()
+    if l.at > 0 && now - l.at < 500_000_000 { return }
+    l.at = now
+    let (programs, tests, is_testing, trouble) = desk.with { d => (
+        d.watched.programs.clone(), [(path.clone(), t.clone()) for (path, t) in d.tests.entries()], d.is_testing, kept_text(d.watched.trouble),
+    ) }
+    let shown = [seen_tests((try shown_path(path)).ok() ?? path.clone(), t) for (path, t) in tests]
+    shown.sort_by { a, b => std.Ord.cmp(a.file, b.file) }
+    // A change that comes while this reads the files counts the next time.
+    let key = std.hash.xxh64(std.bytes.of_str("${is_testing} ${trouble} ${std.json.encode(shown)}"), 0)
+    for p in programs {
+        for name in ["session", "about", "needed", "saved.edn", "stopped", "story", "drafts"] { key = std.hash.xxh64(std.bytes.of_str("${p.shown} ${p.is_broken} ${file_stamp(std.path.join(p.work, name))}"), key) }
+    }
+    if key == l.key { return }
+    l.key = key
+    let is_old = programs.is_empty() || programs.any({ p => p.is_broken })
+    let live = SeenAll { trouble: if is_old { trouble } else { "" }, files: [], values: [], waits: [], tests: move shown, is_testing, drafts: [] }
+    let room = VALUES_BYTES
+    for p in programs { let _: Option<()> = try { add_program(mut live, mut room, p)? } }
+    let text = std.json.encode(live)
+    desk.with { mut d => {
+        if d.watched.live == text { return }
+        d.watched.tick += 1
+        d.watched.live_tick = d.watched.tick
+        d.watched.live = text.clone()
+    } }
+}
+
+/// Adds what lives in the REPL `p`.
+priv fn add_program(mut live: SeenAll, mut room: u64, p: WatchedRepl) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let s = read_session(p.work)?
+    let (file, names) = seen_program(p.shown, std.sys.Fs.read_text(std.path.join(p.work, "session"))?, s.lines.to_u64())
+    file.is_broken = p.is_broken
+    // A file can be there already, because another one needs it. Its own REPL knows more.
+    live.files.retain { f => f.file != file.file }
+    live.files.push(move file)
+    let needed = "\n${(try std.sys.Fs.read_text(std.path.join(p.work, "needed"))).ok() ?? ""}\n"
+    let (files, _) = own_files(s.root)?
+    for path in files {
+        let shown = shown_path(path)?
+        if !needed.contains("\n${path.replace(".bloonk", ".blood")}\n") || live.files.any({ f => f.file == shown }) { continue }
+        live.files.push(seen_file(shown, (try std.sys.Fs.read_text(path)).ok() ?? continue))
+    }
+    let saved = std.path.join(p.work, "saved.edn")
+    if !names.is_empty() && std.sys.Fs.exists(saved)? {
+        let size = std.sys.Fs.stat(saved)?.len
+        if size < MOST_SAVED { live.values.append_move(seen_values(p.shown, std.sys.Fs.read_text(saved)?, names, mut room)) } else {
+            for name in names { live.values.push(SeenValue { file: p.shown.clone(), name: name.clone(), text: ".. all values have ${size / 1_000_000} MB", is_cut: true }) }
+        }
+    }
+    for d in read_drafts(p.work) { live.drafts.push(SeenDraft { file: p.shown.clone(), name: d.name.clone(), number: d.number, code: short_text(d.code) }) }
+    let story = std.path.join(p.work, "story")
+    if std.sys.Fs.exists(std.path.join(p.work, "stopped"))? && std.sys.Fs.exists(story)? { live.waits.push(SeenWait { file: p.shown.clone(), story: short_text(std.sys.Fs.read_text(story)?) }) }
+}

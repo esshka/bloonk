@@ -8,6 +8,11 @@ namespace bloonk
 priv struct World {
     protocols: Vec<Protocol>
     extensions: Vec<Extension>
+    traits: Vec<Protocol>
+    /// The methods for traits, in the order of their files.
+    impls: Vec<Group>
+    /// The full names of the types that are no plain data.
+    typed: Vec<str>
     /// The full names, by their names in Blood.
     records: Map<str, str>
     /// The full names.
@@ -19,16 +24,20 @@ priv struct World {
     preferred: Vec<Preferred>
     /// What the names in the code of each file mean.
     scopes: Vec<(Head, Vec<str>)>
+    /// The forms of each of them.
+    files: Vec<Vec<Form>>
     /// All files of the program are here. So a name that is in none of them is a mistake.
     is_whole: bool
 }
 
-priv fn new_world(is_whole: bool) -> World { World { protocols: [], extensions: [], records: Map.new(), multis: [], methods: [], tags: no_tags(), trees: Map.new(), preferred: [], scopes: [], is_whole } }
+priv fn new_world(is_whole: bool) -> World { World { protocols: [], extensions: [], traits: [], impls: [], typed: [], records: Map.new(), multis: [], methods: [], tags: no_tags(), trees: Map.new(), preferred: [], scopes: [], files: [], is_whole } }
 
 /// Adds the names that other files can use.
 priv fn add_names(mut w: World, forms: Vec<Form>) fails { Error } {
     let head = read_head(forms)?
     w.protocols.append_move(protocols_in(forms)?)
+    w.traits.append_move(traits_in(forms)?)
+    w.typed.append_move(typed_in(forms)?)
     for (path, name) in records_in(forms)? { w.records.insert(path.clone(), name.clone()) }
     for f in forms {
         if head_name(f) != "defmulti" { continue }
@@ -37,13 +46,14 @@ priv fn add_names(mut w: World, forms: Vec<Form>) fails { Error } {
         w.multis.push(multi)
     }
     w.scopes.push((head, top_names(forms)))
+    w.files.push(forms.clone())
 }
 
 /// Adds the methods, after the names of all files.
 priv fn add_methods(mut w: World, forms: Vec<Form>) fails { Error } {
     check_homes(w, forms)?
     let t = types_in(w, forms)?
-    for f in forms { w.extensions.append_move(extensions_in(t, f)?) }
+    for f in forms { w.extensions.append_move(extensions_in(t, f)?); w.impls.append_move(trait_groups(t, f)?) }
     w.methods.append_move(methods_in(forms, w.multis)?)
     add_facts(mut w, forms)?
 }
@@ -61,10 +71,12 @@ priv fn open_alone(whole: Vec<Form>, above: u32 = std.u32.MAX) -> Vec<Form> fail
     open_in(w, forms)?
 }
 
-/// `forms` of a session. After its line `above` come the earlier ones, and the types can be others since then.
-priv fn fitting_lines(w: World, forms: Vec<Form>, above: u32) -> Vec<Form> fails { Error } {
+/// `forms` of a session. After its line `above` come the earlier ones, and the types can be others since then. The line of now can
+/// change a trait of the file too, and its types come after `file`.
+priv fn fitting_lines(w: World, forms: Vec<Form>, above: u32, file: u32 = std.u32.MAX) -> Vec<Form> fails { Error } {
     let t = types_in(w, forms)?
-    [if f.at.line > above { fitting(t, f) } else { f.clone() } for f in forms]
+    let out = [if f.at.line > above { fitting(t, f) } else { f.clone() } for f in forms]
+    [if f.at.line > std.num.min(above, file) { fitting_traits(t, f)? } else { f.clone() } for f in out]
 }
 
 /// The full name of a function or a type that the file with `head` calls `name`.
@@ -94,7 +106,11 @@ priv fn check_homes(w: World, forms: Vec<Form>) fails { Error } {
     let homes = [s.0.path.clone() for s in w.scopes]
     let gone = [n.clone() for n in head.needed if !is_outside(n) && !homes.contains((try path(n, forms[0].at)).ok() ?? "")]
     if gone.is_empty() { return }
-    for f in forms {
+    let t = types_in(w, forms)?
+    for whole in forms {
+        // A trait and its type can be from Blood code.
+        let f = without_traits(t, whole)
+        if head_name(f) == "extend-type" && f.kind is .List(xs) && xs.len() == 2 { continue }
         let word = head_name(f)
         let .List(xs) = f.kind else { continue }
         let end: u64 = if word == "defmethod" || word == "prefer-method" { std.num.min(xs.len(), 2) } else if word == "defrecord" || word == REIFIED || word.starts_with("extend-") { xs.len() } else { 1 }

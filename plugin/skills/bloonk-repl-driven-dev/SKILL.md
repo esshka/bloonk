@@ -23,6 +23,7 @@ bloonk eval main.bloonk '(+ 1 2)'
 
 The first answer takes 5 seconds in a new folder, and more on a busy computer. After that the server compiles your files before you ask.
 
+- Does a person want to see what you do? Start `bloonk dev --page main.bloonk`, and give the person the address `http://127.0.0.1:..` from its output. This page shows the functions, the values and your questions, and nobody can run code from it. The address has a secret key, so give it only to this person.
 - Is there a `.nrepl-port` file already? Then a server runs, maybe from a person: ask it, and do not start a second one. "The server is gone" means that the file is old: start a new one.
 - A server from `bloonk nrepl` does not look at your files. Then the answers can come from old code, so start `bloonk dev`.
 - `bloonk` does not know `dev`? Then it is older than this skill: tell the user. `bloonk` is not there at all? Ask before you install it: https://github.com/esshka/bloonk#get-started
@@ -146,6 +147,17 @@ bloonk eval main.bloonk '(go-on 600)'                                    # 600
 **Files and services are no problem here.** The program remembers what it got from them, so the story ends at the real failure, and `(go-on)` reads and writes nothing again. Do not make fake data because a function reads a file: call it as it is.
 
 `needs more than plain data` means that nobody knows the answer of this call: it is a new question after a change, such as another file or a file to write, or its answer is no data, such as an open file. The program waits before it. Get the value yourself, and go on: `(def text (std.sys.Fs/read_text "orders.edn"))`, and then `(go-on text)`.
+
+**Two ideas for the repair? Do not put one after the other into the file.** Keep each one as a draft, and look at all of them on the same data:
+
+```sh
+bloonk eval main.bloonk '(draft total [order] (reduce (fn [sum i] (+ sum (* (:cents i) (:n i)))) 0 (:items order)))'  # draft 1 of total
+bloonk eval main.bloonk '(draft total [order] (count (:items order)))'   # draft 2 of total
+bloonk eval main.bloonk '(compare-drafts (map total orders))'            # 2     [1 0 1]
+bloonk eval main.bloonk '(keep-draft total 1)'                           # draft 1 of total is in main.bloonk
+```
+
+The line `file` is the code of now, and the other lines are the drafts. After a failure, `(compare-drafts)` takes the line that failed, with its data. Only the code of the file reads and writes: a draft gets the same answers from outside, so you can compare code that writes a file or sends a request. `stops at a new question` means that the draft asks for something else, and nobody asked it. `(drafts)` shows all, `(drop-drafts total)` forgets them. After `keep-draft`, read the file again before you edit it.
 
 **Before you change a function, ask who uses it**: `(callers price)` gives each use in all files, with its line. `(source t/price)` and `(doc price)` show the code and the parameters.
 

@@ -46,7 +46,7 @@ my-app/
 | `bloonk test FILE.bloonk` | checks the same, and runs the tests of **this file only** |
 | `bloonk run FILE.bloonk [-- ARGS]` | runs `main` |
 | `bloonk build FILE.bloonk -o OUT` | makes a program |
-| `bloonk dev FILE.bloonk` | keeps the program alive, and takes each change of the files |
+| `bloonk dev FILE.bloonk` | keeps the program alive, and takes each change of the files. With `--page` before the file, a web page shows it to people |
 | `bloonk eval FILE.bloonk 'CODE'` | asks the live program |
 
 `bloonk` writes `FILE.blood` next to each file, `bloonk_data.blood`, and the folder `.blood/`. Never change these by hand: change the `.bloonk` file. A `.blood` file without that note at its top is code of a person.
@@ -110,6 +110,22 @@ Bloonk refuses these. Write the other form at once:
 A method can be in another file than its `defmulti` or its protocol, as in Clojure: `(defmethod s/area :square [x] ..)`, `(extend-type s/Circle n/Named ..)`. Only the files that the file of your command needs count, so `bloonk test shapes.bloonk` does not know the methods in a file that `shapes.bloonk` does not need. When all of them must be there, run the command on the file that needs them.
 
 `(derive ::circle ::shape)`, `underive` and `prefer-method` stand **only at the top level**: they are facts for the whole program. In a function, use a hierarchy as a value, and give it back: `(derive h :circle :shape)` with `(make-hierarchy)` for the first `h`. `isa?`, `parents`, `ancestors` and `descendants` work with the facts, or with an `h` before the tags. `defmulti` takes `:default ::other` and `:hierarchy (atom (kinds))`, where `kinds` is a function of the same file with no parameters. A tag is a keyword or a symbol, never a class. There is no `remove-method`, `methods` or `get-method`.
+
+A protocol is for plain data and records. **For a `defstruct`, a `defenum`, `i64` or `str`, use a trait**, and Blood refuses a call for a type without the code:
+
+```clojure
+(deftrait Priced
+  (price "Doc first." [self] :- i64)           ; `self` has no type: it is the type itself
+  (twice [self] :- i64 (* 2 (price self))))    ; default code
+
+(extend-type Item
+  Priced (price [x] (:cents x))                ; only names, the trait has the types
+  Show (show [x out] (.push (mut out) (:name x))))      ; a trait of Blood
+
+(defn total [xs :- (Vec T)] :- i64 {:types [(T Priced)]} (reduce + 0 (map price xs)))
+```
+
+A function of a trait has one list of parameters, and no `:needs`: for the outside world, use a service. To fail, the trait must say `{:fails [bloonk.data.Bad]}`. Call it with a value whose type is known, not with a plain map. `{:derive [Eq Show Ord]}` is shorter when the usual code is right. There are no traits on the web page or in a `sandbox`.
 
 `(reify Shape (area [_] ..))` works, and its code sees the locals around it. They go in as copies, so they must be plain data: read an atom before it. A method can print and use files with `{:needs [..]}`, but a function value cannot. So give a `reify` to a function that must call such code.
 
@@ -205,12 +221,13 @@ A function that prints, reads files or uses a clock says so. Plain calculations 
 | patterns, `& more`, `:or` | Parameters and patterns |
 | `defstruct`, `defenum`, `match`, `deftype` | Data and types |
 | records, protocols and `reify`, or `defmulti` and `derive` | Protocols and records, Methods |
+| `deftrait`, `extend-type` for a `defstruct`, your own `Show` or `Ord` | Traits |
 | a method in another file than its `defmulti` or its protocol | More than one file |
 | `clojure.set`, `clojure.walk`, `pprint` and the other libraries | Other libraries of Clojure |
 | which functions of Clojure are there | Functions and macros of Clojure |
 | `(into [] (map f) xs)`, `transduce`, `reduced` | Transducers |
 | `defmacro` | Macros |
 | `pmap`, `race`, `go`, `ref`, `dosync` | Tasks, Channels, Transactions |
-| code from an agent or a user, run safely | A sandbox for code that you do not trust |
+| code from an agent or a user, run safely. One `:steps` is for all code, also in a `sandbox` in a clause | A sandbox for code that you do not trust |
 | Bloonk in a `.blood` file, with no `bloonk` command | Bloonk inside a Blood file |
 | a web page | WebAssembly |

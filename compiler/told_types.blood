@@ -1,0 +1,106 @@
+/// The types of a program as data, for the machine of `why.blood`. The compiled code checks a `Val` where it enters a typed place, and the
+/// machine has only plain data. So each typed parameter, result, local and field becomes a call of `fitted` in the runtime.
+namespace bloonk
+
+/// The types of all files that are plain data too, by their full names, each with the number of its file.
+priv struct Kinds { homes: Vec<(str, Vec<Alias>)>, forms: Map<str, (u64, Form)>, is_compared: bool }
+
+/// Adds the types in `forms`.
+priv fn add_kinds(mut k: Kinds, head: Head, forms: Vec<Form>) {
+    let home = k.homes.len()
+    k.homes.push((head.name.clone(), head.aliases.clone()))
+    for f in forms {
+        if !["defstruct", "deftype", "defenum"].any({ w => w == head_name(f) }) { continue }
+        if f.kind is .List(xs) && xs.len() > 2 && derives_data(xs[xs.len() - 1]) && xs[1].kind is .Sym(name) { k.forms.insert(bloonk.data.clojure_name("${head.name}.${name}"), (home, f.clone())) }
+    }
+}
+
+priv fn kind_form(k: Kinds, home: u64, name: str) -> Option<(u64, Form)> {
+    let (ns, aliases) = k.homes[home].clone()
+    let full = referred(aliases, name) ?? unalias(aliases, name)
+    k.forms.lookup(bloonk.data.clojure_name(if full.contains(".") { full } else { "${ns}.${full}" }))
+}
+
+/// Structs in structs go only so deep: one can have itself in a vector.
+priv const DEEPEST_KIND: u64 = 5
+
+/// `[:vec :i64]` for `(Vec i64)`, and `nil` for a place that takes each value, as `fitted` reads it.
+priv fn kind_of(k: Kinds, home: u64, ty: Form, depth: u64 = 0) -> Form {
+    let at = ty.at
+    match ty.kind {
+        .Sym("i64" | "i32" | "u8" | "u32" | "u64" | "f64" | "str" | "bool") => return kind_key(at, form_text(ty)),
+        .Sym(name) => if kind_form(k, home, name) is .Some((from, f)) {
+            if head_name(f) != "defstruct" || depth >= DEEPEST_KIND { return kind_key(at, "other") }
+            let out = [kind_key(at, "struct")].to_vec()
+            for (field, own) in typed_fields(f) { out.append_move([text_form(at, field), kind_of(k, from, own, depth + 1)].to_vec()) }
+            return Form { at, kind: .Vector(move out) }
+        },
+        .List(xs) => {
+            let word = last_part(head_name(ty))
+            if ["Vec", "Option", "Set", "Map"].any({ x => x == word }) { return Form { at, kind: .Vector(both([kind_key(at, word.lower())], [kind_of(k, home, xs[i], depth) for i in 1..xs.len()])) } }
+        },
+        _ => (),
+    }
+    Form { at, kind: .Nil }
+}
+
+priv fn kind_key(at: Pos, name: str) -> Form { Form { at, kind: .Key(name.clone()) } }
+
+/// The fields of a `defstruct` with their types.
+priv fn typed_fields(f: Form) -> Vec<(str, Form)> {
+    let .List(xs) = f.kind else { return [] }
+    let out: Vec<(str, Form)> = []
+    for x in xs {
+        let .Vector(parts) = x.kind else { continue }
+        for i in 0..parts.len() { if parts[i].kind is .Sym(name) && type_at(parts, i + 1).get_cloned(1) is .Some(ty) { out.push((name.clone(), ty.clone())) } }
+        break
+    }
+    out
+}
+
+priv const FITTED: str = "bloonk.data/fitted"
+
+/// `f` in a place of the type `ty`.
+priv fn fitted_form(k: Kinds, home: u64, f: Form, ty: Form) -> Form {
+    let kind = kind_of(k, home, ty)
+    if kind.kind is .Nil { return f.clone() }
+    list(f.at, [sym(f.at, FITTED), f.clone(), kind, Form { at: f.at, kind: .Bool(k.is_compared) }])
+}
+
+/// `f` with its types as calls of `fitted`. `.None` when it has none of its own.
+priv fn typed_code(k: Kinds, home: u64, f: Form) -> Option<Form> {
+    let .List(xs) = f.kind else { return .None }
+    let head = head_name(f)
+    if (head == "let" || head == "loop") && xs.len() > 1 && xs[1].kind is .Vector(all) {
+        if all.len() == without_types(all).len() { return .None }
+        let pairs: Vec<Form> = []
+        let again: Vec<Form> = []
+        let i: u64 = 0
+        while i < all.len() {
+            let ty = type_at(all, i + 1)
+            let value = i + 1 + ty.len()
+            if value >= all.len() { return .None }
+            pairs.append_move([all[i].clone(), if ty.is_empty() { all[value].clone() } else { fitted_form(k, home, all[value], ty[1]) }].to_vec())
+            if !ty.is_empty() && all[i].kind is .Sym(_) { again.append_move([all[i].clone(), fitted_form(k, home, all[i], ty[1])].to_vec()) }
+            i = value + 1
+        }
+        let body = [xs[n].clone() for n in 2..xs.len()]
+        // A `recur` gives new values to these places.
+        if head == "loop" { body = [joined_list(f.at, [sym(f.at, "let"), Form { at: f.at, kind: .Vector(move again) }], body)] }
+        return .Some(joined_list(f.at, [xs[0].clone(), Form { at: xs[1].at, kind: .Vector(move pairs) }], body))
+    }
+    if xs.len() != 2 || !(is_upper(head) || head.contains("/")) { return .None }
+    let .Map(entries) = xs[1].kind else { return .None }
+    let (from, d) = kind_form(k, home, head) ?? return .None
+    if head_name(d) != "defstruct" { return .None }
+    let out = entries.clone()
+    let is_new = false
+    for i in 0..entries.len() / 2 {
+        for (name, ty) in typed_fields(d) {
+            if !(entries[i * 2].kind is .Key(key) && key == name) || head_name(entries[i * 2 + 1]) == FITTED { continue }
+            out[i * 2 + 1] = fitted_form(k, from, entries[i * 2 + 1], ty)
+            is_new = is_new || head_name(out[i * 2 + 1]) == FITTED
+        }
+    }
+    if is_new { .Some(list(f.at, [xs[0].clone(), Form { at: xs[1].at, kind: .Map(move out) }])) } else { .None }
+}

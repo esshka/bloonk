@@ -1,0 +1,42 @@
+/// The breaks of `mutants.blood` for a sandbox inside of another one, see `runtime/count.blood`.
+namespace verified.mutants
+
+fn count_breaks() -> Vec<Break> { [
+    Break {
+        what: "a sandbox inside has more steps than the one around it", file: "runtime/given.blood", check: .Laws("compiler/count_tests.blood"),
+        right: r#"std.num.min(steps, steps_around()? ?? steps)"#, broken: r#"steps"#,
+    },
+    Break {
+        what: "the sandbox around does not pay for the steps inside", file: "runtime/count.blood", check: .Laws("compiler/count_tests.blood"),
+        right: r#"        b.turns[i].left = rest
+"#, broken: r#""#,
+    },
+    Break {
+        what: "nobody pays for the work before the first step", file: "compiler/guest.blood", check: .Laws("compiler/count_tests.blood"),
+        right: r#"    bloonk.data.pay_around(price)?
+"#, broken: r#""#,
+    },
+    Break {
+        what: "a macro costs nothing in a text that is refused later", file: "compiler/expand.blood", check: .Laws("compiler/count_tests.blood"),
+        right: r#"        left = x.left
+"#, broken: r#""#,
+    },
+    Break {
+        what: "a function of the program runs a sandbox with no steps", file: "runtime/machine.blood", check: .Laws("compiler/count_tests.blood"),
+        right: r#"(!is_from_core || args.any({ x => x is .Fn(_) })) { call_around(mut t, f, args)? }"#, broken: r#"false { call_around(mut t, f, args)? }"#,
+    },
+    Break {
+        what: "the end of the memory inside takes all steps", file: "runtime/cost.blood", check: .Laws("compiler/count_tests.blood"),
+        right: r#"    if t.left is .Some(n) && n > 0 { t.unseen = n }
+"#, broken: r#"    t.unseen = 0
+"#,
+    },
+    Break {
+        what: "a task in a clause has no sandbox around it", file: "runtime/count.blood", check: .Laws("compiler/count_tests.blood"),
+        right: r#"if of == 0 { id } else { of }"#, broken: r#"id"#,
+    },
+    Break {
+        what: "nobody knows that the layer of a service can start tasks", file: "compiler/sandbox.blood", check: .Laws("compiler/count_tests.blood"),
+        right: r#"n == TASKS || !n.starts_with("std.")"#, broken: r#"n == TASKS"#,
+    },
+] }

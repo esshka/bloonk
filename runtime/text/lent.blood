@@ -1,0 +1,130 @@
+/// Made by `runtime/embed.sh`: do not change it here.
+namespace bloonk
+
+pub const RUNTIME_LENT: str = r###"
+
+/// `from` has the place of each value that is in one, and the others are on the stack. Without a `name`, the first one is the function.
+priv fn step_lent(codes: Vec<Code>, mut t: Thread, k: u64, name: str, from: Vec<Option<u64>>) fails { Bad } {
+    let made = pop_many(mut t, on_stack(from))
+    let n = t.calls[k].code
+    let at = t.calls[k].at
+    let next: Option<u64> = if at < codes[n].steps.len() && codes[n].steps[at] is .Put(p) { .Some(p) } else { .None }
+    // Out of the call, so that the work can pay while it looks at them.
+    let c = t.calls.pop() ?? no_call(.Code)
+    let places = move c.places
+    c.places = []
+    let all = values_of(places, made, from)
+    let done = if can_grow(name, from, next, all) { try grow_place(mut t, name, mut places, owned(all[1..]), from[0] ?? 0) } else { try look_at(mut t, name, all) }
+    c.places = move places
+    t.calls.push(move c)
+    if done? { return }
+    let values: Vec<Val> = []
+    made.reverse()
+    for p in from {
+        if p is .Some(i) {
+            if t.left is .Some(_) { pay(mut t, weight(t.calls[k].places[i])?)? }
+            values.push(t.calls[k].places[i].clone())
+        } else { values.push(made.pop() ?? .Nil) }
+    }
+    let f = if name.is_empty() { next_of(mut values) } else { core(name) }
+    begin_call(codes, mut t, f, move values)?
+}
+
+priv fn on_stack(from: Vec<Option<u64>>) -> u64 {
+    let n: u64 = 0
+    for p in from { if p is .None { n += 1 } }
+    n
+}
+
+priv fn values_of(places: Vec<Val>, made: Vec<Val>, from: Vec<Option<u64>>) -> Vec<view Val> {
+    let out: Vec<view Val> = []
+    let i: u64 = 0
+    for p in from {
+        if p is .Some(at) {
+            let x: view Val = places[at]
+            out.push(x)
+        } else {
+            let x: view Val = made[i]
+            out.push(x)
+            i += 1
+        }
+    }
+    out
+}
+
+/// Gives the value of a call that only looks at a collection. False for all others, which need values of their own.
+priv fn look_at(mut t: Thread, name: str, all: Vec<view Val>) -> bool fails { Bad } {
+    let n = all.len()
+    if !(if name.is_empty() { is_lookup(all) } else { only_looks(name, all) }) { return false }
+    // In `(:a m)`, it comes after the key.
+    let whole: u64 = if name.is_empty() && n > 1 && all[0] is .Key(_) { 1 } else { 0 }
+    // The runtime cannot compare a lazy part.
+    for i in 0..n { if i != whole && (all[i] is .Lazy(_) || has_lazy_part(all[i])) { return false } }
+    if t.left is .Some(_) {
+        let cost: u64 = 1
+        for i in 0..n { if i != whole { cost += weight(all[i], 1)? } }
+        pay(mut t, cost)?
+    }
+    let other: Val = if n == 3 { all[2].to_owned() } else { .Nil }
+    give(mut t, if !name.is_empty() { run(name, all)? } else if all[0] is .Key(_) { get_or(all[1], all[0], other) } else { get_or(all[0], all[1], other) })?
+    true
+}
+
+/// `(:a m)`, `(m :a)`, `(xs 0)` and `(seen x)`.
+priv fn is_lookup(all: Vec<view Val>) -> bool {
+    let n = all.len()
+    match all[0] {
+        .Key(_) | .Map(_) => n == 2 || n == 3,
+        .Set(_) => n == 2,
+        .Vector(xs) => n == 2 && all[1] is .Int(i) && i >= 0 && i.to_u64() < xs.len(),
+        _ => false,
+    }
+}
+
+/// True when the work of `name` is small for a first value of any size, or not more than what it gives. So a sandbox has nothing more to
+/// count.
+priv fn only_looks(name: str, all: Vec<view Val>) -> bool {
+    if all.is_empty() { return false }
+    match name {
+        "get" | "contains?" | "find" => all[0] is .Map(_) | .Record(_) | .Set(_) | .Vector(_),
+        "count" | "empty?" => all[0] is .List(_) | .Vector(_) | .Map(_) | .Set(_) | .Record(_),
+        "nth" | "first" | "second" | "peek" | "last" | "rest" | "next" | "seq" => all[0] is .List(_) | .Vector(_),
+        "subvec" => all[0] is .Vector(_),
+        "nil?" | "some?" | "not" | "boolean" | "true?" | "false?" | "vector?" | "map?" | "set?" | "list?" | "seq?" | "coll?" | "sequential?" | "record?"
+        | "string?" | "keyword?" | "symbol?" | "number?" | "int?" | "integer?" | "float?" | "fn?" | "ifn?" => !(all[0] is .Lazy(_)),
+        "+" | "-" | "*" | "/" | "inc" | "dec" | "quot" | "rem" | "mod" | "<" | ">" | "<=" | ">=" | "=" | "not=" | "==" | "max" | "min"
+        | "zero?" | "pos?" | "neg?" | "even?" | "odd?" => all.all({ x => is_number(x) }),
+        _ => false,
+    }
+}
+
+/// True for a `conj` or an `assoc` whose result goes back into the place of its first value, as in `(recur (conj out x))`. Nobody can see
+/// the old value any more, so it grows there, and no step copies it.
+priv fn can_grow(name: str, from: Vec<Option<u64>>, next: Option<u64>, all: Vec<view Val>) -> bool {
+    let n = all.len()
+    if next is .None || n < 2 || !(from[0] is .Some(a) && next is .Some(b) && a == b) { return false }
+    for i in 1..n { if from[i] is .Some(a) && next is .Some(b) && a == b || all[i] is .Lazy(_) { return false } }
+    match name {
+        "conj" => all[0] is .Vector(_) || n == 2 && all[0] is .Set(_) | .Map(_) && !has_lazy_part(all[1]),
+        "assoc" => n == 3 && all[0] is .Vector(_) | .Map(_) | .Record(_) && !has_lazy_part(all[1]),
+        _ => false,
+    }
+}
+
+priv fn grow_place(mut t: Thread, name: str, mut places: Vec<Val>, move all: Vec<Val>, at: u64) -> bool fails { Bad } {
+    if t.left is .Some(_) { pay(mut t, 1 + weights(all, 0)?)? }
+    if name == "assoc" {
+        let x = all.pop() ?? .Nil
+        assoc(mut places[at], next_of(mut all), move x)?
+    } else { for x in move all { conj(mut places[at], move x)? } }
+    // The last item comes to the free place.
+    places.push(.Nil)
+    t.stack.push(places.swap_remove(at) ?? .Nil)
+    true
+}
+
+/// The name of the function of the runtime that `v` is.
+pub fn runtime_name(v: Val) -> Option<str> {
+    if v is .Fn(f) && f.held.len() == 1 && f.held[0] is .Text(name) && name == f.name && is_core(name) { .Some(name.clone()) } else { .None }
+}
+"###;

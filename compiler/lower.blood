@@ -134,15 +134,17 @@ priv fn make_steps(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { E
             if head == FOR { return make_for(mut g, mut m, items)? }
             if head == DOSEQ { return make_walk(mut g, mut m, items)? }
             if !head.is_empty() && !is_own && make_form(mut g, mut m, f, head, items, wants)? { return }
+            if head == "format" && !is_own && with_short_ints(f.at, items, { w => is_bound(g, m, w) }) is .Some(new) { return make(mut g, mut m, new, wants)? }
             // A `fn` in one of these belongs to the function around it.
             let word: str = match head { "mapv" if items.len() == 3 => "map", "filterv" if items.len() == 3 => "filter", _ => head.clone() }
             let is_loop = !is_own && (items.len() == 3 && (word == "map" || word == "filter") || items.len() == 4 && word == "reduce")
+            if !is_loop { return make_call(mut g, mut m, items)? }
             // These two give a vector in each case.
-            let is_vector = is_loop && word != head && g.core.contains(WHOLE)
+            let is_vector = word != head && g.core.contains(WHOLE)
             if is_vector { push_value(mut m, bloonk.data.core("vec")) }
-            if is_loop { push_value(mut m, bloonk.data.core(word)) } else { make(mut g, mut m, items[0], true)? }
+            push_value(mut m, bloonk.data.core(word))
             for i in 1..items.len() {
-                if is_loop && i == 1 && inner_code(items[i]) is .Some(n) { make_close(mut g, mut m, n, true)? } else { make(mut g, mut m, items[i], true)? }
+                if i == 1 && inner_code(items[i]) is .Some(n) { make_close(mut g, mut m, n, true)? } else { make(mut g, mut m, items[i], true)? }
             }
             put_step(mut m, .Call(items.len() - 1))
             if is_vector { put_step(mut m, .Call(1)) }
@@ -327,8 +329,10 @@ priv fn make_form(mut g: Program, mut m: Maker, f: Form, head: str, items: Vec<F
         },
         "let" | "loop" => make_let(mut g, mut m, head == "loop", items, wants)?,
         "recur" => {
-            for i in 1..items.len() { make(mut g, mut m, items[i], true)? }
-            for i in 1..items.len() { put_step(mut m, .Put(m.targets[items.len() - 1 - i])) }
+            // `(recur xs (inc i))` must not copy `xs`.
+            let moves = [i for i in 1..items.len() if !(items[i].kind is .Sym(name) && place_of_name(m, name) is .Some(at) && at == m.targets[i - 1])]
+            for i in moves { make(mut g, mut m, items[i], true)? }
+            for k in 0..moves.len() { put_step(mut m, .Put(m.targets[moves[moves.len() - 1 - k] - 1])) }
             put_step(mut m, .Jump(m.start))
         },
         "match" => make_match(mut g, mut m, items, wants)?,

@@ -22,7 +22,9 @@
   {:needs [Files]}
   (sandbox code {:steps 100000}
     (:read [path] (Files/load (check-path path)))
-    (:write [path text] (Files/save (check-path path) text))))
+    (:write [path text] (Files/save (check-path path) text))
+    ; New code has the same rules, and its steps are a part of the ones here.
+    (:run [new] (run-agent (str new)))))
 
 ; For a dry run: the code sees its own writes, and no file changes.
 (deflayer DryRun :- Files
@@ -33,6 +35,11 @@
 (defn shout [] :- str
   "(defn shout [path] (perform :write path (str (perform :read path) \"!\")))
    (run! shout [\"src/a.txt\" \"src/b.txt\"])")
+
+(deftest code-in-code
+  (provide [Memory]
+    (is (= (run-agent "(perform :run \"(perform :read \\\"src/b.txt\\\")\")") "three"))
+    (is (thrown? Exception (run-agent "(try (perform :run \"(loop [] (recur))\") (catch Exception e 1))")))))
 
 (deftest a-good-agent
   (provide [Memory]

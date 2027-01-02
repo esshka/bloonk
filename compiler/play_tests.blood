@@ -137,9 +137,10 @@ test "text on the page" {
 }
 
 test "what needs the compiler says so" {
-    for line in ["(defn f [n :- i64] n)", "(std.text/trim \" a \")", "(defstruct A [b :- i64])", "(pmap inc [1])", "(.push xs 1)", "(defn main [] 1)", "(defn f [x] {:needs [a]} x)", "(ns b)", "(atom 1)", "(ref 1)", "(dosync 1)", "(try 1 (catch Low e 2))"] {
+    for line in ["(defn f [n :- i64] n)", "(std.text/trim \" a \")", "(defstruct A [b :- i64])", "(deftrait A (b [x]))", "(extend-type A std.Show (show [x s] 1))", "(pmap inc [1])", "(.push xs 1)", "(defn main [] 1)", "(defn f [x] {:needs [a]} x)", "(ns b)", "(atom 1)", "(ref 1)", "(dosync 1)", "(try 1 (catch Low e 2))"] {
         assert on_page([line.clone()]).contains("needs the compiler")
     }
+    assert on_page(["(extend-type A Show (show [x s] 1))"]).contains("`std.Show` is a trait of Blood. Traits are for types, and this code has only plain data")
     assert on_page(["(clojure.core/let [a 1] a)"]).contains("only a function can have its full name here: write `let`") && on_page(["(clojure.core/bloonk.data/holding 1 2)"]).contains("needs the compiler")
     assert on_page(["(clojure.core/println (clojure.core/map clojure.core/inc [1]))"]) == "[2]\nnil\n"
     // Quoted code is only data, and a map at the end is the value.
@@ -261,5 +262,5 @@ test "each part of a long line has its own limit" {
 }
 
 test "a definition with nothing in it is a mistake, and the page goes on" {
-    for word in ["defn", "defmulti", "defmethod", "defrecord", "defprotocol"] { assert on_page(["(${word})", "(+ 1 2)"]).ends_with("\n3\n") }
+    for word in ["defn", "defmulti", "defmethod", "defrecord", "defprotocol", "deftrait"] { assert on_page(["(${word})", "(+ 1 2)"]).ends_with("\n3\n") }
 }

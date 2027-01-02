@@ -51,6 +51,25 @@ priv fn all_behind(codes: Vec<str>, files: Vec<str>, all: Vec<Source>) -> Map<st
     out
 }
 
+/// Adds the files that Blood files call and that have no code in Blood yet, before the last one of `out`. Blood loads the whole package, also
+/// when `out` does not need these.
+priv fn add_unmade(root: str, mut seen: Vec<str>, mut out: Vec<Source>) needs { std.sys.Fs, std.sys.Stdio } fails { Shown, std.Malformed, std.sys.IoError } {
+    let codes = blood_codes(root)?
+    if codes.is_empty() { return }
+    let files: Vec<str> = []
+    list_files(root, ".bloonk", mut files)?
+    let unmade = [path.clone() for path in files if !has_made_code(path)]
+    let last = out[out.len() - 1].clone()
+    out.truncate(out.len() - 1)
+    for name in called_by(codes, unmade) {
+        if !seen.contains(name) && find_source(files, name)? is .Some(s) { add_source(s, root, mut files, mut seen, mut out)? }
+    }
+    out.push(move last)
+}
+
+/// False also for a file that `empty_made` emptied.
+priv fn has_made_code(path: str) -> bool needs { std.sys.Fs } { ((try std.sys.Fs.read_text("${path[..path.len() - ".bloonk".len()]}.blood")).ok() ?? "").lines().len() > 2 }
+
 /// A line for each namespace of a Blood file that `texts` name. It changes with this code, and with all code that it calls.
 priv fn blood_lines(root: str, texts: Vec<str>) -> str needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let codes = blood_codes(root)?

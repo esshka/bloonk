@@ -26,6 +26,21 @@ test "throw" {
     assert refused("(defstruct N [a :- i64])\n(defn f [] (throw (N {:a 1})))").contains("add `{:fails [N]}`")
 }
 
+test "a `throw` in the place of a value is plain data, and comes at its turn" {
+    let thrown = "{ let bloonk_thrown: Val = if true { fail ex_info(Val.Text(\"no\"), table([])) } else { Val.Nil }; bloonk_thrown }"
+    let t = "(throw (ex-info \"no\" {}))"
+    assert body_of("[n ${t} n]")? == "Val.Vector([val(n), ${thrown}, val(n)])"
+    assert body_of("{:a ${t}}")? == "table([Val.Key(\"a\"), ${thrown}])"
+    assert body_of("(+ 1 ${t})")?.starts_with("add(Val.Int(1), ") && body_of("(not ${t})")?.contains("is_true(${thrown})")
+    for code in ["#{${t}}", "(str n ${t})", "(= 1 ${t})", "(:a ${t})", "(and ${t} n)", "(conj [] ${t})", "(reduce + ${t} [1])", "(map inc ${t})", "(case ${t} 1 2 3)", "[(let [a ${t}] 1)]", "[(let [a :- i64 ${t}] a)]", "[(do ${t} 1)]", "[(let [a 1] ${t})]", "[(if x ${t} ${t})]", "(println ${t})"] {
+        assert adapted("(defn f [x n :- i64] {:needs [std.sys.Stdio] :fails [std.sys.IoError]} ${code})")?.contains("let bloonk_thrown: bloonk.data.Val = if true {")
+    }
+    assert body_of("(let [a ${t}] (+ a 1))")?.starts_with("let a: Val = fail ")
+    // A place with a type takes it as it is, and so does the end of `or`. So the typed code around it stays typed.
+    for code in ["(quiet ${t})", "(or (> n 1) ${t})", "(if x ${t} n)"] { assert !body_of(code)?.contains("bloonk_thrown") }
+    assert body_of("(throw (throw (ex-info \"no\" {})))")? == "fail ex_info(Val.Text(\"no\"), table([]))"
+}
+
 test "catch takes a failure apart" {
     assert tried("(try (f x) (catch Low {:keys [left]} left))")? == "try { f(x)? } catch { Low { left, .. } => { left }, _ => ?, }"
     assert tried("(try (f x) (catch Low _ 1))")? == "try { f(x)? } catch { Low { .. } => { 1 }, _ => ?, }"
