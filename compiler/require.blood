@@ -1,0 +1,84 @@
+/// The `ns` form of a file, and the other files and libraries in its `:require`.
+namespace bloonk
+
+/// What the `ns` form says.
+pub struct Head {
+    pub name: str
+    /// `name` in Blood.
+    pub path: str
+    pub aliases: Vec<Alias>
+    /// The full names in `:require`.
+    pub needed: Vec<str>
+}
+
+priv fn read_head(forms: Vec<Form>) -> Head fails { Error } {
+    if forms.is_empty() { fail problem(Pos { line: 1, col: 1 }, "the file is empty: start it with `(ns your.name)`") }
+    let ns = forms[0]
+    if head_name(ns) != "ns" { fail problem(ns.at, "start the file with `(ns your.name)`") }
+    let .List(parts) = ns.kind else { fail problem(ns.at, "start the file with `(ns your.name)`") }
+    if parts.len() < 2 { fail problem(ns.at, "`ns` needs a name") }
+    let .Sym(name) = parts[1].kind else { fail problem(parts[1].at, "`ns` needs a name") }
+    let out = Head { name: name.clone(), path: path(name, parts[1].at)?, aliases: [], needed: [] }
+    for i in 2..parts.len() { read_require(mut out, parts[i])? }
+    out
+}
+
+/// Reads `(:require [std.text :as t :refer [trim]] clojure.set)`.
+priv fn read_require(mut head: Head, f: Form) fails { Error } {
+    let .List(parts) = f.kind else { fail problem(f.at, "expected `(:require ..)` here") }
+    if !parts.is_empty() && parts[0].kind is .Key(k) && k == "use" {
+        let first = if parts.len() > 1 && parts[1].kind is .Vector(xs) && !xs.is_empty() { xs[0].clone() } else { parts[parts.len() - 1].clone() }
+        let name: str = if first.kind is .Sym(ns) { ns.clone() } else { "" }
+        fail problem(f.at, "`ns` takes only `(:require ..)`: write `(:require [${if library_names(name).is_empty() { "some.name :refer [a b]" } else { "${name} :refer :all" }}])`")
+    }
+    if parts.is_empty() || !(parts[0].kind is .Key(k) && k == "require") {
+        fail problem(f.at, "`ns` takes only `(:require ..)` for now")
+    }
+    for i in 1..parts.len() {
+        let at = parts[i].at
+        let shape = "write this as `[some.name :as short]` or `[some.name :refer [a b]]`"
+        let xs: Vec<Form> = match parts[i].kind { .Vector(xs) => xs.clone(), .Sym(_) => [parts[i].clone()], _ => fail problem(at, shape) }
+        if xs.len() % 2 != 1 { fail problem(at, shape) }
+        let .Sym(full) = xs[0].kind else { fail problem(at, shape) }
+        let all = library_names(full)
+        if full.starts_with("clojure.") && full != ASYNC && all.is_empty() { fail problem(xs[0].at, no_library(full)) }
+        if full == "clojure.test" && !(xs.len() == 3 && xs[1].kind is .Key(k) && k == "refer") {
+            fail problem(at, "the names of `clojure.test` have no short name in Bloonk: write `[clojure.test :refer [deftest is testing are]]`")
+        }
+        let out = path(full, xs[0].at)?
+        head.needed.push(full.clone())
+        for j in 0..xs.len() / 2 {
+            let value = xs[j * 2 + 2]
+            if xs[j * 2 + 1].kind is .Key(k) && k == "as" && value.kind is .Sym(short) {
+                add_alias(mut head, value.at, short, out, false)?
+            } else if xs[j * 2 + 1].kind is .Key(k) && k == "refer" && value.kind is .Key(word) && word == "all" && !all.is_empty() {
+                for name in all { refer_library(mut head, value.at, full, name)? }
+            } else if xs[j * 2 + 1].kind is .Key(k) && k == "refer" && value.kind is .Vector(names) {
+                for n in names {
+                    let .Sym(name) = n.kind else { fail problem(n.at, "this must be a name") }
+                    if full == ASYNC { check_async(n.at, name)? }
+                    if all.is_empty() { add_alias(mut head, n.at, name, if full == ASYNC { "${out}.${name}" } else { "${out}.${munge(name, n.at)?}" }, true)? } else { refer_library(mut head, n.at, full, name)? }
+                }
+            } else {
+                fail problem(at, shape)
+            }
+        }
+    }
+}
+
+priv fn refer_library(mut head: Head, at: Pos, library: str, name: str) fails { Error } {
+    check_library(at, "${library}.${name}")?
+    // `deftest` and `is` are built in, so a test file of Clojure can keep its line.
+    if library == "clojure.test" && is_form(name) { return }
+    add_alias(mut head, at, name, library_home("${library}.${name}"), true)?
+}
+
+priv fn add_alias(mut head: Head, at: Pos, name: str, out: str, is_name: bool) fails { Error } {
+    if is_name && is_form(name) { fail problem(at, "`${name}` is a built-in form: use it with a short name, `:as`") }
+    for a in head.aliases {
+        // In a REPL, a `require` can come again with more names.
+        if a.name == name && a.is_name == is_name && a.out == out { return }
+        if a.name == name && a.is_name == is_name { fail problem(at, "the short name `${name}` is here twice") }
+    }
+    head.aliases.push(Alias { name: name.clone(), out: out.clone(), is_name })
+}

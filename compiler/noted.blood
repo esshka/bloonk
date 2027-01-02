@@ -1,0 +1,128 @@
+/// Code that writes down what a program asks outside, for a REPL. `heard.blood` reads it, and says why.
+namespace bloonk
+
+/// Which calls of a file are outside.
+pub struct Noted {
+    /// The namespaces with code in Bloonk. The machine goes into their functions.
+    homes: Vec<str>
+    /// But not into these ones.
+    closed: Vec<str>
+}
+
+/// True for a function whose code asks nobody, because the machine asks for its whole answer.
+priv fn is_closed_here(a: Adapter, name: str) -> bool { a.noted is .Some(n) && n.closed.contains(bloonk.data.clojure_name("${a.ns}.${name}")) }
+
+/// Adds each function that the code of `n` calls.
+priv fn note_calls(n: Node, mut out: Map<str, bool>) {
+    // `mod` is such a call too.
+    if n.expr is .Call { target, .. } && target != "std.i64.rem_floor" { out.insert(target.clone(), true) }
+    for x in inner_nodes(n) { note_calls(x, mut out) }
+}
+
+/// True for a call that the program writes down.
+priv fn is_noted(a: Adapter, target: str, f: Signature, args: Vec<Node>) -> bool {
+    let .Some(n) = a.noted else { return false }
+    let parts = f.path.split(".")
+    if !a.hears || parts.len() < 2 || parts[0].starts_with("bloonk") || parts[parts.len() - 1].starts_with("bloonk_") { return false }
+    if args.any({ x => x.expr is .Mut(_) | .Lambda { .. } | .Function { .. } }) { return false }
+    // Bloonk makes calls too, such as the ones for `count`.
+    if !a.written.contains(target) { return false }
+    let home = bloonk.data.clojure_name(std.text.join([parts[i].clone() for i in 0..parts.len() - 1], "."))
+    is_upper(parts[parts.len() - 2]) || !n.homes.contains(home) || n.closed.contains(bloonk.data.clojure_name(f.path))
+}
+
+/// The call of `f` with the values `given`, which are ready for Blood. It writes down the question before the work, and the answer after it.
+/// `.None` when a value has no type that Bloonk knows.
+priv fn noted_call(mut a: Adapter, at: Pos, target: str, f: Signature, args: Vec<Node>, types: Vec<Option<str>>, given: Vec<Node>) -> Option<Node> {
+    let lets: Vec<Binding> = []
+    let parts = given.clone()
+    let seen: Vec<Node> = []
+    for i in 0..args.len() {
+        if args[i].expr is .Unit | .Bool(_) | .Text(_) | .Key(_) || literal_type(args[i]) is .Some(_) {
+            seen.push(fitted(mut a, args[i], VAL) ?? name_node(at, "${VAL}.Nil"))
+            continue
+        }
+        let ty = if types[i] is .Some(t) { t.clone() } else { type_of(mut a, args[i]) ?? "?" }
+        let inner = if given[i].expr is .Clone(x) { x.clone() } else { given[i].clone() }
+        let own: Option<str> = if inner.expr is .Name(x) | .Give(x) { .Some(x.clone()) } else { .None }
+        // Each other value comes before the question, and only once.
+        let is_named = own is .Some(_)
+        let name = (own ?? fresh(mut a, "v")).clone()
+        if !is_named {
+            let is_open = needs_type(args[i]) || is_block_number(args[i])
+            if is_open && ty.contains("?") { return .None }
+            lets.push(binding(at, name, if is_open { .Some(ty.clone()) } else { .None }, given[i]))
+            parts[i] = Node { at: args[i].at, expr: if (f.modes.get_cloned(i) ?? .Borrow) is .Take { .Give(name.clone()) } else { .Name(name.clone()) } }
+        }
+        seen.push(if is_told(a, ty) { call(at, "bloonk.data.val", [name_node(at, name)]) } else { call(at, "${VAL}.Sym", [Node { at, expr: .Text(bloonk.data.ANY) }]) })
+    }
+    let id = fresh(mut a, "ask")
+    let got = fresh(mut a, "got")
+    lets.push(asked_binding(at, id, f.path, seen))
+    let work = Node { at, expr: .Call { target: target.clone(), args: move parts } }
+    lets.push(binding(at, got, .None, if f.fails.is_empty() { work } else { with_missed(mut a, at, f, id, Node { at, expr: .Pass(work) }) }))
+    let value = name_node(at, got)
+    let steps = [Node { at, expr: .Code("${HEARS} = ${id} > 0") }].to_vec()
+    if result_type(mut a, .Some(f.clone()), args) is .Some(ty) && is_told(a, ty) { steps.push(if_asked(at, id, call(at, "bloonk_session.answered", [name_node(at, id), call(at, "bloonk.data.val", [value.clone()])]))) }
+    steps.push(if f.returns.starts_with("view ") { Node { at, expr: .Owned(value) } } else { value })
+    .Some(Node { at, expr: .Let { bindings: move lets, body: Node { at, expr: .Do(move steps) } } })
+}
+
+/// True for what `noted_call` made. The failure goes on inside of it.
+priv fn is_noted_work(n: Node) -> bool { n.expr is .Let { bindings, .. } && bindings[bindings.len() - 1].name.starts_with("bloonk_got_") }
+
+/// True for a type that has a form as plain data.
+priv fn is_told(a: Adapter, ty: str) -> bool { bare(ty) == VAL || shows_as_data(a, "Vec<${bare(ty)}>") }
+
+/// This local of a function with questions is false when the session has no room for more. So a long loop asks the session only once.
+priv const HEARS: str = "bloonk_hears"
+
+/// `item` with this local, when it has questions. A line is the start of all.
+priv fn with_hears(item: Item) -> Item {
+    let .Fn(d) = item else { return item.clone() }
+    if !free(d.body).contains(HEARS) { return item.clone() }
+    let first = if d.name == LINE_OUT { Node { at: d.at, expr: .Bool(true) } } else { call(d.at, "bloonk_session.hears", []) }
+    .Fn(Defn { body: with_local(d.at, HEARS, .None, first, [d.body.clone()]), ..d.clone() })
+}
+
+/// The number of the question, or 0 when nobody writes it down.
+priv fn asked_binding(at: Pos, id: str, name: str, seen: Vec<Node>) -> Binding {
+    let ask = call(at, "bloonk_session.asked", [Node { at, expr: .Text(name.clone()) }, Node { at, expr: .Vector(seen.clone()) }])
+    binding(at, id, .Some("u64"), Node { at, expr: .If { cond: name_node(at, HEARS), yes: move ask, no: Node { at, expr: .Int("0") } } })
+}
+
+priv fn if_asked(at: Pos, id: str, step: Node) -> Node {
+    Node { at, expr: .If { cond: Node { at, expr: .Infix { op: ">", args: [name_node(at, id), Node { at, expr: .Int("0") }] } }, yes: step.clone(), no: Node { at, expr: .Unit } } }
+}
+
+/// `work`, which also writes down its failure as `(catch Exception e ..)` sees it, and fails with it.
+priv fn with_missed(mut a: Adapter, at: Pos, f: Signature, id: str, work: Node) -> Node {
+    let is_own = is_own_function(a, f)
+    let names = [if is_own { x.clone() } else { full_name(mut a, x, f.path) } for x in f.fails]
+    let arms: Vec<Arm> = []
+    for x in names {
+        let (name, _) = failure_name(mut a, x)
+        // With no fields, nobody can make the failure again.
+        if definition(mut a, name) is .None { return work.clone() }
+        let e = "bloonk_e"
+        let kinds: Vec<Shaped> = if names.len() == 1 { [Shaped { path: name.clone(), any: "", pattern: e.clone(), whole: name_node(at, e) }] } else { shapes(mut a, at, name, "", []) }
+        for k in kinds {
+            let steps = [if_asked(at, id, call(at, "bloonk_session.missed", [name_node(at, id), as_info(mut a, name, name_node(at, "bloonk_failure"))])), Node { at, expr: .Fail(name_node(at, "bloonk_failure")) }]
+            arms.push(Arm { at, pattern: k.pattern.clone(), val_pattern: "", names: [], body: with_local(at, "bloonk_failure", .None, k.whole, steps.to_vec()) })
+        }
+    }
+    Node { at, expr: .Handled { body: work.clone(), arms: move arms, passes_on: false } }
+}
+
+/// The name of a `provide` among the questions. Its layers do not start again: they are what gave the answers.
+priv const PROVIDE: str = "provide"
+
+/// `made` is a `provide`. The program writes down when all of its layers run.
+priv fn noted_provide(mut a: Adapter, at: Pos, made: Expr) -> Expr {
+    let .Provide { layers, body } = made else { return made.clone() }
+    let id = fresh(mut a, "ask")
+    let names = std.text.join([bloonk.data.clojure_name(last_part(l.path)) for l in layers], " ")
+    let answer = if_asked(at, id, call(at, "bloonk_session.answered", [name_node(at, id), name_node(at, "${VAL}.Nil")]))
+    let inner = Node { at, expr: .Provide { layers: layers.clone(), body: Node { at, expr: .Do([move answer, body.clone()]) } } }
+    .Let { bindings: [asked_binding(at, id, PROVIDE, [call(at, "${VAL}.Text", [Node { at, expr: .Text(names) }])])], body: inner }
+}

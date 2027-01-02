@@ -1,0 +1,233 @@
+/// `fn` and `defn` with more than one list of parameters: `(defn f ([a] ..) ([a b & more] ..))`.
+///
+/// Each list of a `defn` becomes a function of its own, `f_1` and `f_more`, so its types stay and a call goes straight to it.
+/// A function value has all lists in one function, which looks at the number of its arguments.
+namespace bloonk
+
+/// A `defn` with more than one list, for the calls of it.
+pub struct Lists {
+    at: Pos
+    /// As the user wrote it.
+    name: str
+    /// The full name in Blood. `short` is the name in its own file, and empty for a function of another one.
+    path: str
+    short: str
+    /// The same as `path`, but a number or `more` can follow it.
+    stem: str
+    counts: Vec<u64>
+    /// How many names stand before the `&`.
+    more: Option<u64>
+}
+
+/// Each `([a b] ..)` in `items[from..]`. Empty when the function has only one `[ ]`.
+priv fn lists_of(items: Vec<Form>, from: u64) -> Vec<Form> {
+    if from < items.len() && items[from].kind is .List(xs) && !xs.is_empty() && xs[0].kind is .Vector(_) { [items[i].clone() for i in from..items.len()] } else { [] }
+}
+
+/// The number of names in a list of parameters, and if there is a `&` after them.
+priv fn count_params(list_: Form) -> (u64, bool) fails { Error } {
+    let shape = "each list of parameters stands in `( )` with its body, such as `([a] a) ([a b] (+ a b))`"
+    let .List(xs) = list_.kind else { fail problem(list_.at, shape) }
+    if xs.is_empty() { fail problem(list_.at, shape) }
+    let .Vector(params) = xs[0].kind else { fail problem(list_.at, shape) }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < params.len() {
+        if is_sym(params[i], "&") { return (n, true) }
+        n += 1
+        i += 1 + type_at(params, i + 1).len()
+    }
+    (n, false)
+}
+
+/// The numbers of arguments that `lists` take, and the names before the `&`.
+priv fn counts_of(lists: Vec<Form>) -> (Vec<u64>, Option<u64>) fails { Error } {
+    let counts: Vec<u64> = []
+    let more: Option<u64> = .None
+    for l in lists {
+        let (n, has_rest) = count_params(l)?
+        if has_rest {
+            if more is .Some(_) { fail problem(l.at, "only one list of parameters can have a `&`") }
+            more = .Some(n)
+        } else {
+            if counts.contains(n) { fail problem(l.at, "there is another list with the same number of parameters") }
+            counts.push(n)
+        }
+    }
+    if more is .Some(n) && counts.any({ c => c > n }) { fail problem(lists[0].at, "the list with `&` needs as many names before it as the longest other list") }
+    (counts, more)
+}
+
+/// Each `defn` with more than one list becomes one `defn` for each list. `Lists` says which ones these are.
+priv fn split_lists(ns: str, forms: Vec<Form>) -> (Vec<Form>, Vec<Lists>) fails { Error } {
+    let out: Vec<Form> = []
+    let all: Vec<Lists> = []
+    for f in forms {
+        let .List(items) = f.kind else { out.push(f.clone()); continue }
+        let from: u64 = if items.len() > 2 && items[2].kind is .Text(_) { 3 } else { 2 }
+        let lists = if head_name(f) == "defn" { lists_of(items, from) } else { [] }
+        let .Sym(name) = (if lists.is_empty() { f } else { items[1] }).kind else { out.push(f.clone()); continue }
+        let (counts, more) = counts_of(lists)?
+        if lists.len() > 1 && name == "main" { fail problem(f.at, "`main` has only one list of parameters: `[]` or `[& args]`") }
+        for l in lists {
+            let (n, has_rest) = count_params(l)?
+            let own: str = if lists.len() == 1 { name.clone() } else if has_rest { "${name}_more" } else { "${name}_${n}" }
+            let new = [items[0].clone(), sym(items[1].at, own)].to_vec()
+            for i in 2..from { new.push(items[i].clone()) }
+            if l.kind is .List(xs) { for x in xs { new.push(x.clone()) } }
+            out.push(list(if lists.len() == 1 { f.at } else { l.at }, move new))
+        }
+        let short = munge(name, items[1].at)?
+        if lists.len() > 1 { all.push(Lists { at: items[1].at, name: name.clone(), path: "${ns}.${short}", short, stem: "${ns}.${munge("${name}_", items[1].at)?}", counts, more }) }
+    }
+    (out, all)
+}
+
+/// The functions of a file with more than one list, for the calls in other files.
+pub fn lists_in(head: Head, forms: Vec<Form>) -> Vec<Lists> fails { Error } {
+    [Lists { short: "", ..l.clone() } for l in split_lists(head.path, forms)?.1]
+}
+
+/// What `name` means, when it is a function with more than one list.
+priv fn find_lists(s: Scope, at: Pos, name: str) -> Option<Lists> fails { Error } {
+    if s.lists.is_empty() { return .None }
+    let target = resolve(s, name, at)?
+    for l in s.lists { if target == l.path || target == l.short { return .Some(l.clone()) } }
+    .None
+}
+
+/// The function for a list of `l`, in the shortest spelling.
+priv fn list_name(l: Lists, which: str) -> str { if l.short.is_empty() { "${l.stem}${which}" } else { "${last_part(l.stem)}${which}" } }
+
+/// The function that a call of `l` with `n` arguments means.
+priv fn pick_list(s: Scope, at: Pos, name: str, l: Lists, n: u64) -> str fails { Error } {
+    let fits_more = l.more is .Some(k) && n >= k
+    if !l.counts.contains(n) && !fits_more {
+        let ways = ["${c}" for c in l.counts]
+        if l.more is .Some(k) { ways.push("${k} or more") }
+        fail problem(at, "`${name}` takes ${std.text.join(ways, if l.more is .None { " or " } else { ", or " })} values, and not ${n}")
+    }
+    let out = list_name(l, if l.counts.contains(n) { "${n}" } else { "more" })
+    for b in s.locals { if b.out == out { fail problem(at, "the local `${b.name}` has the name that Blood needs for a function of `${name}`: use a different name") } }
+    out
+}
+
+/// `l` as a function value: `(fn ([a] (f_1 a)) ([a b & more] (apply f_more a b more)))`.
+priv fn lists_node(mut s: Scope, at: Pos, name: str, l: Lists) -> Node fails { Error } {
+    let out = [sym(at, "fn")].to_vec()
+    for n in l.counts {
+        let args = [sym(at, "bloonk-arg${i}") for i in 0..n]
+        out.push(list(at, [Form { at, kind: .Vector(args.clone()) }, joined_list(at, [sym(at, list_name(l, "${n}"))], args)]))
+    }
+    if l.more is .Some(n) {
+        let args = [sym(at, "bloonk-arg${i}") for i in 0..n + 1]
+        let params = both([args[i].clone() for i in 0..n], [sym(at, "&"), args[n].clone()])
+        out.push(list(at, [Form { at, kind: .Vector(params) }, joined_list(at, [sym(at, "apply"), sym(at, list_name(l, "more"))], args)]))
+    }
+    let code = one_list(mut s, at, out, 1, name)?
+    // Its name is the one of the function, so two uses of it are equal.
+    match analyze_lambda(mut s, at, code)? {
+        .Lambda { params, rest, returns, body, .. } => Node { at, expr: .Lambda { name: l.path.clone(), own: "", params, rest, returns, body } },
+        other => Node { at, expr: move other },
+    }
+}
+
+/// `items` with one list of parameters: `([a] x) ([a b] y)` becomes `[& all] (if .. x y)`.
+priv fn one_list(mut s: Scope, at: Pos, items: Vec<Form>, from: u64, name: str) -> Vec<Form> fails { Error } {
+    let lists = lists_of(items, from)
+    if lists.is_empty() { return items.clone() }
+    let _ = counts_of(lists)?
+    let out = [items[i].clone() for i in 0..from]
+    if lists.len() == 1 && lists[0].kind is .List(xs) {
+        for x in xs { out.push(x.clone()) }
+        return out
+    }
+    let all = part_name(mut s, at)
+    let code = list(at, [sym(at, "throw"), list(at, [sym(at, "bloonk.data/no_list"), text_form(at, name), all.clone()])])
+    // The list with `&` takes what no other list takes.
+    let in_order = [l.clone() for l in lists if count_params(l)?.1]
+    for l in lists { if !count_params(l)?.1 { in_order.push(l.clone()) } }
+    for l in in_order {
+        let .List(xs) = l.kind else { continue }
+        let .Vector(params) = xs[0].kind else { continue }
+        let (n, has_rest) = count_params(l)?
+        let fits = list(l.at, [sym(l.at, "bloonk.data/has_count"), all.clone(), Form { at: l.at, kind: .Int("${n}") }, Form { at: l.at, kind: .Bool(has_rest) }])
+        code = list(l.at, [sym(l.at, "if"), fits, taken_apart(mut s, l.at, all, params, xs)?, code])
+    }
+    out.push(Form { at, kind: .Vector([sym(at, "&"), all]) })
+    out.push(code)
+    out
+}
+
+/// The body of the list `xs`, with its `params` from `all`.
+priv fn taken_apart(mut s: Scope, at: Pos, all: Form, params: Vec<Form>, xs: Vec<Form>) -> Form fails { Error } {
+    let opened = open_params(mut s, params)?
+    if opened.has_rest {
+        opened.params.push(sym(at, REST))
+        for x in opened.rest_type { opened.params.push(x.clone()) }
+    }
+    let lets: Vec<Form> = []
+    // `[a a b b]`, for a `recur` to this list.
+    let same: Vec<Form> = []
+    let i: u64 = 0
+    let place: u64 = 0
+    while i < opened.params.len() {
+        let name = if is_sym(opened.params[i], "_") { part_name(mut s, at) } else { opened.params[i].clone() }
+        let ty = type_at(opened.params, i + 1)
+        let word = if is_sym(name, REST) { "bloonk.data/pull-rest" } else { "bloonk.data/pull" }
+        for to_same in [false, true] {
+            let part = [name.clone()].to_vec()
+            for x in ty { part.push(x.clone()) }
+            part.push(if to_same { name.clone() } else { list(at, [sym(at, word), all.clone(), Form { at, kind: .Int("${place}") }]) })
+            if to_same { same.append_move(part) } else { lets.append_move(part) }
+        }
+        i += 1 + ty.len()
+        place += 1
+    }
+    let returns = type_at(xs, 1)
+    let body = open_body(at, opened.lets, xs, 1 + returns.len())
+    if body.any({ x => goes_back(x) }) { body = [joined_list(at, [sym(at, "loop"), Form { at, kind: .Vector(same) }], body)] }
+    if !returns.is_empty() {
+        let out = part_name(mut s, at)
+        let pair = [out.clone(), returns[0].clone(), returns[1].clone(), joined_list(at, [sym(at, "do")], body)]
+        body = [list(at, [sym(at, "let"), Form { at, kind: .Vector(pair.to_vec()) }, out])]
+    }
+    joined_list(at, [sym(at, "let"), Form { at, kind: .Vector(lets) }], body)
+}
+
+/// `(bloonk.data/pull all 0)` takes the next argument out, so that it needs no copy.
+priv fn pulled(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Expr fails { Error } {
+    if items.len() != 3 { fail problem(at, "`${head}` is only for the compiler") }
+    let all = node(mut s, items[1], false)?
+    let .Name(name) = all.expr else { fail problem(at, "`${head}` is only for the compiler") }
+    if head == "bloonk.data/pull" { .Call { target: "bloonk.data.next_item", args: [Node { at, expr: .Mut(name.clone()) }] } } else { .Call { target: "bloonk.data.left_items", args: [all] } }
+}
+
+/// True for code with a `recur` to the function around it.
+priv fn goes_back(f: Form) -> bool {
+    match f.kind {
+        .List(xs) => match head_name(f) {
+            "recur" => true,
+            "fn" | "loop" | "quote" | "bloonk-quote" => false,
+            _ => xs.any({ x => goes_back(x) }),
+        },
+        .Vector(xs) | .Map(xs) | .Set(xs) => xs.any({ x => goes_back(x) }),
+        _ => false,
+    }
+}
+
+/// `(or a b (recur))` as `(let [p (or a b)] (if p p (recur)))`, because the last step of an operator cannot jump.
+priv fn last_apart(mut s: Scope, at: Pos, items: Vec<Form>) -> Form {
+    let n = items.len() - 1
+    if n == 1 { return items[1].clone() }
+    let p = part_name(mut s, at)
+    let first = if n == 2 { items[1].clone() } else { list(at, [items[i].clone() for i in 0..n]) }
+    let choice = [sym(at, "if"), p.clone()].to_vec()
+    choice.append_move(if is_sym(items[0], "or") { [p.clone(), items[n].clone()] } else { [items[n].clone(), p.clone()] })
+    list(at, [sym(at, "let"), Form { at, kind: .Vector([p, first]) }, list(at, choice)])
+}
+
+/// `open_params` and `open_bindings` need a scope only to count names.
+priv fn part_scope() -> Scope {
+    Scope { top: [], aliases: [], locals: [], target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: [], values: [], parts: 0, muts: 0, traffic: .None, makes_refs: false, in_sync: false, lists: [], deep: 0, left: .None, roots: [] }
+}

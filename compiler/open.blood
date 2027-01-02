@@ -1,0 +1,156 @@
+/// The files of one program together: a method can be in another file than its `defmulti` or its `defprotocol`.
+///
+/// The program is the file of the command and all files that it needs, as in Clojure. A file with a `defmulti` calls the methods of
+/// the others, so the two files are a circle, see `circle.blood`.
+namespace bloonk
+
+/// What all files of a program say.
+priv struct World {
+    protocols: Vec<Protocol>
+    extensions: Vec<Extension>
+    /// The full names, by their names in Blood.
+    records: Map<str, str>
+    /// The full names.
+    multis: Vec<str>
+    methods: Vec<Method>
+    /// The facts of `derive`, and the ones of each `defmulti` with a `:hierarchy` of its own.
+    tags: Tags
+    trees: Map<str, Tree>
+    preferred: Vec<Preferred>
+    /// What the names in the code of each file mean.
+    scopes: Vec<(Head, Vec<str>)>
+    /// All files of the program are here. So a name that is in none of them is a mistake.
+    is_whole: bool
+}
+
+priv fn new_world(is_whole: bool) -> World { World { protocols: [], extensions: [], records: Map.new(), multis: [], methods: [], tags: no_tags(), trees: Map.new(), preferred: [], scopes: [], is_whole } }
+
+/// Adds the names that other files can use.
+priv fn add_names(mut w: World, forms: Vec<Form>) fails { Error } {
+    let head = read_head(forms)?
+    w.protocols.append_move(protocols_in(forms)?)
+    for (path, name) in records_in(forms)? { w.records.insert(path.clone(), name.clone()) }
+    for f in forms {
+        if head_name(f) != "defmulti" { continue }
+        let multi = "${head.path}.${munge(multi_name(f)?, f.at)?}"
+        if multi_parts(f)?.hierarchy is .Some(h) { w.trees.insert(multi.clone(), tree_of(own_tags(forms, h)?)) }
+        w.multis.push(multi)
+    }
+    w.scopes.push((head, top_names(forms)))
+}
+
+/// Adds the methods, after the names of all files.
+priv fn add_methods(mut w: World, forms: Vec<Form>) fails { Error } {
+    check_homes(w, forms)?
+    let t = types_in(w, forms)?
+    for f in forms { w.extensions.append_move(extensions_in(t, f)?) }
+    w.methods.append_move(methods_in(forms, w.multis)?)
+    add_facts(mut w, forms)?
+}
+
+/// `forms` with only functions in place of methods, protocols and records.
+priv fn open_in(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } { open_types(w, open_multis(w, answer_facts(w, forms)?)?)? }
+
+/// The same for a file that is a program alone, or a session with earlier lines after the line `above`.
+priv fn open_alone(whole: Vec<Form>, above: u32 = std.u32.MAX) -> Vec<Form> fails { Error } {
+    let forms = lifted_types(whole)?
+    let w = new_world(false)
+    add_names(mut w, forms)?
+    forms = fitting_lines(w, forms, above)?
+    add_methods(mut w, forms)?
+    open_in(w, forms)?
+}
+
+/// `forms` of a session. After its line `above` come the earlier ones, and the types can be others since then.
+priv fn fitting_lines(w: World, forms: Vec<Form>, above: u32) -> Vec<Form> fails { Error } {
+    let t = types_in(w, forms)?
+    [if f.at.line > above { fitting(t, f) } else { f.clone() } for f in forms]
+}
+
+/// The full name of a function or a type that the file with `head` calls `name`.
+priv fn full_name_in(head: Head, name: str, at: Pos) -> str fails { Error } {
+    if referred(head.aliases, name) is .Some(full) { return full }
+    if name.contains("/") || name.contains(".") { path(unalias(head.aliases, name), at)? } else { "${head.path}.${munge(name, at)?}" }
+}
+
+/// True when `name` is not from the file with `head`.
+priv fn is_name_of_other(head: Head, name: str) -> bool { home_of((try full_name_in(head, name, Pos { line: 1, col: 1 })).ok() ?? "") != head.path }
+
+/// `demo.shapes` for `demo.shapes.area`
+priv fn home_of(full: str) -> str { full[..full.rfind(".") ?? 0].clone() }
+
+priv fn is_outside(name: str) -> bool { name.starts_with("std.") || name.starts_with("clojure.") }
+
+priv fn where_is(f: Form, name: str) -> Option<Pos> {
+    if is_sym(f, name) { return .Some(f.at) }
+    if f.kind is .List(xs) | .Vector(xs) { for x in xs { if where_is(x, name) is .Some(at) { return .Some(at) } } }
+    .None
+}
+
+/// A method needs the file with its function or its protocol.
+priv fn check_homes(w: World, forms: Vec<Form>) fails { Error } {
+    if !w.is_whole { return }
+    let head = read_head(forms)?
+    let homes = [s.0.path.clone() for s in w.scopes]
+    let gone = [n.clone() for n in head.needed if !is_outside(n) && !homes.contains((try path(n, forms[0].at)).ok() ?? "")]
+    if gone.is_empty() { return }
+    for f in forms {
+        let word = head_name(f)
+        let .List(xs) = f.kind else { continue }
+        let end: u64 = if word == "defmethod" || word == "prefer-method" { std.num.min(xs.len(), 2) } else if word == "defrecord" || word == REIFIED || word.starts_with("extend-") { xs.len() } else { 1 }
+        for i in 1..end {
+            let .Sym(name) = xs[i].kind else { continue }
+            let home = home_of((try full_name_in(head, name, xs[i].at)).ok() ?? "")
+            for n in gone { if (try path(n, xs[i].at)).ok() == Option.Some(home.clone()) { fail problem(where_is(forms[0], n) ?? xs[i].at, "there is no `.bloonk` file with `(ns ${n})`, and `${name}` must be in one") } }
+        }
+    }
+}
+
+/// Methods for a function of another file have its file in their names, because two files can have the same function.
+priv fn far_prefix(full: str, home: str) -> str {
+    let parts = full.split(".")
+    let own = std.text.join([parts[i].clone() for i in 0..parts.len() - 1], ".")
+    if own == home { "" } else { "${bloonk.data.clojure_name(own.replace("r#", "")).replace(".", "-")}-" }
+}
+
+/// How the file `here` calls the function `name` of the file `home`.
+priv fn called_from(w: World, here: str, home: str, name: str) -> str {
+    if home == here { return name.clone() }
+    for (head, _) in w.scopes { if head.path == home { return "${head.name}/${name}" } }
+    "${home}/${name}"
+}
+
+/// The list or lists of parameters of a method from the file `home`, for the function at `at` in another file.
+priv fn far_code(w: World, home: str, at: Pos, code: Vec<Form>) -> Vec<Form> {
+    if code[0].kind is .Vector(_) { return far_head(w, home, at, code) }
+    [if l.kind is .List(xs) { list(at, far_head(w, home, at, xs)) } else { l.clone() } for l in code]
+}
+
+/// Only the parameters, the types and the options. The code stays in its file.
+priv fn far_head(w: World, home: str, at: Pos, code: Vec<Form>) -> Vec<Form> {
+    let end = 1 + type_at(code, 1).len()
+    if end + 1 < code.len() && code[end].kind is .Map(_) { end += 1 }
+    both([far_form(w, home, at, code[i]) for i in 0..end], [Form { at, kind: .Nil }])
+}
+
+priv fn far_form(w: World, home: str, at: Pos, f: Form) -> Form {
+    for (head, tops) in w.scopes { if head.path == home { return with_full_names(f, at, head, tops) } }
+    f.clone()
+}
+
+/// `f` from the file with `head` and the names `tops`, as another file writes it.
+priv fn with_full_names(f: Form, at: Pos, head: Head, tops: Vec<str>) -> Form {
+    if is_quoted(f) { return Form { at, kind: f.kind.clone() } }
+    match f.kind {
+        .Sym(name) => {
+            // A name of a library stays one: only `clojure.string/trim` works in each way to run code.
+            let full = if tops.contains(name[..name.find("/") ?? name.len()]) { "${head.path}.${name}" } else { value_name(referred(head.aliases, name) ?? if name.contains("/") { unalias(head.aliases, name) } else { name.clone() }) }
+            sym(at, full)
+        },
+        .List(xs) => list(at, [with_full_names(x, at, head, tops) for x in xs]),
+        .Vector(xs) => Form { at, kind: .Vector([with_full_names(x, at, head, tops) for x in xs]) },
+        .Map(xs) => Form { at, kind: .Map([with_full_names(x, at, head, tops) for x in xs]) },
+        .Set(xs) => Form { at, kind: .Set([with_full_names(x, at, head, tops) for x in xs]) },
+        _ => Form { at, kind: f.kind.clone() },
+    }
+}

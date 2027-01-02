@@ -1,0 +1,421 @@
+/// `derive`, `prefer-method` and `isa?`. The facts are at the top level, so Bloonk knows all of them before the program runs, and a
+/// `defmulti` becomes a `match` as before, only with more values in it.
+namespace bloonk
+
+/// `(prefer-method area ::rect ::shape)`, with full names. `pair` is `[::rect ::shape]` as the file `home` has it.
+priv struct Preferred { multi: str, home: str, first: str, second: str, pair: Form }
+
+/// The parents of each tag by its text, and the tags as forms.
+priv struct Tags { parents: Map<str, Vec<str>>, forms: Map<str, Form> }
+
+/// `Tags` with all that follows from them. Each tag has a number, and `above` has a bit for each tag above the one with this number.
+/// With names in place of bits, a chain of 1,000 tags would have half a million of them.
+priv struct Tree { tags: Tags, numbers: Map<str, u64>, children: Map<str, Vec<str>>, above: Vec<Vec<u64>>, below: Vec<Vec<u64>> }
+
+priv fn no_tags() -> Tags { Tags { parents: Map.new(), forms: Map.new() } }
+
+priv fn tree_of(t: Tags) -> Tree {
+    let names = std.Map.keys(t.forms)
+    let none: Vec<Vec<u64>> = [[0 for _ in 0..names.len() / 64 + 1] for _ in names]
+    let out = Tree { tags: Tags { parents: t.parents.clone(), forms: t.forms.clone() }, numbers: Map.new(), children: Map.new(), above: none.clone(), below: none }
+    for i in 0..names.len() { out.numbers.insert(names[i].clone(), i) }
+    // How many parents each tag still waits for.
+    let waits: Vec<u64> = []
+    for x in names {
+        let parents = t.parents.lookup(x) ?? []
+        for p in parents { std.Map.push_entry(mut out.children, p.clone(), x.clone()) }
+        waits.push(parents.len())
+    }
+    let ready = [i for i in 0..names.len() if waits[i] == 0]
+    let next: u64 = 0
+    while next < ready.len() {
+        let p = ready[next]
+        next += 1
+        for x in out.children.lookup(names[p]) ?? [] {
+            let i = out.numbers.lookup(x) ?? 0
+            for k in 0..out.above[p].len() { out.above[i][k] |= out.above[p][k] }
+            out.above[i][p / 64] |= 1 << (p % 64)
+            waits[i] -= 1
+            if waits[i] == 0 { ready.push(i) }
+        }
+    }
+    for i in 0..names.len() { for a in 0..names.len() { if has_bit(out.above[i], a) { out.below[a][i / 64] |= 1 << (i % 64) } } }
+    out
+}
+
+priv fn has_bit(bits: Vec<u64>, i: u64) -> bool { (bits[i / 64] >> (i % 64)) & 1 == 1 }
+
+/// True for a form that only says something about tags, as in Clojure at the top level.
+priv fn is_fact(f: Form) -> bool {
+    let .List(xs) = f.kind else { return false }
+    match head_name(f) { "derive" | "underive" => xs.len() == 3 && is_tag(xs[1]) && is_tag(xs[2]), "prefer-method" => xs.len() == 4, _ => false }
+}
+
+/// The same in a file or a session with the names `own`. A function of the user with this name wins.
+priv fn is_fact_in(own: Vec<str>, f: Form) -> bool { is_fact(f) && !own.contains(head_name(f)) }
+
+/// `::a` or `'a.b/c`
+priv fn is_tag(f: Form) -> bool { f.kind is .Key(_) || is_quoted(f) && f.kind is .List(xs) && xs.len() == 2 && xs[1].kind is .Sym(_) }
+
+priv fn tag_text(f: Form) -> str { if is_tag(f) && f.kind is .List(xs) { form_text(xs[1]) } else { same_text(f) } }
+
+/// `form_text`, but the same one for two sets, maps or numbers that are equal.
+priv fn same_text(f: Form) -> str {
+    // A list of data is equal to a vector with the same items.
+    if is_quoted(f) && f.kind is .List(pair) && pair.len() == 2 && pair[1].kind is .List(xs) {
+        return "[${std.text.join([same_text(unquoted(quote_form(f.at, x.clone(), head_name(f)))) for x in xs], " ")}]"
+    }
+    match f.kind {
+        .Float(s) => if (try std.num.parse_f64(s)).ok() is .Some(x) { "${x}" } else { s.clone() },
+        .List(xs) => "(${std.text.join([same_text(x) for x in xs], " ")})",
+        .Vector(xs) => "[${std.text.join([same_text(x) for x in xs], " ")}]",
+        .Set(xs) => "#{${in_abc([same_text(x) for x in xs])}}",
+        .Map(xs) => "{${in_abc(["${same_text(xs[i * 2])} ${same_text(xs[i * 2 + 1])}" for i in 0..xs.len() / 2])}}",
+        _ => form_text(f),
+    }
+}
+
+priv fn in_abc(xs: Vec<str>) -> str {
+    let out = xs.clone()
+    out.sort()
+    std.text.join(out, " ")
+}
+
+/// `[::a (quote b)]` for `'[::a b]`.
+priv fn unquoted(f: Form) -> Form {
+    match f.kind {
+        .Vector(xs) => return Form { at: f.at, kind: .Vector([unquoted(x) for x in xs]) },
+        .Map(xs) => return Form { at: f.at, kind: .Map([unquoted(x) for x in xs]) },
+        .Set(xs) => return Form { at: f.at, kind: .Set([unquoted(x) for x in xs]) },
+        _ => (),
+    }
+    if !is_quoted(f) { return f.clone() }
+    let .List(pair) = f.kind else { return f.clone() }
+    if pair.len() != 2 { return f.clone() }
+    let word = head_name(f)
+    match pair[1].kind {
+        .Sym(_) | .List(_) => f.clone(),
+        .Vector(xs) => Form { at: f.at, kind: .Vector([unquoted(quote_form(f.at, x.clone(), word)) for x in xs]) },
+        .Map(xs) => Form { at: f.at, kind: .Map([unquoted(quote_form(f.at, x.clone(), word)) for x in xs]) },
+        .Set(xs) => Form { at: f.at, kind: .Set([unquoted(quote_form(f.at, x.clone(), word)) for x in xs]) },
+        _ => pair[1].clone(),
+    }
+}
+
+/// True for a call or a name, whose value only the program knows: it can be a tag.
+priv fn is_unsure(f: Form) -> bool { f.kind is .Sym(name) && !is_upper(name) || f.kind is .List(_) && !is_quoted(f) }
+
+/// `t` with the fact in `(derive ..)` or `(underive ..)`, whose last two parts are the tags. `is_strict`: a fact that others say
+/// already is a mistake, as in Clojure. In two files, it is none, because their order can change.
+priv fn add_fact(mut t: Tags, f: Form, is_strict: bool) fails { Error } {
+    let .List(xs) = f.kind else { return }
+    let (tag, parent) = (tag_text(xs[xs.len() - 2]), tag_text(xs[xs.len() - 1]))
+    let old = t.parents.lookup(tag) ?? []
+    if head_name(f) == "underive" {
+        t.parents.insert(tag, without_all(old, [parent]))
+        return
+    }
+    if tag == parent { fail problem(f.at, "`${tag}` cannot be its own parent") }
+    if old.contains(parent) { return }
+    if is_strict && ancestors_of(t, tag).contains(parent) { fail problem(f.at, "`${tag}` has `${parent}` above it already") }
+    if ancestors_of(t, parent).contains(tag) { fail problem(f.at, "this is a circle: `${parent}` has `${tag}` above it") }
+    t.parents.insert(tag.clone(), both(old, [parent.clone()]))
+    t.forms.insert(tag, xs[xs.len() - 2].clone())
+    t.forms.insert(parent, xs[xs.len() - 1].clone())
+}
+
+priv fn ancestors_of(t: Tags, tag: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let todo = t.parents.lookup(tag) ?? []
+    let i: u64 = 0
+    while i < todo.len() {
+        if out.insert(todo[i].clone()) { todo.append_move(t.parents.lookup(todo[i]) ?? []) }
+        i += 1
+    }
+    out
+}
+
+/// Adds the facts and the preferences of a file to `w`, in their order. A mistake is at a form of this file.
+priv fn add_facts(mut w: World, forms: Vec<Form>) fails { Error } {
+    let head = read_head(forms)?
+    let own = top_names(forms)
+    // The same mistakes as in Clojure, for the facts of one file.
+    let mine = no_tags()
+    for f in forms {
+        let word = head_name(f)
+        let .List(xs) = f.kind else { continue }
+        if own.contains(word) { continue }
+        if word == "derive" || word == "underive" {
+            if xs.len() != 3 { fail problem(f.at, "write this as `(${word} ::circle ::shape)`") }
+            for i in 1..3 {
+                if !is_tag(xs[i]) { fail problem(xs[i].at, "at the top level, `${word}` takes two keywords such as `::circle`, because Bloonk must know them before the program runs") }
+                if word == "derive" && !tag_text(xs[i]).contains("/") { fail problem(xs[i].at, "`${tag_text(xs[i])}` needs a namespace, such as `${if xs[i].kind is .Key(k) { "::${k}" } else { "'my.app/${tag_text(xs[i])}" }}`") }
+            }
+            add_fact(mut mine, f, true)?
+            add_fact(mut w.tags, f, false)?
+        }
+        if word == "prefer-method" {
+            if xs.len() != 4 { fail problem(f.at, PREFER_SHAPE) }
+            let name = multi_name(f)?
+            let multi = full_name_in(head, name, f.at)?
+            if !w.multis.contains(multi) { fail problem(f.at, "there is no `(defmulti ${last_part(name.replace("/", "."))} ..)` ${where_multi(head, name)}") }
+            for i in 2..4 { if xs[i].kind is .Sym(x) && !x.contains("/") { fail problem(xs[i].at, "`${x}` is not a value of a method: did you mean `::${x}`?") } }
+            let values = [unquoted(with_full_names(xs[i], f.at, head, own)) for i in 2..4]
+            let (first, second) = (tag_text(values[0]), tag_text(values[1]))
+            let is_said = if w.trees.get_view(multi) is .Some(own) { w.preferred.any({ p => p.multi == multi && holds_for(own, p, second, first) }) } else {
+                // A tree for each `derive` and the `prefer-method` after it would be too much work.
+                let (above_second, above_first) = (ancestors_of(w.tags, second), ancestors_of(w.tags, first))
+                w.preferred.any({ p => p.multi == multi && (p.first == second || above_second.contains(p.first)) && (p.second == first || above_first.contains(p.second)) })
+            }
+            if is_said { fail problem(f.at, "`${second}` is preferred to `${first}` already") }
+            w.preferred.push(Preferred { multi, home: head.path.clone(), first, second, pair: Form { at: f.at, kind: .Vector([unquoted(xs[i]) for i in 2..4]) } })
+        }
+    }
+}
+
+priv const PREFER_SHAPE: str = "write this at the top level of a file: `(prefer-method area ::better ::other)`"
+
+/// The tags in `(atom (-> (make-hierarchy) (derive ::circle ::shape)))`, the `:hierarchy` of a `defmulti` in the file with `forms`.
+priv fn own_tags(forms: Vec<Form>, f: Form) -> Tags fails { Error } {
+    if f.kind is .List(xs) && head_name(f) == "atom" && xs.len() == 2 { return worked_out(forms, xs[1], [])? }
+    fail problem(f.at, HIERARCHY_SHAPE)
+}
+
+priv const HIERARCHY_SHAPE: str = "Bloonk must know this hierarchy before the program runs: write `:hierarchy (atom (-> (make-hierarchy) (derive ::circle ::shape)))`, or `:hierarchy (atom (shapes))` for a function of this file with no parameters that makes it"
+
+/// `inside` are the functions that are at work now.
+priv fn worked_out(forms: Vec<Form>, f: Form, inside: Vec<str>) -> Tags fails { Error } {
+    let word = head_name(f)
+    let .List(xs) = f.kind else { fail problem(f.at, HIERARCHY_SHAPE) }
+    if !is_free_word(forms, word)? {
+        if xs.len() == 1 && !inside.contains(word) { for d in forms { if only_body(d, word) is .Some(body) { return worked_out(forms, body, both(inside, [word]))? } } }
+    } else if word == "make-hierarchy" && xs.len() == 1 {
+        return no_tags()
+    } else if (word == "derive" || word == "underive") && xs.len() == 4 {
+        let out = worked_out(forms, xs[1], inside)?
+        for i in 2..4 { if !is_tag(xs[i]) { fail problem(xs[i].at, "`${word}` takes keywords such as `::circle` here") } }
+        add_fact(mut out, f, true)?
+        return out
+    }
+    fail problem(f.at, HIERARCHY_SHAPE)
+}
+
+/// `x` in `(defn name [] x)`.
+priv fn only_body(d: Form, name: str) -> Option<Form> {
+    let .List(xs) = d.kind else { return .None }
+    if head_name(d) != "defn" || xs.len() < 4 || !is_sym(xs[1], name) { return .None }
+    let i: u64 = if xs[2].kind is .Text(_) { 3 } else { 2 }
+    if !(xs[i].kind is .Vector(params) && params.is_empty()) { return .None }
+    if i + 2 + type_at(xs, i + 1).len() == xs.len() { .Some(xs[xs.len() - 1].clone()) } else { .None }
+}
+
+/// `a` and `b` are the texts of two tags.
+priv fn is_above(t: Tree, a: str, b: str) -> bool { t.numbers.lookup(a) is .Some(i) && t.numbers.lookup(b) is .Some(j) && has_bit(t.above[j], i) }
+
+/// True when a tag has both `a` and `b` above it.
+priv fn have_child(t: Tree, a: str, b: str) -> bool {
+    let (.Some(i), .Some(j)) = (t.numbers.lookup(a), t.numbers.lookup(b)) else { return false }
+    for k in 0..t.below[i].len() { if t.below[i][k] & t.below[j][k] != 0 { return true } }
+    false
+}
+
+priv fn is_a(t: Tree, a: Form, b: Form) -> bool {
+    if a.kind is .Vector(xs) && b.kind is .Vector(ys) { return xs.len() == ys.len() && !(for i in 0..xs.len() { if !is_a(t, xs[i], ys[i]) { break true } } else { false }) }
+    if same_text(a) == same_text(b) { return true }
+    is_tag(a) && is_tag(b) && is_above(t, tag_text(b), tag_text(a))
+}
+
+/// As `prefers` in `MultiFn.java`: what is said about a parent holds for its children.
+priv fn holds_for(t: Tree, p: Preferred, a: str, b: str) -> bool { (p.first == a || is_above(t, p.first, a)) && (p.second == b || is_above(t, p.second, b)) }
+
+/// What is said about `::shape` holds for its child `::square` too, but not against `::square` itself.
+priv fn wins(t: Tree, said: Vec<Preferred>, a: Method, b: Method) -> bool {
+    if is_a(t, a.value, b.value) { return true }
+    if said.is_empty() || is_a(t, b.value, a.value) { return false }
+    let (first, second) = (method_text(a), method_text(b))
+    said.any({ p => holds_for(t, p, first, second) })
+}
+
+priv fn method_text(m: Method) -> str { if is_tag(m.value) { tag_text(m.value) } else { m.key.clone() } }
+
+/// True when a value can fit both `a` and `b`.
+priv fn can_meet(t: Tree, a: Form, b: Form) -> bool {
+    if a.kind is .Vector(xs) && b.kind is .Vector(ys) { return xs.len() == ys.len() && !(for i in 0..xs.len() { if !can_meet(t, xs[i], ys[i]) { break true } } else { false }) }
+    is_unsure(a) || is_unsure(b) || is_a(t, a, b) || is_a(t, b, a) || is_tag(a) && is_tag(b) && have_child(t, tag_text(a), tag_text(b))
+}
+
+/// True when another value can be below `f`.
+priv fn has_below(t: Tree, f: Form) -> bool { if f.kind is .Vector(xs) { xs.any({ x => has_below(t, x) }) } else if is_unsure(f) { !t.children.is_empty() } else { is_tag(f) && t.children.contains(tag_text(f)) } }
+
+/// True when `t` says something about `f`.
+priv fn is_in_tree(t: Tree, f: Form) -> bool { if f.kind is .Vector(xs) { xs.any({ x => is_in_tree(t, x) }) } else { is_tag(f) && t.tags.forms.contains(tag_text(f)) } }
+
+/// The code that picks one of `methods`, or runs `code`. `calls` are the calls of them.
+priv fn picked_by_tags(at: Pos, t: Tree, said: Vec<Preferred>, name: str, kind: Form, methods: Vec<Method>, calls: Vec<Form>, code: Form) -> Form {
+    // In a `match`, `:else` is no value.
+    if !methods.all({ m => !val_pattern(m.value).is_empty() }) || t.tags.forms.contains(":else") || t.tags.forms.len() > MOST_VALUES {
+        let order = best_first(t, said, methods)
+        let sorted = [methods[i].clone() for i in order]
+        let rivals = [text_form(at, std.text.join(["${j}" for j in i + 1..sorted.len() if can_meet(t, sorted[i].value, sorted[j].value) && !wins(t, said, sorted[i], sorted[j])], " ")) for i in 0..sorted.len()]
+        let which = list(at, [sym(at, "bloonk.data/method_number"), text_form(at, name), kind.clone(), Form { at, kind: .Vector([m.value.clone() for m in sorted]) }, Form { at, kind: .Vector(rivals) }, parents_table(at, t, sorted), Form { at, kind: .Vector([p.pair.clone() for p in said if methods.any({ m => has_unsure(m.value) })]) }])
+        return numbered(at, which, [calls[i].clone() for i in order], code)
+    }
+    // All values are simple, so it is known which method each tag gets.
+    let texts = [tag_text(m.value) for m in methods]
+    let groups: Map<str, Vec<Form>> = Map.new()
+    let made: Map<str, Form> = Map.new()
+    let values = [f.clone() for f in t.tags.forms.values()]
+    for m in methods { if !is_in_tree(t, m.value) { values.push(m.value.clone()) } }
+    for v in values {
+        let text = tag_text(v)
+        let fits = [i for i in 0..texts.len() if texts[i] == text || is_above(t, texts[i], text)]
+        if fits.is_empty() { continue }
+        let best = fits[0]
+        for i in fits { if wins(t, said, methods[i], methods[best]) && !wins(t, said, methods[best], methods[i]) { best = i } }
+        let rival: Option<u64> = for i in fits { if i != best && !wins(t, said, methods[best], methods[i]) { break .Some(i) } } else { .None }
+        let group = "${best} ${if rival is .Some(r) { "${r}" } else { "" }}"
+        std.Map.push_entry(mut groups, group.clone(), v.clone())
+        made.insert(group, if rival is .Some(r) { list(at, [sym(at, "throw"), list(at, [sym(at, "bloonk.data/many_methods"), text_form(at, name), kind.clone(), text_form(at, "`${form_text(methods[best].value)}` and `${form_text(methods[r].value)}`")])]) } else { calls[best].clone() })
+    }
+    let out = [sym(at, "match"), kind.clone()].to_vec()
+    for (group, tags) in groups.entries() {
+        out.push(if tags.len() == 1 { tags[0].clone() } else { joined_list(at, [sym(at, "or")], tags.clone()) })
+        out.push(made.lookup(group) ?? code.clone())
+    }
+    out.push(Form { at, kind: .Key("else") })
+    out.push(code.clone())
+    list(at, out)
+}
+
+/// Blood refuses one pattern with some more values than this.
+priv const MOST_VALUES: u64 = 1_000
+
+/// The places of `methods`: each one comes before all that it is better than. Two values can have other names and be equal, and then
+/// the later one must come first.
+priv fn best_first(t: Tree, said: Vec<Preferred>, methods: Vec<Method>) -> Vec<u64> {
+    let n = methods.len()
+    // How many better ones each method still waits for, and the ones that wait for it.
+    let waits: Vec<u64> = [0 for _ in 0..n]
+    let worse: Vec<Vec<u64>> = [[] for _ in 0..n]
+    for i in 0..n {
+        for j in i + 1..n {
+            if !can_meet(t, methods[i].value, methods[j].value) { continue }
+            let (is_better, is_worse) = (wins(t, said, methods[i], methods[j]), wins(t, said, methods[j], methods[i]))
+            if is_better && !is_worse { worse[i].push(j); waits[j] += 1 }
+            if is_worse && !is_better { worse[j].push(i); waits[i] += 1 }
+        }
+    }
+    let left = [n - 1 - i for i in 0..n]
+    let out: Vec<u64> = []
+    while !left.is_empty() {
+        // With `prefer-method`, methods can be better than each other in a circle.
+        let next = for i in left { if waits[i] == 0 { break i } } else { left[0] }
+        for j in worse[next] { if waits[j] > 0 { waits[j] -= 1 } }
+        left = [i for i in left if i != next]
+        out.push(next)
+    }
+    out
+}
+
+/// `{::circle #{::shape}}`: the parents of each tag that has one of the values of `methods` above it. With all that is above it, a long
+/// chain would be too much code.
+priv fn parents_table(at: Pos, t: Tree, methods: Vec<Method>) -> Form {
+    let tops: Vec<str> = []
+    for m in methods { note_tags(m.value, mut tops) }
+    let some_unsure = methods.any({ m => has_unsure(m.value) })
+    let entries: Vec<Form> = []
+    for (x, f) in t.tags.forms.entries() {
+        if !some_unsure && !tops.any({ top => is_above(t, top, x) }) { continue }
+        entries.push(f.clone())
+        entries.push(tag_set(at, t, t.tags.parents.lookup(x) ?? []))
+    }
+    Form { at, kind: .Map(entries) }
+}
+
+priv fn has_unsure(f: Form) -> bool { if f.kind is .Vector(xs) { xs.any({ x => has_unsure(x) }) } else { is_unsure(f) } }
+
+priv fn note_tags(f: Form, mut out: Vec<str>) {
+    if f.kind is .Vector(xs) { for x in xs { note_tags(x, mut out) } }
+    if is_tag(f) && !out.contains(tag_text(f)) { out.push(tag_text(f)) }
+}
+
+priv fn tag_set(at: Pos, t: Tree, tags: Vec<str>) -> Form { Form { at, kind: .Set([f.clone() for x in tags if t.tags.forms.lookup(x) is .Some(f)]) } }
+
+/// The questions about the facts. Each file that asks has these functions, so a local or a function with such a name wins as always.
+priv const ASKS: [str; 4] = ["isa?", "parents", "ancestors", "descendants"]
+
+/// `forms` without the facts, and with the functions for the questions in them.
+priv fn answer_facts(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } {
+    let head = read_head(forms)?
+    let own = top_names(forms)
+    let out = [f.clone() for f in forms if !is_fact_in(own, f)]
+    let used: Vec<str> = []
+    for f in out { note_names(f, mut used) }
+    let asked: Vec<str> = [word.clone() for word in ASKS if used.contains(word) && !own.contains(word) && referred(head.aliases, word) is .None]
+    if asked.is_empty() { return out }
+    let t = tree_of(w.tags)
+    for word in asked { out.insert(1, ask_function(forms[0].at, t, word)?) ?? () }
+    out
+}
+
+/// `(defn parents ([x] (match x ::circle #{::shape} :else nil)) ([h x] (bloonk.data/get (:parents h) x)))`, with other names for `h` and `x`.
+/// The other questions go from tag to tag. With the full answer for each tag, a long chain would be too much code.
+priv fn ask_function(at: Pos, t: Tree, word: str) -> Form fails { Error } {
+    let code = match word {
+        "parents" => "([bloonk-arg3] ARMS)",
+        "isa?" => "([bloonk-arg1 bloonk-arg2] (bloonk-isa' (fn [bloonk-arg4] (bloonk-all-from' (fn [bloonk-arg3] ARMS) bloonk-arg4)) bloonk-arg1 bloonk-arg2))",
+        _ => "([bloonk-arg4] (bloonk-some-from' (fn [bloonk-arg3] ARMS) bloonk-arg4))",
+    }
+    let arms: Vec<Form> = [sym(at, "match"), sym(at, "bloonk-arg3")]
+    for (x, f) in t.tags.forms.entries() {
+        let found = (if word == "descendants" { t.children.lookup(x) } else { t.tags.parents.lookup(x) }) ?? []
+        if found.is_empty() { continue }
+        arms.push(f.clone())
+        arms.push(tag_set(at, t, found))
+    }
+    let known = if arms.len() == 2 { Form { at, kind: .Nil } } else { list(at, both(arms, [Form { at, kind: .Key("else") }, Form { at, kind: .Nil }])) }
+    with_arms(at, read("(defn ${word} ${code} (${ask_code(word)}))")?[0], known)
+}
+
+/// The question about a hierarchy of the user. The user can have a function or a macro with each other name, such as `get` or `h`.
+priv fn ask_code(word: str) -> str { if word == "isa?" { "[bloonk-arg1 bloonk-arg2 bloonk-arg3] (bloonk-isa' (:ancestors bloonk-arg1) bloonk-arg2 bloonk-arg3)" } else { "[bloonk-arg1 bloonk-arg2] (bloonk.data/get (:${word} bloonk-arg1) bloonk-arg2)" } }
+
+/// `f` with `arms` in place of `ARMS`, and all of it at `at`.
+priv fn with_arms(at: Pos, f: Form, arms: Form) -> Form {
+    match f.kind {
+        .Sym(name) if name == "ARMS" => arms.clone(),
+        .List(xs) => list(at, [with_arms(at, x, arms) for x in xs]),
+        .Vector(xs) => Form { at, kind: .Vector([with_arms(at, x, arms) for x in xs]) },
+        _ => Form { at, kind: f.kind.clone() },
+    }
+}
+
+/// `::a` and `::s/a` with their namespaces.
+priv fn with_own_keys(f: Form, head: Head) -> Form fails { Error } {
+    match f.kind {
+        .Key(k) if k.starts_with(":") => {
+            let slash = k.find("/") ?? return Form { at: f.at, kind: .Key("${head.name}/${k[1..]}") }
+            let short = k[1..slash].clone()
+            if slash + 1 == k.len() { fail problem(f.at, "this is not a keyword") }
+            for n in both(head.needed, [head.name.clone()]) {
+                let is_short = head.aliases.any({ a => !a.is_name && a.name == short && (try path(n, f.at)).ok() == Option.Some(a.out.clone()) })
+                if is_short || n == short { return Form { at: f.at, kind: .Key("${n}${k[slash..]}") } }
+            }
+            fail problem(f.at, "there is no `:as ${short}` in the `:require` of this file, so `:${k}` has no meaning")
+        },
+        .List(xs) => list(f.at, [with_own_keys(x, head)? for x in xs]),
+        .Vector(xs) => Form { at: f.at, kind: .Vector([with_own_keys(x, head)? for x in xs]) },
+        .Map(xs) => Form { at: f.at, kind: .Map([with_own_keys(x, head)? for x in xs]) },
+        .Set(xs) => Form { at: f.at, kind: .Set([with_own_keys(x, head)? for x in xs]) },
+        _ => f.clone(),
+    }
+}
+
+/// `::a` needs the name of a file.
+priv fn refuse_own_keys(f: Form, why: str) fails { Error } {
+    match f.kind {
+        .Key(k) if k.starts_with(":") => fail problem(f.at, "`:${k}` needs the namespace of a file, and ${why}: write the full name, such as `:my.app/${k[1..]}`"),
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { refuse_own_keys(x, why)? } },
+        _ => (),
+    }
+}
