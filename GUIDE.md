@@ -42,7 +42,7 @@ main.bloonk is loaded
 - `:reload` reads your file again after a change. Your values stay. Changes in other files count at once.
 - `(require '[app.tools :as t])` works as in Clojure.
 - A line gets files, the clock, threads, and each service with a `:default` by itself.
-- `Ctrl-C` stops the code that runs. `:quit` or `Ctrl-D` ends the REPL.
+- `Ctrl-C` stops the code that runs. At the prompt, it removes the code that is not complete. `:quit` or `Ctrl-D` ends the REPL.
 
 **When the program stops**, such as with a number that is too big, the REPL starts again by itself. Your functions and values are still there, because each `def` is saved.
 
@@ -492,6 +492,7 @@ A file can add methods to a `defmulti` or a protocol of another file, when it ha
 
 - Make a value: `(User {:name "Ann" :age 41})`. Read it: `(:name user)`. Change a copy: `(assoc user :age 42)`.
 - Take it apart: `(let [{:keys [name age]} user] ..)`.
+- In a `match`, a variant with one value can be `(Shape/Circle r)`. One with more values needs their names: `(Shape/Box {:keys [w h]})`. Only a variant such as `Item(i64, str)` of a Blood file has places: `(Line/Item a b)`.
 - `{:linear true}` is for a thing that must be closed exactly once. A function that closes it says `[(move t) :- Ticket]`.
 - Type parameters: `{:types [T]}`, or `{:types [(T std.Ord)]}` with a rule for the type.
 - Vectors and maps: `[1 2]`, `{"a" 1}`, `conj`, `assoc`, `get`, `count`, `map`, `filter`, `reduce`, `(fn [x] ..)`, `#(* 2 %)`.
@@ -579,7 +580,7 @@ The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `c
 - `update`, `update-in`, `into`, `assoc`, `assoc-in` and `conj` change a value in place at its last use, so a loop with them is fast. A single `conj` on a list is the exception: it moves all items. Use `into`, or a vector.
 - `(update m k add x)` and `(reduce add {} xs)` with your own `add` are fast too when `add` is in the same file. So is `(assoc m k (conj (get m k) x))` when `k` is a name or a fixed value. A function of another file copies the old value each time, so write its first parameter as `(move old)`.
 - Your own function or local with the same name wins: `(defn take [n] ..)`. The macros and the patterns still use the functions of Clojure. The names of the macros are not free for you.
-- `(format "%5.2f %s" x name)` does what Java does, with `%s`, `%d`, `%f`, `%e`, `%x`, `%o`, `%b`, `%n`, `%%`, the flags `-`, `0`, `+`, `,` and a blank, and places such as `%2$s`.
+- `(format "%5.2f %s" x name)` does what Java does, with `%s`, `%d`, `%f`, `%e`, `%x`, `%o`, `%b`, `%n`, `%%`, the flags `-`, `0`, `+`, `,` and a blank, and places such as `%2$s`. A number below 0 always shows 64 bits in `%x` and `%o`. In Clojure, one from `compare` or `int` shows 32.
 - `doto` is for steps that do something with a value, such as `println`. Values never change, so `(doto {} (assoc :a 1))` gives `{}`.
 - Text is not a list of characters: `(first "abc")` is a failure. `(get s 1)` is `nil` when `s` is plain data, and Bloonk refuses it when it knows that `s` is text. Use `subs`, or `clojure.string`.
 - Not here yet: `rand`, `printf` and `prn`.
@@ -871,7 +872,7 @@ Tasks that send values to each other, as in `clojure.core.async`:
   (<! c))
 ```
 
-- **No program hangs in silence.** When all tasks wait for each other, each step that waits fails: `all tasks wait for each other, so the one at line 12 waits for ever`. This does not see a wait inside a `pmap`, a `pvalues` or a `race`, and it waits for a task that can still go on, such as one with a timer.
+- **No program hangs in silence.** When all tasks wait for each other, each step of your code that waits fails: `all tasks wait for each other, so the one at line 12 waits for ever`. The hidden tasks of `mult`, `pub`, `pipe` and the [functions next to them](#more-functions-for-channels) do not fail with it: when your code catches the failure, they still give on later values. This does not see a wait inside a `pmap`, a `pvalues` or a `race`, and it waits for a task that can still go on, such as one with a timer.
 - When a `go` fails, the step that takes its result gets the failure, or a step that waits for the task. If there is none, the function fails at its end. In Clojure, the failure is only printed.
 - A `go` that prints a tick for ever holds its function for ever. Give it a channel that ends it: `(alts! [stop (timeout 1000)])`.
 - A task stops only where it waits: at a channel, a timer or `Thread/sleep`. A pure calculation runs to its end. A `catch` in the task does not hold it, and `finally` runs.
@@ -997,7 +998,7 @@ The rules are [proved in a model](verify/refs.bloonk). The full example is `exam
 (run-agent "(perform :write \"src/a.txt\" (str (perform :read \"src/a.txt\") \"!\"))")
 ```
 
-- `(perform :read "a")` is an effect: a question with a name and values. The clause with this name is the answer. It is code of your program, so it can use services, files and locals, and a value can have a type: `(:read [path :- str] ..)`. A lazy sequence in an answer becomes a list, and one with no end, such as `(range)`, is a failure.
+- `(perform :read "a")` is an effect: a question with a name and values. The clause with this name is the answer. It is code of your program, so it can use services, files and locals, and a value can have a type: `(:read [path :- str] ..)`. A lazy sequence in an answer becomes a list, and one with no end, such as `(range)`, is a failure. This is also true when the answer is a function such as `(partial nth (range))` and the code calls it. Write `(fn [i] (nth (range) i))` in place of it: this is work of your program, and the steps do not count it, so check `i` first.
 - `sandbox` gives the value of the last form of the code.
 - **An effect with no clause is refused before the first step.** So the clauses are the full list of what the code can do.
 - A failure in a clause goes to the code, at the place of its `perform`. So `(throw (ex-info "no" {}))` is how you say no, and the code can catch it.

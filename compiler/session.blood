@@ -329,10 +329,12 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     let noted: Option<Noted> = if hears { noted_of(asking_of(work, s, text, input, part)?, group) } else { .None }
     let noted_path = std.path.join(work, "noted")
     let is_changed = copy_package(s.root, work, std.path.join(s.folder, "${s.stem}.blood"), [made_path(x) for x in needed])?
+    // Copies can stand in the place of what `make_needed` made, and then a mistake can end this line.
+    if is_changed { remove_quiet(noted_path) }
     let (all_top, names, all_steps, is_extended) = split_steps(expand_file(source, needed)?)
     let kept = kept_types(group, all_top, all_steps)?
     let mine_opened = lifted_types(both(latest(all_top), [joined_list(all_top[0].at, [sym(all_top[0].at, "do")], all_steps)]))?
-    let noted_key = "${noted_text(sources_key(s.root, needed)?, noted)}${std.text.join(forms_for_others(source.head, mine_opened, needed), "\n")}"
+    let noted_key = "${ns}\n${noted_text(sources_key(s.root, needed)?, noted)}${std.text.join(forms_for_others(source.head, mine_opened, needed), "\n")}"
     let is_noted = std.sys.Fs.exists(noted_path)? && (!hears || std.sys.Fs.read_text(noted_path)? == noted_key)
     let known = read_known(known_path)?
     if is_changed || !is_noted { known = lasting(known) }

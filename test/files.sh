@@ -130,6 +130,23 @@ echo '(ns again.m (:require [again.lib :as l])) (defn f [x] (l/g x))' >m.bloonk
 m.bloonk is loaded
 "n"' ] || bad ':reload after a `require` and a method'
 
+# A Blood file calls a file that needs another one, and the REPL of a third file has both.
+in_package behind
+echo '(ns behind.tools) (defn tool [x] x)' >tools.bloonk
+echo '(ns behind.m (:require [behind.tools :as t])) (defn half-it [n :- i64] :- i64 (t/tool (quot n 2)))' >m.bloonk
+printf 'namespace behind.use\nfn call_it() -> i64 fails { bloonk.data.Bad } { behind.m.half_it(4)? }\n' >use.blood
+echo '(ns behind.other) (defn price [x] (* x 2))' >other.bloonk
+expect 0 'ok: check' "$bloonk" check m.bloonk
+[ "$(echo '(price 4)' | "$bloonk" repl other.bloonk 2>&1)" = 8 ] || bad 'the REPL next to a Blood file that calls two files'
+
+# Many disks find a file for its name with other capital letters too.
+in_package capitals
+echo '(ns capitals.m) (defn main [] (println "hi"))' >M.bloonk
+expect 0 hi "$bloonk" run M.bloonk
+mv M.bloonk m.bloonk
+expect 0 hi "$bloonk" run m.bloonk
+[ ! -e M.bloonk ] || expect 1 'the name of this file is `m.bloonk`' "$bloonk" run M.bloonk
+
 # The program of a macro needs some megabytes, and goes away after its folder.
 in_package macros
 echo '(ns macros.m) (defmacro w [x] `(+ ~x 1)) (defn f [] (w 2))' >m.bloonk

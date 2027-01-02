@@ -147,8 +147,8 @@ priv fn check_size(mut x: Expander, f: Form) fails { Error } {
     let copied = match head_name(f) { "as->" if items.len() > 2 => form_text(items[2]).len(), "condp" if items.len() > 1 => form_text(items[1]).len(), _ => 0 }
     for i in 0..items.len() {
         let n = if i == 0 { items.len() } else if items[i].kind is .Vector(xs) { xs.len() } else { 0 }
-        // The reader refuses what these two make from more parts, but only after much work.
-        let most: u64 = if i < 2 && (head_name(f) == "for" || head_name(f) == "condp") { 240 } else { MAX_PARTS }
+        // The reader refuses what these make from more parts, but only after much work.
+        let most: u64 = if i < 2 && (head_name(f) == "for" || head_name(f) == "condp") || i == 1 && head_name(f) == "doseq" { 240 } else { MAX_PARTS }
         if n > most { fail problem(f.at, "this `${head_name(f)}` has more than ${most} parts, which is too many for a sandbox") }
     }
     if size + copied * items.len() > left { fail problem(f.at, TOO_MANY) }

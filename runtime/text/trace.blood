@@ -167,7 +167,7 @@ pub fn stopped(codes: Vec<Code>, m: Machine) -> Stopped {
         let at = if i == 0 || c.at == 0 { c.at } else { c.at - 1 }
         levels.push(match c.kind {
             .Code => Level { code: .Some(c.code), call: t.calls.len() - 1 - i, born: c.born, at, places: c.places.clone(), name: codes[c.code].name.clone(), item: 0, count: 0 },
-            .Map | .Filter | .Reduce => Level { code: .None, call: 0, born: 0, at: 0, places: [], name: match c.kind { .Map => "map", .Filter => "filter", _ => "reduce" }, item: at + 1, count: c.items.len() },
+            .Map | .Indexed | .Filter | .Reduce => Level { code: .None, call: 0, born: 0, at: 0, places: [], name: match c.kind { .Map | .Indexed => "map", .Filter => "filter", _ => "reduce" }, item: at + 1, count: c.items.len() },
             _ => continue,
         })
     }
@@ -188,6 +188,7 @@ priv fn next_call(codes: Vec<Code>, t: Thread) -> (str, Vec<Val>) {
             _ => ("", []),
         },
         .Map | .Filter if c.at < left => (called_name(c.f), [c.items[c.at].clone()]),
+        .Indexed if c.at < left => (called_name(c.f), [.Int(c.at.to_i64()), c.items[c.at].clone()]),
         .Reduce if c.at < left && n > 0 => (called_name(c.f), [t.stack[n - 1].clone(), c.items[c.at].clone()]),
         .Comp if left > 0 && n > 0 => (called_name(c.items[left - 1]), [t.stack[n - 1].clone()]),
         .Grow => (grown_name(c.f), c.items.clone()),

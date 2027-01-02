@@ -389,6 +389,38 @@ said $((loads + 1)) 'main.bloonk is loaded'
 
 kill "$server"
 wait "$server" || { wrong=1; echo "WRONG: the server did not end well"; }
+
+# A file whose types have methods for another file gets a new name for its `ns`, and then a line that is refused.
+mkdir ../live && cd ../live || exit 1
+echo 'Package { name: "live" }' >package.blood
+echo '(ns live.shapes) (defmulti area :k) (defprotocol P (p [x]))' >shapes.bloonk
+echo '(ns live.main (:require [live.shapes :as s])) (defmethod s/area :sq [x] (* (:w x) (:w x))) (defrecord R [a] s/P (p [_] a)) (defn f [w] [(s/area {:k :sq :w w}) (s/p (->R 3))])' >main.bloonk
+"$bloonk" dev main.bloonk >log 2>&1 &
+server=$!
+said 1 'main.bloonk is loaded'
+expect '(f 3)' 0 '[9 3]'
+sed 's/live.main/live.start/' main.bloonk >new && cat new >main.bloonk
+expect '(f 4)' 0 '[16 3]'
+expect '(ns live.start)' 1 'there is no `(defprotocol P ..)`'
+expect '(let [a 5] (f a))' 0 '[25 3]'
+
+# Somebody kills the REPL, and its program goes on until it stops. The first answer that somebody hears says that the values are gone.
+expect '(def kept 1)' 0 "#'live.start/kept"
+kill -9 "$(pgrep -P "$server" -f -- --serve)"
+expect 'kept' 0 1
+expect '(loop [i 0] (if (= i 2) i (recur (if (= i 1) 0 1))))' 3 'stopped after 10 seconds' --timeout 10
+expect '(f 3)' 0 'the REPL of `main.bloonk` ended'
+[ "$("$bloonk" eval main.bloonk '(f 3)' 2>&1)" = '[9 3]' ] || { wrong=1; echo "WRONG: the end of the REPL is told again"; }
+
+# The server ends at once, also while tests run, and stops them.
+echo '(deftest spin (is (= 1 (loop [i 0] (if (= i 2) i (recur (if (= i 1) 0 1)))))))' >>main.bloonk
+for _ in $(seq 200); do tests=$(pgrep -P "$server" -f ' test main.bloonk') && break; sleep 0.1; done
+sleep 2
+before=$(date +%s)
+kill "$server"
+wait "$server" || { wrong=1; echo "WRONG: the server did not end well"; }
+[ $(($(date +%s) - before)) -lt 10 ] || { wrong=1; echo "WRONG: the server waits for its tests"; }
+if [ -z "$tests" ] || kill -0 "$tests" 2>/dev/null; then wrong=1; echo "WRONG: the tests did not start, or they still run"; fi
 cd .. || exit 1
 echo 1 >.nrepl-port
 expect '(f 1)' 2 'the server is gone'

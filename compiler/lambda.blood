@@ -13,8 +13,7 @@ priv struct Lifted {
 priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
     if items.len() < 2 { fail problem(at, "`fn` needs its parameters in `[ ]`") }
     let named: u64 = if items[1].kind is .Sym(_) { 2 } else { 1 }
-    refuse_contract(items, named, "a `fn`", "use `defn`")?
-    for l in lists_of(items, named) { if l.kind is .List(xs) { refuse_contract(xs, 0, "a `fn`", "use `defn`")? } }
+    refuse_contracts(items)?
     let items = one_list(mut s, at, items, named, if items[1].kind is .Sym(name) { name } else { "" })?
     if items[1].kind is .Sym(name) {
         // `(fn again [n] .. (again 1))`
@@ -72,6 +71,13 @@ priv fn refuse_contract(items: Vec<Form>, from: u64, what: str, way: str) fails 
     for k in 0..options.len() / 2 {
         if options[k * 2].kind is .Key(word) && (word == "pre" || word == "post") { fail problem(items[i].at, "${what} cannot have `:${word}`: ${way}") }
     }
+}
+
+/// The same for each list of parameters in `(fn name ([x] ..) ..)`.
+priv fn refuse_contracts(items: Vec<Form>) fails { Error } {
+    let named: u64 = if items.len() > 1 && items[1].kind is .Sym(_) { 2 } else { 1 }
+    refuse_contract(items, named, "a `fn`", "use `defn`")?
+    for l in lists_of(items, named) { if l.kind is .List(xs) { refuse_contract(xs, 0, "a `fn`", "use `defn`")? } }
 }
 
 /// `(f a b)` where `f` is a value.

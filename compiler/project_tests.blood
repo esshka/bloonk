@@ -45,9 +45,12 @@ test "the old Blood file of a source with another name has no code" {
     provide { std.sys.MemFs } {
         let code = ". Change that file, not this one.\nnamespace p.util\n\npub fn f() {}\n"
         let files = [("/package.blood", "Package { name: \"p\" }"), ("/m.bloonk", "(ns p.m (:require [p.util :as u]))"), ("/new.bloonk", "(ns p.util)"), ("/new.blood", "// Made by Bloonk from new.bloonk${code}"), ("/old.blood", "// Made by Bloonk from old.bloonk${code}"), ("/other.blood", "// Made by Bloonk from other.bloonk${code.replace("util", "other")}"), ("/own.blood", "// Mine.${code}")]
+        // On many disks, this one and `new.blood` are the same file.
+        std.sys.write_text("/New.blood", files[3].1)?
         for (path, text) in files { std.sys.write_text(path, text)? }
         provide { std.sys.Stdio.Capture } { empty_moved(load_sources("/m.bloonk", "(ns p.m (:require [p.util :as u]))")?)? }
         assert std.sys.Fs.read_text("/old.blood")? == "// Made by Bloonk from old.bloonk. Change that file, not this one.\nnamespace p.util\n"
+        assert !std.sys.Fs.exists("/New.blood")?
         for (path, text) in files { assert path == "/old.blood" || std.sys.Fs.read_text(path)? == text }
     }
 }

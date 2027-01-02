@@ -463,8 +463,8 @@ priv fn sources_key(root: str, sources: Vec<Source>) -> str needs { std.sys.Fs }
 /// `make_needed` makes. True when a file changed.
 priv fn copy_package(root: str, work: str, skipped: str, needed: Vec<str>) -> bool needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let (_, blood) = own_files(root)?
-    let texts = [(try std.sys.Fs.read_text(path)).ok() ?? "" for path in blood]
-    let is_changed = copy_folder(root, work, "", skipped, needed, texts)?
+    let called = called_files(root, [(try std.sys.Fs.read_text(path)).ok() ?? "" for path in blood])?
+    let is_changed = copy_folder(root, work, "", skipped, needed, called)?
     std.sys.Fs.make_dir_all(std.path.join(work, std.path.parent(skipped) ?? ""))?
     write_changed(std.path.join(work, "package.blood"), with_ffi(std.sys.Fs.read_text(std.path.join(root, "package.blood"))?))?
     is_changed
@@ -473,8 +473,8 @@ priv fn copy_package(root: str, work: str, skipped: str, needed: Vec<str>) -> bo
 /// The code that the session itself puts into its folder.
 priv const SESSION_FILES: [str; 4] = ["bloonk_session.blood", "bloonk_place.blood", "bloonk_raw.blood", "bloonk_data.blood"]
 
-/// `texts` has the code in Blood that people wrote.
-priv fn copy_folder(root: str, work: str, folder: str, skipped: str, needed: Vec<str>, texts: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+/// `called` has the files of Bloonk that the code in Blood needs.
+priv fn copy_folder(root: str, work: str, folder: str, skipped: str, needed: Vec<str>, called: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let is_changed = false
     // What the session needs, and what of this it must not copy.
     let names: Vec<str> = []
@@ -486,7 +486,7 @@ priv fn copy_folder(root: str, work: str, folder: str, skipped: str, needed: Vec
         let is_own = e.name.starts_with(".") || path == "package.blood" || path == skipped || needed.contains(from)
         let source = e.name.replace(".blood", ".bloonk")
         // A mistake in a file that nobody here needs must not stop the session.
-        if !is_own && source != e.name && all.any({ x => x.name == source }) && !is_called(from, texts)? { continue }
+        if !is_own && source != e.name && all.any({ x => x.name == source }) && !called.contains(from) { continue }
         if e.kind is .Dir && std.sys.Fs.exists(std.path.join(from, "package.blood"))? { continue }
         if is_own { own.push(e.name.clone()) }
         names.push(e.name.clone())
@@ -505,7 +505,7 @@ priv fn copy_folder(root: str, work: str, folder: str, skipped: str, needed: Vec
         let path = std.path.join(folder, e.name)
         let from = std.path.join(root, path)
         if e.kind is .Dir {
-            is_changed = copy_folder(root, work, path, skipped, needed, texts)? || is_changed
+            is_changed = copy_folder(root, work, path, skipped, needed, called)? || is_changed
         } else if is_code_file(e.name) {
             let to = std.path.join(work, path)
             let bytes = std.sys.Fs.read(from)?
@@ -520,13 +520,30 @@ priv fn copy_folder(root: str, work: str, folder: str, skipped: str, needed: Vec
 
 priv fn is_code_file(name: str) -> bool { [".blood", ".c", ".h", ".m", ".lock"].any({ end => name.ends_with(end) }) }
 
-/// True when code in Blood has the namespace of the file that Bloonk made at `path`.
-priv fn is_called(path: str, texts: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if texts.is_empty() { return false }
-    let text = (try std.sys.Fs.read_text(path)).ok() ?? return true
-    let from = text.find("\nnamespace ") ?? return true
-    let name = text[from + "\nnamespace ".len()..].lines()[0].trim().clone()
-    texts.any({ t => t.contains(name) })
+/// The files that Bloonk made whose namespace is in `texts`, the code in Blood that people wrote, or in another one of these files.
+priv fn called_files(root: str, texts: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    if texts.is_empty() { return out }
+    let blood: Vec<str> = []
+    list_files(root, ".blood", mut blood)?
+    let made: Vec<(str, str, str)> = []
+    for path in blood {
+        if !std.sys.Fs.exists(path.replace(".blood", ".bloonk"))? { continue }
+        let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+        // `contains` finds an empty name too.
+        made.push((path.clone(), spaces_in(text).get_cloned(0) ?? "", text))
+    }
+    let codes = texts.clone()
+    let i: u64 = 0
+    while i < codes.len() {
+        for (path, name, text) in made {
+            if out.contains(path) || !(if i < texts.len() { codes[i].contains(name) } else { has_space(codes[i], name) }) { continue }
+            out.push(path.clone())
+            codes.push(text.clone())
+        }
+        i += 1
+    }
+    out
 }
 
 priv fn write_changed(path: str, text: str) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {

@@ -1,8 +1,17 @@
 (ns mixed.cart
-  (:require [mixed.prices :refer [with-tax report]]))
+  (:require [mixed.prices :refer [with-tax report checked label Trouble]]))
 
 (defn total [cents :- (Vec i64)] :- i64 (reduce + (map with-tax cents)))
 
 (deftest from-both-sides (is (= (report [100 200]) "total: 360")))
+
+(defn missing [cents :- i64] (try (checked cents) (catch Trouble/Short _ "too short") (catch Exception _ "gone")))
+
+(deftest variants-with-no-commas (is (= (missing -5) "too short")))
+
+(defservice Names (find [id :- i64] :- str))
+(deflayer Fixed :- Names (find [id] (str "name " id)))
+
+(deftest service-of-this-file (is (= (provide [Fixed] (str (label 1) ", " (Names/find 2))) "name 1, name 2")))
 
 (defn main [] (println (report [100 200])))

@@ -33,6 +33,8 @@ priv struct Desk {
     count: u64
     /// What the tests of each file said last. The key is the path.
     tests: Map<str, Tested>
+    /// The files whose REPL ended, and nobody knows it yet.
+    ended: Vec<str>
     /// Tests run now, without a question.
     is_testing: bool
 }
@@ -88,7 +90,7 @@ priv fn nrepl(live: str) -> u8
     std.sys.Stdio.write_out("nREPL server started on port ${port} on host localhost - nrepl://localhost:${port}\n")?
     let root = if live.is_empty() { package_root(std.path.resolve(".")?)? } else { home }
     let index = std.sync.Mutex.new(new_index(root, find_blood()?))
-    let desk = std.sync.Mutex.new(Desk { clients: [], sessions: Map.new(), turns: [], count: 0, tests: Map.new(), is_testing: false })
+    let desk = std.sync.Mutex.new(Desk { clients: [], sessions: Map.new(), turns: [], count: 0, tests: Map.new(), ended: [], is_testing: false })
     let bell: std.sync.Channel<()> = std.sync.Channel.unbounded()
     let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
     scope {
@@ -164,12 +166,14 @@ priv fn keep_tests(desk: std.sync.Mutex<Desk>, path: str, t: Tested) needs { std
     let _ = try std.sys.Stdio.write_out(if t.is_refused { "${shown}: the tests cannot run\n" } else { "${shown}: ${t.passed} tests pass, ${t.failed.len()} fail\n" })
 }
 
-/// Adds the news of the tests to the answer of a question.
-priv fn tell_tests(desk: std.sync.Mutex<Desk>, to: To) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+/// Adds to the answer of a question what nobody asked for: the news of the tests, and the values that are gone.
+priv fn tell_news(desk: std.sync.Mutex<Desk>, to: To) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
     let news: Vec<(str, Tested)> = []
+    let ended: Vec<str> = []
     desk.with { mut d => {
         // After a time limit, nobody hears this answer, so the next one has the news.
         if !d.clients.any({ c => c.id == to.client && c.is_open }) { return }
+        ended = std.mem.replace(mut d.ended, [])
         for path in std.Map.keys(d.tests) {
             let .Some(t) = d.tests.lookup(path) else { continue }
             if t.is_told { continue }
@@ -177,6 +181,7 @@ priv fn tell_tests(desk: std.sync.Mutex<Desk>, to: To) needs { std.os.Libc, std.
             d.tests.insert(path.clone(), Tested { is_told: true, ..t.clone() })
         }
     } }
+    for shown in ended { reply(desk, to, [entry("err", "bloonk: the REPL ${if shown.is_empty() { "with no file" } else { "of `${shown}`" }} ended, and a new one has only the code of the files: what you sent before is gone\n")]) }
     for (path, t) in news { reply(desk, to, [entry("err", test_news((try shown_path(path)).ok() ?? path.clone(), t))]) }
 }
 
@@ -326,7 +331,7 @@ priv fn run_jobs(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, jobs:
         let was_stopped = !is_ok && is_stopped(desk)
         if !is_ok && !was_stopped { reply(desk, job.to, [status(["eval-error"]), entry("ex", "bloonk"), entry("root-ex", "bloonk")]) }
         desk.with { mut d => { let _ = try d.turns.remove(0) } }
-        if job.to.client != WATCHER { tell_tests(desk, job.to) }
+        if job.to.client != WATCHER { tell_news(desk, job.to) }
         if is_ok && job.to.client == WATCHER { reply(desk, job.to, [entry("out", "${job.file} is loaded\n")]) }
         reply(desk, job.to, [status(if was_stopped { ["done", "interrupted"] } else { ["done"] })])
         continue
@@ -414,7 +419,7 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, mut al
             }
             if over is .Gone {
                 drop_repl(mut all, i) ?? ()
-                reply(desk, job.to, [entry("err", "bloonk: the REPL of this file ended, and the next line starts a new one\n")])
+                desk.with { mut d => { d.ended.push(shown.clone()) } }
                 return false
             }
             is_ok = over is .Done(true)

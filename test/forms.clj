@@ -486,6 +486,10 @@
 (remove #{1} [1 2])
 (map-indexed vector [:a :b])
 (map-indexed (fn [i x] (* i x)) [5 6])
+(map-indexed (fn [i x] (quot x i)) [5 6])
+(map-indexed vector #{7})
+(map-indexed {0 :a} [1])
+(sort-by :a (map (fn [i] {:a (mod (* i 7) 5) :b i}) (range 12)))
 (keep :a [{:a 1} {} {:a false}])
 (keep-indexed (fn [i x] (if (odd? i) x)) [:a :b :c :d])
 (mapcat (fn [x] [x x]) [1 2])
@@ -506,6 +510,8 @@
 (split-with odd? [1 3 4 5])
 (group-by odd? [1 2 3])
 (group-by :k [{:k 1} {:k 2} {:k 1 :v 3}])
+(let [m (group-by (fn [x] [(rem (* x 7) 20)]) (range 100))] [(count m) (get m [13]) (get m [20]) (get (assoc m [13] 1) [13]) (= (into #{} (vals m)) (set (vals (dissoc m [99]))))])
+(group-by even? nil)
 (partition-by odd? [1 3 2 5 5])
 (partition-by identity [nil nil 1])
 (partition-by identity [])
@@ -1789,3 +1795,12 @@ math/E
 ;; `mod` and `quot` of numbers with a point, also next to a whole one
 [(mod -7.5 2.0) (mod 7.5 -2.0) (quot -7.5 2.0) (let [a 7.5 b 2.0] [(mod a b) (quot a b)]) (mod 7.5 2) (quot 9 2.5) (+ 1 (quot 7.5 2.0))]
 [(try (mod 1.5 0.0) (catch Exception _ :no)) (try (quot 1.5 0) (catch Exception _ :no))]
+
+;; `rem` of a number with a point and a whole one, and a `throw` in the values of a call
+[(rem 7.5 2) (rem 7 2.5) (rem -7.5 2) (+ 1 (rem 7.5 2)) (let [d 7.5 i 2] [(rem d i) (rem i d)]) (try (rem 1.5 0) (catch Exception _ :no))]
+(try (max 1 (throw (ex-info "call" {}))) (catch Exception e (ex-message e)))
+(try (let [x (+ (same 1) (throw (ex-info "let" {})))] (inc x)) (catch Exception e (ex-message e)))
+[(try (conj (same [1]) (throw (ex-info "conj" {}))) (catch Exception e (ex-message e))) (try (case (max 1 (throw (ex-info "case" {}))) 1 2 3) (catch Exception e (ex-message e)))]
+(try (mapv (fn [x] (same (throw (ex-info "map" {})))) [1 2]) (catch Exception e (ex-message e)))
+(try (loop [i (max 1 (throw (ex-info "loop" {})))] (if (= i 3) i (recur (inc i)))) (catch Exception e (ex-message e)))
+(try (reduce + (map (fn [x] (max x (throw (ex-info "reduce" {})))) [1 2])) (catch Exception e (ex-message e)))

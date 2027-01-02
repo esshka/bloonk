@@ -36,6 +36,7 @@ test "what channels refuse" {
 
 test "what the helpers refuse" {
     assert channel_refusal("(defn f [c :- Chan] (a/merge c))").contains("write this as `(merge [c d])`")
+    for code in ["(a/pub c (fn [x] {:pre [x]} x))", "(a/pipeline 1 c (map (fn [x] {:pre [x]} x)) c)", "(a/chan 1 (map (fn [x] {:pre [x]} x)))"] { assert channel_refusal("(defn f [c :- Chan] ${code} 1)").contains("a `fn` cannot have `:pre`") }
     assert channel_refusal("(defn f [c :- Chan] (a/pub c :k 5))").contains("write this as `(pub c :kind)`")
     assert channel_refusal("(defn f [c :- Chan] (a/tap c))").contains("write this as `(tap m c)`")
     assert channel_refusal("(defn f [] (a/sliding-buffer 2))").contains("a buffer can only be in a `chan`")

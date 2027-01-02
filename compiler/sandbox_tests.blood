@@ -165,6 +165,12 @@ test "what is not plain data is refused" {
     assert in_sandbox("((partial (symbol \"bloonk-code\") -1))").starts_with("failed: ")
 }
 
+test "a call for each item does not copy all items" {
+    assert in_sandbox("(count (map-indexed (fn [i x] i) (vec (range 1000))))") == "1000"
+    assert in_sandbox("(let [xs (sort-by :a (map (fn [i] {:a (- 0 i)}) (range 1000)))] [(count xs) (first xs)])", 1_000_000) == "[1000 {:a -999}]"
+    assert in_sandbox("(count (map-indexed (fn [i x] i) (vec (range 1000))))", 5000) == "failed: the code needs more steps than it can have"
+}
+
 test "a limit for the steps" {
     let too_long = "failed: the code needs more steps than it can have"
     let too_big = "failed: the code needs more memory than it can have"
@@ -234,12 +240,18 @@ test "lazy parts of keys and items are compared" {
 
 /// What `text` gives when the program has lazy sequences in its answers.
 priv fn lazy_answers(text: str) -> str {
-    let out = try run_guest(text, 10_000, [("rows", 0), ("deep", 0), ("all", 0), ("in-all", 0), ("rows-of", 0), ("all-of", 0), ("run", 1)]) { name, _, args => try lazy_answer(name, args) }
+    let out = try run_guest(text, 10_000, [("rows", 0), ("deep", 0), ("all", 0), ("in-all", 0), ("rows-of", 0), ("all-of", 0), ("run", 1), ("on-all", 1), ("on-rows", 1), ("on-long", 1), ("sums", 0), ("own", 0)]) { name, _, args => try lazy_answer(name, args) }
     match out { .Ok(v) => bloonk.data.edn(v), .Err(e) => "failed: ${e.message}" }
 }
 
 /// A function of the program that gives `v`.
 priv fn giving(v: bloonk.data.Val) -> bloonk.data.Val { bloonk.data.function("f", 0, false, { move held, move _args => .Ok(held[0].clone()) }, [v.clone()]) }
+
+/// 600,000 items at once, and then maybe more.
+priv fn long_part() -> Result<bloonk.data.Val, bloonk.data.Bad> {
+    let .Fn(code) = giving(.Nil) else { return .Ok(.Nil) }
+    .Ok(.Lazy(bloonk.data.Lazy { ready: [bloonk.data.Val.Nil for _ in 0..600_000u64], code, is_endless: false }))
+}
 
 priv fn lazy_answer(name: str, args: Vec<bloonk.data.Val>) -> bloonk.data.Val fails { bloonk.data.Bad } {
     let all = bloonk.data.run("range", [])?
@@ -251,6 +263,11 @@ priv fn lazy_answer(name: str, args: Vec<bloonk.data.Val>) -> bloonk.data.Val fa
         "in-all" => .Vector([all]),
         "rows-of" => giving(rows),
         "all-of" => giving(all),
+        "on-all" => bloonk.data.partial([args[0].clone(), all]),
+        "on-rows" => bloonk.data.partial([args[0].clone(), rows]),
+        "on-long" => bloonk.data.partial([args[0].clone(), bloonk.data.later(bloonk.data.function("more", 0, false, { move _held, move _args => long_part() }, []), false)?]),
+        "sums" => bloonk.data.core_juxt(bloonk.data.partial([bloonk.data.core("reduce"), bloonk.data.core("+"), .Int(0), all]), .Nil),
+        "own" => bloonk.data.partial([bloonk.data.function("host/nth", 2, false, { move _held, move xs => try bloonk.data.run("nth", [xs[0], xs[1]]) }, []), all]),
         "run" => run_guest("${args[0]}", 10_000, [("rows", 0)]) { _, _, _ => .Ok(rows.clone()) }?,
         _ => all,
     }
@@ -265,6 +282,18 @@ test "a lazy sequence in an answer becomes a list" {
     let no_end = "this sequence has no end: use `take` to get a part of it"
     for code in ["(first (filter neg? (perform :all)))", "(first (perform :in-all))", "(first ((perform :all-of)))"] { assert lazy_answers(code) == "failed: ${no_end}" }
     assert lazy_answers("(try (perform :all) (catch Exception e (ex-message e)))") == "\"${no_end}\""
+}
+
+test "a function of the program gives no lazy sequence to code that nobody counts" {
+    let no_end = "failed: this sequence has no end: use `take` to get a part of it"
+    for code in ["((perform :on-all last))", "((perform :on-all nth) 5)", "((perform :on-all (fn [xs] (nth xs 300000))))", "((perform :on-all (fn [xs] (first xs))))", "((perform :sums))", "((comp inc (perform :sums)) 1)"] {
+        assert lazy_answers(code) == no_end
+    }
+    assert lazy_answers("[((perform :on-rows nth) 1) ((perform :on-rows (fn [xs] (map inc xs)))) (map (perform :on-rows nth) [0 2])]") == "[1 [1 2 3] [0 2]]"
+    // The code pays for all items of one that is too long, so it cannot catch this and go on.
+    assert lazy_answers("(try ((perform :on-long nth) 3) (catch Exception _ 7))").contains("steps")
+    // A key is not called, and a function of the program works for itself.
+    assert lazy_answers("(let [f (perform :on-all nth)] [(get {f 1} f) ((perform :own) 5)])") == "[1 5]"
 }
 
 test "work for the data of a failure does not make another failure" {
@@ -348,6 +377,8 @@ test "flat code that would be deep is refused" {
 test "macros that would copy long code" {
     assert in_sandbox("(as-> 1 [${times(900, "a ")}] ${times(900, "1 ")})").contains("too many macros for a sandbox")
     assert in_sandbox("(condp (do ${times(500, "1 ")} =) 0 ${times(60, "1 2 ")} 9)") == "9"
+    assert in_sandbox("(doseq [${times(130, "a [1] ")}] a)").contains("this `doseq` has more than 240 parts")
+    assert in_sandbox("(doseq [a [1]] ${times(300, "a ")})") == "nil"
 }
 
 test "each method of a `defmulti` is there once" {

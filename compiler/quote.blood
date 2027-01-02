@@ -106,7 +106,10 @@ priv fn check_match(f: Form) fails { Error } {
     match f.kind {
         .Sym(name) => if !is_type_path(name) { check_new_name(f)? },
         .List(xs) if !head_name(f).starts_with("unquote") && !is_quoted(f) => { for i in 1..xs.len() { check_match(xs[i])? } },
-        .Vector(xs) | .Map(xs) => { for x in xs { check_match(x)? } },
+        .Vector(xs) => { for x in xs { check_match(x)? } },
+        .Map(xs) => { for i in 0..xs.len() {
+            if i % 2 == 1 && xs[i - 1].kind is .Key(k) && k == "keys" && xs[i].kind is .Vector(names) { for x in names { check_key_name(x, true)? } } else { check_match(xs[i])? }
+        } },
         _ => (),
     }
 }
@@ -153,11 +156,11 @@ priv fn check_new_name(f: Form) fails { Error } {
     }
 }
 
-/// With `#`, a name in `:keys` would look for another key.
-priv fn check_key_name(f: Form) fails { Error } {
+/// With `#`, a name in `:keys` would look for another key. In a `match`, the key stands before the name.
+priv fn check_key_name(f: Form, in_match: bool = false) fails { Error } {
     if f.kind is .Sym(name) && name != "_" {
         let key = if name.ends_with("#") { name[..name.len() - 1].clone() } else { name.clone() }
-        fail problem(f.at, "a name that a macro makes must end with `#`, such as `{${key}# :${key}}` for this key: a plain `${key}` could hide a name of the user. If the user must see it, write `~'${key}`")
+        fail problem(f.at, "a name that a macro makes must end with `#`, such as `{${if in_match { ":${key} ${key}#" } else { "${key}# :${key}" }}}` for this key: a plain `${key}` could hide a name of the user. If the user must see it, write `~'${key}`")
     }
 }
 

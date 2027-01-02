@@ -44,6 +44,11 @@ test "the values of a `prefer-method` have full names only in the other file" {
     assert own[0].contains("[[(f) :my-app.sq/z]])")
 }
 
+test "the names that macros write are the same in the other file" {
+    let out = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s])) (defmethod s/area (bloonk.data/conj [] (clojure.core/inc 1)) [_] 1)"])?
+    assert out[0].contains("(bloonk.data/conj [] (clojure.core/inc 1))")
+}
+
 test "a name of a library is the same in the other file" {
     let out = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s] [clojure.set :refer :all] [clojure.string :as str] [clojure.edn :refer [read-string]])) (defmethod s/area (union #{1}) [_] 1) (defmethod s/area (str/trim (read-string \"1\")) [_] 2)"])?
     assert out[0].contains("(bloonk.data/same bloonk-arg (clojure.set/union #{1}))") && out[0].contains("(bloonk.data/same bloonk-arg (clojure.string/trim (clojure.edn/read-string \"1\")))")

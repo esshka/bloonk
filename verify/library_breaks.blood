@@ -2,6 +2,31 @@
 namespace verified.mutants
 
 fn library_breaks() -> Vec<Break> { [
+    Break { what: "the steps of `into` accept a `:pre`", file: "compiler/flow.blood", check: .Laws("compiler/lambda_tests.blood"),
+        right: r#"if f.kind is .List(xs) { refuse_contracts(xs)? }"#, broken: r#""# },
+    Break { what: "the end of a line does not end a variant", file: "compiler/failure.blood", check: .Laws("compiler/failure_tests.blood"),
+        right: r#"closing(code, open)], true)"#, broken: r#"closing(code, open)])"# },
+    Break { what: "a long `or` overflows the stack", file: "compiler/dynamic.blood", check: .Laws("compiler/dynamic_tests.blood"),
+        right: r#"if args.len() > MOST_CHOICES {"#, broken: r#"if args.len() > 100 * MOST_CHOICES {"# },
+    Break { what: "a long `doseq` is much work in a sandbox", file: "compiler/expand.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"i == 1 && head_name(f) == "doseq""#, broken: r#"i == 9 && head_name(f) == "doseq""# },
+    Break { what: "`rem` of a whole number and one with a point goes to Blood", file: "compiler/dynamic.blood", check: .Laws("compiler/dynamic_tests.blood"),
+        right: r#"!(op == "%" && mixes_points("#, broken: r#"!(op == "?" && mixes_points("# },
+    Break { what: "a `throw` in the values of a call has no type", file: "compiler/dynamic.blood", check: .Laws("compiler/dynamic_tests.blood"),
+        right: r#"if !is_thrown(args[i]) { continue }"#, broken: r#"if f.fails.len() > 0 { continue }"# },
+    Break { what: "a sign in a text of a Blood type counts", file: "compiler/failure.blood", check: .Laws("compiler/failure_tests.blood"),
+        right: r#"if b != '"' && b != '\'' { continue }"#, broken: r#"if b != '?' { continue }"# },
+    Break { what: "a variant with names gets places", file: "compiler/adapt.blood", check: .Laws("compiler/adapt_tests.blood"),
+        right: r#"check_places(mut a, whole, arm)"#, broken: r#""# },
+    Break { what: "a macro takes the names of a `match` for its own", file: "compiler/quote.blood", check: .Laws("compiler/macro_tests.blood"),
+        right: r#"if i % 2 == 1 && xs[i - 1].kind is .Key(k) && k == "keys""#, broken: r#"if i % 2 == 1 && xs[i - 1].kind is .Key(k) && k == "?""# },
+    Break { what: "the names of macros change in the other file", file: "compiler/open.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"if name.starts_with(CLOJURE) || "#, broken: r#"if "# },
+    Break { what: "a service of this file has two names", file: "compiler/adapt.blood", check: .Laws("compiler/service_tests.blood"),
+        right: r#"for n in f.needs {
+        let name = row_name(mut a, n, f)"#,
+        broken: r#"for n in f.needs {
+        let name = full_name(mut a, n, f.path)"# },
     // The other libraries of Clojure
     Break { what: "a union puts the bigger set into the smaller one", file: "core/libraries.blood", check: .Forms,
         right: r#"if (bloonk.data.count(a)? < bloonk.data.count(b)?) {"#, broken: r#"if (bloonk.data.count(a)? > bloonk.data.count(b)?) {"# },
@@ -212,13 +237,13 @@ fn library_breaks() -> Vec<Break> { [
     },
     Break {
         what: "two files with one `ns`, and nobody says so", file: "compiler/project.blood", check: .Laws("compiler/project_tests.blood"),
-        right: r#"if other.head.name == s.head.name { fail"#,
-        broken: r#"if other.head.name.is_empty() { fail"#,
+        right: r#"if other.head.name != s.head.name { continue }"#,
+        broken: r#"if !other.head.name.is_empty() { continue }"#,
     },
     Break {
         what: "the old code of a file with a new name stays", file: "compiler/project.blood", check: .Laws("compiler/project_tests.blood"),
-        right: r#"&& spaces.contains(lines[1]) {"#,
-        broken: r#"&& spaces.contains(lines[0]) {"#,
+        right: r#"|| !spaces.contains(lines[1]) { continue }"#,
+        broken: r#"|| !spaces.contains(lines[0]) { continue }"#,
     },
     Break {
         what: "a method in a template takes the name of the user", file: "compiler/quote.blood", check: .Laws("compiler/macro_tests.blood"),
@@ -304,6 +329,16 @@ fn library_breaks() -> Vec<Break> { [
         what: "the name of a `fn` is a use of the function with this name", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),
         right: r#"if head == "fn" && i == 1"#,
         broken: r#"if head == "fn" && i == 9"#,
+    },
+    Break {
+        what: "a name in a quote is a use of the function with this name", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),
+        right: r#"head_name(f) == "quote" && !hidden"#,
+        broken: r#"head_name(f) == "quote" && hidden"#,
+    },
+    Break {
+        what: "the other files of a REPL do not see a new `ns` name", file: "compiler/session.blood", check: .Dev,
+        right: r#"let noted_key = "${ns}\n"#,
+        broken: r#"let noted_key = "\n"#,
     },
     Break {
         what: "nobody says that a Blood file calls a function", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),

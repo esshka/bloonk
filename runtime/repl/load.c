@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <editline/readline.h>
@@ -50,7 +51,7 @@ static void stop(int number) { (void)number; is_stopped = 1; }
 typedef int32_t (*step)(const uint8_t *text, size_t size);
 static step table;
 
-// Ctrl-C does nothing while the REPL waits. While Bloonk compiles a line, that line does not run any more.
+// While the REPL waits, Ctrl-C removes the text that is not complete. While Bloonk compiles a line, that line does not run any more.
 // While the code runs, it ends the program, and `bloonk repl` starts it again.
 static int32_t run(step f, const uint8_t *text, size_t size) {
     signal(SIGINT, SIG_DFL);
@@ -103,12 +104,33 @@ int32_t host_text(uint8_t *out, size_t size) {
 
 static int64_t read_line(const char *prompt, uint8_t *out, size_t size);
 
-// The length of the next line, -1 at the end, or -2 when it is longer than `size`.
+// `readline` starts its read again after one signal, so more of them come until it ends.
+static void stop_read(int number) {
+    struct itimerval soon = {{0, 10000}, {0, 10000}};
+    if (number == SIGINT) {
+        is_stopped = 1;
+        setitimer(ITIMER_REAL, &soon, 0);
+    }
+}
+
+// The length of the next line, -1 at the end, -2 when it is longer than `size`, or -3 after a Ctrl-C of a person.
 int64_t host_line(const char *prompt, uint8_t *out, size_t size) {
-    signal(SIGINT, SIG_IGN);
-    int64_t n = read_line(prompt, out, size);
     is_stopped = 0;
+    // `signal` would start the read again.
+    struct sigaction on_stop = {.sa_handler = isatty(0) ? stop_read : SIG_IGN}, old;
+    struct itimerval none = {{0, 0}, {0, 0}};
+    sigaction(SIGALRM, &on_stop, &old);
+    sigaction(SIGINT, &on_stop, 0);
+    int64_t n = read_line(prompt, out, size);
     signal(SIGINT, stop);
+    setitimer(ITIMER_REAL, &none, 0);
+    sigaction(SIGALRM, &old, 0);
+    if (n == -1 && is_stopped) {
+        putchar('\n');
+        fflush(stdout);
+        n = -3;
+    }
+    is_stopped = 0;
     return n;
 }
 
@@ -158,7 +180,10 @@ static char *next_name(const char *part, int state) {
 static char **complete(const char *part, int start, int end) {
     (void)start; (void)end;
     rl_attempted_completion_over = 1;
+    struct sigaction old, none = {.sa_handler = SIG_IGN};
+    sigaction(SIGINT, &none, &old);
     char **all = rl_completion_matches(part, next_name);
+    sigaction(SIGINT, &old, 0);
     // The library puts in what the names share, also when that is less than `part`.
     if (all) { free(all[0]); all[0] = strdup(same); }
     return all;

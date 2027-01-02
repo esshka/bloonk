@@ -498,6 +498,7 @@ bad_data() {
 
 job embedded embedded
 job unit-tests blood test --timeout=300
+job time-limit sh -c 'cd verify && blood test mutants_tests.blood'
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
 for name in sum numbers collections edn functions macros daily failures tasks text orders refs methods records lazy transducers libraries; do

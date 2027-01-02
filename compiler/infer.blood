@@ -144,6 +144,27 @@ priv fn variant_field(a: Adapter, path: str, name: str) -> Option<str> {
     .None
 }
 
+/// The enum `whole`, and its full name when it is from a Blood file.
+priv fn enum_of(mut a: Adapter, whole: str) -> Option<(TypeDef, str)> {
+    if find_type(a, whole) is .Some(own) { return .Some((own.clone(), "")) }
+    if whole.contains("<") || whole.contains("[") || !is_type_path(bare(whole)) { return .None }
+    let home = full_name(mut a, bare(whole), a.ns)
+    .Some((definition(mut a, home)?, home))
+}
+
+/// Blood has no places such as `0` in a variant whose values have names.
+priv fn check_places(mut a: Adapter, whole: Option<str>, arm: Arm) {
+    let .Some(ty) = whole else { return }
+    let path = arm.pattern[..arm.pattern.find("(") ?? 0].clone()
+    if path.is_empty() || path.contains(" ") || is_val(whole) { return }
+    let .Some((def, _)) = enum_of(mut a, ty) else { return }
+    let .Enum(variants) = def.shape else { return }
+    for v in variants {
+        if v.name != last_part(path) || v.fields.len() < 2 || v.fields.any({ f => f.name.is_empty() }) { continue }
+        fault(mut a, arm.at, "the values of `${v.name}` have names: write `{:keys [${std.text.join([bloonk.data.clojure_name(f.name.replace("r#", "")) for f in v.fields], " ")}]}` in place of its patterns")
+    }
+}
+
 /// The type of a name in a pattern, when the matched value has the type `ty`.
 priv fn pattern_type(mut a: Adapter, ty: Option<str>, name: PatternName) -> Option<str> {
     let .Some(whole) = ty else { return .None }
@@ -164,10 +185,7 @@ priv fn pattern_type(mut a: Adapter, ty: Option<str>, name: PatternName) -> Opti
         let args = type_args(whole)
         return if args.len() == 1 && args[0] != "?" { .Some(bare(args[0])) } else { .None }
     }
-    let own = find_type(a, whole)
-    // An enum of a Blood file.
-    let home: str = if own is .None && !whole.contains("<") && !whole.contains("[") && is_type_path(bare(whole)) { full_name(mut a, bare(whole), a.ns) } else { "" }
-    let .Some(def) = (if home.is_empty() { own } else { definition(mut a, home) }) else { return .None }
+    let .Some((def, home)) = enum_of(mut a, whole) else { return .None }
     let .Enum(variants) = def.shape else { return .None }
     for v in variants {
         if v.name != variant { continue }
@@ -330,7 +348,7 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
             // `quot`, see `val_operator`.
             let parts = if op == "|" && args[0].expr is .Infix { args: inner, .. } { inner.clone() } else { args.clone() }
             let types = types_to_data(mut a, parts)
-            if op == "|" && types.any({ t => is_data_number(t) }) { return .Some(VAL) }
+            if op == "|" && types.any({ t => is_data_number(t) }) || op == "%" && mixes_points(types) { return .Some(VAL) }
             let ty = number_from(parts, types)
             if ty == "?" { .None } else { .Some(move ty) }
         },

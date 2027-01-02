@@ -83,6 +83,34 @@ priv fn listed_map(m: Dict<Val>, depth: u64) -> Val fails { Bad } {
     table(all)
 }
 
+/// True when `v` gives a function of Bloonk a lazy sequence of the program around a sandbox. Nobody counts that work, and the
+/// code can ask for much of it. A function of that program works for itself, as a clause does.
+priv fn gives_lazy(v: Val) -> bool {
+    match v {
+        .Fn(f) => f.held.any({ x => gives_lazy(x) }) && is_from_bloonk(f),
+        .List(xs) | .Vector(xs) => xs.any({ x => gives_lazy(x) }),
+        _ => has_lazy_part(v, false),
+    }
+}
+
+/// `v` with a list for each of these sequences.
+priv fn with_lists(v: Val, depth: u64 = 0) -> Val fails { Bad } {
+    if depth > DEEPEST_DATA { fail bad(TOO_DEEP) }
+    match v {
+        .Fn(f) => if is_from_bloonk(f) { .Fn(Function { held: [with_lists(x, depth + 1)? for x in f.held], ..f.clone() }) } else { v.clone() },
+        .List(xs) => .List([with_lists(x, depth + 1)? for x in xs]),
+        .Vector(xs) => .Vector([with_lists(x, depth + 1)? for x in xs]),
+        _ => without_lazy(v.clone())?,
+    }
+}
+
+/// True for a function of `core` or of a library, and for a `partial` of one or of code in the sandbox.
+priv fn is_from_bloonk(f: Function) -> bool {
+    if is_code(f) { return false }
+    if f.name == "partial" && f.held.len() > 0 && f.held[0] is .Fn(g) && !is_code(g) { return is_from_bloonk(g) }
+    f.name == "/" || f.name.starts_with("bloonk.data/") || f.name.starts_with("clojure.") || !f.name.contains("/") && !f.name.contains(".")
+}
+
 /// How many more items `args[i]` needs, or 0.
 priv fn lacks(name: str, args: Vec<Val>, i: u64) -> u64 {
     let .Lazy(l) = args[i] else { return 0 }

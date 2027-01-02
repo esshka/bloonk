@@ -1,6 +1,6 @@
 namespace bloonk
 
-const SIGNATURES: [(str, str); 14] = [
+const SIGNATURES: [(str, str); 16] = [
     ("std.text.trim", "pub fn std.text.trim(s: str) -> str"),
     ("std.text.push", "pub fn std.text.push(mut s: str, x: str)"),
     ("std.sys.Fs", "pub shareable service std.sys.Fs default std.sys.SystemFs\n  fn read_text(path: str) -> str"),
@@ -15,6 +15,8 @@ const SIGNATURES: [(str, str); 14] = [
     ("h.count", "pub fn h.count(move n: i64) -> i64"),
     ("h.Line", "pub enum h.Line"),
     ("def h.Line", "pub enum h.Line {\n    Empty,\n    Item(i64, str),\n}"),
+    ("h.Trouble", "pub enum h.Trouble"),
+    ("def h.Trouble", "pub enum h.Trouble {\n    Gone\n    Named { first_name: str, age: i64 }\n}"),
 ]
 
 /// Compiles `source` as `main` does, with the table in place of Blood.
@@ -114,6 +116,14 @@ test "main also uses what its helpers use" {
 
 test "a written ? is not doubled" {
     assert adapted("(defn main [] :- unit (? (println 1)))")?.contains("\\n\")?;")
+}
+
+test "the values of a variant with names have no places" {
+    let way = "the values of `Named` have names: write `{:keys [first-name age]}` in place of its patterns"
+    for code in ["(h.Trouble/Named a b) 1", "(h.Trouble/Named _ _) 1"] { assert refusal_of("(defn f [t :- h.Trouble] (match t ${code} _ 2))").contains(way) }
+    assert refusal_of("(defenum Sh (Box [w :- i64 h :- i64]) Dot) (defn f [t :- Sh] (match t (Sh/Box a b) 1 _ 2))").contains("write `{:keys [w h]}`")
+    for code in ["(h.Trouble/Named {:keys [age]}) age", "(h.Trouble/Named {:age n}) n"] { assert adapted("(defn f [t :- h.Trouble] (match t ${code} _ 2))")?.contains("age: ") }
+    assert adapted("(defn f [t :- h.Line] (match t (h.Line/Item a b) a _ 2))")?.contains("Item(a, b)")
 }
 
 test "what Bloonk refuses here" {

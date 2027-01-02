@@ -1,5 +1,5 @@
 #!/bin/sh
-# The Tab key of `bloonk repl` in a terminal, which only macOS has: with `expect`, a person seems to be there.
+# The Tab key and Ctrl-C of `bloonk repl` in a terminal, which only macOS has: with `expect`, a person seems to be there.
 # Usage: test/tab.sh BLOONK
 set -eu
 bloonk="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
@@ -35,6 +35,10 @@ BLOONK="$bloonk" TERM=xterm expect -c '
     want "(require (quote \[clojure.set :as set]))\r" "\r\napp.main=> "
     want "(set/un\t" "(set/union"
     want " #{1} #{2})\r" "#{1 2}\r\napp.main=> "
+    # Ctrl-C removes all lines that are not complete.
+    want "(defn half \[x]\r" ".. "
+    want "  (quot \003" "\r\napp.main=> "
+    want "(+ 40 2)\r" "\r\n42\r\napp.main=> "
     send "\025:quit\r"
     expect eof
     exit 0

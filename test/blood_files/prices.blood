@@ -3,4 +3,15 @@ namespace mixed.prices
 
 pub fn with_tax(cents: i64) -> i64 { cents + cents / 5 }
 
+@derive(std.Show)
+pub enum Trouble {
+    Gone
+    Short(i64, str)
+}
+
+pub fn checked(cents: i64) -> i64 fails { Trouble } { if cents < 0 { fail Trouble.Short(-cents, "cents") } else { cents } }
+
+/// The service is from the `.bloonk` file.
+pub fn label(id: i64) -> str needs { mixed.cart.Names } { mixed.cart.Names.find(id) }
+
 pub fn report(cents: Vec<i64>) -> str fails { bloonk.data.Bad } { "total: ${mixed.cart.total(cents)?}" }

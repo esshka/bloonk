@@ -22,7 +22,7 @@ priv fn alter_part(mut a: Adapter, at: Pos, args: Vec<Node>, db: str) -> Option<
             let target = Expr.Call { target: f.clone(), args: both([name_node(at, "bloonk_old")].to_vec(), [args[i].clone() for i in 2..args.len()]) }
             ask_versions(mut a, name_node(at, f))
             let version = part_version(mut a, at, p, target) ?? return .None
-            .Some(with_part(at, "bloonk_old", old, call(at, "bloonk.data.put_part", [r.clone(), version])))
+            .Some(with_part(at, "bloonk_old", old, or_drop(r, call(at, "bloonk.data.put_part", [r.clone(), version]))))
         },
         .Lambda { own, params, rest, returns, body, .. } => {
             if !own.is_empty() || !rest.is_empty() || returns != VAL || params.len() + 1 != args.len() || changes_local(body) { return .None }
@@ -40,12 +40,18 @@ priv fn alter_part(mut a: Adapter, at: Pos, args: Vec<Node>, db: str) -> Option<
             let new = to_part(mut a, p, body)
             let result = fresh(mut a, "v")
             names.push(binding(at, params[0].name, .Some(HELD), old))
-            let whole = Node { at, expr: .Let { bindings: move names, body: new } }
+            let whole = Node { at, expr: .Let { bindings: move names, body: or_drop(r, new) } }
             let put = with_part(at, result, whole, call(at, "bloonk.data.put_part", [r.clone(), name_node(at, result)]))
             .Some(if given.is_empty() { put } else { Node { at, expr: .Let { bindings: move given, body: put } } })
         },
         _ => .None,
     }
+}
+
+/// `work` with the part of `r`, which ends also when it fails.
+priv fn or_drop(r: Node, work: Node) -> Node {
+    let undo = Node { at: work.at, expr: .Defer { word: "errdefer", step: call(work.at, "bloonk.data.drop_part", [r.clone()]), is_safe: false } }
+    Node { at: work.at, expr: .Do([undo, work.clone()]) }
 }
 
 priv fn with_part(at: Pos, name: str, init: Node, body: Node) -> Node { with_local(at, name, .Some(HELD), init, [body.clone()]) }

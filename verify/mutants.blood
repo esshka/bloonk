@@ -43,7 +43,7 @@ struct Break {
 }
 
 const AT_ONCE: u64 = 3
-const LAWS_TIME: u64 = 120_000_000_000
+const LAWS_TIME: u64 = 120
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     if !(std.sys.Fs.exists("../compiler/main.blood") ?? false) {
@@ -72,12 +72,35 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     if is_ok { 0 } else { 1 }
 }
 
-/// Runs a command in `folder`, and gives its status and all that it says.
-fn run(folder: str, words: Vec<str>, time: u64) -> (bool, str) needs { std.sys.Process } fails { std.sys.IoError } {
-    let c = std.sys.command(words[0])
+const NEVER_ENDS: str = "mutants: this command never ends"
+
+/// Blood gives each test program a process group of its own, so a limit that ends only the group of `blood` leaves it alive.
+/// This one ends all children. `blood` stands still first, so that it starts no new one.
+const WITH_LIMIT: str = r#"
+    limit=$1; says=$2; shift 2
+    "$@" & root=$!
+    (
+        trap 'kill $!; exit' TERM
+        sleep "$limit" >/dev/null &
+        wait
+        echo "$says"
+        kill -STOP $root
+        kill -KILL $(ps -A -o pid= -o ppid= | awk -v root=$root '
+            { up[$1] = $2 }
+            END { for (p in up) { q = p; while (q != root && q in up && q > 1) q = up[q]; if (q == root) print p } }')
+    ) 2>/dev/null & guard=$!
+    wait $root; status=$?
+    kill $guard 2>/dev/null
+    wait $guard
+    exit $status
+"#
+
+/// Runs a command in `folder`, and gives its status and all that it says. `limit` is in seconds, and 0 is no limit.
+fn run(folder: str, words: Vec<str>, limit: u64) -> (bool, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(if limit > 0 { "sh" } else { words[0] })
+    if limit > 0 { for x in ["-c", WITH_LIMIT, "sh", "${limit}", NEVER_ENDS, words[0].clone()] { c.args.push(x.clone()) } }
     for i in 1..words.len() { c.args.push(words[i].clone()) }
     c.cwd = folder.clone()
-    c.timeout_ns = time
     let o = std.sys.Process.run_status(c)?
     (o.status is .Code(0), "${o.stdout}${o.stderr}")
 }
@@ -91,10 +114,8 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
     std.sys.Fs.write_atomic(path, code.replace(b.right, b.broken))?
     if b.file.starts_with("runtime") || b.file == "core/functions.blood" || b.file == "core/libraries.blood" { let _ = run(copy, ["sh", "runtime/embed.sh"], 0)? }
     if b.check is .Laws(laws) {
-        let (is_ok, said) = try { run(copy, [blood.clone(), "test", laws.clone()], LAWS_TIME)? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => return "found, it never ends",
-            _ => ?,
-        }
+        let (is_ok, said) = run(copy, [blood.clone(), "test", laws.clone()], LAWS_TIME)?
+        if said.contains(NEVER_ENDS) { return "found, it never ends" }
         // A copy that does not compile says nothing about the laws. Blood also refuses a test that uses too much memory, and
         // a break can make a loop that never ends.
         let compiles = said.contains("refused=0") || said.contains("byte cap spent") || said.contains("stopped without a verdict")
@@ -334,6 +355,17 @@ fn breaks() -> Vec<Break> { [
         broken: "",
     },
     Break {
+        what: "an `alter` that failed keeps all old values", file: "runtime/refs.blood", check: .Laws("runtime/refs_tests.blood"),
+        right: r#"    errdefer drop_part(r)
+"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "the code of an `alter` that failed keeps its part", file: "compiler/part.blood", check: .Laws("compiler/ref_tests.blood"),
+        right: r#".Do([undo, work.clone()])"#,
+        broken: r#".Do([work.clone()])"#,
+    },
+    Break {
         what: "a reader sees half of a transaction", file: "runtime/refs.blood", check: .Laws("runtime/refs_tests.blood"),
         right: r#"let is_mine = s.owner == 0 || s.owner == std.tasks.job_id()"#,
         broken: r#"let is_mine = s.owner < std.u64.MAX"#,
@@ -400,6 +432,21 @@ fn breaks() -> Vec<Break> { [
         what: "a call that waits goes on with old code", file: "compiler/stop.blood", check: .Laws("compiler/stop_tests.blood"),
         right: r#"!= PERFORM) { from = .Some(i) } }"#,
         broken: r#"!= PERFORM) && from is .None { from = .Some(i) } }"#,
+    },
+    Break {
+        what: "a `map-indexed` in a machine starts at 1", file: "runtime/machine.blood", check: .Laws("compiler/effect_tests.blood"),
+        right: r#"is .Indexed { [Val.Int(i.to_i64()), x]"#,
+        broken: r#"is .Indexed { [Val.Int(i.to_i64() + 1), x]"#,
+    },
+    Break {
+        what: "a `map-indexed` that waits for an answer never goes on", file: "runtime/handler.blood", check: .Laws("compiler/effect_tests.blood"),
+        right: r#"7 => .Grow, 8 => .Indexed,"#,
+        broken: r#"7 => .Grow,"#,
+    },
+    Break {
+        what: "the page runs the name that stands for a `fn`", file: "compiler/play.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"if head == CODE { fail"#,
+        broken: r#"if head == CODE && head.is_empty() { fail"#,
     },
     Break {
         what: "a program that waits calls the old function", file: "runtime/machine.blood", check: .Laws("compiler/stop_tests.blood"),

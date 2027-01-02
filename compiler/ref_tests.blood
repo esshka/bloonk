@@ -59,6 +59,12 @@ test "a function of the user in an alter copies no whole value" {
     assert adapted_file(in_file("(defn f [r :- Ref] (dosync (alter r (fn [m] (try (sort m) (catch Exception _ m))))))"))?.contains("let m: bloonk.data.Val = bloonk.data.part_val(r.db, m);")
 }
 
+test "an alter that fails gives up its part" {
+    let out = adapted_file(in_file("(defn put [m k v] (assoc m k v)) (defn f [r :- Ref] (dosync (alter r put 1 2) (alter r (fn [m] (assoc m 1 (count m))))))"))?
+    assert out.split("part_ref(r)?;").len() == 3
+    for part in out.split("part_ref(r)?;")[1..] { assert std.text.trim(part).starts_with("errdefer bloonk.data.drop_part(r);") }
+}
+
 const NOTES: str = "(defservice N (add [k v]) (n [] :- i64))\n(deflayer L :- N {:let [kept (atom {}) log (atom [])]} "
 
 test "a swap! is a transaction of its own, and copies no whole value" {

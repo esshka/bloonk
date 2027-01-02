@@ -88,6 +88,15 @@ test "a type as blood shows it, with marks on its fields" {
     assert marked is .Some(def) && def.shape is .Enum(vs) && vs.len() == 2 && vs[0].name == "No_t" && vs[0].fields[0].name == "a_b" && vs[0].fields[0].ty == "i64" && vs[1].name == "Late"
 }
 
+test "a type with the end of a line in place of a comma" {
+    let text = "pub enum Kind {\n    Gone // nothing (here, {\n    Two(i64, fn(i64) -> str)\n    @x.Y(key: \"b\")\n    One(f64), Last\n    Named {\n        a: i64\n        b: Map<str, i64>\n    }\n}"
+    assert read_definition("h.Kind", text) is .Some(def) && def.shape is .Enum(vs) && [v.name.clone() for v in vs] == ["Gone", "Two", "One", "Last", "Named"]
+        && vs[0].fields.is_empty() && vs[1].fields[1].ty == "fn(i64) -> str" && vs[2].fields[0].ty == "f64" && vs[4].fields[1].name == "b" && vs[4].fields[1].ty == "Map<str, i64>"
+    assert read_definition("h.P", "pub struct P {\n    @x.Y\n    a: i64\n    b: str = \"\"\n}") is .Some(def) && def.shape is .Struct(fs) && [f.name.clone() for f in fs] == ["a", "b"] && fs[0].ty == "i64"
+    // A sign in a text means nothing.
+    assert read_definition("h.P", "pub struct P {\n    a: str = \" // \", b: str = \"\\\", {(\" // c: \"\n    d: u8 = '\"', e: u8 = '{'\n    f: i64// \"\n}") is .Some(def) && def.shape is .Struct(fs) && ["${f.name}:${f.ty}" for f in fs] == ["a:str", "b:str", "d:u8", "e:u8", "f:i64"]
+}
+
 test "a type as blood shows it" {
     let text = "namespace h;\n/// A { in the text.\n@derive(std.Eq, std.Show)\npub enum Kind {\n    Plain,\n    /// Two.\n    Pair(i64, Map<str, i64>),\n    Named { at: i64 = 3 },\n}"
     let .Some(def) = read_definition("h.Kind", text) else { fail std.NotFound {} }

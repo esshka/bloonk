@@ -61,13 +61,18 @@ pub fn load_sources(file: str, text: str) -> Vec<Source>
 priv fn refuse_twin(s: Source, root: str) needs { std.sys.Fs, std.sys.Stdio } fails { Shown, std.sys.IoError } {
     let files: Vec<str> = []
     list_files(root, ".bloonk", mut files)?
+    let own = std.path.join(s.folder, "${s.stem}.bloonk")
     for path in files {
-        if path == std.path.join(s.folder, "${s.stem}.bloonk") { continue }
+        if path == own { continue }
         let text = (try std.sys.Fs.read_text(path)).ok() ?? continue
         if !has_ns(text, s.head.name) { continue }
         // A file with a mistake in it does not stop this one.
         let other = (try read_source(path, path, text)).ok() ?? continue
-        if other.head.name == s.head.name { fail show_error(s, s.forms[0].at, "`${s.head.name}` is the `ns` of `${std.path.relative(root, path)}` too: change or delete one of the two files") }
+        if other.head.name != s.head.name { continue }
+        let name = std.path.relative(root, path)
+        // Many disks find `main.bloonk` for the name `Main.bloonk` too.
+        let is_same = !files.contains(own) && std.sys.Fs.exists(own)? && std.sys.Fs.stat(own)?.file_id() == std.sys.Fs.stat(path)?.file_id()
+        fail show_error(s, s.forms[0].at, if is_same { "the name of this file is `${name}`: write its capital and small letters in the same way" } else { "`${s.head.name}` is the `ns` of `${name}` too: change or delete one of the two files" })
     }
 }
 
@@ -218,7 +223,9 @@ priv fn empty_moved(sources: Vec<Source>) needs { std.sys.Fs } fails { std.sys.I
     for path in files {
         if own.contains(path) { continue }
         let lines = ((try std.sys.Fs.read_text(path)).ok() ?? continue).lines()
-        if lines.len() > 2 && lines[0].starts_with("${HEADER} from ") && spaces.contains(lines[1]) { empty_made(path, lines)? }
+        if lines.len() < 2 || !lines[0].starts_with("${HEADER} from ") || !spaces.contains(lines[1]) { continue }
+        // On many disks, a new `main.blood` keeps the name of an old `Main.blood`, and then Blood does not find it.
+        if own.any({ o => std.text.lower(o) == std.text.lower(path) }) { std.sys.Fs.remove(path)? } else if lines.len() > 2 { empty_made(path, lines)? }
     }
 }
 

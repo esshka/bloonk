@@ -34,6 +34,8 @@ test "templates that are refused" {
     assert reading("`(let [[x# & y#] ~a {z# :z :or {z# 1} :as all#} ~b {:keys [~'c]} ~d {~@e ~f} 1] 1)").starts_with("(")
     assert reading("`(let [{:keys [x]} ~a] 1)").contains("such as `{x# :x}` for this key")
     assert reading("`(let [{:keys [x#]} ~a] 1)").contains("such as `{x# :x}` for this key")
+    for name in ["r", "r#"] { assert reading("`(match ~s (Sh/Circle {:keys [${name}]}) 1 _ 0)").contains("such as `{:r r#}` for this key") }
+    assert reading("`(match ~s (Sh/Circle {:keys [~'r]}) 1 (Sh/Box {:r r#}) r# _ 0)").starts_with("(")
     assert reading("`(fn [[x# :- i64 & y#] z#] 1)").starts_with("(")
     for text in [
         "`(fn ~name [x#] 1)", "`(defmethod m [a] [x#] ~a)", "`(reify P (g [_] ~a) ~@more)", "`(defrecord Z [z])", "`(defrecord Z [~'z] P (g [x#] z))", "`(extend-type Q P ~(f 1))",

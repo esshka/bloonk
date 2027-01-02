@@ -202,6 +202,12 @@ pub fn apply(xs: Vec<Val>) -> Val fails { Bad } {
     call(xs[0], move args)?
 }
 
+/// For `map-indexed`. A machine has a walk of its own for it, because each call of a function in `core` would copy all that it holds.
+pub fn indexed(f: Val, xs: Val) -> Val fails { Bad } {
+    let all = items(xs)?
+    .Vector([call(f, [.Int(i.to_i64()), all[i].clone()])? for i in 0..all.len()])
+}
+
 /// Item `i` of `v`, or `nil` when there is none.
 pub fn item(v: Val, i: u64) -> Val fails { Bad } {
     match v { .List(xs) | .Vector(xs) => xs.get_cloned(i) ?? .Nil, .Lazy(l) => item(.List(ready(grow(l.clone(), i + 1)?)?), i)?, _ => items(v)?.get_cloned(i) ?? .Nil }

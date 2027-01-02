@@ -59,6 +59,10 @@ priv fn talk(mut r: Repl, name: str) needs { std.sys.Host, Load } fails { std.sy
             if !is_first { let _ = compile(mut r, input, "last", "repl")? }
             return
         }
+        if line == STOPPED {
+            input = ""
+            continue
+        }
         if is_first && line.trim() == ":quit" { return }
         if is_first && line.trim() == ":reload" {
             let _ = compile(mut r, "", "reload", "repl")?
@@ -92,11 +96,14 @@ priv fn serve(mut r: Repl, mark: str) needs { std.sys.Host, Load } fails { std.s
 
 priv fn tell(mark: str, kind: str, text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${mark}${kind}${text.len()}\n${text}")? }
 
+/// In place of a line after a Ctrl-C. No line has a new line in it.
+priv const STOPPED: str = "\n"
+
 priv fn next_line(prompt: str) -> Option<str> needs { Load } fails { std.Malformed } {
     provide { std.mem.Arena } {
         let bytes: Vec<u8> = Vec.filled(1048576, 0)
         let n = Load.line(std.ffi.CStr.from_str(prompt)?, mut bytes)
-        if n < 0 { return if n == -1 { .None } else { .Some("\"a line can have 1 MB at most\"") } }
+        if n < 0 { return if n == -1 { .None } else if n == -3 { .Some(STOPPED) } else { .Some("\"a line can have 1 MB at most\"") } }
         bytes.truncate(std.i64.to_u64(n))
         .Some(std.bytes.Bytes.from_vec(bytes).to_str() ?? "\"this line is not UTF-8 text\"")
     }

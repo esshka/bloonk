@@ -266,4 +266,19 @@ fn method_breaks() -> Vec<Break> { [
         right: r#".Ok(v) => try bloonk.data.without_lazy(v.clone())"#,
         broken: r#".Ok(v) => .Ok(v.clone())"#,
     },
+    Break {
+        what: "a `partial` in a sandbox gets a lazy sequence of the program", file: "runtime/machine.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"    if t.left is .Some(_) && gives_lazy(f) {"#,
+        broken: r#"    if false {"#,
+    },
+    Break {
+        what: "nobody counts the items of a sequence that is too long for a sandbox", file: "runtime/machine.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"if e.message == too_long(MOST_DATA).message { pay(mut t, MOST_DATA)? }"#,
+        broken: r#""#,
+    },
+    Break {
+        what: "a `partial` in a sandbox cannot give a lazy sequence to a function of the program", file: "runtime/lazy_steps.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"&& !is_code(g) { return is_from_bloonk(g) }"#,
+        broken: r#"&& !is_code(g) { return true }"#,
+    },
 ] }

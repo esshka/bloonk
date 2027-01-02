@@ -103,7 +103,7 @@ pub const DEFINITION: str = "def "
 
 /// Reads a `struct`, an `enum` or a type with a rule as `blood show` prints it.
 pub fn read_definition(path: str, text: str) -> Option<TypeDef> {
-    let code = std.text.join([l.clone() for l in text.lines() if !l.trim().starts_with("//")], "\n")
+    let code = std.text.join([without_texts(l) for l in text.lines() if !l.trim().starts_with("//")], "\n")
     let here = Pos { line: 1, col: 1 }
     let is_struct = code.contains("struct ")
     if !is_struct && !code.contains("enum ") {
@@ -120,14 +120,14 @@ pub fn read_definition(path: str, text: str) -> Option<TypeDef> {
     for l in code[..at].lines() {
         if l.trim().starts_with("@derive(") { derive = split_top(l.trim()["@derive(".len()..closing(l.trim(), "@derive".len())]) }
     }
-    let parts = [without_mark(p) for p in split_top(code[open + 1..closing(code, open)])]
+    let parts = [without_mark(p) for p in split_top(code[open + 1..closing(code, open)], true)]
     let shape: Shape = if is_struct { .Struct([definition_field(p) for p in parts]) } else {
         let variants: Vec<Variant> = []
         for p in parts {
             let i: u64 = 0
             while i < p.len() && is_word(p.byte(i)) { i += 1 }
             let rest = p[i..].trim()
-            let inside: Vec<str> = if rest.is_empty() || rest.starts_with("=") { [] } else { [without_mark(f) for f in split_top(rest[1..closing(rest, 0)])] }
+            let inside: Vec<str> = if rest.is_empty() || rest.starts_with("=") { [] } else { [without_mark(f) for f in split_top(rest[1..closing(rest, 0)], true)] }
             // A variant such as `Two(i64)` has values with no names.
             let fields = [if rest.starts_with("(") { Field { at: here, name: "", ty: f.clone() } } else { definition_field(f) } for f in inside]
             variants.push(Variant { at: here, name: p[..i].clone(), fields: move fields })
@@ -137,13 +137,33 @@ pub fn read_definition(path: str, text: str) -> Option<TypeDef> {
     .Some(TypeDef { at: here, name: path.clone(), doc: "", types: [], derive: move derive, is_linear: code[..at].contains("linear "), shape: move shape })
 }
 
+/// A line of Blood with no `// ..` at its end, and with nothing in its texts: a sign in a text means nothing here.
+priv fn without_texts(l: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < l.len() && !(l.byte(i) == '/' && i + 1 < l.len() && l.byte(i + 1) == '/') {
+        let b = l.byte(i)
+        i += 1
+        if b != '"' && b != '\'' { continue }
+        out.push(l[from..i])
+        while i < l.len() && l.byte(i) != b { i += if l.byte(i) == '\\' { 2 } else { 1 } }
+        i = std.num.min(i, l.len())
+        from = i
+        i = std.num.min(i + 1, l.len())
+    }
+    out.push(l[from..i])
+    out
+}
+
 /// `name: type` for `@std.Json(rename: "a") name: type`.
 priv fn without_mark(text: str) -> str {
     let part = text.trim()
     if !part.starts_with("@") { return part }
-    let blank = part.find(" ") ?? return part
-    let open = part.find("(") ?? part.len()
-    without_mark(part[if open < blank { closing(part, open) + 1 } else { blank }..].clone())
+    let end: u64 = 1
+    while end < part.len() && (is_word(part.byte(end)) || part.byte(end) == '.') { end += 1 }
+    if end < part.len() && part.byte(end) == '(' { end = closing(part, end) + 1 }
+    without_mark(part[end..].clone())
 }
 
 /// `pub name: type = default`

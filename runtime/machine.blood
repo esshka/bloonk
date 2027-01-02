@@ -129,7 +129,7 @@ priv struct Call {
 }
 
 @derive(std.Copy)
-priv enum Kind { Code, Map, Filter, Reduce, Comp, Handle, End, Grow }
+priv enum Kind { Code, Map, Indexed, Filter, Reduce, Comp, Handle, End, Grow }
 
 /// What a task waits for, and how to read the answer.
 priv enum Waits {
@@ -399,6 +399,16 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
         return t.calls.push(move c)
     }
     if is_code(it) { fail bad(NOT_HERE) }
+    if t.left is .Some(_) && gives_lazy(f) {
+        match try with_lists(f) {
+            .Ok(g) => return begin_call(codes, mut t, g, move args)?,
+            .Err(e) => {
+                // All these items were made, and the code can catch this failure and call again.
+                if e.message == too_long(MOST_DATA).message { pay(mut t, MOST_DATA)? }
+                fail e.clone()
+            },
+        }
+    }
     let n = args.len()
     // What `partial` and `comp` made. These two themselves hold only their name.
     if !it.held.is_empty() && !(it.held.len() == 1 && it.held[0] is .Text(_)) {
@@ -460,7 +470,7 @@ priv fn step(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<Val>)
     let k = t.calls.len() - 1
     match t.calls[k].kind {
         .Code => step_code(codes, values, leaf, mut m, mut t, k)?,
-        .Map | .Filter | .Reduce => step_walk(codes, mut t, k)?,
+        .Map | .Indexed | .Filter | .Reduce => step_walk(codes, mut t, k)?,
         .Comp => {
             let x = t.stack.pop() ?? .Nil
             let f = t.calls[k].items.pop() ?? .Nil
@@ -483,7 +493,7 @@ priv fn step_walk(codes: Vec<Code>, mut t: Thread, k: u64) fails { Bad } {
     }
     if i > 0 && !is_reduce {
         let made = t.stack.pop() ?? .Nil
-        if t.calls[k].kind is .Map { t.calls[k].out.push(move made) } else if is_true(made) {
+        if t.calls[k].kind is .Map | .Indexed { t.calls[k].out.push(move made) } else if is_true(made) {
             let x = t.calls[k].items[i - 1].clone()
             t.calls[k].out.push(move x)
         }
@@ -495,7 +505,7 @@ priv fn step_walk(codes: Vec<Code>, mut t: Thread, k: u64) fails { Bad } {
     }
     let x = t.calls[k].items[i].clone()
     t.calls[k].at = i + 1
-    let args = if is_reduce { [t.stack.pop() ?? .Nil, x].to_vec() } else { [x].to_vec() }
+    let args = if is_reduce { [t.stack.pop() ?? .Nil, x].to_vec() } else if t.calls[k].kind is .Indexed { [Val.Int(i.to_i64()), x].to_vec() } else { [x].to_vec() }
     // The function can hold much, so it is lent and not copied.
     let c = t.calls.pop() ?? no_call(.Map)
     let f = move c.f
@@ -632,6 +642,10 @@ priv fn step_plain(codes: Vec<Code>, mut m: Machine, mut t: Thread, name: str, m
     if name == "is_quiet" {
         if m.is_loud.is_empty() { m.is_loud = who_acts(codes) }
         return t.stack.push(.Bool(args.all({ x => is_quiet_value(codes, m.is_loud, x) })))
+    }
+    if name == "indexed" {
+        if t.left is .Some(_) { pay(mut t, weights(args, 0)?)? }
+        return walk(mut t, .Indexed, args[0], items(args[1])?)
     }
     if name != "println" {
         pay_plain(mut t, name, args)?

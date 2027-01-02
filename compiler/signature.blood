@@ -108,8 +108,9 @@ priv fn closing(s: str, from: u64) -> u64 {
     s.len() - 1
 }
 
-/// Splits at the commas that are outside of all brackets, and drops empty parts.
-priv fn split_top(s: str) -> Vec<str> {
+/// Splits at the commas that are outside of all brackets, and drops empty parts. `by_line`: also at the end of a line, as Blood
+/// does for fields and variants. A mark such as `@std.Json(..)` can have a line of its own.
+priv fn split_top(s: str, by_line: bool = false) -> Vec<str> {
     let out: Vec<str> = []
     let from: u64 = 0
     let i: u64 = 0
@@ -118,7 +119,7 @@ priv fn split_top(s: str) -> Vec<str> {
             i = closing(s, i) + 1
             continue
         }
-        if i == s.len() || s.byte(i) == ',' {
+        if i == s.len() || s.byte(i) == ',' || by_line && s.byte(i) == '\n' && !without_mark(s[from..i]).is_empty() {
             let part = s[from..i].trim()
             if !part.is_empty() { out.push(part) }
             from = i + 1

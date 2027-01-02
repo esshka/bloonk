@@ -55,7 +55,7 @@ priv fn look(at: Pos, word: str, name: str, pages: Vec<Page>, blood: Map<str, Ve
         for g in p.forms {
             if g.at == f.at && p.shown == pages[n].shown || head_name(g) == REIFIED { continue }
             let uses: Vec<Form> = []
-            note_uses(g, g, path, p, [], mut uses)
+            note_uses(g, g, path, p, if head_name(g) == "defmacro" { [QUOTES_ARE_CODE] } else { [] }, mut uses)
             // The reader takes a template apart, so its line says more.
             for u in uses { out.push("${place_in_page(p, u.at)}  ${defines(g) ?? "ns"}  ${cut_text(if head_name(u) == "bloonk-quote" { p.text.split("\n")[u.at.line.to_u64() - 1].trim() } else { form_text(u) })}") }
         }
@@ -139,10 +139,14 @@ priv fn head_text(xs: Vec<Form>, from: u64) -> str {
     out
 }
 
+/// Among the hidden names of a macro: what it quotes can be a part of the code that it makes.
+priv const QUOTES_ARE_CODE: str = "'"
+
 /// The smallest call or collection around each use of `path` in `f`. `around` is the one that is open now.
 priv fn note_uses(f: Form, around: Form, path: str, p: Page, hidden: Vec<str>, mut out: Vec<Form>) {
     match f.kind {
         .Sym(name) => if !hidden.contains(name) && full_path(name, p) == path && !out.any({ u => u.at == around.at }) { out.push(around.clone()) },
+        .List(_) if head_name(f) == "quote" && !hidden.contains(QUOTES_ARE_CODE) => (),
         .List(xs) if has_methods(f) => {
             let home = ""
             let fields = both(hidden, params_from(xs, 2))
@@ -211,6 +215,12 @@ priv fn with_locals(f: Form) -> Vec<(Form, Vec<str>)> {
                     if ys.len() > 1 && ys[1].kind is .Vector(_) { out.push((x.clone(), both(names, local_names(ys[1])))) } else { for y in ys { out.push((y.clone(), both(names, params_from([y.clone()], 0)))) } }
                 }
                 continue
+            },
+            // The fixed values.
+            "case" => if i > 1 && i % 2 == 0 && i + 1 < xs.len() { continue },
+            "defprotocol" | "defenum" => if xs[i].kind is .List(ys) {
+                names = []
+                for y in ys { if y.kind is .Vector(_) { names = both(names, local_names(y)) } }
             },
             "match" => if i > 1 && i % 2 == 0 {
                 names = []

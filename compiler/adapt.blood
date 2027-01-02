@@ -277,16 +277,15 @@ priv fn is_own_function(a: Adapter, f: Signature) -> bool {
 
 /// Notes what a call of `f` asks from the function around it.
 priv fn note_effects(mut a: Adapter, f: Signature) {
-    let is_own = is_own_function(a, f)
     for n in f.needs {
-        let name = if is_own { n.clone() } else { full_name(mut a, n, f.path) }
+        let name = row_name(mut a, n, f)
         a.needs = join_names(a.needs, [move name])
     }
     for n in f.fails {
-        let name = if is_own { n.clone() } else { full_name(mut a, n, f.path) }
+        let name = row_name(mut a, n, f)
         a.fails = join_names(a.fails, [move name])
     }
-    if is_own { return }
+    if is_own_function(a, f) { return }
     // A function of a service needs the service, but its signature does not say so.
     let parent = std.path.parent(f.path.replace(".", "/")) ?? ""
     if parent.is_empty() || parent == "bloonk/data" { return }
@@ -591,6 +590,7 @@ priv fn own_match(mut a: Adapter, value: Node, arms: Vec<Arm>, ty: Option<str>, 
     let held = join_names(live, free(value))
     let out: Vec<Arm> = []
     for arm in arms {
+        check_places(mut a, whole, arm)
         push_pattern(mut a, whole, arm)
         let body = own_slot(mut a, arm.body, ty, end, without_all(held, [n.name.clone() for n in arm.names]))
         a.locals.truncate(kept)
@@ -668,6 +668,7 @@ priv fn own_call(
         if types[i] is .Some(_) { continue }
         if is_free || fill(f.types[i], f.generics, values).contains("?") { given[i] = with_type(mut a, args[i], given[i]) }
     }
+    given = with_throws(mut a, f, args, values, move given)
     if is_noted(a, target, f, args) && noted_call(mut a, at, target, f, args, types, given) is .Some(noted) { return noted }
     let node = Node { at, expr: .Call { target: target.clone(), args: move given } }
     if f.fails.len() > 0 { node = Node { at, expr: .Pass(move node) } }

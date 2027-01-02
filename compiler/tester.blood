@@ -158,20 +158,21 @@ priv fn hash_of(all: Vec<Source>, names: Vec<str>, start: u64, calls: Map<str, V
     key
 }
 
-/// Runs `bloonk test`. `.None` when `stops` says so before the end.
+/// Runs `bloonk test`. `.None` when `stops` says so before the end, or when the server ends.
 priv fn run_tests(path: str, key: u64, stops: () -> bool) -> Option<Tested> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command(std.sys.Process.self_path()?)
     c.args = ["test", shown_path(path)?]
     let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })?
     let bytes = std.bytes.Bytes.new()
     loop {
-        if stops() {
-            std.sys.IoChild.abort(move child)
-            return .None
-        }
         let is_open = try { std.sys.IoChild.read_stdout_within(mut child, mut bytes, 10_000_000)? > 0 } catch {
             std.sys.IoError { kind: .TimedOut, .. } => true,
             _ => false,
+        }
+        // The read fails when the server ends, and the tests can still run.
+        if std.tasks.scope_cancelled() || is_open && stops() {
+            std.sys.IoChild.abort(move child)
+            return .None
         }
         if !is_open { break }
     }

@@ -77,12 +77,12 @@ priv fn saved_call(c: Call, base: u64) -> Val {
         guards.push(whole_val(to))
         guards.push(whole_val(height - base))
     }
-    let kind: i64 = match c.kind { .Code => 0, .Map => 1, .Filter => 2, .Reduce => 3, .Comp => 4, .Handle => 5, .End => 6, .Grow => 7 }
+    let kind: i64 = match c.kind { .Code => 0, .Map => 1, .Filter => 2, .Reduce => 3, .Comp => 4, .Handle => 5, .End => 6, .Grow => 7, .Indexed => 8 }
     .Vector([whole_val(c.code), .Int(kind), whole_val(if c.kind is .Handle { c.at - base } else { c.at }), .Vector(c.places.clone()), .Vector(guards), c.f.clone(), .Vector(c.items.clone()), .Vector(c.out.clone()), whole_val(c.born)])
 }
 
 priv fn loaded_call(xs: Vec<Val>, base: u64) -> Call fails { Bad } {
-    let kind: Kind = match place_in(xs[1]) { 0 => .Code, 1 => .Map, 2 => .Filter, 3 => .Reduce, 4 => .Comp, 5 => .Handle, 7 => .Grow, _ => .End }
+    let kind: Kind = match place_in(xs[1]) { 0 => .Code, 1 => .Map, 2 => .Filter, 3 => .Reduce, 4 => .Comp, 5 => .Handle, 7 => .Grow, 8 => .Indexed, _ => .End }
     let c = no_call(kind)
     c.code = place_in(xs[0])
     c.at = place_in(xs[2]) + if kind is .Handle { base } else { 0 }

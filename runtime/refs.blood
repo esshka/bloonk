@@ -230,6 +230,7 @@ pub fn alter(r: Ref, f: Val, args: Vec<Val>) -> Val fails { Bad } {
 /// `alter` when nobody uses its result, which would be a copy.
 pub fn alter_only(r: Ref, f: Val, args: Vec<Val>) fails { Bad } {
     let old = part_ref(r)?
+    errdefer drop_part(r)
     let n = args.len()
     let name = core_name(f)
     if quick_part(r.db, old, name, args)? is .Some(new) { return set_part(r, new) }
@@ -291,6 +292,9 @@ pub fn set_part(r: Ref, x: Held) {
         drop_unused(mut s)
     }
 }
+
+/// The end of an `alter` that failed. If not, a transaction that goes on would keep all old values.
+pub fn drop_part(r: Ref) { r.db.with { s => if s.parts > 0 { s.parts -= 1 } } }
 
 /// `set_part` when somebody uses the new value.
 pub fn put_part(r: Ref, x: Held) -> Val {

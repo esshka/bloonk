@@ -127,8 +127,7 @@ pub fn core_map_indexed(f: bloonk.data.Val, bloonk_rest: bloonk.data.Val) -> blo
     } else if bloonk.data.is_lazy(xs) {
         bloonk.data.run("map", [f, bloonk.data.run("range", [])?, xs])?
     } else {
-        let r#all = bloonk.data.run("vec", [xs])?;
-        bloonk.data.val([bloonk.data.call(f, [i.clone(), bloonk.data.get(r#all, i)])? for i in bloonk.data.items(bloonk.data.run("range", [bloonk.data.val(bloonk.data.count(r#all)?)])?)?])
+        bloonk.data.indexed(f, bloonk.data.run("vec", [xs])?)?
     }
 }
 
@@ -4416,7 +4415,7 @@ pub const CORE_FUNCTIONS: str = r###"
   (let [xs (first more)]
     (cond (nil? more) (map-indexed-step' f)
           (bloonk.data/is_lazy xs) (map f (range) xs)
-          :else (let [all (vec xs)] (map (fn [i] (f i (get all i))) (range (count all)))))))
+          :else (bloonk.data/indexed f (vec xs)))))
 
 (defn keep [f & more] (if more (filter some? (map f (first more))) (comp (map-step' f) (filter-step' some?))))
 (defn keep-indexed [f & more]

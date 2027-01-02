@@ -59,7 +59,7 @@ blood build bloonk.main -o bloonk
 ./bloonk run examples/hello.bloonk
 ```
 
-Bloonk is tested on macOS with Apple silicon. Blood also runs on Linux, but Bloonk is not tested there yet.
+Bloonk is tested on macOS with Apple silicon. On Linux, the unit tests and the main checks pass in a Debian container, but not all checks run there yet.
 
 To start your own program, make a folder with two files:
 

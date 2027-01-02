@@ -7,6 +7,37 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Changed
+
+- In a `sandbox`, a function of your program such as `(partial nth (range))` is a failure when the code calls it: `this sequence has no end`. Before, `(partial reduce + 0 (range))` ran for ever, and `:steps` did not stop it. A shorter lazy sequence becomes a list. Write `(fn [i] (nth (range) i))` when your clause must do this work.
+- A `doseq` with more than 240 parts in its `[ ]` is refused at once in a `sandbox`, as a `for` is.
+- A `:pre` or `:post` of a `fn` is also refused in the steps of `into`, `chan` and `pipeline`, in `transduce`, and in `pub`. Before, it did nothing there.
+- In `bloonk repl` in a terminal, `Ctrl-C` at the prompt removes the code that is not complete, and gives a new prompt. Before, the next line was added to it.
+
+### Faster
+
+- `sort-by` with no comparison of your own, `map-indexed` and `keep-indexed` need much less time on the web page and much fewer steps in a `sandbox`: `sort-by` for 5,000 maps on the page needed more than 10 seconds, and now less than one.
+- `group-by` needs about a third less time.
+
+### Fixed
+
+- After a caught failure of an `alter`, a long `dosync` does not keep all old values in memory any more.
+- On the web page, `(bloonk-fn 0)` is an error at once. Before, such a line never ended.
+- A Blood enum or struct with no commas at the ends of its lines works in `match` and `catch`.
+- An `or` or `and` with more than 200 values of plain data gives a message. Before, a very long one crashed the compiler.
+- `(rem 7.5 2)` is 1.5. Before, `rem` took no whole number next to one with a point.
+- `(match t (Trouble/Named a b) ..)` for a variant whose values have names says what to write: `{:keys [first-name age]}`.
+- A call of a function that can fail works with a `throw` as one of its values, such as `(Notes/save a (throw (ex-info "x" {})))`.
+- The message for `{:keys [r]}` in a `match` of a template says what to write: `{:r r#}` or `~'r`.
+- A `defmethod` in another file than its `defmulti` can have a macro or a name such as `clojure.core/inc` in its value.
+- A Blood function can need a service of the `.bloonk` file that calls it. A file `app` can use a service of `app.tools`.
+- `bloonk repl` starts when a Blood file in the package calls a `.bloonk` file that needs another one. Before, it refused names of files that it does not need.
+- `(callers f)` does not show the name `f` in a quote, in a fixed value of `case`, or in the parameters of a `defprotocol` and the fields of a `defenum`.
+- On a disk that ignores capital letters, as on macOS, `bloonk run Main.bloonk` for the file `main.bloonk` tells you the right name. Before, it told you to delete the file. When you change only the capital letters in the name of a file, the commands still work.
+- A running server takes a new `ns` name of your file, also when the file has methods or types for other files. A refused `(ns ..)` line does not break the lines after it.
+- `bloonk dev` stops its tests and ends at once when you stop it. Before, it waited until the tests were over.
+- When the REPL behind a server ends, the next answer says that what you sent to it before is gone. Before, nobody said it after a time limit.
+
 ## [0.36.0] - 2027-01-02
 
 ### Security

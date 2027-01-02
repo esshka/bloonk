@@ -45,6 +45,14 @@ test "macros of the page" {
     assert on_page(["(defmacro again [] '(again))", "(again)"]).contains("never ends")
 }
 
+test "the name that stands for a `fn` inside of Bloonk is not for the user" {
+    for line in ["(bloonk-fn 0)", "(bloonk-fn)", "(map (bloonk-fn 0) [1])", "(defn f [] (bloonk-fn 0))", "(defmacro m [] (list (symbol \"bloonk-fn\") 0)) (m)"] {
+        let said = on_page([line.clone(), "(+ 1 2)"])
+        assert said.contains("names that start with `bloonk-` are kept for the compiler") && said.ends_with("\n3\n")
+    }
+    assert on_page(["'(bloonk-fn 0)"]) == "(bloonk-fn 0)\n"
+}
+
 test "a failure, and what comes after it" {
     assert on_page(["(try (+ 1 (try (throw (ex-info \"a\" {:b 1})) (finally (println 1)))) (catch Exception e (println (ex-message e) (ex-data e)) 5) (finally (println 2)))"]) == "1\na {:b 1}\n2\n5\n"
     assert on_page(["(+ 1 (try (+ 10 (throw (ex-info \"a\" {}))) (catch Exception _ 2)))"]) == "3\n"

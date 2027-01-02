@@ -178,6 +178,7 @@ priv fn traffic_form(mut s: Scope, at: Pos, name: str, items: Vec<Form>) -> Form
     let once: Vec<Form> = []
     let given = items.clone()
     if name.starts_with("pipeline") { given[3] = steps_once(mut s, items[3], mut once) }
+    if name == "pub" && head_name(items[2]) == "fn" && items[2].kind is .List(parts) { refuse_contracts(parts)? }
     if name == "pub" && !(items[2].kind is .Sym(_) | .Key(_)) && one_param(items[2]) is .None { given[2] = named_once(mut s, items[2], mut once) }
     given.push(Form { at, kind: .Vector(move once) })
     let form = filled(mut s, mut made, at, given, read(code.replace("GO", "${ASYNC}/go"))?[0])?

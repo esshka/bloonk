@@ -35,7 +35,9 @@ test "a function with a name gets its own value after the ones that it holds" {
 }
 
 test "what a function value refuses" {
-    for text in ["(fn [a] {:pre [(pos? a)]} a)", "(fn g [a] :- i64 {:post [(= % 1)]} a)", "(fn ([a] {:pre [a]} a) ([a b] a))", "(map (fn [a] {:pre [a]} a) x)", "(letfn [(g [a] {:pre [a]} a)] (g 1))"] {
+    for text in ["(fn [a] {:pre [(pos? a)]} a)", "(fn g [a] :- i64 {:post [(= % 1)]} a)", "(fn ([a] {:pre [a]} a) ([a b] a))", "(map (fn [a] {:pre [a]} a) x)", "(letfn [(g [a] {:pre [a]} a)] (g 1))",
+        // Here the code of the function stands in a loop.
+        "(into [] (map (fn [a] {:pre [a]} a)) x)", "(into [] (halt-when nil? (fn [r a] {:pre [a]} a)) x)", "(transduce (map inc) (fn ([] 0) ([a] a) ([a b] {:pre [b]} a)) x)", "(transduce (map inc) (completing (fn [a b] {:post [b]} a)) 0 x)"] {
         assert refused("(defn f [x] ${text})").contains("a `fn` cannot have `:p")
     }
     assert body_of("(fn [a] {:pre [a]})")?.contains("function(")

@@ -1,11 +1,13 @@
 namespace bloonk
 
-const LAYERS: [(str, str); 5] = [
+const LAYERS: [(str, str); 7] = [
     ("std.sys.Clock", "pub shareable service std.sys.Clock default std.sys.Clock.Live\n  fn now() -> u64"),
     ("std.sys.Clock.now", "fn std.sys.Clock.now() -> u64"),
     ("std.sys.Clock.Fixed", "pub layer std.sys.Clock.Fixed: std.sys.Clock"),
     ("h.Both", "pub bundle Both"),
     ("h.Slow", "pub layer Slow(move by: str): std.sys.Clock needs { std.sys.Clock } fails { std.NotFound }"),
+    ("h.twice", "pub fn h.twice() -> i64 needs { t.a.C }"),
+    ("t.a.C", "pub service t.a.C\n  fn next(x: i64) -> i64"),
 ]
 
 /// The whole file after all stages, with the table in place of Blood.
@@ -103,6 +105,12 @@ test "what is refused in services" {
     assert not_served("${COUNTER}(deflayer L :- C {:needs [std.sys.Clock]} (next [x] (provide [(h/Slow \"\")] x)))")
         .contains("this can fail with `std.NotFound`, and `next` of the service cannot: write `{:fails [std.NotFound]}`")
     assert not_served("${COUNTER}(deflayer L :- C {:defer [(+ 1 2)]} (next [x] x))").contains("takes only calls with names")
+}
+
+test "a service has one name, also when a Blood function needs it" {
+    let code = "(defservice C (next [x :- i64] :- i64)) (deflayer One :- C (next [x] x))(defn f [] :- i64 {:needs [C]} (+ (h/twice) (C/next 1)))"
+    assert served("${code}(defn main [] (provide [One] (+ (h/twice) (f))))")?.contains("fn f() -> i64\n    needs { C }\n")
+    assert not_served("${code}(defn main [] (h/twice))").contains("uses the service `C`, and no layer gives it")
 }
 
 test "what is refused in provide, defer and atoms" {

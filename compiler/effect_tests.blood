@@ -25,6 +25,7 @@ test "an effect goes to the nearest handler that has it" {
 
 test "an effect in the middle of other work" {
     assert on_page(["(handle (map (fn [x] (+ x (perform :ask))) [1 2 3]) (:ask [k] (k 10)))"]) == "[11 12 13]\n"
+    assert on_page(["(handle (map-indexed (fn [i x] (+ x (perform :ask i))) [1 2 3]) (:ask [i k] (k (* 10 i))))"]) == "[1 12 23]\n"
     assert on_page(["(handle (reduce (fn [a x] (+ a (perform :twice x))) 0 [1 2 3]) (:twice [x k] (k (* 2 x))))"]) == "12\n"
     assert on_page(["(handle (loop [i 0 out []] (if (= i 3) out (recur (inc i) (conj out (perform :next i))))) (:next [i k] (k (* i i))))"]) == "[0 1 4]\n"
     assert on_page(["(handle ((comp inc (fn [x] (perform :ask x))) 1) (:ask [x k] (k (* 100 x))))"]) == "101\n"

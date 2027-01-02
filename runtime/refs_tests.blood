@@ -105,6 +105,23 @@ test "a long transaction needs little memory, and its failure puts all back" {
     assert ref_count(r)? == 0 && read_ref(m) == table([.Int(1), .Vector([.Int(7)])])
 }
 
+test "an `alter` that failed does not keep the old values of a long transaction" {
+    let db = refs()
+    defer free_refs(move db)
+    let r = ref(db, .Vector([]))?
+    let m = ref(db, table([.Int(1), .Vector([.Int(7)])]))?
+    let is_new = sync_begin(db)
+    let part = part_ref(m)?
+    assert (try alter_only(r, core("inc"), [])).is_err() && (try alter(r, core("update"), [.Int(0), core("inc")])).is_err()
+    for i in 0..1000i64 { alter_only(r, core("assoc"), [.Int(i % 50), .Int(i)])? }
+    // The `alter` around them still works, so its part stays.
+    assert part_val(db, part) == read_ref(m)
+    drop_part(m)
+    for i in 0..20000i64 { alter_only(r, core("assoc"), [.Int(i % 50), .Int(i)])? }
+    assert db.with({ s => s.parts == 0 && heap_size(s.heap) < 5000 })
+    sync_end(db, is_new)
+}
+
 test "no task starts in a transaction" {
     let db = refs()
     defer free_refs(move db)

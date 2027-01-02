@@ -136,6 +136,8 @@ priv fn plan_steps(mut a: Adapter, mut w: Planner, xs: Vec<Node>, from: u64, end
 priv fn plan_let(mut a: Adapter, mut w: Planner, bindings: Vec<Binding>, from: u64, body: Node, end: End) -> std.meta.Expr fails { Error } {
     if from == bindings.len() { return plan_end(mut a, mut w, body, end)? }
     let b = bindings[from]
+    // It has no type, and nothing after it runs.
+    if b.keys.is_empty() && is_thrown(b.init) { return plan_end(mut a, mut w, b.init, end)? }
     let ty = known_or(if complete(b.ty) is .Some(t) { .Some(t) } else { complete(known_type(mut a, b.init)) }, b.at)?
     let suffix = std.mem.replace(mut w.suffix, "")
     let value = plan(mut a, mut w, b.init)?

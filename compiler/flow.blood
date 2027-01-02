@@ -187,7 +187,10 @@ priv fn kept_node(mut s: Scope, mut bindings: Vec<Binding>, init: Node, ty: Opti
 
 /// `f` when its code can go into the loop, or else a name for its value, which is made once.
 priv fn ready_code(mut s: Scope, mut bindings: Vec<Binding>, f: Form) -> Form fails { Error } {
-    if is_inline(f) && !(f.kind is .List(xs) && xs.len() > 2 && xs[2].kind is .Key(_)) { return f.clone() }
+    if is_inline(f) && !(f.kind is .List(xs) && xs.len() > 2 && xs[2].kind is .Key(_)) {
+        if f.kind is .List(xs) { refuse_contracts(xs)? }
+        return f.clone()
+    }
     kept_form(mut s, mut bindings, f, if f.kind is .Map(_) | .Vector(_) { .Some(VAL) } else { .None })?
 }
 
@@ -235,6 +238,7 @@ priv fn adds_of(mut s: Scope, mut bindings: Vec<Binding>, f: Form) -> Adds fails
         return Adds { f: .Some(each), end: if xs.len() == 3 { .Some(ready_code(mut s, mut bindings, xs[2])?) } else { .None } }
     }
     if f.kind is .List(xs) && head_name(f) == "fn" && !(xs.len() > 1 && xs[1].kind is .Sym(_)) {
+        refuse_contracts(xs)?
         let lists = param_lists(f.at, xs)
         let ways = [list_with(lists, n)? for n in 1..3u64]
         if ways[0] is .None && lists.all({ l => (try count_params(l)).ok() is .Some((_, false)) }) { fail problem(f.at, why) }

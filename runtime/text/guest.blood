@@ -142,6 +142,7 @@ priv fn runtime_signature(path: str) -> str {
         "partial" => "pub fn partial(move xs: Vec<Val>) -> Val",
         "comp" => "pub fn comp(move xs: Vec<Val>) -> Val",
         "apply" => "pub fn apply(xs: Vec<Val>) -> Val fails { Bad }",
+        "indexed" => "pub fn indexed(f: Val, xs: Val) -> Val fails { Bad }",
         "item" => "pub fn item(v: Val, i: u64) -> Val fails { Bad }",
         "after" => "pub fn after(v: Val, i: u64) -> Val fails { Bad }",
         "by_name" => "pub fn by_name(move v: Val) -> Val fails { Bad }",
@@ -278,6 +279,7 @@ priv fn runtime_signature(path: str) -> str {
         "reset" => "pub fn reset(a: std.sync.Mutex<Store>, x: Val) -> Val fails { Bad }",
         "part_ref" => "pub fn part_ref(r: Ref) -> Held fails { Bad }",
         "set_part" => "pub fn set_part(r: Ref, x: Held)",
+        "drop_part" => "pub fn drop_part(r: Ref)",
         "put_part" => "pub fn put_part(r: Ref, x: Held) -> Val",
         "part_of" => "pub fn part_of(db: std.sync.Mutex<Store>, x: Val) -> Held fails { Bad }",
         "part_val" => "pub fn part_val(db: std.sync.Mutex<Store>, m: Held) -> Val",
@@ -667,7 +669,7 @@ pub const CORE_FUNCTIONS: str = r###"
   (let [xs (first more)]
     (cond (nil? more) (map-indexed-step' f)
           (bloonk.data/is_lazy xs) (map f (range) xs)
-          :else (let [all (vec xs)] (map (fn [i] (f i (get all i))) (range (count all)))))))
+          :else (bloonk.data/indexed f (vec xs)))))
 
 (defn keep [f & more] (if more (filter some? (map f (first more))) (comp (map-step' f) (filter-step' some?))))
 (defn keep-indexed [f & more]
@@ -2255,6 +2257,7 @@ priv fn traffic_form(mut s: Scope, at: Pos, name: str, items: Vec<Form>) -> Form
     let once: Vec<Form> = []
     let given = items.clone()
     if name.starts_with("pipeline") { given[3] = steps_once(mut s, items[3], mut once) }
+    if name == "pub" && head_name(items[2]) == "fn" && items[2].kind is .List(parts) { refuse_contracts(parts)? }
     if name == "pub" && !(items[2].kind is .Sym(_) | .Key(_)) && one_param(items[2]) is .None { given[2] = named_once(mut s, items[2], mut once) }
     given.push(Form { at, kind: .Vector(move once) })
     let form = filled(mut s, mut made, at, given, read(code.replace("GO", "${ASYNC}/go"))?[0])?
@@ -2894,8 +2897,8 @@ priv fn check_size(mut x: Expander, f: Form) fails { Error } {
     let copied = match head_name(f) { "as->" if items.len() > 2 => form_text(items[2]).len(), "condp" if items.len() > 1 => form_text(items[1]).len(), _ => 0 }
     for i in 0..items.len() {
         let n = if i == 0 { items.len() } else if items[i].kind is .Vector(xs) { xs.len() } else { 0 }
-        // The reader refuses what these two make from more parts, but only after much work.
-        let most: u64 = if i < 2 && (head_name(f) == "for" || head_name(f) == "condp") { 240 } else { MAX_PARTS }
+        // The reader refuses what these make from more parts, but only after much work.
+        let most: u64 = if i < 2 && (head_name(f) == "for" || head_name(f) == "condp") || i == 1 && head_name(f) == "doseq" { 240 } else { MAX_PARTS }
         if n > most { fail problem(f.at, "this `${head_name(f)}` has more than ${most} parts, which is too many for a sandbox") }
     }
     if size + copied * items.len() > left { fail problem(f.at, TOO_MANY) }
@@ -3331,7 +3334,10 @@ priv fn kept_node(mut s: Scope, mut bindings: Vec<Binding>, init: Node, ty: Opti
 
 /// `f` when its code can go into the loop, or else a name for its value, which is made once.
 priv fn ready_code(mut s: Scope, mut bindings: Vec<Binding>, f: Form) -> Form fails { Error } {
-    if is_inline(f) && !(f.kind is .List(xs) && xs.len() > 2 && xs[2].kind is .Key(_)) { return f.clone() }
+    if is_inline(f) && !(f.kind is .List(xs) && xs.len() > 2 && xs[2].kind is .Key(_)) {
+        if f.kind is .List(xs) { refuse_contracts(xs)? }
+        return f.clone()
+    }
     kept_form(mut s, mut bindings, f, if f.kind is .Map(_) | .Vector(_) { .Some(VAL) } else { .None })?
 }
 
@@ -3379,6 +3385,7 @@ priv fn adds_of(mut s: Scope, mut bindings: Vec<Binding>, f: Form) -> Adds fails
         return Adds { f: .Some(each), end: if xs.len() == 3 { .Some(ready_code(mut s, mut bindings, xs[2])?) } else { .None } }
     }
     if f.kind is .List(xs) && head_name(f) == "fn" && !(xs.len() > 1 && xs[1].kind is .Sym(_)) {
+        refuse_contracts(xs)?
         let lists = param_lists(f.at, xs)
         let ways = [list_with(lists, n)? for n in 1..3u64]
         if ways[0] is .None && lists.all({ l => (try count_params(l)).ok() is .Some((_, false)) }) { fail problem(f.at, why) }
@@ -4200,8 +4207,7 @@ priv fn symbols_in(f: Form) -> Vec<str> {
 priv fn analyze_lambda(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
     if items.len() < 2 { fail problem(at, "`fn` needs its parameters in `[ ]`") }
     let named: u64 = if items[1].kind is .Sym(_) { 2 } else { 1 }
-    refuse_contract(items, named, "a `fn`", "use `defn`")?
-    for l in lists_of(items, named) { if l.kind is .List(xs) { refuse_contract(xs, 0, "a `fn`", "use `defn`")? } }
+    refuse_contracts(items)?
     let items = one_list(mut s, at, items, named, if items[1].kind is .Sym(name) { name } else { "" })?
     if items[1].kind is .Sym(name) {
         // `(fn again [n] .. (again 1))`
@@ -4259,6 +4265,13 @@ priv fn refuse_contract(items: Vec<Form>, from: u64, what: str, way: str) fails 
     for k in 0..options.len() / 2 {
         if options[k * 2].kind is .Key(word) && (word == "pre" || word == "post") { fail problem(items[i].at, "${what} cannot have `:${word}`: ${way}") }
     }
+}
+
+/// The same for each list of parameters in `(fn name ([x] ..) ..)`.
+priv fn refuse_contracts(items: Vec<Form>) fails { Error } {
+    let named: u64 = if items.len() > 1 && items[1].kind is .Sym(_) { 2 } else { 1 }
+    refuse_contract(items, named, "a `fn`", "use `defn`")?
+    for l in lists_of(items, named) { if l.kind is .List(xs) { refuse_contract(xs, 0, "a `fn`", "use `defn`")? } }
 }
 
 /// For the values of a REPL, see `repl.blood`.
@@ -6321,6 +6334,8 @@ priv fn with_full_names(f: Form, at: Pos, head: Head, tops: Vec<str>) -> Form {
     if is_quoted(f) { return Form { at, kind: f.kind.clone() } }
     match f.kind {
         .Sym(name) => {
+            // The macros write these, and each file knows them.
+            if name.starts_with(CLOJURE) || name.starts_with("bloonk.data/") { return sym(at, name) }
             // A name of a library stays one: only `clojure.string/trim` works in each way to run code.
             let full = if tops.contains(name[..name.find("/") ?? name.len()]) { "${head.path}.${name}" } else { value_name(referred(head.aliases, name) ?? if name.contains("/") { unalias(head.aliases, name) } else { name.clone() }) }
             sym(at, full)
@@ -6811,6 +6826,8 @@ priv fn lowered(mut g: Program, mut s: Scope, f: Form) -> Form fails { Error } {
     match f.kind {
         .List(items) => {
             let head = head_name(f)
+            // Also in what a macro of the user made.
+            if head == CODE { fail problem(f.at, "names that start with `bloonk-` are kept for the compiler") }
             if head == "fn" {
                 let own: str = if items[1].kind is .Sym(name) { name.clone() } else { "" }
                 let from: u64 = if own.is_empty() { 1 } else { 2 }
@@ -7197,7 +7214,10 @@ priv fn check_match(f: Form) fails { Error } {
     match f.kind {
         .Sym(name) => if !is_type_path(name) { check_new_name(f)? },
         .List(xs) if !head_name(f).starts_with("unquote") && !is_quoted(f) => { for i in 1..xs.len() { check_match(xs[i])? } },
-        .Vector(xs) | .Map(xs) => { for x in xs { check_match(x)? } },
+        .Vector(xs) => { for x in xs { check_match(x)? } },
+        .Map(xs) => { for i in 0..xs.len() {
+            if i % 2 == 1 && xs[i - 1].kind is .Key(k) && k == "keys" && xs[i].kind is .Vector(names) { for x in names { check_key_name(x, true)? } } else { check_match(xs[i])? }
+        } },
         _ => (),
     }
 }
@@ -7244,11 +7264,11 @@ priv fn check_new_name(f: Form) fails { Error } {
     }
 }
 
-/// With `#`, a name in `:keys` would look for another key.
-priv fn check_key_name(f: Form) fails { Error } {
+/// With `#`, a name in `:keys` would look for another key. In a `match`, the key stands before the name.
+priv fn check_key_name(f: Form, in_match: bool = false) fails { Error } {
     if f.kind is .Sym(name) && name != "_" {
         let key = if name.ends_with("#") { name[..name.len() - 1].clone() } else { name.clone() }
-        fail problem(f.at, "a name that a macro makes must end with `#`, such as `{${key}# :${key}}` for this key: a plain `${key}` could hide a name of the user. If the user must see it, write `~'${key}`")
+        fail problem(f.at, "a name that a macro makes must end with `#`, such as `{${if in_match { ":${key} ${key}#" } else { "${key}# :${key}" }}}` for this key: a plain `${key}` could hide a name of the user. If the user must see it, write `~'${key}`")
     }
 }
 

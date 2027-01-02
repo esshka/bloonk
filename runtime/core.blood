@@ -60,13 +60,8 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
         },
         // The work of `group-by`, with the keys of all items.
         "grouped'" if n == 2 => {
-            let ks = items(args[0])?
-            let xs = items(args[1])?
-            let out: Dict<Vec<Val>> = Dict.new()
-            for i in 0..std.num.min(ks.len(), xs.len()) {
-                if place_of(out, ks[i]) is .Some(at) { out.values[at].push(xs[i].clone()) } else { let _ = out.insert(ks[i].clone(), [xs[i].clone()]) }
-            }
-            table_with(out)
+            // Lent, because a copy of two long lists would cost much of the time.
+            if args[0] is .List(ks) | .Vector(ks) && args[1] is .List(xs) | .Vector(xs) { grouped(ks, xs) } else { grouped(items(args[0])?, items(args[1])?) }
         },
         "zipmap" if n == 2 => {
             let ks = items(args[0])?
@@ -238,10 +233,13 @@ priv fn is_nan(v: Val) -> bool { v is .Float(x) && x.is_nan() }
 
 priv fn amount(v: Val) -> u64 fails { Bad } { whole(v, 1, std.i64.MAX)?.to_u64() }
 
-priv fn table_with(entries: Dict<Vec<Val>>) -> Val {
-    let out: Dict<Val> = Dict.new()
-    for (k, xs) in entries.entries() { let _ = out.insert(k.clone(), .Vector(xs.clone())) }
-    .Map(move out)
+priv fn grouped(ks: [Val], xs: [Val]) -> Val {
+    let out: Dict<Vec<Val>> = Dict.new()
+    for i in 0..std.num.min(ks.len(), xs.len()) {
+        if place_of(out, ks[i]) is .Some(at) { out.values[at].push(xs[i].clone()) } else { let _ = out.insert(ks[i].clone(), [xs[i].clone()]) }
+    }
+    let Dict { keys, values, hashes, slots, sorted } = move out
+    .Map(Dict { keys: move keys, values: [.Vector(move x) for x in move values], hashes: move hashes, slots: move slots, sorted: move sorted })
 }
 
 /// Items `from..to` as a vector. A place outside of `v` is no mistake.
