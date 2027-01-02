@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.37.0] - 2027-01-02
+
 ### Changed
 
 - In a `sandbox`, a function of your program such as `(partial nth (range))` is a failure when the code calls it: `this sequence has no end`. Before, `(partial reduce + 0 (range))` ran for ever, and `:steps` did not stop it. A shorter lazy sequence becomes a list. Write `(fn [i] (nth (range) i))` when your clause must do this work.
@@ -682,7 +684,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/esshka/bloonk/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/esshka/bloonk/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/esshka/bloonk/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/esshka/bloonk/compare/v0.33.0...v0.34.0
