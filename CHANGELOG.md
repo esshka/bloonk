@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.36.0] - 2027-01-02
+
 ### Security
 
 - A short text in a `sandbox` cannot stop, block or fill the program around it any more. Each of these could do it: a `loop` with one name two times, `(bloonk.data/pull)`, `(Thread/sleep)` with no value, `(format "%é" 1)`, a `perform` with too few values, a very long pattern, `loop` in `loop`, `finally` in `finally`, macros that make much code, transducers with some hundred steps, and a `range` whose step is too small for its numbers.
@@ -649,7 +651,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/esshka/bloonk/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/esshka/bloonk/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/esshka/bloonk/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/esshka/bloonk/compare/v0.32.0...v0.33.0
