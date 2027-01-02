@@ -1,0 +1,80 @@
+/// `let` and `loop`.
+namespace bloonk
+
+/// The names in `{:keys [a b]}`, or nothing for a plain name.
+priv fn binding_keys(f: Form) -> Vec<str> fails { Error } {
+    if f.kind is .Sym(_) { return [] }
+    if f.kind is .Map(entries) && entries.len() == 2 && entries[0].kind is .Key(k) && k == "keys"
+        && entries[1].kind is .Vector(xs)
+    {
+        let out: Vec<str> = []
+        for x in xs {
+            let .Sym(name) = x.kind else { fail problem(x.at, "a field must be a name") }
+            if name == "_" || out.contains(name) { fail problem(x.at, "this field name cannot be here") }
+            out.push(name.clone())
+        }
+        if !out.is_empty() { return out }
+    }
+    fail problem(f.at, "a binding starts with a name, `[a b]`, `{a :a}` or `{:keys [a b]}`")
+}
+
+priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail: bool) -> Expr fails { Error } {
+    let form: str = if is_loop { "loop" } else { "let" }
+    if items.len() < 2 { fail problem(at, "`${form}` needs bindings in `[ ]`") }
+    let .Vector(all) = items[1].kind else { fail problem(items[1].at, "`${form}` needs bindings in `[ ]`") }
+    let xs = if is_loop { all.clone() } else { open_bindings(mut s, all)? }
+    let kept = s.locals.len()
+    let bindings: Vec<Binding> = []
+    // `[a a, b :- T b]` for `[a 1, b :- T (f a)]`
+    let same: Vec<Binding> = []
+    let i: u64 = 0
+    while i < xs.len() {
+        let name_at = xs[i].at
+        if is_loop && xs[i].kind is .Vector(_) { fail problem(name_at, "`[a b]` works only in `let` and in parameters") }
+        let keys = binding_keys(xs[i])?
+        if is_loop && !keys.is_empty() { fail problem(name_at, "`{:keys ..}` works only in `let`") }
+        let name: str = if xs[i].kind is .Sym(n) { n.clone() } else { "" }
+        let ty: Option<str> = .None
+        i += 1
+        if i + 1 < xs.len() && xs[i].kind is .Key(k) && k == "-" {
+            ty = .Some(type_name(s.aliases, xs[i + 1])?)
+            i += 2
+        }
+        if i >= xs.len() { fail problem(name_at, "this binding has no value") }
+        let init = node(mut s, xs[i], false)?
+        i += 1
+        let outs = [bind(mut s, k, name_at)? for k in keys]
+        let out: str = if !keys.is_empty() { "" } else if is_loop { bind_again(mut s, name, name_at, bindings)? } else { bind(mut s, name, name_at)? }
+        if is_loop { same.push(Binding { at: name_at, name: out.clone(), keys: [], labels: [], ty: ty.clone(), is_guess: ty is .None, init: name_node(name_at, out) }) }
+        let is_guess = ty is .None
+        if is_guess { ty = literal_type(init) }
+        if is_guess && gives_no_type(init) { ty = .Some(VAL); is_guess = false }
+        bindings.push(Binding { at: name_at, name: move out, keys: move outs, labels: move keys, ty: move ty, is_guess, init: move init })
+    }
+    let target = s.target
+    let in_loop = s.in_loop
+    if is_loop {
+        s.target = .Some(bindings.len())
+        s.in_loop = true
+    }
+    let body = sequence(mut s, at, items, 2, tail || is_loop)?
+    s.target = target
+    s.in_loop = in_loop
+    s.locals.truncate(kept)
+    if !is_loop { return .Let { bindings: move bindings, body: move body } }
+    let earlier: Vec<str> = []
+    for b in bindings {
+        // Blood does not let a later binding use an earlier one. Then a `let` around the loop has the values.
+        if free(b.init).any({ x => earlier.contains(x) }) { return .Let { bindings: bindings.clone(), body: Node { at, expr: .Loop { bindings: move same, body: move body } } } }
+        earlier.push(b.name.clone())
+    }
+    .Loop { bindings: move bindings, body: move body }
+}
+
+/// A local of a `loop`. In Blood, each one needs a name of its own, but `recur` gives a value to `_` and to a hidden one too.
+priv fn bind_again(mut s: Scope, name: str, at: Pos, others: Vec<Binding>) -> str fails { Error } {
+    if name == "_" { s.locals.push(Bound { name: "_", out: "_" }) } else { let _ = bind(mut s, name, at)? }
+    let last = s.locals.len() - 1
+    if name == "_" || others.any({ b => b.name == s.locals[last].out }) { s.locals[last].out = new_part(mut s) }
+    s.locals[last].out.clone()
+}

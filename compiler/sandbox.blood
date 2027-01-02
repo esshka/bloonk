@@ -1,0 +1,116 @@
+/// `(sandbox code {:steps 10000} (:read [path] ..) ..)`: runs the text `code`, and each clause is the answer to an effect.
+/// `guest.blood` has the part that runs in the user's program.
+namespace bloonk
+
+/// The values of an effect, as a form and in Blood.
+priv const ARGS: str = "bloonk-args"
+priv const ARGS_OUT: str = "bloonk_args"
+priv const USUAL_STEPS: str = "10000000"
+
+/// `from` of the node has the code, the steps, and then the name and the number of values of each arm.
+priv fn sandbox_form(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
+    let shape = "write this as `(sandbox code {:steps 10000} (:name [value] ..) ..)`"
+    if items.len() < 2 { fail problem(at, shape) }
+    let from = [node(mut s, items[1], false)?].to_vec()
+    let has_options = items.len() > 2 && items[2].kind is .Map(_)
+    let steps = Node { at, expr: .Int(USUAL_STEPS.clone()) }
+    if has_options && items[2].kind is .Map(options) {
+        if options.len() != 2 || !(options[0].kind is .Key(k) && k == "steps") { fail problem(items[2].at, "the only option here is `:steps`, which is the most steps that the code can have") }
+        steps = node(mut s, options[1], false)?
+    }
+    from.push(steps)
+    let arms: Vec<Node> = []
+    let first: u64 = if has_options { 3 } else { 2 }
+    for i in first..items.len() {
+        let (name, params) = clause_of(items[i], shape)?
+        for n in from { if n.expr is .Text(other) && other == name { fail problem(items[i].at, "`:${name}` is here twice") } }
+        if params.any({ p => is_sym(p, "&") }) { fail problem(items[i].at, "an effect has a fixed number of values, so `&` cannot be here") }
+        let bindings: Vec<Form> = []
+        let count: u64 = 0
+        let k: u64 = 0
+        while k < params.len() {
+            bindings.push(params[k].clone())
+            let ty = type_at(params, k + 1)
+            for x in ty { bindings.push(x.clone()) }
+            k += 1 + ty.len()
+            bindings.push(list(params[k - 1].at, [sym(at, "bloonk.data/at"), sym(at, ARGS), Form { at, kind: .Int("${count}") }]))
+            count += 1
+        }
+        let .List(xs) = items[i].kind else { continue }
+        let body = [sym(items[i].at, "let"), Form { at: xs[1].at, kind: .Vector(bindings) }].to_vec()
+        for j in 2..xs.len() { body.push(xs[j].clone()) }
+        let kept = s.locals.len()
+        s.locals.push(Bound { name: ARGS, out: ARGS_OUT })
+        let code = list(items[i].at, body)
+        arms.push(inner_frame(mut s, { mut s => try node(mut s, code, false) })?)
+        s.locals.truncate(kept)
+        from.push(Node { at, expr: .Text(name) })
+        from.push(Node { at, expr: .Int("${count}") })
+    }
+    .Tasks { word: "sandbox", item: ARGS_OUT, from: move from, arms: move arms }
+}
+
+priv fn own_sandbox(mut a: Adapter, at: Pos, from: Vec<Node>, arms: Vec<Node>, ty: Option<str>, end: Want, live: Vec<str>) -> Node {
+    let used = join_names(live, without_all(free_all(arms), [ARGS_OUT]))
+    let effects: Vec<str> = []
+    let answers: Vec<str> = []
+    for i in 0..arms.len() {
+        if from[2 + i * 2].expr is .Text(name) && from[3 + i * 2].expr is .Int(count) {
+            effects.push("(${quoted(name)}, ${count})")
+            answers.push("    ${quoted(name)} => ${own_answer(mut a, arms[i])},")
+        }
+    }
+    answers.push("    _ => .Err(bloonk.data.bad(\"there is no such effect\")),")
+    a.fails = join_names(a.fails, [BAD])
+    let names = [fresh(mut a, "v") for _ in 0..3u64]
+    let run = "${RUN_GUEST}(${names[0]}, ${names[1]}, [${std.text.join(effects, ", ")}], { bloonk_name, _, ${ARGS_OUT} => match bloonk_name {\n${std.text.join(answers, "\n")}\n} })?"
+    let steps = own_slot(mut a, from[1], .Some("i64"), .Keep, join_names(used, free(from[0])))
+    let code = own_slot(mut a, from[0], .Some("str"), .Keep, used)
+    let bindings: Vec<Binding> = [binding(at, names[1], .Some("i64"), steps), binding(at, names[0], .Some("str"), code), binding(at, names[2], .Some(VAL), Node { at, expr: .Code(run) })]
+    Node { at, expr: with_results(mut a, at, bindings, [(names[2].clone(), VAL.clone())], name_node(at, names[2]), ty, end, live) }
+}
+
+priv const RUN_GUEST: str = "bloonk.run_guest"
+
+/// Makes a function from the code of one clause, and gives its call. A failure goes to the code in the sandbox, and not up.
+priv fn own_answer(mut a: Adapter, body: Node) -> str {
+    let at = body.at
+    let params = [Param { at, name: ARGS_OUT, ty: "Vec<${VAL}>", mode: .Borrow }].to_vec()
+    for x in free(body) {
+        if x == ARGS_OUT { continue }
+        let .Some(l) = find_local_type(a, x) else { continue }
+        let known = complete(l.ty)
+        if known is .None { fault(mut a, at, "Bloonk does not know the type of `${x}`, which this answer uses: bind it with `let [${x} :- the-type ..]`") }
+        let full = bare(known ?? VAL)
+        check_closed(mut a, at, full, "an answer of a `sandbox`")
+        params.push(Param { at, name: x.clone(), ty: full, mode: .Borrow })
+    }
+    let before = a.fails.clone()
+    let done = a.done.len()
+    let lifted = a.lifted.len()
+    let name = fresh(mut a, "answer")
+    let failures = answer_function(mut a, name, params, body)
+    if failures.any({ f => f != BAD }) {
+        // The code in a sandbox knows only one kind of failure.
+        a.done.truncate(done)
+        a.lifted.truncate(lifted)
+        let e = "bloonk_e"
+        let same = Catch { at, path: "", name: e, keys: [], body: Node { at, expr: .Fail(name_node(at, e)) } }
+        failures = answer_function(mut a, name, params, Node { at, expr: .Try { body: body.clone(), catches: [move same] } })
+    }
+    a.fails = before
+    let run = "${name}(${std.text.join([p.name.clone() for p in params], ", ")})"
+    if failures.is_empty() { ".Ok(${run})" } else { "try ${run}" }
+}
+
+/// Gives how the function can fail.
+priv fn answer_function(mut a: Adapter, name: str, params: Vec<Param>, code: Node) -> Vec<str> {
+    let around = go_inside(mut a, [Local { name: p.name.clone(), is_borrowed: true, can_change: false, ty: .Some(p.ty.clone()) } for p in params])
+    let body = own_slot(mut a, code, .Some(VAL), .Keep, [])
+    let (needs, failures) = go_back(mut a, move around)
+    a.done.push(.Fn(Defn { at: code.at, name: name.clone(), doc: "", types: [], params: params.clone(), returns: VAL, needs: move needs, fails: failures.clone(), pre: [], post: [], body: move body }))
+    failures
+}
+
+/// True for a clause of a `sandbox` that can start tasks. The layer of a service can do that too, and nobody knows it here.
+priv fn starts_tasks_in_clause(d: Defn) -> bool { d.name.starts_with("bloonk_answer_") && d.needs.any({ n => n == TASKS || !n.starts_with("std.") }) }

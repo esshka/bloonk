@@ -1,0 +1,232 @@
+/// How Bloonk names are spelled in Blood.
+namespace bloonk
+
+/// The code of a REPL line is a function with this name, as a form and in Blood.
+priv const LINE: str = "bloonk-line"
+priv const LINE_OUT: str = "bloonk_line"
+/// `(bloonk-value x)` or `(bloonk-value x :- T)` stands for the value that an earlier `(def x ..)` made.
+priv const VALUE: str = "bloonk-value"
+/// The function that gives the table of a REPL, as a form and in Blood.
+priv const NAMES: str = "bloonk-names"
+priv const NAMES_OUT: str = "bloonk_names"
+/// The function that gives all macros by name. `core/macros.blood` has it too.
+priv const TABLE: str = "bloonk-table"
+
+priv fn is_form(name: str) -> bool {
+    match name {
+        "ns" | "defn" | "defmulti" | "defmethod" | "deftest" | "if" | "do" | "let" | "loop" | "recur" | "?" | "is" | "&" => true,
+        "if-let" | "defmacro" | "quote" | "unquote" | "unquote-splicing" => true,
+        "mut" | "match" | "fn" | "defstruct" | "defenum" | "deftype" | "defproperty" | "defmodel" => true,
+        "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" | "instance?" | "satisfies?" | "deftrait" => true,
+        "defservice" | "deflayer" | "provide" | "defer" | "errdefer" | "try" | "catch" | "finally" => true,
+        _ => is_core_macro(name),
+    }
+}
+
+/// True for a function of `core/functions.bloonk` that only this file calls. The code from `ask_function` calls the ones with `bloonk-`,
+/// a name that no function of the user has.
+priv fn is_hidden(name: str) -> bool { name.ends_with("'") && !name.starts_with("bloonk-") }
+
+/// `clojure.core/conj` is the built-in `conj`, also where the user has one. The macros of Bloonk and the patterns write it.
+priv const CLOJURE: str = "clojure.core/"
+
+priv fn without_home(name: str) -> str { if name.starts_with(CLOJURE) { name[CLOJURE.len()..].clone() } else { name.clone() } }
+
+/// The macros of `core/macros.bloonk`.
+priv fn is_core_macro(name: str) -> bool {
+    match name {
+        "when" | "when-not" | "if-not" | "when-let" | "if-some" | "when-some" | "cond" | "condp" | "case" | "for" | "doseq" | "dotimes" | "comment" | "doto" | "letfn" | "lazy-seq" | "lazy-cat" => true,
+        "->" | "->>" | "as->" | "some->" | "some->>" | "cond->" | "cond->>" => true,
+        _ => false,
+    }
+}
+
+/// `t` for `std.text` from `[std.text :as t]`, or with `is_name` the name itself from `:refer [trim]`.
+priv struct Alias {
+    name: str
+    out: str
+    is_name: bool
+}
+
+/// The full path of a name from `:refer`.
+priv fn referred(aliases: Vec<Alias>, name: str) -> Option<str> {
+    for a in aliases {
+        if a.is_name && a.name == name { return .Some(a.out.clone()) }
+    }
+    .None
+}
+
+/// `(Vec i64)` is `Vec<i64>`; `unit` is `()`.
+priv fn type_name(aliases: Vec<Alias>, f: Form) -> str fails { Error } {
+    match f.kind {
+        .Sym(name) => {
+            if name == "unit" { return UNIT }
+            // The parts that come from an alias are in Blood's spelling already.
+            let parts = [if p.starts_with("r#") { p.clone() } else { (try munge(p, f.at)).ok() ?? "" } for p in unalias(aliases, name).split(".")]
+            if parts.any({ p => p.is_empty() }) { fail problem(f.at, "`${name}` is not a type name") }
+            std.text.join(parts, ".")
+        },
+        .List(parts) => {
+            if parts.len() < 2 { fail problem(f.at, "write a type with parts like this: `(Vec i64)`") }
+            let args: Vec<str> = []
+            for i in 1..parts.len() { args.push(type_name(aliases, parts[i])?) }
+            "${type_name(aliases, parts[0])?}<${std.text.join(args, ", ")}>"
+        },
+        _ => fail problem(f.at, "this is not a type"),
+    }
+}
+
+priv fn is_word(b: u8) -> bool {
+    b == '_' || is_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+/// Clojure's own spelling for signs, and `r#` for Blood's words.
+priv fn munge(name: str, at: Pos) -> str fails { Error } {
+    // `_` alone is no name in Blood.
+    if name == "-" { return "_MINUS_" }
+    let out = ""
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        out.push(match b {
+            '-' => "_",
+            '?' => "_QMARK_",
+            '!' => "_BANG_",
+            '*' => "_STAR_",
+            '+' => "_PLUS_",
+            '=' => "_EQ_",
+            '<' => "_LT_",
+            '>' => "_GT_",
+            '%' => "_PERCENT_",
+            '\'' => "_SINGLEQUOTE_",
+            '/' => "_SLASH_",
+            _ if is_word(b) => name[i..i + 1],
+            _ => fail problem(at, "`${name}` has a character that a name cannot have"),
+        })
+    }
+    if is_blood_word(out) { "r#${out}" } else { out }
+}
+
+/// The spelling of a new local. `std` and `bloonk` would hide the code that Bloonk itself calls, and a name in `roots` the files
+/// that the code around it calls.
+priv fn local_name(name: str, roots: Vec<str>, at: Pos) -> str fails { Error } {
+    if name == "bloonk" { fail problem(at, "the name `bloonk` is kept for the compiler: use a different name") }
+    let out = binder(name, at)?
+    if out == "std" || roots.contains(out) { "${LOCAL}${out.replace("r#", "")}" } else { out }
+}
+
+priv const LOCAL: str = "_LOCAL_"
+
+/// Adds the first part of each path in `f`: `user` for `user.db/find`, and for `find` from a `:refer`.
+priv fn note_roots(aliases: Vec<Alias>, f: Form, mut out: Vec<str>) {
+    match f.kind {
+        .Sym(name) => {
+            let start = name[..name.find("/") ?? name.len()]
+            let is_short = start.len() < name.len()
+            if !aliases.any({ a => a.name == start && (a.is_name || is_short) }) && !(is_short && start.contains(".")) { return }
+            let full = plain_path(aliases, name)
+            let first = full[..full.find(".") ?? full.len()]
+            let root = if first.starts_with("r#") { first.clone() } else { (try munge(first, f.at)).ok() ?? "" }
+            if !out.contains(root) { out.push(move root) }
+        },
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { note_roots(aliases, x, mut out) } },
+        _ => (),
+    }
+}
+
+/// The field that a local from `{:keys [..]}` comes from.
+priv fn field_of(local: str) -> str {
+    if !local.starts_with(LOCAL) { return local.clone() }
+    let name = local[LOCAL.len()..]
+    if is_blood_word(name) { "r#${name}" } else { name.clone() }
+}
+
+/// `name, std: _LOCAL_std`
+priv fn key_fields(keys: Vec<str>) -> str { std.text.join([if field_of(k) == k { k.clone() } else { "${field_of(k)}: ${k}" } for k in keys], ", ") }
+
+priv fn is_blood_word(s: str) -> bool {
+    match s {
+        "namespace" | "priv" | "pub" | "fn" | "struct" | "enum" | "const" | "test" | "requires" | "ensures" => true,
+        "view" | "mut" | "move" | "let" | "if" | "else" | "match" | "loop" | "for" | "recur" | "continue" => true,
+        "while" | "return" | "break" | "region" | "self" | "Self" | "assert" | "fail" | "try" | "provide" => true,
+        "scope" | "fork" | "all" | "race" | "race_ok" | "quote" | "with_timeout" | "is" | "as" | "in" => true,
+        "where" | "from" | "needs" | "fails" | "catch" | "extern" | "service" | "layer" | "bundle" => true,
+        "default" | "trait" | "impl" | "type" | "linear" | "defer" | "errdefer" | "copy" | "shareable" => true,
+        "prop" | "dyn" | "buf" | "simd" | "true" | "false" => true,
+        _ => false,
+    }
+}
+
+/// `demo.tools/read-all` is `demo.tools.read_all`.
+priv fn path(name: str, at: Pos) -> str fails { Error } {
+    let parts: Vec<str> = []
+    for part in name.replace("/", ".").split(".") {
+        if part.is_empty() { fail problem(at, "`${name}` is not a full path") }
+        // A part from an alias is in Blood's spelling already.
+        parts.push(if part.starts_with("r#") { part.clone() } else { munge(part, at)? })
+    }
+    std.text.join(parts, ".")
+}
+
+/// `t/trim` is `std.text.trim` when the file has `[std.text :as t]`.
+priv fn plain_path(aliases: Vec<Alias>, name: str) -> str {
+    let slash = name.find("/") ?? name.len()
+    let out = name.replace("/", ".")
+    let rest = out[std.num.min(slash, out.len())..].clone()
+    for a in aliases {
+        if a.is_name && a.name == name[..slash] { out = "${a.out}${rest}" }
+        if !a.is_name && a.name == name[..slash] && slash < name.len() { out = "${a.out}${rest}" }
+    }
+    out
+}
+
+/// The same with the names that the runtime gives to Clojure's functions.
+priv fn unalias(aliases: Vec<Alias>, name: str) -> str {
+    let out = plain_path(aliases, name)
+    if out == "Val" || out.starts_with("Val.") { return "bloonk.data.${out}" }
+    if out == "Chan" && aliases.any({ a => a.out.starts_with(ASYNC) }) { return CHAN.clone() }
+    if out == "Thread.sleep" { return "bloonk.data.sleep" }
+    library_home(out)
+}
+
+priv const STRING: str = "clojure.string."
+priv const STRING_HOME: str = "bloonk.data.string_"
+
+/// The type of a value that is known only at run time, and the failure when it does not fit.
+pub const VAL: str = "bloonk.data.Val"
+pub const BAD: str = "bloonk.data.Bad"
+
+/// Types and variants start with a capital letter, functions and values do not.
+priv fn is_upper(name: str) -> bool { !name.is_empty() && name.byte(0) >= 'A' && name.byte(0) <= 'Z' }
+
+/// `User`, `host.User` and `Shape/Circle`, but not `std.text.trim`.
+priv fn is_type_path(name: str) -> bool {
+    let parts = name.replace("/", ".").split(".")
+    is_upper(parts[parts.len() - 1])
+}
+
+/// `T`, or `(T std.Ord)`.
+priv fn type_param(aliases: Vec<Alias>, f: Form) -> TypeParam fails { Error } {
+    if f.kind is .Sym(name) && is_upper(name) { return TypeParam { name: type_name(aliases, f)?, bounds: [] } }
+    if f.kind is .List(parts) && parts.len() > 1 && parts[0].kind is .Sym(name) && is_upper(name) {
+        let bounds: Vec<str> = []
+        for i in 1..parts.len() { bounds.push(type_name(aliases, parts[i])?) }
+        return TypeParam { name: type_name(aliases, parts[0])?, bounds: move bounds }
+    }
+    fail problem(f.at, "write a type parameter as `T` or `(T std.Ord)`")
+}
+
+/// The names that a file defines.
+priv fn top_names(forms: Vec<Form>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in forms {
+        if head_name(f).starts_with("def") && f.kind is .List(items) && items.len() > 1 && items[1].kind is .Sym(name) {
+            out.push(name.clone())
+            if head_name(f) == "defrecord" { out.append_move(["->${name}", "map->${name}"].to_vec()) }
+            if head_name(f) == "defprotocol" || head_name(f) == "deftrait" { for x in items { if !head_name(x).is_empty() { out.push(head_name(x)) } } }
+        }
+    }
+    out
+}
+
+/// True when the code in `forms` has no function with this name.
+priv fn is_free_word(forms: Vec<Form>, word: str) -> bool fails { Error } { !top_names(forms).contains(word) && referred(read_head(forms)?.aliases, word) is .None }

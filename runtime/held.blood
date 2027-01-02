@@ -1,0 +1,204 @@
+/// A value in a ref. Its collections are numbers of nodes in the heap, so a copy is cheap.
+namespace bloonk.data
+
+/// Only for a transaction: `take_out` makes normal data from it. As in an atom, it cannot be a function.
+pub enum Held {
+    Nil,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(str),
+    Key(str),
+    Sym(str),
+    /// The first item is the last one of the tree, because `conj` adds at the front.
+    List(Trie),
+    Vector(Trie),
+    Set(Table),
+    Map(Table),
+    Record(str, Table),
+    /// From `reify`. It has no keys, so all that works on a map refuses it.
+    Reified(str, Table),
+}
+
+priv fn put_in(mut h: Heap, v: Val, depth: u64 = 0) -> Held fails { Bad } {
+    if depth > MOST_LEVELS { fail bad(TOO_DEEP) }
+    match v {
+        .Nil => Held.Nil,
+        .Bool(x) => Held.Bool(x),
+        .Int(x) => Held.Int(x),
+        .Float(x) => Held.Float(x),
+        .Text(x) => Held.Text(x.clone()),
+        .Key(x) => Held.Key(x.clone()),
+        .Sym(x) => Held.Sym(x.clone()),
+        .List(xs) => {
+            let p = no_items()
+            for i in 0..xs.len() {
+                let x = put_in(mut h, xs[xs.len() - 1 - i], depth + 1)?
+                p = push_item(mut h, p, move x)
+            }
+            Held.List(p)
+        },
+        .Vector(xs) => {
+            let p = no_items()
+            for x in xs {
+                let y = put_in(mut h, x, depth + 1)?
+                p = push_item(mut h, p, move y)
+            }
+            Held.Vector(p)
+        },
+        .Set(xs) => {
+            let entries: Vec<Vec<Held>> = [[put_in(mut h, x, depth + 1)?] for x in xs.keys_view()]
+            Held.Set(table_of(mut h, entries, xs.hashes, 1))
+        },
+        .Map(m) => Held.Map(put_entries(mut h, m, depth)?),
+        .Record(r) => Held.Record(r.view().name.clone(), put_entries(mut h, r.view().fields, depth)?),
+        .Reified(r) => Held.Reified(r.view().name.clone(), put_entries(mut h, r.view().fields, depth)?),
+        .Lazy(l) => put_in(mut h, .List(whole_list(l)?), depth)?,
+        // It has the text for the user.
+        .Fn(_) => {
+            let _ = keep(v)?
+            Held.Nil
+        },
+    }
+}
+
+priv fn put_entries(mut h: Heap, m: Dict<Val>, depth: u64) -> Table fails { Bad } {
+    let entries: Vec<Vec<Held>> = [[put_in(mut h, m.keys[i], depth + 1)?, put_in(mut h, m.values[i], depth + 1)?] for i in 0..m.len()]
+    table_of(mut h, entries, m.hashes, 2)
+}
+
+/// A table with these entries. Their keys are all different, and `hashes` has the hash of each: nested data would be slow if each
+/// level looked at all keys below it again.
+priv fn table_of(mut h: Heap, entries: Vec<Vec<Held>>, hashes: Vec<u64>, width: u64) -> Table {
+    let len = entries.len()
+    if len <= SMALL_TABLE { return Table { len, is_tree: false, node: if len == 0 { 0u64 } else { add_leaf(mut h, in_one_leaf(entries)) } } }
+    let outer = heap_enter(mut h)
+    let node = node_of(mut h, entries, hashes, [i for i in 0..len], 0, width)
+    heap_leave(mut h, outer)
+    Table { len, is_tree: true, node }
+}
+
+priv fn in_one_leaf(parts: Vec<Vec<Held>>) -> Vec<Held> {
+    let out: Vec<Held> = []
+    for x in parts { out.append_cloned(x) }
+    out
+}
+
+/// The node with the entries at `places`. Their hashes are equal below `shift`.
+priv fn node_of(mut h: Heap, entries: Vec<Vec<Held>>, hashes: Vec<u64>, places: Vec<u64>, shift: u64, width: u64) -> u64 {
+    if shift >= HASH_END {
+        let node = add_inner(mut h, [0, 0, 0])
+        for i in places { node = grow_node(mut h, node, shift, 0, entries[i].clone(), width).0 }
+        return node
+    }
+    let parts: Vec<Vec<u64>> = [[] for _ in 0..32]
+    for i in places { parts[((hashes[i] & h.hash_bits) >> shift) & 31].push(i) }
+    let node: Vec<u64> = [0, 0, 0]
+    let own: Vec<Vec<Held>> = []
+    for n in 0..32 {
+        if parts[n].len() == 1 {
+            node[NODE_DATA] = node[NODE_DATA] | 1u64 << n
+            own.push(entries[parts[n][0]].clone())
+        } else if parts[n].len() > 1 {
+            node[NODE_KIDS] = node[NODE_KIDS] | 1u64 << n
+            node.push(node_of(mut h, entries, hashes, parts[n], shift + 5, width))
+        }
+    }
+    if !own.is_empty() { node[NODE_LEAF] = add_leaf(mut h, in_one_leaf(own)) }
+    add_inner(mut h, move node)
+}
+
+priv fn take_out(h: Heap, v: Held) -> Val {
+    match v {
+        .Nil => Val.Nil,
+        .Bool(x) => Val.Bool(x),
+        .Int(x) => Val.Int(x),
+        .Float(x) => Val.Float(x),
+        .Text(x) => Val.Text(x.clone()),
+        .Key(x) => Val.Key(x.clone()),
+        .Sym(x) => Val.Sym(x.clone()),
+        .List(p) => Val.List([take_out(h, item_at(h, p, p.len - 1 - i)) for i in 0..p.len]),
+        .Vector(p) => Val.Vector([take_out(h, item_at(h, p, i)) for i in 0..p.len]),
+        .Set(t) => set_from([take_out(h, x) for x in entries(h, t, 1)]),
+        .Map(t) => table([take_out(h, x) for x in entries(h, t, 2)]),
+        .Record(name, t) | .Reified(name, t) => record_of_table(name, table([take_out(h, x) for x in entries(h, t, 2)])),
+    }
+}
+
+/// The same answers as `==` on normal data.
+priv fn is_same(h: Heap, a: Held, b: Held) -> bool {
+    match (a, b) {
+        (.Nil, .Nil) => true,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.Int(x), .Int(y)) => x == y,
+        (.Float(x), .Float(y)) => x == y,
+        (.Text(x), .Text(y)) => x == y,
+        (.Key(x), .Key(y)) => x == y,
+        (.Sym(x), .Sym(y)) => x == y,
+        (.List(x), .List(y)) | (.Vector(x), .Vector(y)) => same_items(h, x, y, false),
+        (.List(x), .Vector(y)) | (.Vector(x), .List(y)) => same_items(h, x, y, true),
+        (.Set(x), .Set(y)) => same_table(h, x, y, 1),
+        (.Map(x), .Map(y)) => same_table(h, x, y, 2),
+        (.Record(a_name, x), .Record(b_name, y)) | (.Reified(a_name, x), .Reified(b_name, y)) => a_name == b_name && same_table(h, x, y, 2),
+        _ => false,
+    }
+}
+
+priv fn same_items(h: Heap, x: Trie, y: Trie, is_turned: bool) -> bool {
+    if x.len != y.len { return false }
+    for i in 0..x.len {
+        if !is_same(h, item_at(h, x, i), item_at(h, y, if is_turned { y.len - 1 - i } else { i })) { return false }
+    }
+    true
+}
+
+priv fn same_table(h: Heap, x: Table, y: Table, width: u64) -> bool {
+    if x.len != y.len { return false }
+    let xs = entries(h, x, width)
+    for i in 0..x.len {
+        let at = i * width
+        let .Some(spot) = find_entry(h, y, xs[at], width) else { return false }
+        if width == 2 && !is_same(h, xs[at + 1], h.leaves[leaf_at(h, spot.leaf)][spot.at + 1]) { return false }
+    }
+    true
+}
+
+/// Equal values have equal hashes. It is the hash of the plain value too, because `table_of` takes that one.
+priv fn held_hash(h: Heap, v: Held) -> u64 { full_hash(h, v) & h.hash_bits }
+
+priv fn full_hash(h: Heap, v: Held) -> u64 {
+    match v {
+        .Nil => 1,
+        .Bool(x) => mix(2, x.hash()),
+        .Int(x) => mix(3, x.hash()),
+        .Float(x) => mix(4, x.hash()),
+        .Text(x) => mix(5, text_hash(x)),
+        .Key(x) => mix(6, text_hash(x)),
+        .Sym(x) => mix(7, text_hash(x)),
+        .List(p) => {
+            let out: u64 = 8
+            for i in 0..p.len { out = mix(out, full_hash(h, item_at(h, p, p.len - 1 - i))) }
+            out
+        },
+        .Vector(p) => {
+            let out: u64 = 8
+            for i in 0..p.len { out = mix(out, full_hash(h, item_at(h, p, i))) }
+            out
+        },
+        // The order of a set or a map does not matter, so neither does the order of this sum.
+        .Set(t) => {
+            let out: u64 = 9
+            for x in entries(h, t, 1) { out = std.u64.wrapping_add(out, mix(9, full_hash(h, x))) }
+            out
+        },
+        .Map(t) => table_hash(h, t),
+        .Record(name, t) | .Reified(name, t) => mix(name.hash(), table_hash(h, t)),
+    }
+}
+
+priv fn table_hash(h: Heap, t: Table) -> u64 {
+    let out: u64 = 10
+    let xs = entries(h, t, 2)
+    for i in 0..t.len { out = std.u64.wrapping_add(out, mix(full_hash(h, xs[i * 2]), full_hash(h, xs[i * 2 + 1]))) }
+    out
+}

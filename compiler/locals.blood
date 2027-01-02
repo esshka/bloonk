@@ -1,0 +1,61 @@
+/// The names of locals in a form, for code that looks for functions.
+namespace bloonk
+
+/// The names that a `let`, a `fn` or another form in `f` gives to its values. They hide functions.
+priv fn note_locals(f: Form, mut out: Vec<str>) {
+    if is_quoted(f) { return }
+    let .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) = f.kind else { return }
+    note_own_locals(f, xs, mut out)
+    for x in xs { note_locals(x, mut out) }
+}
+
+/// The same for `f` alone, which has the parts `xs`.
+priv fn note_own_locals(f: Form, xs: Vec<Form>, mut out: Vec<str>) {
+    match head_name(f) {
+        "let" | "loop" | "if-let" | "when-let" | "if-some" | "when-some" | "for" | "doseq" | "dotimes" => if xs.len() > 1 && xs[1].kind is .Vector(all) { note_pairs(all, mut out) },
+        name if name == "go-loop" || name.ends_with("/go-loop") => if xs.len() > 1 && xs[1].kind is .Vector(all) { note_pairs(all, mut out) },
+        "fn" | "defn" | "defmacro" | "defproperty" => note_params(xs, 1, mut out),
+        // The value that picks a method can be a vector too.
+        "defmethod" => note_params(xs, 3, mut out),
+        "defrecord" | "extend-type" | "extend-protocol" | "reify" | "deflayer" | "defmodel" => {
+            note_params(xs, 2, mut out)
+            for x in xs {
+                if x.kind is .List(ys) { note_params(ys, 1, mut out) }
+                if x.kind is .Map(ys) { note_pairs(ys, mut out) }
+            }
+        },
+        "handle" | "sandbox" => { for x in xs { if x.kind is .List(ys) && !ys.is_empty() && ys[0].kind is .Key(_) { note_params(ys, 1, mut out) } } },
+        "letfn" => if xs.len() > 1 && xs[1].kind is .Vector(all) {
+            for x in all {
+                let .List(ys) = x.kind else { continue }
+                if !ys.is_empty() { note_names(ys[0], mut out) }
+                note_params(ys, 1, mut out)
+            }
+        },
+        "as->" | "catch" => if xs.len() > 2 { note_names(xs[2], mut out) },
+        "match" => { for i in 1..xs.len() / 2 { note_names(xs[i * 2], mut out) } },
+        _ => (),
+    }
+}
+
+/// The names in `[a 1 b :- i64 2 :let [c 3]]`.
+priv fn note_pairs(all: Vec<Form>, mut out: Vec<str>) {
+    let pairs = without_types(all)
+    for i in 0..pairs.len() / 2 + pairs.len() % 2 {
+        note_names(pairs[i * 2], mut out)
+        if pairs[i * 2].kind is .Key(k) && k == "let" && i * 2 + 1 < pairs.len() && pairs[i * 2 + 1].kind is .Vector(more) { note_pairs(more, mut out) }
+    }
+}
+
+/// The names in the first `[a b :- i64]` of `xs`, or in each list such as `([a] a)`.
+priv fn note_params(xs: Vec<Form>, from: u64, mut out: Vec<str>) {
+    for i in from..xs.len() {
+        if xs[i].kind is .List(ys) && !ys.is_empty() && ys[0].kind is .Vector(ps) { for p in without_types(ps) { note_names(p, mut out) } }
+        if xs[i].kind is .Vector(ps) {
+            for p in without_types(ps) { note_names(p, mut out) }
+            break
+        }
+    }
+}
+
+priv fn without_types(xs: Vec<Form>) -> Vec<Form> { [xs[i].clone() for i in 0..xs.len() if type_at(xs, i).is_empty() && (i == 0 || type_at(xs, i - 1).is_empty())] }

@@ -1,0 +1,322 @@
+/// The table behind a map and a set of plain data. Its entries stay in the order in which they came.
+///
+/// Everybody can calculate keys with equal hashes, and Blood's `Map` compares each of them with all others. Here, a table with
+/// two such keys sorts its places, so a search is short for all keys. No secret is necessary, and nothing is random.
+namespace bloonk.data
+
+pub struct Dict<V> {
+    priv keys: Vec<Val>
+    priv values: Vec<V>
+    /// The hash of each key. A key that is a map or a set is never hashed again.
+    priv hashes: Vec<u64>
+    /// Places of the keys plus 1, from the low bits of the hash on. 0 is free. Empty for a small table and for a sorted one.
+    priv slots: Vec<u32>
+    /// Places of the keys in the order of `place_order`, in parts. Only a table with equal hashes has them.
+    priv sorted: Vec<Vec<u32>>
+}
+
+/// A search in so few keys needs no slots.
+priv const SMALL_DICT: u64 = 8
+/// More steps than this for one key do not come from usual data.
+priv const MOST_PROBES: u64 = 128
+/// The most places in a part of `sorted`.
+priv const PART_SIZE: u64 = 256
+
+pub fn Dict.new<V>() -> Dict<V> { Dict { keys: [], values: [], hashes: [], slots: [], sorted: [] } }
+
+pub fn Dict.len<V>(d: Dict<V>) -> u64 { d.keys.len() }
+
+pub fn Dict.keys_view<V>(d: Dict<V>) -> [Val] { d.keys.view_of() }
+
+pub fn Dict.values_view<V>(d: Dict<V>) -> [V] { d.values.view_of() }
+
+pub fn Dict.keys<V>(d: Dict<V>) -> Vec<Val> { d.keys.clone() }
+
+pub fn Dict.values<V: std.Clone>(d: Dict<V>) -> Vec<V> { d.values.clone() }
+
+pub fn Dict.entries<V: std.Clone>(d: Dict<V>) -> Vec<(Val, V)> { [(d.keys[i].clone(), d.values[i].clone()) for i in 0..d.keys.len()] }
+
+pub fn Dict.contains<V>(d: Dict<V>, k: Val) -> bool { place_of(d, k) is .Some(_) }
+
+pub fn Dict.get_cloned<V: std.Clone>(d: Dict<V>, k: Val) -> Option<V> { if place_of(d, k) is .Some(i) { .Some(d.values[i].clone()) } else { .None } }
+
+pub fn Dict.get_view<V>(d: Dict<V>, k: Val) -> Option<view V> {
+    let .Some(i) = place_of(d, k) else { return .None }
+    d.values.get_view(i)
+}
+
+/// The keys and the values, with no copy.
+priv fn split_up<V>(move d: Dict<V>) -> (Vec<Val>, Vec<V>) {
+    let Dict { keys, values, .. } = move d
+    (move keys, move values)
+}
+
+/// True when `k` is new. A key that is there already stays, and gets the new value.
+pub fn Dict.insert<V>(mut d: Dict<V>, move k: Val, move v: V) -> bool {
+    let h = std.Hash.hash(k)
+    if hashed_place(d, k, h) is .Some(i) {
+        d.values[i] = move v
+        return false
+    }
+    d.keys.push(move k)
+    d.values.push(move v)
+    d.hashes.push(h)
+    note_place(mut d, d.keys.len() - 1)
+    true
+}
+
+/// Removes `k`. The later entries keep their order.
+pub fn Dict.shift_remove<V>(mut d: Dict<V>, k: Val) -> bool {
+    let .Some(i) = place_of(d, k) else { return false }
+    drop_place(mut d, i)
+    drop_item(mut d.keys, i)
+    drop_item(mut d.values, i)
+    drop_item(mut d.hashes, i)
+    // A table that got much smaller does not keep its many slots.
+    if d.sorted.is_empty() && (d.keys.len() <= SMALL_DICT || d.slots.len() > d.keys.len() * 16) { fill_slots(mut d) }
+    true
+}
+
+/// `Vec.remove` needs twice the time when many items come later.
+priv fn drop_item<T>(mut xs: Vec<T>, i: u64) {
+    let n = xs.len()
+    let all = xs.view_of_mut()
+    all.rotate(i, i + 1, n)
+    xs.truncate(n - 1)
+}
+
+/// Takes the key at `i` out of the slots or the sorted places, where each later key moves one place down.
+/// Without later keys, the cost does not grow with the table.
+priv fn drop_place<V>(mut d: Dict<V>, i: u64) {
+    if !d.sorted.is_empty() {
+        let (part, at) = sorted_spot(d, d.keys[i], d.hashes[i])
+        let _ = try d.sorted[part].remove(at - 1)
+        if d.sorted[part].is_empty() { let _ = try d.sorted.remove(part) }
+        if i + 1 < d.keys.len() { for p in 0..d.sorted.len() { for j in 0..d.sorted[p].len() { if d.sorted[p][j].to_u64() > i { d.sorted[p][j] -= 1 } } } }
+        return
+    }
+    if d.slots.is_empty() { return }
+    let mask = d.slots.len() - 1
+    let free = slot_of(d, i)
+    let s = (free + 1) & mask
+    while d.slots[s] != 0 {
+        // A search for this key starts at `home`, so it must not meet a free slot on its way.
+        let home = d.hashes[d.slots[s].to_u64() - 1] & mask
+        if std.u64.wrapping_sub(s, home) & mask >= std.u64.wrapping_sub(s, free) & mask {
+            d.slots[free] = d.slots[s]
+            free = s
+        }
+        s = (s + 1) & mask
+    }
+    d.slots[free] = 0
+    // For many later keys, one look at each slot is faster than a search for each key.
+    if (d.keys.len() - i) * 8 > d.slots.len() {
+        let last = (i + 1).to_u32()
+        let all = d.slots.view_of_mut()
+        for n in 0..all.len() { all[n] = std.u32.wrapping_sub(all[n], if all[n] > last { 1 } else { 0 }) }
+        return
+    }
+    for j in i + 1..d.keys.len() {
+        let at = slot_of(d, j)
+        d.slots[at] = j.to_u32()
+    }
+}
+
+/// The slot of the key at `i`, which has one.
+priv fn slot_of<V>(d: Dict<V>, i: u64) -> u64 {
+    let mask = d.slots.len() - 1
+    let s = d.hashes[i] & mask
+    while d.slots[s].to_u64() != i + 1 { s = (s + 1) & mask }
+    s
+}
+
+priv fn place_of<V>(d: Dict<V>, k: Val) -> Option<u64> {
+    if d.keys.is_empty() { return .None }
+    if d.keys.len() <= SMALL_DICT && k is .Nil | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) | .Sym(_) {
+        for i in 0..d.keys.len() { if d.keys[i] == k { return .Some(i) } }
+        return .None
+    }
+    hashed_place(d, k, std.Hash.hash(k))
+}
+
+priv fn hashed_place<V>(d: Dict<V>, k: Val, h: u64) -> Option<u64> {
+    if !d.sorted.is_empty() {
+        let (part, at) = sorted_spot(d, k, h)
+        if at == 0 { return .None }
+        let i = d.sorted[part][at - 1].to_u64()
+        return if place_order(d, k, h, i) == 0 { .Some(i) } else { .None }
+    }
+    if d.slots.is_empty() {
+        for i in 0..d.keys.len() { if d.hashes[i] == h && d.keys[i] == k { return .Some(i) } }
+        return .None
+    }
+    let mask = d.slots.len() - 1
+    let s = h & mask
+    while d.slots[s] != 0 {
+        let i = d.slots[s].to_u64() - 1
+        if d.hashes[i] == h && d.keys[i] == k { return .Some(i) }
+        s = (s + 1) & mask
+    }
+    .None
+}
+
+/// Puts the last key into the slots or into the sorted places.
+priv fn note_place<V>(mut d: Dict<V>, i: u64) {
+    if !d.sorted.is_empty() { return sort_in(mut d, i) }
+    if d.keys.len() <= SMALL_DICT {
+        // Also in a small table: in nested sets, each level would make the comparisons many times more.
+        for j in 0..i { if d.hashes[j] == d.hashes[i] { return sort_all(mut d) } }
+        return
+    }
+    if d.keys.len() * 2 > d.slots.len() { return fill_slots(mut d) }
+    if !take_slot(mut d, i) { sort_all(mut d) }
+}
+
+/// New slots for all keys. At least half of them stay free.
+priv fn fill_slots<V>(mut d: Dict<V>) {
+    d.slots = []
+    if d.keys.len() <= SMALL_DICT { return }
+    let size: u64 = 32
+    while size < d.keys.len() * 2 { size = size * 2 }
+    if size < d.keys.len() * 3 { size = size * 2 }
+    d.slots = Vec.filled(size, 0)
+    for i in 0..d.keys.len() { if !take_slot(mut d, i) { return sort_all(mut d) } }
+}
+
+/// False when the way to a free slot is too long, or another key has the same hash. Usual data has no two such keys.
+priv fn take_slot<V>(mut d: Dict<V>, i: u64) -> bool {
+    let mask = d.slots.len() - 1
+    let s = d.hashes[i] & mask
+    let steps: u64 = 0
+    while d.slots[s] != 0 {
+        steps += 1
+        if steps > MOST_PROBES || d.hashes[d.slots[s].to_u64() - 1] == d.hashes[i] { return false }
+        s = (s + 1) & mask
+    }
+    d.slots[s] = (i + 1).to_u32()
+    true
+}
+
+priv fn sort_all<V>(mut d: Dict<V>) {
+    d.slots = []
+    d.sorted = [[0]]
+    for i in 1..d.keys.len() { sort_in(mut d, i) }
+}
+
+priv fn sort_in<V>(mut d: Dict<V>, i: u64) {
+    let (part, at) = sorted_spot(d, d.keys[i], d.hashes[i])
+    d.sorted[part].insert(at, i.to_u32()) ?? ()
+    if d.sorted[part].len() <= PART_SIZE { return }
+    let half = PART_SIZE / 2
+    let end: Vec<u32> = [d.sorted[part][j] for j in half..d.sorted[part].len()]
+    d.sorted[part].truncate(half)
+    d.sorted.insert(part + 1, move end) ?? ()
+}
+
+/// The part for `k`, and the number of places in it that come before `k` or are `k`.
+priv fn sorted_spot<V>(d: Dict<V>, k: Val, h: u64) -> (u64, u64) {
+    let low: u64 = 0
+    let high = d.sorted.len()
+    while high - low > 1 {
+        let half = (low + high) / 2
+        if place_order(d, k, h, d.sorted[half][0].to_u64()) < 0 { high = half } else { low = half }
+    }
+    let from: u64 = 0
+    let to = d.sorted[low].len()
+    while from < to {
+        let half = (from + to) / 2
+        if place_order(d, k, h, d.sorted[low][half].to_u64()) < 0 { to = half } else { from = half + 1 }
+    }
+    (low, from)
+}
+
+/// The order of a key and the one at place `i`: first the hash, then the value.
+priv fn place_order<V>(d: Dict<V>, k: Val, h: u64, i: u64) -> i64 { if h != d.hashes[i] { sign(h < d.hashes[i]) } else { order(k, d.keys[i]) } }
+
+priv fn sign(is_less: bool) -> i64 { if is_less { -1 } else { 1 } }
+
+/// The places of all keys in the order of `place_order`. It is the same for equal tables.
+priv fn all_sorted<V: std.Clone>(d: Dict<V>) -> Vec<u32> {
+    let all: Vec<u32> = []
+    if d.keys.is_empty() { return all }
+    let s = d.clone()
+    if s.sorted.is_empty() { sort_all(mut s) }
+    for part in s.sorted { all.append_copy(part) }
+    all
+}
+
+/// A total order of all values, for `Dict` and for functions: 0 when they are equal. A NaN comes after each other NaN, because they are
+/// not equal. Without `grows`, two lazy sequences are equal when they have the same code and the same parts.
+priv fn order(a: Val, b: Val, grows: bool = true) -> i64 {
+    if grows && a is .Lazy(x) && !is_never_whole(x) { return order(grow_for_a_comparison(a, ALL_ITEMS), b) }
+    if grows && b is .Lazy(y) && !is_never_whole(y) { return order(a, grow_for_a_comparison(b, ALL_ITEMS)) }
+    match (a, b) {
+        (.Bool(x), .Bool(y)) => if x == y { 0 } else { sign(y) },
+        (.Int(x), .Int(y)) => if x == y { 0 } else { sign(x < y) },
+        (.Float(x), .Float(y)) => if x == y { 0 } else if x.is_nan() || y.is_nan() { sign(!x.is_nan()) } else { sign(x < y) },
+        (.Text(x), .Text(y)) | (.Key(x), .Key(y)) | (.Sym(x), .Sym(y)) => order_text(x, y),
+        (.List(xs) | .Vector(xs), .List(ys) | .Vector(ys)) => order_items(xs, ys, grows),
+        (.Set(x), .Set(y)) => order_keys(x, y),
+        (.Map(x), .Map(y)) => order_entries(x, y, grows),
+        (.Record(x), .Record(y)) | (.Reified(x), .Reified(y)) => {
+            let c = order_text(x.view().name, y.view().name)
+            if c == 0 { order_entries(x.view().fields, y.view().fields, grows) } else { c }
+        },
+        (.Fn(x), .Fn(y)) => order_code(x, y),
+        (.Lazy(x), .Lazy(y)) => {
+            let c = order_code(x.code, y.code)
+            let d = if c == 0 { order_items(x.ready, y.ready, grows) } else { c }
+            if d == 0 { order_items(x.after, y.after, grows) } else { d }
+        },
+        _ => if kind_number(a) == kind_number(b) { 0 } else { sign(kind_number(a) < kind_number(b)) },
+    }
+}
+
+priv fn kind_number(v: Val) -> u8 {
+    match v {
+        .Nil => 0, .Bool(_) => 1, .Int(_) => 2, .Float(_) => 3, .Text(_) => 4, .Key(_) => 5, .Sym(_) => 6, .List(_) | .Vector(_) => 7
+        .Set(_) => 8, .Map(_) => 9, .Record(_) => 10, .Fn(_) => 11, .Lazy(_) => 12, .Reified(_) => 13
+    }
+}
+
+priv fn order_text(x: str, y: str) -> i64 { if x == y { 0 } else { sign(x < y) } }
+
+priv fn order_items(xs: [Val], ys: [Val], grows: bool) -> i64 {
+    if xs.len() != ys.len() { return sign(xs.len() < ys.len()) }
+    for i in 0..xs.len() {
+        let c = order(xs[i], ys[i], grows)
+        if c != 0 { return c }
+    }
+    0
+}
+
+priv fn order_code(x: Function, y: Function) -> i64 {
+    let c = order_text(x.name, y.name)
+    if c == 0 { order_items(x.held, y.held, false) } else { c }
+}
+
+priv fn order_keys<V: std.Clone>(x: Dict<V>, y: Dict<V>) -> i64 {
+    if x.len() != y.len() { return sign(x.len() < y.len()) }
+    let xs = all_sorted(x)
+    let ys = all_sorted(y)
+    for n in 0..xs.len() {
+        let i = xs[n].to_u64()
+        let c = place_order(y, x.keys[i], x.hashes[i], ys[n].to_u64())
+        if c != 0 { return c }
+    }
+    0
+}
+
+// A function for the values as a parameter would make each small WebAssembly program with a map two times bigger.
+priv fn order_entries(x: Dict<Val>, y: Dict<Val>, grows: bool) -> i64 {
+    let c = order_keys(x, y)
+    if c != 0 { return c }
+    // No search for the keys: it compares them again, and in nested keys each level would double the work.
+    let xs = all_sorted(x)
+    let ys = all_sorted(y)
+    for n in 0..xs.len() {
+        let d = order(x.values[xs[n].to_u64()], y.values[ys[n].to_u64()], grows)
+        if d != 0 { return d }
+    }
+    0
+}

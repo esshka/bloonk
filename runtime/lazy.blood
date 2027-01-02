@@ -1,0 +1,433 @@
+/// Lazy sequences: lists whose next items are made only when somebody needs them.
+///
+/// Nobody can see when an item is made, because a function value cannot use the outside world. So a sequence does not keep the
+/// items that it made: code that walks through it twice makes them twice.
+namespace bloonk.data
+
+/// The `ready` items, then all items in the value of `code`, a function with no arguments, and then the ones of `after`.
+pub struct Lazy {
+    pub ready: Vec<Val>
+    pub code: Function
+    /// It is known that the end never comes, as in `(range)`.
+    pub is_endless: bool
+    /// More lists, the next one at the end. They are not in `code`, because each part of it would copy them.
+    pub after: Vec<Val> = []
+}
+
+/// More items than this are a sequence that does not end, and the memory would.
+priv const MOST_ITEMS: u64 = 10_000_000
+
+/// What the text of a sequence with no end shows of it.
+priv const SHOWN_ITEMS: u64 = 10
+
+/// For `wants`: all items.
+priv const ALL_ITEMS: u64 = std.u64.MAX
+
+/// How the first thing that a function value holds starts when a machine must run it, see `mark_of`.
+pub const HELD_CODE: str = "bloonk-code"
+
+priv const NOT_HERE: str = "this function cannot run here"
+
+/// True for a function that only a machine can run.
+priv fn is_code(f: Function) -> bool { f.held.len() > 0 && f.held[0] is .Sym(mark) && mark.starts_with(HELD_CODE) }
+
+/// `(lazy-seq ..)`, where `code` has the body.
+pub fn later(move code: Val, is_endless: bool) -> Val fails { Bad } {
+    if !(code is .Fn(_)) { fail wrong("a function", code) }
+    let .Fn(f) = move code else { return .Nil }
+    .Lazy(Lazy { ready: [], code: move f, is_endless })
+}
+
+pub fn is_lazy(v: Val) -> bool { v is .Lazy(_) }
+
+pub fn is_endless(v: Val) -> bool { v is .Lazy(l) && l.is_endless }
+
+/// True when a sequence with no end is somewhere in `v`.
+pub fn has_endless(v: Val) -> bool {
+    match v {
+        .Lazy(l) => l.is_endless || l.ready.any({ x => has_endless(x) }),
+        .List(xs) | .Vector(xs) => xs.any({ x => has_endless(x) }),
+        .Set(xs) => xs.keys_view().any({ x => has_endless(x) }),
+        .Map(m) => m.keys_view().any({ x => has_endless(x) }) || m.values_view().any({ x => has_endless(x) }),
+        .Record(r) | .Reified(r) => r.view().fields.values_view().any({ x => has_endless(x) }),
+        _ => false,
+    }
+}
+
+/// The text of `v` with `(...)` for what is not made yet.
+pub fn lazy_text(v: Val) -> str { edn(v) }
+
+/// The items of `v` that are there already.
+pub fn ready(v: Val) -> Vec<Val> fails { Bad } { if v is .Lazy(l) { l.ready.clone() } else { items(v)? } }
+
+/// What comes after `ready`.
+pub fn after_ready(move v: Val) -> Val {
+    let .Lazy(l) = move v else { return .Nil }
+    .Lazy(Lazy { ready: [], ..move l })
+}
+
+/// `xs` with the items of the lists `more` after its own.
+pub fn followed(xs: Val, more: Val) -> Val fails { Bad } {
+    let .Lazy(l) = xs else { return list_of([xs.clone(), .List(joined(items(more)?)?)])? }
+    let next = items(more)?
+    let after: Vec<Val> = [next[next.len() - 1 - i].clone() for i in 0..next.len()]
+    after.append_move(l.after.clone())
+    .Lazy(Lazy { is_endless: l.is_endless || next.any({ x => is_endless(x) }), after, ..l.clone() })
+}
+
+/// `l` with `n` ready items or more. When it has not so many, it is a list.
+priv fn grow(move l: Lazy, n: u64) -> Val fails { Bad } {
+    let grown = grow_known(move l, n)?
+    if n == ALL_ITEMS && grown is .Lazy(_) { fail bad(NO_END) }
+    grown
+}
+
+/// The same, but when it needs all items and finds out that there is no end, it stops there.
+priv fn grow_known(move l: Lazy, n: u64) -> Val fails { Bad } {
+    let l = move l
+    let ready = move l.ready
+    l.ready = []
+    while ready.len() < n && !(n == ALL_ITEMS && l.is_endless) {
+        if n == ALL_ITEMS && ready.len() > MOST_ITEMS { fail too_long(MOST_ITEMS) }
+        let code = l.code.code
+        let held = move l.code.held
+        l.code.held = []
+        let made = code(move held, [])?
+        if !go_on_lazy(mut l, move made, mut ready)? { return .List(move ready) }
+    }
+    l.ready = move ready
+    .Lazy(move l)
+}
+
+/// Puts what the code of `l` made into `out`, and lets `l` go on after it. False when nothing comes after it.
+priv fn go_on_lazy(mut l: Lazy, move made: Val, mut out: Vec<Val>) -> bool fails { Bad } {
+    let next = move made
+    while !(next is .Lazy(_)) {
+        out.append_move(items_moved(move next)?)
+        if l.after.is_empty() { return false }
+        next = l.after.pop() ?? .Nil
+    }
+    let .Lazy(more) = move next else { return false }
+    out.append_move(move more.ready)
+    l.after.append_move(move more.after)
+    l.code = move more.code
+    l.is_endless = l.is_endless || more.is_endless
+    true
+}
+
+priv fn items_moved(move v: Val) -> Vec<Val> fails { Bad } { if v is .List(_) | .Vector(_) { parts_moved(move v) } else { items(v)? } }
+
+/// `v` as a list, or as a sequence that is known to have no end.
+pub fn known(v: Val) -> Val fails { Bad } { if v is .Lazy(l) { grow_known(l.clone(), ALL_ITEMS)? } else { v.clone() } }
+
+/// `v`, for work that needs all items of it.
+pub fn ending(v: Val) -> Val fails { Bad } { if is_endless(v) { fail bad(NO_END) } else { v.clone() } }
+
+/// `for` over `xs`, for a compiled program. `f` gives the items for `x`, or a `reduced` when a `:while` ends the walk. `ends` says if it
+/// has one.
+pub fn for_later(f: Val, ends: bool, xs: Val) -> Val { .Lazy(for_rest([], f.clone(), ends, [], xs.clone())) }
+
+/// `made`, and then the items for `left` and `xs`. The next item of `left` is at the end, and a step moves all that it does not use. So
+/// a long list is never copied for each of its items.
+priv fn for_rest(move made: Vec<Val>, move f: Val, ends: bool, move left: Vec<Val>, move xs: Val) -> Lazy {
+    let is_endless = !ends && is_endless(xs)
+    let code = Function { name: "for", takes: 0, has_rest: false, code: { move held, move _args => try for_step(move held) }, held: [move f, .Bool(ends), .List(move left), move xs] }
+    Lazy { ready: move made, code: move code, is_endless }
+}
+
+priv fn for_step(move held: Vec<Val>) -> Val fails { Bad } {
+    let held = move held
+    let xs = held.pop() ?? .Nil
+    let left = parts_moved(held.pop() ?? .Nil)
+    let ends = is_true(held.pop() ?? .Nil)
+    let f = held.pop() ?? .Nil
+    if left.is_empty() {
+        xs = started(move xs)?
+        left = take_ready(mut xs)
+        left.reverse()
+    }
+    let out: Vec<Val> = []
+    while !left.is_empty() {
+        let part = call(f, [.Nil, left.pop() ?? .Nil])?
+        if is_reduced(part) { return .List(move out) }
+        if part is .Lazy(_) {
+            let .Lazy(l) = move part else { return .Nil }
+            out.append_move(move l.ready)
+            l.ready = move out
+            let rest = for_rest([], move f, ends, move left, move xs)
+            l.is_endless = l.is_endless || rest.is_endless
+            l.after.insert(0, .Lazy(move rest)) ?? ()
+            return .Lazy(move l)
+        }
+        out.append_move(items_moved(move part)?)
+    }
+    if xs is .Nil { .List(move out) } else { .Lazy(for_rest(move out, move f, ends, [], move xs)) }
+}
+
+/// Takes the ready items out of `v`. What comes after them stays.
+pub fn take_ready(mut v: Val) -> Vec<Val> {
+    let whole = move v
+    v = .Nil
+    if !(whole is .Lazy(_)) { return parts_moved(move whole) }
+    let .Lazy(l) = move whole else { return [] }
+    let ready = move l.ready
+    l.ready = []
+    v = .Lazy(move l)
+    ready
+}
+
+priv fn parts_moved(move v: Val) -> Vec<Val> { match move v { .List(xs) | .Vector(xs) => move xs, _ => [] } }
+
+/// True when nobody can see that `f` runs for the items of `xs`. A function value of a compiled program is always so, and a machine has
+/// its own answer.
+pub fn is_quiet(_f: Val, _xs: Val) -> bool { true }
+
+priv const NO_END: str = "this sequence has no end: use `take` to get a part of it"
+
+priv fn too_long(most: u64) -> Bad { bad("this sequence has more than ${most} items, and maybe no end: use `take` to get a part of it") }
+
+/// All items of `l`.
+priv fn whole_list(l: Lazy) -> Vec<Val> fails { Bad } { if grow(l.clone(), ALL_ITEMS)? is .List(xs) { xs.clone() } else { [] } }
+
+/// How many items of argument `i` must be ready before `name` runs. A type question and work that only passes the sequence on
+/// need none. `args` has the first two of `count` arguments, or more.
+priv fn wants(name: str, args: [view Val], count: u64, i: u64) -> u64 {
+    let n: u64 = if i > 0 && args[0] is .Int(x) && x > 0 { x.to_u64() } else { 0 }
+    match name {
+        // For patterns, such as `[a b & more]`.
+        "item" | "after" => if i == 0 && args.len() > 1 && args[1] is .Int(x) && x >= 0 { x.to_u64() + 1 } else { 0 },
+        "first" | "ffirst" | "seq" | "started" | "not-empty" | "empty?" => 1,
+        "second" | "next" => 2,
+        "rest" => 1,
+        "take" | "drop" | "split-at" => if i == 1 { n } else { ALL_ITEMS },
+        "apply" => if i + 1 == count { ALL_ITEMS } else { 0 },
+        "nth" => if i == 0 && args.len() > 1 && args[1] is .Int(x) && x >= 0 { x.to_u64() + 1 } else { 0 },
+        "cons" | "concat" | "list*" | "conj" | "identity" | "list" | "vector" | "assoc-in"
+        | "=" | "not=" | "str" | "pr-str" | "partial" | "comp" | "not" | "boolean" | "repeat" | "merge" | "reduce" => 0,
+        // A key is always whole, because a map must compare it.
+        "get" | "contains?" | "find" | "dissoc" | "disj" => if i == 0 { 0 } else { ALL_ITEMS },
+        "assoc" => if i % 2 == 0 { 0 } else { ALL_ITEMS },
+        "reduced" | "unreduced" | "ensure-reduced" | "remember" | "memory" | "passed" | "below" | "emptied" | "halted" | "is_halted" | "unhalted" | "is_flow" | "goes_to_chan"
+        | "later" | "followed" | "ending" | "indexed" | "is_quiet" | "ready" | "after_ready" | "put_before" | "is_lazy" | "is_endless" | "has_endless" | "lazy_text" | "has_type" | "no_type" | "record_from" | "ex-info" | "math" => 0,
+        // Such a list can be a key too when it has no end.
+        "hash-map" | "hash-set" | "called" => 0,
+        "even?" | "odd?" => ALL_ITEMS,
+        _ => if name.ends_with("?") { 0 } else { ALL_ITEMS },
+    }
+}
+
+/// The function of `core/functions.bloonk` that does the work of `name` for a lazy sequence, or that makes a transducer. Empty when
+/// there is none.
+priv fn lazy_name(name: str, args: [view Val]) -> str {
+    let n = args.len()
+    let is_last = n > 0 && args[n - 1] is .Lazy(_)
+    let is_any = has_lazy(args)
+    let is_early = n > 1 && has_lazy(args[..n - 1])
+    match name {
+        "range" if n == 0 => "count-up'",
+        "repeat" if n == 1 => "repeat-later'",
+        "map" if n == 1 => "map-step'",
+        "filter" if n == 1 => "filter-step'",
+        "take" if n == 1 => "take-step'",
+        "drop" if n == 1 => "drop-step'",
+        "distinct" if n == 0 => "distinct-step'",
+        "interpose" if n == 1 => "interpose-step'",
+        "partition-all" if n == 1 => "partition-all-step'",
+        "replace" if n == 1 => "replace-step'",
+        "into" if n == 3 => "into-with'",
+        "reduce" if n == 3 && is_last => "reduce-later'",
+        "map" if n == 2 && is_last => "map-later'",
+        "map" if n > 2 && is_any => "map-all-later'",
+        "filter" if n == 2 && is_last => "filter-later'",
+        "concat" if is_early => "concat-later'",
+        "apply" if n == 2 && is_last && args[0] is .Fn(f) && f.name == "concat" => "concat-all-later'",
+        "interleave" if is_any => "interleave-later'",
+        "interpose" if n == 2 && is_last => "interpose-later'",
+        "partition" if n >= 2 && n <= 4 => if is_last || n == 4 && args[2] is .Lazy(_) { "partition-later'" } else { "" },
+        "partition-all" if n == 2 || n == 3 => if is_last { "partition-all-later'" } else { "" },
+        "distinct" if n == 1 && is_last => "distinct-later'",
+        "zipmap" if n == 2 && is_any => "zipmap-later'",
+        _ => "",
+    }
+}
+
+priv fn has_lazy(xs: [view Val]) -> bool { xs.any({ x => x is .Lazy(_) }) }
+
+/// Calls the function with a name from `lazy_name`.
+priv fn run_later(name: str, args: Val) -> Val fails { Bad } {
+    match name {
+        "count-up'" => core_count_up_SINGLEQUOTE_(args)?,
+        "repeat-later'" => core_repeat_later_SINGLEQUOTE_(args)?,
+        "map-step'" => core_map_step_SINGLEQUOTE_(args)?,
+        "filter-step'" => core_filter_step_SINGLEQUOTE_(args)?,
+        "take-step'" => core_take_step_SINGLEQUOTE_(args)?,
+        "drop-step'" => core_drop_step_SINGLEQUOTE_(args)?,
+        "distinct-step'" => core_distinct_step_SINGLEQUOTE_(args),
+        "interpose-step'" => core_interpose_step_SINGLEQUOTE_(args)?,
+        "partition-all-step'" => core_partition_all_step_SINGLEQUOTE_(args)?,
+        "replace-step'" => core_replace_step_SINGLEQUOTE_(args)?,
+        "into-with'" => core_into_with_SINGLEQUOTE_(args)?,
+        "reduce-later'" => core_reduce_later_SINGLEQUOTE_(args)?,
+        "map-later'" => map_later(item(args, 0)?, item(args, 1)?)?,
+        "map-all-later'" => core_map_all_later_SINGLEQUOTE_(args)?,
+        "filter-later'" => filter_later(item(args, 0)?, item(args, 1)?)?,
+        "concat-later'" => core_concat_later_SINGLEQUOTE_(args)?,
+        "concat-all-later'" => core_concat_all_later_SINGLEQUOTE_(args)?,
+        "interleave-later'" => core_interleave_later_SINGLEQUOTE_(args)?,
+        "interpose-later'" => core_interpose_later_SINGLEQUOTE_(args)?,
+        "partition-later'" => core_partition_later_SINGLEQUOTE_(args)?,
+        "partition-all-later'" => core_partition_all_later_SINGLEQUOTE_(args)?,
+        "distinct-later'" => core_distinct_later_SINGLEQUOTE_(args)?,
+        _ => core_zipmap_later_SINGLEQUOTE_(args)?,
+    }
+}
+
+/// `run` when one of `args` is a lazy sequence.
+priv fn run_lazy(name: str, args: [view Val]) -> Val fails { Bad } {
+    let other = lazy_name(name, args)
+    if !other.is_empty() { return run_later(other, .List(owned(args)))? }
+    let grown: Vec<Val> = []
+    for i in 0..args.len() { grown.push(if args[i] is .Lazy(l) { grow(l.clone(), wants(name, args, args.len(), i))? } else { args[i].to_owned() }) }
+    let all = lent(grown)
+    let n = all.len()
+    if !has_lazy(all) { return run_plain(name, all)? }
+    let k: u64 = if n > 1 && all[0] is .Int(x) && x > 0 { x.to_u64() } else { 0 }
+    match name {
+        "seq" | "not-empty" if n == 1 => all[0].to_owned(),
+        "empty?" if n == 1 => .Bool(false),
+        "rest" | "next" if n == 1 => without_first(all[0], 1),
+        "take" if n == 2 && all[0] is .Int(_) => slice(.Vector(ready(all[1])?), 0, k.to_i64())?,
+        "drop" if n == 2 && all[0] is .Int(_) => without_first(all[1], k),
+        "nth" if all[0] is .Lazy(_) => {
+            let same = owned(all)
+            same[0] = .List(ready(all[0])?)
+            run_plain(name, lent(same))?
+        },
+        "split-at" if n == 2 && all[0] is .Int(_) => .Vector([slice(.Vector(ready(all[1])?), 0, k.to_i64())?, without_first(all[1], k)]),
+        "cons" if n == 2 && all[1] is .Lazy(_) => put_before([all[0].to_owned()], all[1].to_owned()),
+        "conj" if all[0] is .Lazy(_) => put_before([all[n - 1 - i].to_owned() for i in 0..n - 1], all[0].to_owned()),
+        "list*" if all[n - 1] is .Lazy(_) => put_before(owned(all[..n - 1]), all[n - 1].to_owned()),
+        "concat" if all[n - 1] is .Lazy(_) => put_before(joined(owned(all[..n - 1]))?, all[n - 1].to_owned()),
+        _ => run_plain(name, all)?,
+    }
+}
+
+/// `(concat xs v)` for a lazy `v`, with no copy of what its code holds.
+pub fn put_before(move xs: Vec<Val>, move v: Val) -> Val {
+    let .Lazy(l) = move v else { return .List(move xs) }
+    xs.append_move(move l.ready)
+    l.ready = move xs
+    .Lazy(move l)
+}
+
+/// `v` without its first `n` items, which are ready.
+priv fn without_first(v: Val, n: u64) -> Val {
+    let .Lazy(l) = v else { return .Nil }
+    .Lazy(Lazy { ready: [l.ready[i].clone() for i in n..l.ready.len()], ..l.clone() })
+}
+
+/// `(map f xs)` for a lazy `xs`. A machine has `map-later'`. This one moves the sequence from step to step and never copies it.
+pub fn map_later(f: Val, xs: Val) -> Val fails { Bad } { .Lazy(walk_rest([], f.clone(), xs.clone(), false)) }
+
+/// `(filter f xs)` for a lazy `xs`.
+pub fn filter_later(f: Val, xs: Val) -> Val fails { Bad } { .Lazy(walk_rest([], f.clone(), xs.clone(), true)) }
+
+priv fn walk_rest(move made: Vec<Val>, move f: Val, move xs: Val, is_filter: bool) -> Lazy {
+    let is_endless = is_endless(xs)
+    let code = Function { name: "map", takes: 0, has_rest: false, code: { move held, move _args => try walk_step(move held) }, held: [move f, move xs, .Bool(is_filter)] }
+    Lazy { ready: move made, code: move code, is_endless }
+}
+
+/// `f` works on all items that are ready.
+priv fn walk_step(move held: Vec<Val>) -> Val fails { Bad } {
+    let held = move held
+    let is_filter = is_true(held.pop() ?? .Nil)
+    let xs = started(held.pop() ?? .Nil)?
+    let f = held.pop() ?? .Nil
+    let out: Vec<Val> = []
+    for x in move take_ready(mut xs) {
+        if !is_filter { out.push(call(f, [move x])?) } else if is_true(call(f, [x.clone()])?) { out.push(move x) }
+    }
+    if xs is .Nil { .List(move out) } else { .Lazy(walk_rest(move out, move f, move xs, is_filter)) }
+}
+
+/// True for a sequence that only a machine can make longer.
+priv fn is_for_machine(l: Lazy) -> bool { is_code(l.code) }
+
+/// True when no function of the runtime can make all items of `l`. Such a sequence is equal only to one with the same code.
+priv fn is_never_whole(l: Lazy) -> bool { l.is_endless || is_for_machine(l) }
+
+/// `==` for two values, when one of them is a lazy sequence.
+priv fn same_lazy(a: Val, b: Val) -> bool {
+    if a is .Lazy(x) && b is .Lazy(y) && x.code.name == y.code.name && x.code.held == y.code.held && x.ready == y.ready && x.after == y.after { return true }
+    let is_open = (a is .Lazy(x) && is_never_whole(x)) != (b is .Lazy(y) && is_never_whole(y))
+    if is_open || a is .Lazy(x) && is_for_machine(x) { return false }
+    if !(a is .Lazy(_) | .List(_) | .Vector(_)) || !(b is .Lazy(_) | .List(_) | .Vector(_)) { return false }
+    let left = a.clone()
+    let right = b.clone()
+    let n: u64 = 1
+    loop {
+        left = grow_for_a_comparison(left, n)
+        right = grow_for_a_comparison(right, n)
+        let xs = (try ready(left)).ok() ?? []
+        let ys = (try ready(right)).ok() ?? []
+        for i in 0..std.num.min(xs.len(), ys.len()) { if xs[i] != ys[i] { return false } }
+        if !(left is .Lazy(_)) && !(right is .Lazy(_)) { return xs.len() == ys.len() }
+        if !(left is .Lazy(_)) && ys.len() > xs.len() || !(right is .Lazy(_)) && xs.len() > ys.len() { return false }
+        n = std.num.max(xs.len(), ys.len()) * 2 + 1
+    }
+}
+
+/// Equal lists have equal hashes. A sequence that is never whole has the hash of its code.
+priv fn lazy_hash(l: Lazy) -> u64 {
+    if is_never_whole(l) { return mix(mix(12, code_hash(l.code)), std.Hash.hash(Val.Vector([.Vector(l.ready.clone()), .Vector(l.after.clone())]))) }
+    std.Hash.hash(grow_for_a_comparison(.Lazy(l.clone()), ALL_ITEMS))
+}
+
+/// A comparison cannot fail in Blood, and a wrong answer would be worse than a stop.
+priv fn grow_for_a_comparison(v: Val, n: u64) -> Val {
+    let .Lazy(l) = v else { return v.clone() }
+    let code_of_a_lazy_sequence = try grow(l.clone(), n)
+    assert code_of_a_lazy_sequence is .Ok(_)
+    code_of_a_lazy_sequence.ok() ?? .Nil
+}
+
+/// With `is_ours` false, the sequence is one that only the program around a sandbox can make longer.
+priv fn has_lazy_part(v: Val, is_ours: bool = true) -> bool {
+    match v {
+        .Lazy(l) => is_for_machine(l) == is_ours,
+        .List(xs) | .Vector(xs) => xs.any({ x => has_lazy_part(x, is_ours) }),
+        .Set(xs) => xs.keys_view().any({ x => has_lazy_part(x, is_ours) }),
+        .Map(m) => m.keys_view().any({ x => has_lazy_part(x, is_ours) }) || m.values_view().any({ x => has_lazy_part(x, is_ours) }),
+        .Record(r) | .Reified(r) => r.view().fields.values_view().any({ x => has_lazy_part(x, is_ours) }),
+        _ => false,
+    }
+}
+
+priv fn write_lazy(mut out: str, l: Lazy, style: Style, depth: u64) {
+    match try shown_part(l) {
+        .Ok((xs, close)) => write_all(mut out, "(", xs, close, style, depth),
+        .Err(e) => out.push(unshown(e)),
+    }
+}
+
+/// The items in the text of `l`, and the end of this text. With no end, there are only the first items.
+priv fn shown_part(l: Lazy) -> (Vec<Val>, str) fails { Bad } {
+    let whole = if is_for_machine(l) { Val.Lazy(l.clone()) } else { grow(l.clone(), SHOWN_ITEMS)? }
+    // A part of it can have no end, and only the walk finds out.
+    while !is_for_machine(l) && whole is .Lazy(part) && !part.is_endless && part.ready.len() < MOST_ITEMS {
+        whole = grow(part.clone(), std.num.min(part.ready.len() * 2, MOST_ITEMS))?
+    }
+    match move whole {
+        .Lazy(part) => {
+            let Lazy { ready, is_endless, .. } = move part
+            ready.truncate(if is_endless { SHOWN_ITEMS } else { MOST_ITEMS })
+            let close: str = if ready.is_empty() { "...)" } else { " ...)" }
+            (move ready, close)
+        },
+        .List(xs) => (move xs, ")"),
+        other => (items(other)?, ")"),
+    }
+}
+
+priv fn unshown(e: Bad) -> str { "#<failed: ${e.message}>" }

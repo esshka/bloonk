@@ -1,0 +1,195 @@
+/// Patterns such as `#"\s+"`: regular expressions without groups, with the rules of Java.
+namespace bloonk.data
+
+priv enum Piece {
+    /// `^`
+    Start,
+    /// `$`: the end, or the last line break.
+    End,
+    /// A character from one of `ranges`, or from none of them with `is_not`. It comes `least` to `most` times.
+    /// With `is_short`, as few times as possible.
+    Take { ranges: Vec<(u32, u32)>, is_not: bool, least: u64, most: u64, is_short: bool },
+}
+
+priv const PATTERN: str = "bloonk.data/pattern_of"
+
+/// What `#"source"` gives. The compiler has checked the source already.
+pub fn pattern_of(source: str) -> Val { .List([.Sym(PATTERN.clone()), .Text(source.clone())]) }
+
+/// The ways to match, from `a|b`. A plain text matches only itself.
+priv fn ways_of(v: Val) -> Vec<Vec<Piece>> fails { Bad } {
+    if v is .Text(s) { return [[.Take { ranges: [(c, c)], is_not: false, least: 1, most: 1, is_short: false } for c in chars_of(s)]] }
+    if v is .List(xs) && xs.len() == 2 && xs[0] is .Sym(word) && word == PATTERN && xs[1] is .Text(source) { return read_pattern(source)? }
+    fail wrong("a string or a pattern such as `#\",\"`", v)
+}
+
+pub fn read_pattern(source: str) -> Vec<Vec<Piece>> fails { Bad } {
+    let cs = chars_of(source)
+    let ways: Vec<Vec<Piece>> = [[]]
+    let i: u64 = 0
+    while i < cs.len() {
+        let c = cs[i]
+        let last = ways.len() - 1
+        i += 1
+        if c == '|' {
+            ways.push([])
+            continue
+        }
+        if c == '^' || c == '$' {
+            ways[last].push(if c == '^' { .Start } else { .End })
+            continue
+        }
+        if c == '(' || c == ')' || c == '{' || c == '}' { fail bad("`${std.text.from_scalar(c)}` in a pattern is not supported yet: write `\\${std.text.from_scalar(c)}` for the sign itself") }
+        if c == '*' || c == '+' || c == '?' { fail bad("`${std.text.from_scalar(c)}` in a pattern has nothing before it") }
+        let ranges: Vec<(u32, u32)> = []
+        let is_not = false
+        if c == '.' {
+            ranges = [(10, 10), (13, 13), (0x85, 0x85), (0x2028, 0x2029)]
+            is_not = true
+        } else if c == '[' {
+            if i < cs.len() && cs[i] == '^' {
+                is_not = true
+                i += 1
+            }
+            let from = i
+            while i < cs.len() && (cs[i] != ']' || i == from) {
+                if cs[i] == '[' || cs[i] == '&' && i + 1 < cs.len() && cs[i + 1] == '&' { fail bad("`[ ]` inside another `[ ]` in a pattern is not supported") }
+                let some = read_one(cs, mut i)?
+                if some.len() == 1 && some[0].0 == some[0].1 && i + 1 < cs.len() && cs[i] == '-' && cs[i + 1] != ']' {
+                    i += 1
+                    let end = read_one(cs, mut i)?
+                    if end.len() != 1 || end[0].0 != end[0].1 || end[0].0 < some[0].0 { fail bad("this range in a pattern goes the wrong way") }
+                    ranges.push((some[0].0, end[0].0))
+                } else {
+                    for r in some { ranges.push(r) }
+                }
+            }
+            if i >= cs.len() { fail bad("`[` in a pattern is never closed") }
+            i += 1
+        } else {
+            i -= 1
+            ranges = read_one(cs, mut i)?
+        }
+        let least: u64 = 1
+        let most: u64 = 1
+        let is_short = false
+        if i < cs.len() && (cs[i] == '*' || cs[i] == '+' || cs[i] == '?') {
+            least = if cs[i] == '+' { 1 } else { 0 }
+            most = if cs[i] == '?' { 1 } else { std.u64.MAX }
+            i += 1
+            if i < cs.len() && cs[i] == '?' {
+                is_short = true
+                i += 1
+            } else if i < cs.len() && (cs[i] == '*' || cs[i] == '+') {
+                fail bad("two signs such as `*+` in a pattern are not supported")
+            }
+        }
+        ways[last].push(.Take { ranges: move ranges, is_not, least, most, is_short })
+    }
+    ways
+}
+
+/// The characters that `cs[i]` stands for, and `i` after it: `\s` is more than one.
+priv fn read_one(cs: Vec<u32>, mut i: u64) -> Vec<(u32, u32)> fails { Bad } {
+    let c = cs[i]
+    i += 1
+    if c != '\\' { return [(c, c)] }
+    if i >= cs.len() { fail bad("a pattern cannot end with `\\`") }
+    let e = cs[i]
+    i += 1
+    let space: Vec<(u32, u32)> = [(9, 13), (32, 32)]
+    let digit: Vec<(u32, u32)> = [('0', '9')]
+    let word: Vec<(u32, u32)> = [('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z')]
+    match e {
+        't' => [(9, 9)],
+        'n' => [(10, 10)],
+        'f' => [(12, 12)],
+        'r' => [(13, 13)],
+        's' => space,
+        'd' => digit,
+        'w' => word,
+        'S' => all_but(space),
+        'D' => all_but(digit),
+        'W' => all_but(word),
+        _ => {
+            if e >= 'a' && e <= 'z' || e >= 'A' && e <= 'Z' || e >= '0' && e <= '9' { fail bad("`\\${std.text.from_scalar(e)}` in a pattern is not supported yet") }
+            [(e, e)]
+        },
+    }
+}
+
+/// `ranges` are in order.
+priv fn all_but(ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let from: u32 = 0
+    for r in ranges {
+        if r.0 > from { out.push((from, r.0 - 1)) }
+        from = r.1 + 1
+    }
+    out.push((from, 0x10FFFF))
+    out
+}
+
+/// Where a match at `start` ends. A long pattern must not need a deep stack, so the open choices are a list.
+priv fn end_of(cs: Vec<u32>, start: u64, pieces: Vec<Piece>) -> Option<u64> {
+    let i = start
+    let k: u64 = 0
+    // A piece that can take another number of characters, its place in `cs`, and how many it has now.
+    let open: Vec<(u64, u64, u64)> = []
+    loop {
+        if k == pieces.len() { return .Some(i) }
+        let fits = match pieces[k] {
+            .Start => i == 0,
+            .End => is_text_end(cs, i),
+            .Take { least, most, is_short, .. } => {
+                let n: u64 = 0
+                while n < (if is_short { least } else { most }) && takes(cs, i + n, pieces[k]) { n += 1 }
+                if n >= least && least < most { open.push((k, i, n)) }
+                i += n
+                n >= least
+            },
+        }
+        while !fits {
+            let (at, from, n) = (try open.pop()).ok() ?? return .None
+            let .Take { least, is_short, most, .. } = pieces[at] else { return .None }
+            if if is_short { n == most || !takes(cs, from + n, pieces[at]) } else { n == least } { continue }
+            let next = if is_short { n + 1 } else { n - 1 }
+            open.push((at, from, next))
+            i = from + next
+            k = at
+            fits = true
+        }
+        k += 1
+    }
+}
+
+priv fn takes(cs: Vec<u32>, i: u64, p: Piece) -> bool {
+    i < cs.len() && p is .Take { ranges, is_not, .. } && ranges.any({ r => cs[i] >= r.0 && cs[i] <= r.1 }) != is_not
+}
+
+priv fn is_text_end(cs: Vec<u32>, i: u64) -> bool {
+    match cs.len() - i {
+        0 => true,
+        // Between the two characters of a line break is no end.
+        1 => cs[i] == 13 || cs[i] == 0x85 || cs[i] == 0x2028 || cs[i] == 0x2029 || cs[i] == 10 && !(i > 0 && cs[i - 1] == 13),
+        2 => cs[i] == 13 && cs[i + 1] == 10,
+        _ => false,
+    }
+}
+
+/// The start and the end of each match in `cs`, one after another.
+priv fn matches(cs: Vec<u32>, ways: Vec<Vec<Piece>>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i <= cs.len() {
+        let found: Option<u64> = .None
+        for w in ways { if found is .None { found = end_of(cs, i, w) } }
+        if found is .Some(end) {
+            out.push((i, end))
+            i = if end == i { i + 1 } else { end }
+        } else {
+            i += 1
+        }
+    }
+    out
+}
