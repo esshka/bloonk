@@ -7,6 +7,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+## [0.38.0] - 2027-01-02
+
 ### Added
 
 - Try versions of a function on live data, in the REPL, with `bloonk eval` and in editors. `(draft price [item] ..)` keeps a version and changes no file, and `(compare-drafts (report items))` shows what the code of the file and each draft say. After a failure, `(compare-drafts)` takes the data of the failure. A draft never reads or writes anything: it gets the answers that your program got. `(keep-draft price 2)` writes the best one into the file, `(drafts)` shows all, and `(drop-drafts price)` forgets them. The [guide](GUIDE.md#try-versions-of-a-function-on-live-data) has the rest.
@@ -717,7 +719,8 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 - Write contracts with `:pre` and `:post`.
 - Show each error of Blood at the line of the `.bloonk` file.
 
-[Unreleased]: https://github.com/esshka/bloonk/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/esshka/bloonk/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/esshka/bloonk/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/esshka/bloonk/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/esshka/bloonk/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/esshka/bloonk/compare/v0.34.0...v0.35.0
