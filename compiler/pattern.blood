@@ -55,6 +55,11 @@ priv fn match_names(f: Form, mut out: Vec<str>) {
     }
 }
 
+/// `rest`, or for `& {:keys [a]}` the map of its names and values.
+priv fn rest_for(pattern: Form, rest: Form) -> Form { if pattern.kind is .Map(_) { list(rest.at, [sym(rest.at, "bloonk.data/by_name"), rest.clone()]) } else { rest.clone() } }
+
+priv fn is_opened(value: Form) -> bool { head_name(value) == "bloonk.data/by_name" || head_name(value) == "bloonk.data/opened_map" }
+
 priv fn open_params(mut s: Scope, forms: Vec<Form>) -> Opened fails { Error } {
     let out = Opened { params: [], has_rest: false, rest_type: [], lets: [] }
     let i: u64 = 0
@@ -66,7 +71,7 @@ priv fn open_params(mut s: Scope, forms: Vec<Form>) -> Opened fails { Error } {
             out.has_rest = true
             out.rest_type = ty.clone()
             out.lets.push(forms[i + 1].clone())
-            out.lets.push(sym(f.at, REST))
+            out.lets.push(rest_for(forms[i + 1], sym(f.at, REST)))
             return out
         }
         if f.kind is .Vector(_) | .Map(_) {
@@ -114,6 +119,7 @@ priv fn open_bindings(mut s: Scope, xs: Vec<Form>) -> Vec<Form> fails { Error } 
 }
 
 priv fn open_binding(mut s: Scope, name: Form, ty: Vec<Form>, value: Form, mut out: Vec<Form>) fails { Error } {
+    if name.kind is .Map(_) && !is_opened(value) { return open_binding(mut s, name, ty, list(value.at, [sym(value.at, "bloonk.data/opened_map"), value.clone()]), mut out)? }
     if name.kind is .Map(entries) && !(entries.len() == 2 && entries[0].kind is .Key(k) && k == "keys") { return open_map(mut s, name.at, entries, ty, value, mut out)? }
     let .Vector(all) = name.kind else {
         out.push(name.clone())
@@ -137,6 +143,7 @@ priv fn open_binding(mut s: Scope, name: Form, ty: Vec<Form>, value: Form, mut o
         if i >= items.len() { fail problem(at, "`&` needs one name after it, at the end of the pattern") }
         let item_type = type_at(items, i + 1)
         let taken = list(items[i].at, [sym(at, if is_rest { "bloonk.data/after" } else { "bloonk.data/item" }), whole.clone(), Form { at, kind: .Int("${place}") }])
+        if is_rest { taken = rest_for(items[i], taken) }
         if !is_sym(items[i], "_") { open_binding(mut s, items[i], item_type, taken, mut out)? }
         i += 1 + item_type.len()
         if is_rest && i < items.len() { fail problem(at, "`&` needs one name after it, at the end of the pattern") }
@@ -183,7 +190,7 @@ priv fn open_map(mut s: Scope, at: Pos, entries: Vec<Form>, ty: Vec<Form>, value
     for x in ty { out.push(x.clone()) }
     out.push(value.clone())
     for (name, key) in taken {
-        let get = [sym(at, "get"), from.clone(), key.clone()].to_vec()
+        let get = [sym(at, "${CLOJURE}get"), from.clone(), key.clone()].to_vec()
         for i in 0..others.len() / 2 { if name.kind is .Sym(a) && others[i * 2].kind is .Sym(b) && a == b { get.push(others[i * 2 + 1].clone()) } }
         // `(:a x)` works on a struct too.
         let is_field = get.len() == 3 && key.kind is .Key(_)

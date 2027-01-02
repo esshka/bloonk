@@ -30,12 +30,18 @@ priv struct Scope {
     /// Inside of a `dosync`.
     in_sync: bool
     lists: Vec<Lists>
+    /// How many forms are around this one.
+    deep: u64
+    /// How much work is left for code that nobody trusts. `.None` is no limit.
+    left: Option<u64>
+    /// See `note_roots`.
+    roots: Vec<str>
 }
 
 priv fn problem(at: Pos, message: str) -> Error { Error { at, message: message.clone() } }
 
-/// `others` are the functions with more than one list of parameters in the other files.
-pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = []) -> Module fails { Error } {
+/// `others` are the functions with more than one list of parameters in the other files. `limit` is for code that nobody trusts.
+pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = [], limit: Option<u64> = .None) -> Module fails { Error } {
     let head = read_head(whole)?
     let (forms, lists) = split_lists(head.path, open_alone(whole)?)?
     let top: Vec<Bound> = []
@@ -53,21 +59,29 @@ pub fn analyze(whole: Vec<Form>, others: Vec<Lists> = []) -> Module fails { Erro
     }
     // A type `Ref` of the user wins, so old programs keep their meaning.
     if !top.any({ b => b.name == "Ref" }) && referred(head.aliases, "Ref") is .None { head.aliases.push(Alias { name: "Ref", out: REF, is_name: true }) }
+    // Blood calls a function `self` only by its full path. An alias of the user for a file wins.
+    if top.any({ b => b.name == "self" }) && !head.aliases.any({ a => a.name == "self" }) { head.aliases.push(Alias { name: "self", out: "${head.path}.r#self", is_name: true }) }
     let macros = macro_names(forms)?
     for a in head.aliases { if a.is_name && !library_macro(head.aliases, a.name).is_empty() { macros.push(a.name.clone()) } }
     let values = [top[i - 1].name.clone() for i in 1..forms.len() if head_name(forms[i]) == VALUE]
     let items: Vec<Item> = []
+    let left = limit
     for i in 1..forms.len() {
         if head_name(forms[i]) == "defmacro" { continue }
         let form = expand(forms[i])?
         let .List(parts) = form.kind else { continue }
+        let roots: Vec<str> = []
+        note_roots(head.aliases, form, mut roots)
         let s = Scope {
             top: top.clone(), aliases: head.aliases.clone(), locals: [],
-            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0, muts: 0, traffic: .None, makes_refs: false, in_sync: false, lists: both(lists, others),
+            target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: macros.clone(), values: values.clone(), parts: 0, muts: 0, traffic: .None, makes_refs: false, in_sync: false, lists: both(lists, others), deep: 0, left, roots,
         }
         let .Sym(kind) = parts[0].kind else { continue }
         match kind {
-            "defn" => items.push(analyze_fn(mut s, form.at, parts)?),
+            "defn" => {
+                items.push(analyze_fn(mut s, form.at, parts)?)
+                left = s.left
+            },
             _ if kind == VALUE => items.push(analyze_value(s, form.at, parts)?),
             "deftest" => items.push(analyze_test(mut s, form.at, parts)?),
             "defmodel" => items.append_move(analyze_model(s, form.at, parts)?),
@@ -135,7 +149,7 @@ priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Erro
     if name == "main" {
         // The program's arguments come from outside, and not from a caller.
         if !plain.is_empty() { fail problem(parts[i].at, "`main` takes no parameters, or only `& args`") }
-        if opened.has_rest { opened.lets[opened.lets.len() - 1] = list(at, [sym(at, "std.os.args")]) }
+        if opened.has_rest { opened.lets[1] = rest_for(opened.lets[0], list(at, [sym(at, "std.os.args")])) }
     } else if opened.has_rest {
         plain.push(sym(at, REST))
         for x in opened.rest_type { plain.push(x.clone()) }
@@ -189,6 +203,7 @@ priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Erro
         for p in params {
             if p.mode is .Change { fail problem(p.at, "`recur` to a function with a `(mut ..)` parameter is not supported: use `loop`") }
         }
+        name_all(mut s, mut params)
         body = loop_over(at, params, body)
     }
     body = if name == LINE { framed_line(s, body) } else { framed(s, body) }
@@ -196,6 +211,11 @@ priv fn analyze_fn(mut s: Scope, at: Pos, parts: Vec<Form>) -> Item fails { Erro
         at, name: munge(name, parts[1].at)?, doc: move doc, types: move types, params: move params, returns: move returns,
         needs: move needs, fails: move fails_, pre: move pre, post: move post, body: move body,
     })
+}
+
+/// A `recur` gives a value to each parameter, so `_` needs a name too.
+priv fn name_all(mut s: Scope, mut params: Vec<Param>) {
+    for i in 0..params.len() { if params[i].name == "_" { params[i].name = new_part(mut s) } }
 }
 
 /// `body` in a loop, so that `recur` can jump to the start of a function.
@@ -245,9 +265,10 @@ priv fn param_name(f: Form) -> (str, Mode) fails { Error } {
 /// Adds a local and gives its Blood spelling.
 priv fn bind(mut s: Scope, name: str, at: Pos) -> str fails { Error } {
     if name == "_" { return "_" }
+    pay(mut s, at)?
     if s.macros.contains(name) { fail problem(at, "`${name}` is a macro of this file: use a different name") }
     if name.contains(".") || name.contains("/") { fail problem(at, "a new name cannot have `.` or `/`") }
-    let new = Bound { name: name.clone(), out: binder(name, at)? }
+    let new = Bound { name: name.clone(), out: local_name(name, s.roots, at)? }
     check_free(s.locals, new, at, "this function")?
     let out = new.out.clone()
     s.locals.push(move new)
@@ -321,8 +342,30 @@ priv fn sequence(mut s: Scope, at: Pos, forms: Vec<Form>, from: u64, tail: bool)
     Node { at, expr: .Do(move nodes) }
 }
 
+/// Deeper code could overflow the stack.
+priv const MOST_DEEP: u64 = 500
+priv const TOO_DEEP: str = "the forms are nested too deep"
+priv const TOO_MUCH: str = "this code is too much work for a sandbox before its first step"
+
+/// Counts the work for `nodes` nodes. Each name in scope makes it slower.
+priv fn pay(mut s: Scope, at: Pos, nodes: u64 = 1) fails { Error } {
+    let .Some(left) = s.left else { return }
+    if s.deep > MOST_DEEP { fail problem(at, TOO_DEEP) }
+    let price = nodes + s.locals.len() / 4
+    if price > left { fail problem(at, TOO_MUCH) }
+    s.left = .Some(left - price)
+}
+
 /// `tail` is true when the value of `f` is the value of the nearest `loop` or function.
 priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
+    s.deep += 1
+    pay(mut s, f.at)?
+    let out = node_of(mut s, f, tail)?
+    s.deep -= 1
+    out
+}
+
+priv fn node_of(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
     let at = f.at
     let expr: Expr = match f.kind {
         .Nil => .Unit,
@@ -337,13 +380,13 @@ priv fn node(mut s: Scope, f: Form, tail: bool) -> Node fails { Error } {
                 if is_number_name(s.aliases, name) { return call(at, resolve(s, name, at)?, []) }
             }
             if s.macros.contains(name) { fail problem(at, "`${name}` is a macro, not a value") }
-            if find_local(s, name) is .None && !is_known(s, name) {
+            if built_in(s, name) is .Some(name) {
                 if name == "and" || name == "or" { fail problem(at, "`${name}` is a form, not a value") }
                 if name == "println" { fail problem(at, "`println` needs the outside world, so it cannot be a value: call it") }
                 if is_core(name) { return call(at, "bloonk.data.core", [Node { at, expr: .Text(name.clone()) }]) }
                 if core_path(name) is .Some(path) { return name_node(at, path) }
             }
-            if is_value(s, name) { return call(at, munge(name, at)?, []) }
+            if is_value(s, name) { return call(at, resolve(s, name, at)?, []) }
             if find_local(s, name) is .None && find_lists(s, at, name)? is .Some(l) { return lists_node(mut s, at, name, l)? }
             if find_local(s, name) is .None && async_name(s.aliases, name) is .Some(_) { fail problem(at, "`${name}` is a form, not a value: call it") }
             .Name(resolve(s, name, at)?)
@@ -469,7 +512,8 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         return .Build { path: resolve(s, head, items[0].at)?, fields: field_inits(mut s, entries, 0)?, base: [] }
     }
     if is_value(s, head) { return .Core { name: "call", args: nodes(mut s, items, 0)? } }
-    if find_local(s, head) is .None && !is_known(s, head) {
+    if built_in(s, head) is .Some(head) {
+        if tail && n > 0 && (head == "and" || head == "or") && goes_back(items[n]) { return node(mut s, last_apart(mut s, at, items), true)?.expr }
         if ref_form(mut s, at, head, items)? is .Some(expr) { return expr }
         if collection(mut s, at, head, items)? is .Some(expr) { return expr }
         if operator(mut s, at, head, items)? is .Some(expr) { return expr }
@@ -485,86 +529,9 @@ priv fn analyze_list(mut s: Scope, at: Pos, head: str, items: Vec<Form>, tail: b
         if core_path(head) is .Some(path) { return .Call { target: path, args: arguments(mut s, items)? } }
     }
     let target = if find_local(s, head) is .None && find_lists(s, at, head)? is .Some(l) { pick_list(s, at, head, l, n)? } else { resolve(s, head, items[0].at)? }
-    let args = arguments(mut s, items)?
+    let args = still_arguments(mut s, items)?
     if target.starts_with(STRING_HOME) { args = [as_data(x) for x in args] }
     .Call { target: move target, args: move args }
-}
-
-/// The names in `{:keys [a b]}`, or nothing for a plain name.
-priv fn binding_keys(f: Form) -> Vec<str> fails { Error } {
-    if f.kind is .Sym(_) { return [] }
-    if f.kind is .Map(entries) && entries.len() == 2 && entries[0].kind is .Key(k) && k == "keys"
-        && entries[1].kind is .Vector(xs)
-    {
-        let out: Vec<str> = []
-        for x in xs {
-            let .Sym(name) = x.kind else { fail problem(x.at, "a field must be a name") }
-            if name == "_" || out.contains(name) { fail problem(x.at, "this field name cannot be here") }
-            out.push(name.clone())
-        }
-        if !out.is_empty() { return out }
-    }
-    fail problem(f.at, "a binding starts with a name, `[a b]`, `{a :a}` or `{:keys [a b]}`")
-}
-
-priv fn analyze_let(mut s: Scope, at: Pos, is_loop: bool, items: Vec<Form>, tail: bool) -> Expr fails { Error } {
-    let form: str = if is_loop { "loop" } else { "let" }
-    if items.len() < 2 { fail problem(at, "`${form}` needs bindings in `[ ]`") }
-    let .Vector(all) = items[1].kind else { fail problem(items[1].at, "`${form}` needs bindings in `[ ]`") }
-    let xs = if is_loop { all.clone() } else { open_bindings(mut s, all)? }
-    let kept = s.locals.len()
-    let bindings: Vec<Binding> = []
-    // `[a a, b :- T b]` for `[a 1, b :- T (f a)]`
-    let same: Vec<Form> = []
-    let i: u64 = 0
-    while i < xs.len() {
-        let start = i
-        let name_at = xs[i].at
-        if is_loop && xs[i].kind is .Vector(_) { fail problem(name_at, "`[a b]` works only in `let` and in parameters") }
-        let keys = binding_keys(xs[i])?
-        if is_loop && !keys.is_empty() { fail problem(name_at, "`{:keys ..}` works only in `let`") }
-        let name: str = if xs[i].kind is .Sym(n) { n.clone() } else { "" }
-        let ty: Option<str> = .None
-        i += 1
-        if i + 1 < xs.len() && xs[i].kind is .Key(k) && k == "-" {
-            ty = .Some(type_name(s.aliases, xs[i + 1])?)
-            i += 2
-        }
-        if i >= xs.len() { fail problem(name_at, "this binding has no value") }
-        for j in start..i { same.push(xs[j].clone()) }
-        same.push(xs[start].clone())
-        let init = node(mut s, xs[i], false)?
-        i += 1
-        let is_guess = ty is .None
-        if is_guess { ty = literal_type(init) }
-        let outs = [bind(mut s, k, name_at)? for k in keys]
-        let out: str = if keys.is_empty() { bind(mut s, name, name_at)? } else { "" }
-        bindings.push(Binding { at: name_at, name: move out, keys: move outs, labels: move keys, ty: move ty, is_guess, init: move init })
-    }
-    if is_loop {
-        // Blood does not let a later binding use an earlier one. Then a `let` around the loop has the values.
-        let uses_earlier = false
-        for a in 0..bindings.len() {
-            for b in a + 1..bindings.len() { uses_earlier = uses_earlier || free(bindings[b].init).contains(bindings[a].name) }
-        }
-        if uses_earlier {
-            s.locals.truncate(kept)
-            let walk = items.clone()
-            walk[1] = Form { at: items[1].at, kind: .Vector(same) }
-            return analyze_let(mut s, at, false, [sym(at, "let"), items[1].clone(), list(at, walk)], tail)?
-        }
-    }
-    let target = s.target
-    let in_loop = s.in_loop
-    if is_loop {
-        s.target = .Some(bindings.len())
-        s.in_loop = true
-    }
-    let body = sequence(mut s, at, items, 2, tail || is_loop)?
-    s.target = target
-    s.in_loop = in_loop
-    s.locals.truncate(kept)
-    if is_loop { .Loop { bindings: move bindings, body: move body } } else { .Let { bindings: move bindings, body: move body } }
 }
 
 /// Clojure functions that are Blood operators.
@@ -594,7 +561,7 @@ priv fn operator(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
         _ => n == 2,
     }
     if !is_ok { fail problem(at, "`${head}` cannot take ${n} values here") }
-    let args = arguments(mut s, items)?
+    let args = still_arguments(mut s, items)?
     let one = Node { at, expr: .Int("1") }
     .Some(match head {
         "str" => .Join(move args),
@@ -625,7 +592,7 @@ priv const PRINT: str = "std.sys.Stdio.write_out"
 /// `println` from a macro: a name of the user cannot hide it.
 priv const PRINTLN: str = "bloonk.data/println"
 
-/// `println` puts a blank between its values and shows `nil`, where `str` shows nothing.
+/// `println` puts a blank between its values and shows `nil` and `##Inf`, where `str` shows nothing and `Infinity`.
 priv fn print_parts(at: Pos, args: Vec<Node>) -> Vec<Node> {
     let out: Vec<Node> = []
     for i in 0..args.len() {
@@ -633,7 +600,7 @@ priv fn print_parts(at: Pos, args: Vec<Node>) -> Vec<Node> {
         out.push(match args[i].expr {
             .Unit => Node { at, expr: .Text("nil") },
             .Text(_) | .Bool(_) => args[i].clone(),
-            _ => if literal_type(args[i]) is .Some(_) { args[i].clone() } else { Node { at: args[i].at, expr: .Shown(args[i].clone()) } },
+            _ => if literal_type(args[i]) is .Some(ty) && (ty != "f64" || args[i].expr is .Float(_)) { args[i].clone() } else { Node { at: args[i].at, expr: .Shown(args[i].clone()) } },
         })
     }
     out.push(Node { at, expr: .Text("\n") })

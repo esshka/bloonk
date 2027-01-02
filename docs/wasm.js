@@ -36,6 +36,7 @@ export async function run(program, input = "") {
   } catch (error) {
     if (error !== outside) throw error
   }
-  const text = async (parts) => new Blob(parts).text()
+  // `Blob.text()` would drop a byte order mark that the program wrote.
+  const text = async (parts) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(await new Blob(parts).arrayBuffer())
   return { out: await text(said[1]), err: await text(said[2]), code }
 }

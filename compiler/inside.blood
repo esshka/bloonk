@@ -45,8 +45,19 @@ priv fn plan_function(s: std.meta.Schema, info: std.meta.DefInfo, sig: std.meta.
     for t in types { if t is .Named { def, .. } { let path = std.meta.def_info(s, def).path.clone(); known.insert(path.clone(), "pub struct ${path}") } }
     let a = new_adapter(Module { at: top, name: home.clone(), items: [.Fn(d.clone())] }, known)
     a.is_inside = true
+    // A failure type in `uses` belongs to the function before it.
+    for x in s.uses {
+        let used = std.meta.def_info(s, x)
+        if is_data(s, x) {
+            if a.open.is_empty() { fail problem(top, "in the `uses` of the trait, the failure type `${used.path}` must stand after the function that fails with it") }
+            let own = a.open[a.open.len() - 1].clone()
+            let kinds = a.open_fails.lookup(own) ?? []
+            if type_text(s, home, .Named { def: x, args: [] }) is .Some(name) { kinds.push(name.clone()) }
+            a.open_fails.insert(move own, move kinds)
+        } else { a.open.push(used.path.clone()) }
+    }
     // `println` works in each case, because its types are known.
-    a.open = both([std.meta.def_info(s, x).path.clone() for x in s.uses], ["${std.meta.def_info(s, n).path}.*" for n in sig.needs if std.meta.def_info(s, n).path != "std.sys.Stdio"])
+    a.open = both(a.open, ["${std.meta.def_info(s, n).path}.*" for n in sig.needs if std.meta.def_info(s, n).path != "std.sys.Stdio"])
     for t in types { if type_text(s, home, t) is .Some(name) && definition_of(s, home, t, name) is .Some(def) { a.types.push(def.clone()) } }
     let items = adapted_inside(mut a, d)?
     let w = Planner { b: std.meta.builder(s), types: Map.new(), own: (d.name.clone(), s.target), params: d.params.len(), is_part: true, suffix: "", made: 0 }
@@ -57,8 +68,18 @@ priv fn plan_function(s: std.meta.Schema, info: std.meta.DefInfo, sig: std.meta.
     a.locals = [Local { name: p.name.clone(), is_borrowed: !(p.mode is .Take), can_change: false, ty: .Some(p.ty.clone()) } for p in done.params]
     w.params = done.params.len()
     w.is_part = false
+    // The code works on a copy of a slice, because the functions of Clojure here take a `Vec`.
+    let slices = [i for i in 0..done.params.len() if std.meta.ty_node(s, sig.params[i].ty) is .Slice { .. }]
+    for i in slices { push_local(mut a, done.params[i].name, true, .Some(done.params[i].ty.clone())) }
     let is_unit = done.returns == UNIT
     let body = plan_end(mut a, mut w, done.body, if is_unit { .Drop } else { .Value })?
+    for i in slices {
+        let from = std.meta.param(mut w.b, i.to_u32())
+        let copy = helper(mut w, "std.slice.to_vec")
+        let value = reads(mut w, copy, [from])
+        let ty = type_plan(mut w, top, done.params[i].ty)?
+        body = push(mut w, .Let { ty, value, name: done.params[i].name.clone(), body })
+    }
     let vals = type_plan(mut w, top, "Vec<${VAL}>")?
     let result = result_plan(mut w, top)?
     let needs: Vec<std.meta.Ty> = [std.meta.named_ty(mut w.b, n) for n in sig.needs]
@@ -71,51 +92,106 @@ priv fn plan_function(s: std.meta.Schema, info: std.meta.DefInfo, sig: std.meta.
     ])
 }
 
+/// True for a struct or an enum.
+priv fn is_data(s: std.meta.Schema, x: std.meta.Def) -> bool { std.meta.def_info(s, x).shape is .Struct { .. } | .Enum { .. } }
+
 /// The function as `analyze` gives it, with the types of the Blood function.
 priv fn read_inside(s: std.meta.Schema, info: std.meta.DefInfo, sig: std.meta.FnSig, home: str, code: str) -> Defn fails { Error } {
     let w = Flat { names: [], made: 0, core: bloonk.core.bloonk_table(), aliases: [] }
     // The functions of the same namespace have short names.
-    let near = [bloonk.data.clojure_name(std.meta.def_info(s, x).name) for x in s.uses if std.meta.def_info(s, x).path == "${home}.${std.meta.def_info(s, x).name}"]
+    let near = [bloonk.data.clojure_name(std.meta.def_info(s, x).name) for x in s.uses if !is_data(s, x) && std.meta.def_info(s, x).path == "${home}.${std.meta.def_info(s, x).name}"]
     let more = if near.is_empty() { "" } else { " [${home} :refer [${std.text.join(near, " ")}]]" }
     // A package can have a namespace `math` of its own.
     let short = [" [${ns} :as ${word}]" for (ns, word, _) in LIBRARIES if !word.is_empty() && !s.uses.any({ x => std.meta.def_info(s, x).path.starts_with("${word}.") })]
     let forms = [short_threads(mut w, f) for f in read("(ns bloonk.inside (:require${std.text.join(short, "")}${more}))\n${code}")?]
     w.aliases = read_head(forms)?.aliases
     check_brackets(forms, DEEPEST_CODE)?
-    for f in forms { refuse_files_only(f)?; refuse_own_keys(f, "the text of a Blood function has none")? }
+    let own = both(near, [p.name.clone() for p in sig.params])
+    for f in forms { own = join_names(own, bound_in(f)) }
+    for f in forms { refuse_files_only(f, own)?; refuse_own_keys(f, "the text of a Blood function has none")? }
     let used: Vec<str> = []
     for f in forms { note_names(f, mut used) }
     // A local of the user with this name wins.
-    let calls = [c.clone() for c in FACT_CALLS if !forms.any({ f => binds(f, c.0) })]
+    let calls = [c.clone() for c in FACT_CALLS if !own.contains(c.0)]
     for word in ASKS { if used.contains(word) && calls.any({ c => c.0 == word }) { forms.insert(1, read("(defn ${word} ${ask_code(word)})")?[0].clone()) ?? () } }
+    let helped = with_helpers([copied(forms[i]) for i in 1..forms.len()])?
+    forms.truncate(1)
+    forms.append_move(move helped)
     for i in 1..forms.len() { forms[i] = flat(mut w, forms[i])? }
     refuse_facts(forms, calls)?
     let at = forms[std.num.min(1, forms.len() - 1)].at
     let names: Vec<Form> = []
+    let mixed: Vec<str> = []
+    let spelled: Vec<str> = []
+    for i in 1..forms.len() { spelled = join_names(spelled, symbols_in(forms[i])) }
     let params: Vec<Param> = []
     for p in sig.params {
         let .Some(ty) = type_text(s, home, std.meta.ty_node(s, p.ty)) else { fail problem(Pos { line: 1, col: 1 }, "Bloonk code cannot use the type of the parameter `${p.name}` yet") }
-        names.push(sym(at, p.name))
+        // The code calls it `first-name` or `first_name`. With both, the code changes, and not the parameter.
+        let others = [x.clone() for x in spelled if x != p.name && x.replace("-", "_") == p.name]
+        let is_other = others.len() == 1 && !spelled.contains(p.name)
+        if !others.is_empty() && !is_other { mixed.push(p.name.clone()) }
+        names.push(sym(at, if is_other { others[0].clone() } else { p.name.clone() }))
         let mode: Mode = match p.convention { .Read => .Borrow, .Move => .Take, .Inout => fail problem(Pos { line: 1, col: 1 }, "Bloonk code cannot change the parameter `${p.name}`: give the new value back") }
-        params.push(Param { at, name: munge(p.name, at)?, ty, mode })
+        if ty.starts_with("[") { ty = "Vec<${type_args(ty)[0]}>" }
+        params.push(Param { at, name: p.name.clone(), ty, mode })
     }
     let .Some(returns) = type_text(s, home, std.meta.ty_node(s, sig.return_type)) else { fail problem(Pos { line: 1, col: 1 }, "Bloonk code cannot give the result type of this function yet") }
-    let body = body_forms(at, [copied(forms[i]) for i in 1..forms.len()], [p.name.clone() for p in sig.params])
+    let body = body_forms(at, [copied(forms[i]) for i in 1..forms.len()], mixed)
     let whole = joined_list(at, [sym(at, "defn"), sym(at, info.name), Form { at, kind: .Vector(move names) }], move body)
     let ready: Vec<Form> = [forms[0].clone(), whole]
     check_brackets(ready, DEEPEST_FLAT)?
     let m = analyze(ready)?
     let .Fn(d) = m.items[m.items.len() - 1] else { fail problem(at, "there is no code here") }
+    // The code has its own spelling for some names, see `local_name`.
+    for i in 0..params.len() { params[i].name = d.params[i].name.clone() }
     Defn {
         params: move params, returns: move returns, needs: [std.meta.def_info(s, n).path.clone() for n in sig.needs],
         fails: [std.meta.def_info(s, f).path.clone() for f in sig.fails], ..d.clone()
     }
 }
 
-/// Tasks, state and layers belong to a whole file.
-priv fn refuse_files_only(f: Form) fails { Error } {
+/// Each name that the code gives to a value, in any place.
+priv fn bound_in(f: Form) -> Vec<str> {
+    let xs = match f.kind {
+        .List(xs) => xs,
+        .Vector(xs) | .Map(xs) | .Set(xs) => return joined_names([bound_in(x) for x in xs]),
+        _ => return [],
+    }
+    let out: Vec<str> = []
+    match head_name(f) {
+        "quote" => return [],
+        "let" | "loop" | "if-let" | "when-let" | "if-some" | "when-some" | "for" | "doseq" | "dotimes" => if xs.len() > 1 && xs[1].kind is .Vector(pairs) {
+            for i in 0..pairs.len() {
+                if i % 2 == 0 { out = join_names(out, symbols_in(pairs[i])) }
+                // `:let [a 1]` in a `for`
+                if i % 2 == 1 && pairs[i - 1].kind is .Key(k) && k == "let" { out = join_names(out, bound_in(list(f.at, [sym(f.at, "let"), pairs[i].clone()]))) }
+            }
+        },
+        "match" => for i in 2..xs.len() { if i % 2 == 0 { out = join_names(out, symbols_in(xs[i])) } },
+        "fn" | "defn" => for i in 1..xs.len() {
+            if xs[i].kind is .Sym(_) | .Vector(_) { out = join_names(out, symbols_in(xs[i])) }
+            if xs[i].kind is .List(parts) && !parts.is_empty() && parts[0].kind is .Vector(_) { out = join_names(out, symbols_in(parts[0])) }
+        },
+        "letfn" => if xs.len() > 1 && xs[1].kind is .Vector(functions) {
+            for x in functions { if x.kind is .List(parts) { out = join_names(out, bound_in(joined_list(f.at, [sym(f.at, "fn")], parts.clone()))) } }
+        },
+        "as->" => if xs.len() > 2 { out = join_names(out, symbols_in(xs[2])) },
+        _ => (),
+    }
+    join_names(out, joined_names([bound_in(x) for x in xs]))
+}
+
+priv fn joined_names(lists: Vec<Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for xs in lists { out = join_names(out, xs) }
+    out
+}
+
+/// Tasks, state and layers belong to a whole file. A name in `own` is not one of these.
+priv fn refuse_files_only(f: Form, own: Vec<str>) fails { Error } {
     let head = head_name(f)
-    match head {
+    match if own.contains(head) { "" } else { head } {
         "quote" => return,
         "pmap" | "pvalues" | "race" | "with-timeout" | "sandbox" | "Thread/sleep" | "go" | "chan" | "atom" | "deref" | "swap!" | "reset!" | "ref" | "dosync" | "alter" | "commute"
         | "ref-set" | "ensure" | "provide" | "defprotocol" | "defrecord" | "extend-type" | "extend-protocol" | "instance?" | "satisfies?" | "reify" | "defmulti" | "defmethod" | "defmacro" | "defstruct" | "defenum" | "deftype" | "defservice" | "deflayer" | "deftest" =>
@@ -123,7 +199,7 @@ priv fn refuse_files_only(f: Form) fails { Error } {
         _ => (),
     }
     match f.kind {
-        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { refuse_files_only(x)? } },
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { refuse_files_only(x, own)? } },
         _ => (),
     }
 }
@@ -147,14 +223,41 @@ priv fn call_of(f: Form, word: str, count: u64) -> Option<Pos> {
     .None
 }
 
-/// True when `f` can make a local with this name.
-priv fn binds(f: Form, word: str) -> bool {
-    let .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) = f.kind else { return false }
-    let head = head_name(f)
-    f.kind is .Vector(_) && xs.any({ x => is_sym(x, word) }) || (head == "defn" || head == "fn") && xs.len() > 1 && is_sym(xs[1], word) || xs.any({ x => binds(x, word) })
+/// The code with no doc texts in its helpers. When a helper calls a later one, all of them go into a `letfn`.
+priv fn with_helpers(forms: Vec<Form>) -> Vec<Form> fails { Error } {
+    let helpers: Vec<Vec<Form>> = []
+    let rest: Vec<Form> = []
+    for f in forms {
+        if !rest.is_empty() || head_name(f) != "defn" {
+            rest.push(copied(f))
+            continue
+        }
+        let .List(items) = f.kind else { continue }
+        let from: u64 = if items.len() > 3 && items[2].kind is .Text(_) { 3 } else { 2 }
+        let code = [copied(items[i]) for i in from..items.len()]
+        let (what, way) = ("a `defn` in the text of a Blood function", "test the value with `if`, and use `throw`")
+        refuse_contract(code, 0, what, way)?
+        for l in lists_of(code, 0) { if l.kind is .List(xs) { refuse_contract(xs, 0, what, way)? } }
+        let helper = [copied(items[i]) for i in 0..std.num.min(2, items.len())]
+        helper.append_move(move code)
+        helpers.push(move helper)
+    }
+    let is_circle = false
+    for i in 0..helpers.len() {
+        let used = joined_names([symbols_in(x) for x in helpers[i]])
+        for k in i + 1..helpers.len() { if helpers[k].len() > 1 && helpers[k][1].kind is .Sym(name) && used.contains(name) { is_circle = true } }
+    }
+    let at = forms[0].at
+    if is_circle {
+        let all = [list(x[0].at, [copied(x[i]) for i in 1..x.len()]) for x in helpers]
+        return [joined_list(at, [sym(at, "letfn"), Form { at, kind: .Vector(move all) }], move rest)]
+    }
+    let out = [list(x[0].at, [copied(y) for y in x]) for x in helpers]
+    out.append_move(move rest)
+    out
 }
 
-/// `(defn half [x] ..)` before the last form is a function only for this code. `first-name` can stand for `first_name`.
+/// `(defn half [x] ..)` before the last form is a function only for this code. `first-name` can stand for each of `params`.
 priv fn body_forms(at: Pos, forms: Vec<Form>, params: Vec<str>) -> Vec<Form> {
     let pairs: Vec<Form> = []
     let rest: Vec<Form> = []
@@ -169,12 +272,26 @@ priv fn body_forms(at: Pos, forms: Vec<Form>, params: Vec<str>) -> Vec<Form> {
     [joined_list(at, [sym(at, "let"), Form { at, kind: .Vector(move pairs) }], move rest)]
 }
 
+/// The symbols in `f`, but not those in a quote.
+priv fn symbols_in(f: Form) -> Vec<str> {
+    if is_quoted(f) { return [] }
+    let out: Vec<str> = []
+    match f.kind {
+        .Sym(name) => out.push(name.clone()),
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { out = join_names(out, symbols_in(x)) } },
+        _ => (),
+    }
+    out
+}
+
 priv fn with_names(f: Form, params: Vec<str>) -> Form {
+    if is_quoted(f) { return f.clone() }
     match f.kind {
         .Sym(name) => if name.contains("-") && params.contains(name.replace("-", "_")) { sym(f.at, name.replace("-", "_")) } else { f.clone() },
         .List(xs) => Form { at: f.at, kind: .List([with_names(x, params) for x in xs]) },
         .Vector(xs) => Form { at: f.at, kind: .Vector([with_names(x, params) for x in xs]) },
-        .Map(xs) => Form { at: f.at, kind: .Map([with_names(x, params) for x in xs]) },
+        // In `{:keys [first-name]}` the name is also the key. `analyze` refuses it next to the parameter `first_name`.
+        .Map(xs) => Form { at: f.at, kind: .Map([if i % 2 == 1 && xs[i - 1].kind is .Key(k) && (k == "keys" || k == "strs" || k == "syms") { xs[i].clone() } else { with_names(xs[i], params) } for i in 0..xs.len()]) },
         .Set(xs) => Form { at: f.at, kind: .Set([with_names(x, params) for x in xs]) },
         _ => f.clone(),
     }
@@ -209,6 +326,7 @@ priv fn open_path(a: Adapter, target: str) -> Option<str> {
 
 /// The name of a failure that only Blood knows.
 priv const SOME_FAILURE: str = "a call that can fail"
+priv const UNKNOWN_FAILURE: str = "Bloonk does not know how a call in this `try` can fail: write each failure type after its function, in the `uses` of the trait"
 
 /// A call of such a function. Its result is plain data, or what the place around it wants. Blood finds the types for `val` and `to`.
 priv fn own_open(mut a: Adapter, n: Node, ty: Option<str>, live: Vec<str>) -> Option<Node> {
@@ -217,17 +335,32 @@ priv fn own_open(mut a: Adapter, n: Node, ty: Option<str>, live: Vec<str>) -> Op
     let .Call { target, args } = call_.expr else { return .None }
     let .Some(path) = open_path(a, target) else { return .None }
     let types = [type_of(mut a, x) for x in args]
-    let given = own_parts(mut a, args, [Want.Read for _ in args], [.None for _ in args], live)
+    let before = std.mem.replace(mut a.fails, [])
+    // Only Blood knows if the function keeps its arguments, so each of them can stay with it.
+    let given = own_parts(mut a, args, [if is_val(t) || t is .Some(ty) && find_type(a, ty) is .Some(def) && def.is_linear { Want.Read } else { Want.Keep } for t in types], [.None for _ in args], live)
     for i in 0..args.len() {
         if !is_val(types[i]) { continue }
         a.fails = join_names(a.fails, [BAD])
         given[i] = Node { at: args[i].at, expr: .Pass(Node { at: args[i].at, expr: .As { ty: "", value: given[i].clone() } }) }
     }
+    let kinds = if a.open_fails.contains(path) { a.open_fails.lookup(path) } else { a.open_fails.lookup(path[..path.len() - last_part(path).len() - 1]) }
     let out = Node { at: n.at, expr: .Call { target: move path, args: move given } }
     if is_passed {
-        a.fails = join_names(a.fails, [SOME_FAILURE])
         out = Node { at: n.at, expr: .Pass(move out) }
+        if kinds is .None && a.in_named_try {
+            // With the failures of the arguments gone, only the one of this call is left. So Blood can name it and show it.
+            let arms: Vec<Arm> = []
+            for name in a.fails.clone() {
+                for p in shapes(mut a, n.at, name, "", []) { arms.push(Arm { at: n.at, pattern: p.pattern.clone(), val_pattern: "", names: [], body: Node { at: n.at, expr: .Fail(p.whole.clone()) } }) }
+            }
+            let e = fresh(mut a, "e")
+            let text = as_info(mut a, SOME_FAILURE, name_node(n.at, e))
+            arms.push(Arm { at: n.at, pattern: move e, val_pattern: "", names: [], body: Node { at: n.at, expr: .Fail(move text) } })
+            a.fails = join_names(a.fails, [BAD])
+            out = Node { at: n.at, expr: .Handled { body: move out, arms: move arms, passes_on: false } }
+        } else { a.fails = join_names(a.fails, kinds ?? [SOME_FAILURE]) }
     }
+    a.fails = join_names(before, a.fails)
     .Some(if ty is .Some(t) && bare(t) != VAL { out } else { call(n.at, "bloonk.data.val", [move out]) })
 }
 
@@ -264,9 +397,9 @@ priv fn result_plan(mut w: Planner, at: Pos) -> std.meta.Ty fails { Error } {
     std.meta.push_ty(mut w.b, .Named { def, args: [args[0], args[1]] })
 }
 
-/// The types of the user that the signature reaches.
+/// The types of the user that the signature reaches, and each type in `uses`.
 priv fn named_types(s: std.meta.Schema) -> Vec<std.meta.TyNode> {
-    let out: Vec<std.meta.TyNode> = []
+    let out = [std.meta.TyNode.Named { def: x, args: [] } for x in s.uses if is_data(s, x)]
     for t in s.types {
         let .Named { def, args } = t else { continue }
         let info = std.meta.def_info(s, def)
@@ -342,7 +475,7 @@ priv fn function_def(mut b: std.meta.Builder, path: str) -> Option<std.meta.Def>
         "std.i64.rem_floor" => quote { std.i64.rem_floor }, "std.i64.to_u64" => quote { std.i64.to_u64 }, "std.u64.to_i64" => quote { std.u64.to_i64 },
         "std.num.max" => quote { std.num.max }, "std.num.min" => quote { std.num.min }, "std.text.char_count" => quote { std.text.char_count },
         "std.Option.unwrap_or" => quote { std.Option.unwrap_or }, "std.Option.is_none" => quote { std.Option.is_none },
-        "std.Vec.push" => quote { std.Vec.push }, "std.Vec.set" => quote { std.Vec.set }, "std.Vec.get_cloned" => quote { std.Vec.get_cloned }, "std.Vec.len" => quote { std.Vec.len },
+        "std.slice.to_vec" => quote { std.slice.to_vec }, "std.Vec.push" => quote { std.Vec.push }, "std.Vec.set" => quote { std.Vec.set }, "std.Vec.get_cloned" => quote { std.Vec.get_cloned }, "std.Vec.len" => quote { std.Vec.len },
         "std.Map.insert" => quote { std.Map.insert }, "std.Map.lookup" => quote { std.Map.lookup }, "std.Map.shift_remove" => quote { std.Map.shift_remove },
         "std.Map.values" => quote { std.Map.values }, "std.Map.keys" => quote { std.Map.keys }, "std.Map.new" => quote { std.Map.new }, "std.Map.len" => quote { std.Map.len }, "std.Map.contains" => quote { std.Map.contains },
         "std.Set.insert" => quote { std.Set.insert }, "std.Set.len" => quote { std.Set.len }, "std.Set.contains" => quote { std.Set.contains },

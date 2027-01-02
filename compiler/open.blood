@@ -49,15 +49,22 @@ priv fn add_methods(mut w: World, forms: Vec<Form>) fails { Error } {
 }
 
 /// `forms` with only functions in place of methods, protocols and records.
-priv fn open_in(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } { open_multis(w, open_types(w, answer_facts(w, forms)?)?)? }
+priv fn open_in(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } { open_types(w, open_multis(w, answer_facts(w, forms)?)?)? }
 
-/// The same for a file that is a program alone.
-priv fn open_alone(whole: Vec<Form>) -> Vec<Form> fails { Error } {
+/// The same for a file that is a program alone, or a session with earlier lines after the line `above`.
+priv fn open_alone(whole: Vec<Form>, above: u32 = std.u32.MAX) -> Vec<Form> fails { Error } {
     let forms = lifted_types(whole)?
     let w = new_world(false)
     add_names(mut w, forms)?
+    forms = fitting_lines(w, forms, above)?
     add_methods(mut w, forms)?
     open_in(w, forms)?
+}
+
+/// `forms` of a session. After its line `above` come the earlier ones, and the types can be others since then.
+priv fn fitting_lines(w: World, forms: Vec<Form>, above: u32) -> Vec<Form> fails { Error } {
+    let t = types_in(w, forms)?
+    [if f.at.line > above { fitting(t, f) } else { f.clone() } for f in forms]
 }
 
 /// The full name of a function or a type that the file with `head` calls `name`.

@@ -36,17 +36,23 @@ priv fn with_effects(forms: Vec<Form>, words: Vec<str>) -> Vec<Form> fails { Err
 }
 
 /// True when `name` is somewhere in `f`, but not as the first name of a call.
-priv fn has_name(f: Form, name: str) -> bool {
-    let .List(items) | .Vector(items) | .Map(items) | .Set(items) = f.kind else { return false }
-    if is_quoted(f) { return false }
+priv fn has_name(f: Form, name: str) -> bool { place_as_value(f, name) is .Some(_) }
+
+priv fn place_as_value(f: Form, name: str) -> Option<Pos> {
+    let .List(items) | .Vector(items) | .Map(items) | .Set(items) = f.kind else { return .None }
+    if is_quoted(f) { return .None }
     let from: u64 = if f.kind is .List(_) { 1 } else { 0 }
-    for i in 0..items.len() { if i >= from && is_sym(items[i], name) || has_name(items[i], name) { return true } }
-    false
+    for i in 0..items.len() {
+        if i >= from && is_sym(items[i], name) { return .Some(items[i].at) }
+        let inner = place_as_value(items[i], name)
+        if inner is .Some(_) { return inner }
+    }
+    .None
 }
 
 priv fn opened_effects(f: Form, words: Vec<str>) -> Form fails { Error } {
     if is_quoted(f) { return f.clone() }
-    let head = head_name(f)
+    let head = without_home(head_name(f))
     if words.contains(head) && f.kind is .List(items) {
         if head == "println" || head == PRINTLN {
             let shown = list(f.at, [if i == 0 { sym(f.at, "bloonk.data/shown") } else { opened_effects(items[i], words)? } for i in 0..items.len()])

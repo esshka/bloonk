@@ -13,8 +13,8 @@ pub enum Val {
     Sym(str),
     List(Vec<Val>),
     Vector(Vec<Val>),
-    Set(Set<Val>),
-    Map(Map<Val, Val>),
+    Set(Dict<()>),
+    Map(Dict<Val>),
     Fn(Function),
     Record(Box<Record>),
     /// From `reify`. Nobody outside of its methods sees what is in it.
@@ -22,9 +22,17 @@ pub enum Val {
     Lazy(Lazy),
 }
 
-/// The data does not fit what the program does with it.
+/// The data does not fit what the program does with it. With `is_stop`, a task ends because nobody waits for it any more.
+/// With `is_outside`, a machine cannot go on, see `trace.blood`.
 @derive(std.Eq, std.Show)
-pub struct Bad { pub message: str, pub data: Kept }
+pub struct Bad { pub message: str, pub data: Kept, pub is_stop: bool = false, pub is_outside: bool = false }
+
+/// The value of a loop that never ends.
+pub fn never<T>() -> T { never<T>() }
+
+/// The stack of a program has no room for much deeper data.
+priv const MOST_LEVELS: u64 = 2000
+priv const TOO_DEEP: str = "the data is nested too deep"
 
 /// A failure with only a text.
 pub fn bad(message: str) -> Bad { Bad { message: message.clone(), data: .Nil } }
@@ -57,8 +65,8 @@ impl std.Eq for Val {
             (.Key(x), .Key(y)) => x == y,
             (.Sym(x), .Sym(y)) => x == y,
             (.List(x) | .Vector(x), .List(y) | .Vector(y)) => x == y,
-            (.Fn(x), .Fn(y)) => x.name == y.name && x.held == y.held,
-            (.Set(x), .Set(y)) => x.len() == y.len() && x.is_subset(y),
+            (.Fn(x), .Fn(y)) => order_code(x, y) == 0,
+            (.Set(x), .Set(y)) => x.len() == y.len() && x.keys.all({ k => y.contains(k) }),
             (.Map(x), .Map(y)) => same_entries(x, y),
             (.Record(x), .Record(y)) => x.view().name == y.view().name && same_entries(x.view().fields, y.view().fields),
             (.Reified(x), .Reified(y)) => x.view().name == y.view().name && same_entries(x.view().fields, y.view().fields),
@@ -68,7 +76,7 @@ impl std.Eq for Val {
     }
 }
 
-priv fn same_entries(x: Map<Val, Val>, y: Map<Val, Val>) -> bool {
+priv fn same_entries(x: Dict<Val>, y: Dict<Val>) -> bool {
     let ks = x.keys_view()
     let vs = x.values_view()
     if ks.len() != y.len() { return false }
@@ -85,19 +93,19 @@ impl std.Hash for Val {
             .Bool(x) => mix(2, x.hash()),
             .Int(x) => mix(3, x.hash()),
             .Float(x) => mix(4, x.hash()),
-            .Text(x) => mix(5, x.hash()),
-            .Key(x) => mix(6, x.hash()),
-            .Sym(x) => mix(7, x.hash()),
+            .Text(x) => mix(5, text_hash(x)),
+            .Key(x) => mix(6, text_hash(x)),
+            .Sym(x) => mix(7, text_hash(x)),
             .List(xs) | .Vector(xs) => {
                 let h: u64 = 8
                 for x in xs { h = mix(h, std.Hash.hash(x)) }
                 h
             },
-            .Fn(f) => mix(11, mix(f.name.hash(), f.held.len())),
+            .Fn(f) => code_hash(f),
             // The order of a set or a map does not matter, so neither does the order of this sum.
             .Set(xs) => {
                 let h: u64 = 9
-                for x in xs.items_view() { h = std.u64.wrapping_add(h, mix(9, std.Hash.hash(x))) }
+                for x in xs.hashes { h = std.u64.wrapping_add(h, mix(9, x)) }
                 h
             },
             .Map(entries) => entries_hash(entries),
@@ -107,11 +115,25 @@ impl std.Hash for Val {
     }
 }
 
-priv fn entries_hash(entries: Map<Val, Val>) -> u64 {
+priv fn entries_hash(entries: Dict<Val>) -> u64 {
     let h: u64 = 10
-    let ks = entries.keys_view()
-    let xs = entries.values_view()
-    for i in 0..ks.len() { h = std.u64.wrapping_add(h, mix(std.Hash.hash(ks[i]), std.Hash.hash(xs[i]))) }
+    for i in 0..entries.len() { h = std.u64.wrapping_add(h, mix(entries.hashes[i], std.Hash.hash(entries.values[i]))) }
+    h
+}
+
+/// With the values that the function holds: all functions from one `fn` have the same name. To make the items of a lazy sequence in
+/// it can fail, and nobody asked for them.
+priv fn code_hash(f: Function) -> u64 {
+    let h = mix(11, f.name.hash())
+    for x in f.held { h = mix(h, if has_lazy_part(x, false) { 0 } else { std.Hash.hash(x) }) }
+    h
+}
+
+/// Blood's own hash of a short text is the same for usual ones, such as "12.5" and another price. So this one takes each byte of it.
+priv fn text_hash(x: str) -> u64 {
+    if x.len() > 16 { return x.hash() }
+    let h = x.len()
+    for i in 0..x.len() { h = std.u64.wrapping_mul(h ^ x.byte(i).to_u64(), 0x100000001b3) }
     h
 }
 
@@ -123,15 +145,19 @@ impl std.Show for Val {
         match x {
             .Nil => (),
             .Text(t) => s.push(t),
+            .Float(n) => s.push(number_text(n)),
             _ => write(mut s, x, .Edn),
         }
     }
 }
 
+/// The text that `str` gives for `x`, with the names from Java. In data it is `##Inf`.
+pub fn number_text(x: f64) -> str { if x.is_nan() { "NaN" } else if x.is_infinite() { if x > 0.0 { "Infinity" } else { "-Infinity" } } else { "${x}" } }
+
 // Conversions
 
 /// A type that has a form as plain data. `@derive(bloonk.data.Data)` makes a map with keyword keys from a struct.
-@deriver(bloonk.data.derive_data, uses: [bloonk.data.record, bloonk.data.field, bloonk.data.unit, bloonk.data.variant, bloonk.data.is_variant, bloonk.data.body, bloonk.data.no_variant])
+@deriver(bloonk.data.derive_data, attrs: bloonk.data.KeyName, uses: [bloonk.data.record, bloonk.data.field, bloonk.data.unit, bloonk.data.variant, bloonk.data.is_variant, bloonk.data.is_unit, bloonk.data.body, bloonk.data.no_variant])
 pub trait Data {
     fn to_val(x: Self) -> Val
     fn from_val(v: Val) -> Self fails { Bad }
@@ -228,17 +254,17 @@ impl<T: Data + std.Eq + std.Hash> Data for Set<T> {
     fn from_val(v: Val) -> Set<T> fails { Bad } {
         let .Set(xs) = v else { fail wrong("a set", v) }
         let out: Set<T> = Set.new()
-        for x in xs.items_view() { let _ = out.insert(Data.from_val<T>(x)?) }
+        for x in xs.keys_view() { let _ = out.insert(Data.from_val<T>(x)?) }
         out
     }
 }
 
 impl<K: Data + std.Eq + std.Hash, V: Data> Data for Map<K, V> {
     fn to_val(x: Map<K, V>) -> Val {
-        let out: Map<Val, Val> = Map.new()
+        let out: Dict<Val> = Dict.new()
         let ks = x.keys_view()
         let xs = x.values_view()
-        for i in 0..ks.len() { out.insert(Data.to_val(ks[i]), Data.to_val(xs[i])) }
+        for i in 0..ks.len() { let _ = out.insert(Data.to_val(ks[i]), Data.to_val(xs[i])) }
         .Map(move out)
     }
     fn from_val(v: Val) -> Map<K, V> fails { Bad } {
@@ -246,7 +272,7 @@ impl<K: Data + std.Eq + std.Hash, V: Data> Data for Map<K, V> {
     }
 }
 
-priv fn typed_map<K: Data + std.Eq + std.Hash, V: Data>(entries: Map<Val, Val>) -> Map<K, V> fails { Bad } {
+priv fn typed_map<K: Data + std.Eq + std.Hash, V: Data>(entries: Dict<Val>) -> Map<K, V> fails { Bad } {
     let out: Map<K, V> = Map.new()
     let ks = entries.keys_view()
     let xs = entries.values_view()
@@ -258,22 +284,36 @@ priv fn typed_map<K: Data + std.Eq + std.Hash, V: Data>(entries: Map<Val, Val>) 
 
 /// `{k v}` from its keys and values in turn.
 pub fn table(move xs: Vec<Val>) -> Val {
-    let out: Map<Val, Val> = Map.new()
-    for i in 0..xs.len() / 2 { out.insert(xs[i * 2].clone(), xs[i * 2 + 1].clone()) }
+    let out: Dict<Val> = Dict.new()
+    // No copies: in nested maps, each level would copy all levels below it.
+    // `pop` would make each WebAssembly program with a map two times bigger.
+    let key = Val.Nil
+    let is_key = true
+    for x in move xs {
+        if is_key { key = move x } else {
+            let _ = out.insert(move key, move x)
+            key = .Nil
+        }
+        is_key = !is_key
+    }
     .Map(move out)
 }
 
 /// `#{a b}`. An item that comes twice is there once.
-pub fn set_from(xs: Vec<Val>) -> Val {
-    let out: Set<Val> = Set.new()
-    for x in xs { let _ = out.insert(x.clone()) }
+pub fn set_from(move xs: Vec<Val>) -> Val {
+    let out: Dict<()> = Dict.new()
+    for x in move xs { let _ = out.insert(move x, ()) }
     .Set(move out)
 }
 
 pub fn disj(s: Val, gone: Vec<Val>) -> Val fails { Bad } {
     match s {
-        .Nil => .Nil,
-        .Set(xs) => set_from([x.clone() for x in xs.items_view() if !gone.contains(x)]),
+        .Nil | .Bool(false) => .Nil,
+        .Set(xs) => {
+            let out = xs.clone()
+            for x in gone { let _ = out.shift_remove(x) }
+            .Set(move out)
+        },
         _ => fail wrong("a set", s),
     }
 }
@@ -281,22 +321,43 @@ pub fn disj(s: Val, gone: Vec<Val>) -> Val fails { Bad } {
 /// `nil` when nothing is there, also when `m` has no places at all.
 pub fn get(m: Val, k: Val) -> Val { find(m, k) ?? .Nil }
 
+/// `k` as a place for `get` in a typed vector. All else than a whole number from 0 on is a place where nothing is.
+pub fn place(k: Val) -> u64 { if k is .Int(i) && i >= 0 { i.to_u64() } else { std.u64.MAX } }
+
 pub fn get_or(m: Val, k: Val, other: Val) -> Val { find(m, k) ?? other.clone() }
 
 priv fn find(m: Val, k: Val) -> Option<Val> {
     match m {
         .Map(entries) => entries.get_cloned(k),
         .Record(r) => r.view().fields.get_cloned(k),
-        .Set(xs) => if xs.contains(k) { .Some(k.clone()) } else { .None },
+        // The item itself: an equal `k` can look different.
+        .Set(xs) => if place_of(xs, k) is .Some(i) { .Some(xs.keys[i].clone()) } else { .None },
         .Vector(xs) => if k is .Int(i) && i >= 0 { xs.get_cloned(i.to_u64()) } else { .None },
         _ => .None,
     }
 }
 
+/// `[k x]`, with the key as it is in `m`.
+priv fn entry_of(m: Val, k: Val) -> Option<(Val, Val)> {
+    match m {
+        .Map(entries) => entry_in(entries, k),
+        .Record(r) => entry_in(r.view().fields, k),
+        _ => if find(m, k) is .Some(x) { .Some((k.clone(), x.clone())) } else { .None },
+    }
+}
+
+priv fn entry_in(entries: Dict<Val>, k: Val) -> Option<(Val, Val)> {
+    if place_of(entries, k) is .Some(i) { .Some((entries.keys[i].clone(), entries.values[i].clone())) } else { .None }
+}
+
 pub fn contains(m: Val, k: Val) -> bool fails { Bad } {
     match m {
         .Nil => false,
-        .Map(_) | .Record(_) | .Set(_) | .Vector(_) => find(m, k) is .Some(_),
+        // `find` copies the value, and that can be a big collection.
+        .Map(xs) => place_of(xs, k) is .Some(_),
+        .Record(r) => place_of(r.view().fields, k) is .Some(_),
+        .Set(xs) => place_of(xs, k) is .Some(_),
+        .Vector(xs) => k is .Int(i) && i >= 0 && i.to_u64() < xs.len(),
         _ => fail wrong("a map, a set or a vector", m),
     }
 }
@@ -319,7 +380,7 @@ pub fn items(v: Val) -> Vec<Val> fails { Bad } {
     match v {
         .Nil => [],
         .List(xs) | .Vector(xs) => xs.clone(),
-        .Set(xs) => xs.items(),
+        .Set(xs) => xs.keys(),
         .Map(entries) => [Val.Vector([k.clone(), x.clone()]) for (k, x) in entries.entries()],
         .Record(r) => [Val.Vector([k.clone(), x.clone()]) for (k, x) in r.view().fields.entries()],
         .Lazy(l) => whole_list(l)?,
@@ -327,24 +388,27 @@ pub fn items(v: Val) -> Vec<Val> fails { Bad } {
     }
 }
 
-pub fn keys(m: Val) -> Vec<Val> fails { Bad } {
-    match m { .Nil => [], .Map(entries) => entries.keys(), .Record(r) => r.view().fields.keys(), _ => fail wrong("a map", m) }
+/// As in Clojure, a map with no entries gives `nil`.
+pub fn keys(m: Val) -> Val fails { Bad } {
+    let ks: Vec<Val> = match m { .Nil => [], .Map(entries) => entries.keys(), .Record(r) => r.view().fields.keys(), _ => fail wrong("a map", m) }
+    if ks.is_empty() { .Nil } else { .Vector(move ks) }
 }
 
-pub fn vals(m: Val) -> Vec<Val> fails { Bad } {
-    match m { .Nil => [], .Map(entries) => entries.values(), .Record(r) => r.view().fields.values(), _ => fail wrong("a map", m) }
+pub fn vals(m: Val) -> Val fails { Bad } {
+    let xs: Vec<Val> = match m { .Nil => [], .Map(entries) => entries.values(), .Record(r) => r.view().fields.values(), _ => fail wrong("a map", m) }
+    if xs.is_empty() { .Nil } else { .Vector(move xs) }
 }
 
 pub fn assoc(mut m: Val, move k: Val, move x: Val) fails { Bad } {
     match move m {
         .Nil => { m = table([move k, move x]) },
         .Map(entries) => {
-            entries.insert(move k, move x)
+            let _ = entries.insert(move k, move x)
             m = .Map(move entries)
         },
         .Record(r) => {
             let inner = Box.into_inner(move r)
-            inner.fields.insert(move k, move x)
+            let _ = inner.fields.insert(move k, move x)
             m = .Record(Box.new(move inner))
         },
         .Vector(xs) => {
@@ -361,6 +425,41 @@ pub fn assoc(mut m: Val, move k: Val, move x: Val) fails { Bad } {
     }
 }
 
+/// The value at `k` out of `m`, or `other`, for an `assoc` with the new one. It leaves `nil` there, so nobody must copy a big value.
+pub fn taken(mut m: Val, k: Val, move other: Val = .Nil) -> Val {
+    let out = move other
+    match move m {
+        .Map(entries) => {
+            if place_of(entries, k) is .Some(i) { out = taken_at(mut entries.values, i) }
+            m = .Map(move entries)
+        },
+        .Record(r) => {
+            let inner = Box.into_inner(move r)
+            if place_of(inner.fields, k) is .Some(i) { out = taken_at(mut inner.fields.values, i) }
+            m = .Record(Box.new(move inner))
+        },
+        .Vector(xs) => {
+            if k is .Int(i) && i >= 0 && i.to_u64() < xs.len() { out = taken_at(mut xs, i.to_u64()) }
+            m = .Vector(move xs)
+        },
+        whole => {
+            out = get_or(whole, k, out)
+            m = move whole
+        },
+    }
+    out
+}
+
+priv fn taken_at(mut xs: Vec<Val>, i: u64) -> Val {
+    let last = xs.len()
+    xs.push(.Nil)
+    xs.swap(i, last)
+    xs.pop() ?? .Nil
+}
+
+/// `assoc` on a vector with a type. As in Clojure, the place after the last item is one too.
+pub fn put_item<T>(mut xs: Vec<T>, i: u64, move x: T) fails { std.NotFound } { if i == xs.len() { xs.push(move x) } else { xs.set(i, move x)? } }
+
 pub fn dissoc(mut m: Val, k: Val) fails { Bad } {
     match move m {
         .Nil => { m = .Nil },
@@ -371,7 +470,7 @@ pub fn dissoc(mut m: Val, k: Val) fails { Bad } {
         .Record(r) => {
             // Without one of its fields, it is no record any more.
             let inner = Box.into_inner(move r)
-            m = if inner.fields.shift_remove(k) is .Some(_) { .Map(move inner.fields) } else { .Record(Box.new(move inner)) }
+            m = if inner.fields.shift_remove(k) { .Map(move inner.fields) } else { .Record(Box.new(move inner)) }
         },
         other => {
             m = .Nil
@@ -392,7 +491,7 @@ pub fn conj(mut m: Val, move x: Val) fails { Bad } {
             m = .Vector(move xs)
         },
         .Set(xs) => {
-            let _ = xs.insert(move x)
+            let _ = xs.insert(move x, ())
             m = .Set(move xs)
         },
         .Map(entries) => {
@@ -423,12 +522,12 @@ pub fn conj(mut m: Val, move x: Val) fails { Bad } {
     }
 }
 
-priv fn add_entries(mut entries: Map<Val, Val>, x: Val) fails { Bad } {
+priv fn add_entries(mut entries: Dict<Val>, x: Val) fails { Bad } {
     match x {
         .Nil => (),
-        .Vector(pair) if pair.len() == 2 => { entries.insert(pair[0].clone(), pair[1].clone()) },
-        .Map(more) => { for (k, item) in more.entries() { entries.insert(k.clone(), item.clone()) } },
-        .Record(r) => { for (k, item) in r.view().fields.entries() { entries.insert(k.clone(), item.clone()) } },
+        .Vector(pair) if pair.len() == 2 => { let _ = entries.insert(pair[0].clone(), pair[1].clone()) },
+        .Map(more) => { for (k, item) in more.entries() { let _ = entries.insert(k.clone(), item.clone()) } },
+        .Record(r) => { for (k, item) in r.view().fields.entries() { let _ = entries.insert(k.clone(), item.clone()) } },
         _ => fail wrong("an entry `[key value]` or a map", x),
     }
 }
@@ -506,13 +605,39 @@ pub fn quot(a: Val, b: Val) -> Val fails { Bad } {
 pub fn rem(a: Val, b: Val) -> Val fails { Bad } {
     let p = pair(a, b)?
     check_zero(p)?
-    match p { .Whole { a: x, b: y } => .Int(if y == -1 { 0 } else { x % y }), .Real { a: x, b: y } => .Float(x - y * std.f64.trunc(x / y)) }
+    match p { .Whole { a: x, b: y } => .Int(if y == -1 { 0 } else { x % y }), .Real { a: x, b: y } => .Float(real_rem(x, y)) }
 }
+
+/// `+ 0.0`: the sign of `-0.0` in `x` must stay.
+priv fn real_rem(x: f64, y: f64) -> f64 { x - y * (std.f64.trunc(x / y) + 0.0) }
 
 pub fn mod(a: Val, b: Val) -> Val fails { Bad } {
     let p = pair(a, b)?
     check_zero(p)?
-    match p { .Whole { a: x, b: y } => .Int(if y == -1 { 0 } else { std.i64.rem_floor(x, y) }), .Real { a: x, b: y } => .Float(x - y * std.f64.floor(x / y)) }
+    match p { .Whole { a: x, b: y } => .Int(if y == -1 { 0 } else { std.i64.rem_floor(x, y) }), .Real { a: x, b: y } => .Float(real_mod(x, y)) }
+}
+
+/// With the steps of Clojure, because `floor` rounds in another way.
+priv fn real_mod(x: f64, y: f64) -> f64 {
+    let m = real_rem(x, y)
+    if m == 0.0 || (x > 0.0) == (y > 0.0) { m } else { m + y }
+}
+
+// The same for typed numbers in a `try`, where Blood would stop the program.
+
+pub fn whole_quot(a: i64, b: i64) -> i64 fails { Bad } {
+    check_divide(.Whole { a, b }, false)?
+    a / b
+}
+
+pub fn whole_rem(a: i64, b: i64) -> i64 fails { Bad } {
+    check_zero(.Whole { a, b })?
+    if b == -1 { 0 } else { a % b }
+}
+
+pub fn whole_mod(a: i64, b: i64) -> i64 fails { Bad } {
+    check_zero(.Whole { a, b })?
+    if b == -1 { 0 } else { std.i64.rem_floor(a, b) }
 }
 
 pub fn less(a: Val, b: Val) -> bool fails { Bad } {

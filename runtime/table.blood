@@ -10,12 +10,17 @@ priv struct Table { len: u64, is_tree: bool, node: u64 }
 priv const SMALL_TABLE: u64 = 8
 
 /// A node of the tree is `[places of entries, places of children, leaf with the entries, children..]`.
-/// Below the last bits of the hash, a node has only entries, and all of them have the same hash.
+/// Below the last bits of the hash, all entries have the same hash. They are in the order of `order`, because everybody can
+/// calculate many such keys, and a search must stay short. A node there has only entries, or only children (then its places of
+/// children are `TWIN_KIDS`), so a change copies only a small part.
 priv const NODE_DATA: u64 = 0
 priv const NODE_KIDS: u64 = 1
 priv const NODE_LEAF: u64 = 2
 priv const KIDS_FROM: u64 = 3
 priv const HASH_END: u64 = 65
+priv const TWIN_KIDS: u64 = 1
+/// The most entries or children of a node below the hash.
+priv const MOST_TWINS: u64 = 32
 
 /// Entry in `leaf`, from item `at` on.
 @derive(Copy)
@@ -58,8 +63,42 @@ priv fn find_entry(h: Heap, t: Table, k: Held, width: u64) -> Option<Spot> {
         node = h.inner[i][KIDS_FROM + before(h.inner[i][NODE_KIDS], bit)]
         shift += 5
     }
+    let key = take_out(h, k)
+    while h.inner[inner_at(h, node)][NODE_KIDS] != 0 { node = h.inner[inner_at(h, node)][twin_kid(h, node, key)] }
     let leaf = h.inner[inner_at(h, node)][NODE_LEAF]
-    scan_leaf(h, leaf, k, width, h.leaves[leaf_at(h, leaf)].len())
+    let (at, is_there) = twin_spot(h, leaf, key, width)
+    if is_there { .Some(Spot { leaf, at }) } else { .None }
+}
+
+/// The place in `node` of the child where `key` is or belongs: the last one that does not start after it.
+priv fn twin_kid(h: Heap, node: u64, key: Val) -> u64 {
+    let i = inner_at(h, node)
+    let from = KIDS_FROM
+    let to = h.inner[i].len()
+    while to - from > 1 {
+        let half = (from + to) / 2
+        if order(key, first_twin(h, h.inner[i][half])) < 0 { to = half } else { from = half }
+    }
+    from
+}
+
+priv fn first_twin(h: Heap, node: u64) -> Val {
+    let i = inner_at(h, node)
+    if h.inner[i][NODE_KIDS] != 0 { first_twin(h, h.inner[i][KIDS_FROM]) } else { take_out(h, h.leaves[leaf_at(h, h.inner[i][NODE_LEAF])][0]) }
+}
+
+/// Where `key` is or belongs in a leaf of keys with the same hash, and true when it is there.
+priv fn twin_spot(h: Heap, leaf: u64, key: Val, width: u64) -> (u64, bool) {
+    let i = leaf_at(h, leaf)
+    let from: u64 = 0
+    let to = h.leaves[i].len() / width
+    while from < to {
+        let half = (from + to) / 2
+        let c = order(key, take_out(h, h.leaves[i][half * width]))
+        if c == 0 { return (half * width, true) }
+        if c < 0 { to = half } else { from = half + 1 }
+    }
+    (from * width, false)
 }
 
 /// `end`: a small table sees only its own entries, because a newer version can have more in the same leaf.
@@ -119,6 +158,7 @@ priv fn with_value(mut h: Heap, spot: Spot, n: u64, entry: Vec<Held>) -> u64 {
 
 /// A new value for a key that is in the tree.
 priv fn replace_value(mut h: Heap, node: u64, shift: u64, code: u64, spot: Spot, move entry: Vec<Held>) -> u64 {
+    if shift >= HASH_END { return put_twin(mut h, node, move entry, 2) }
     let xs = h.inner[inner_at(h, node)].clone()
     if xs[NODE_LEAF] == spot.leaf {
         xs[NODE_LEAF] = with_value(mut h, spot, h.leaves[leaf_at(h, spot.leaf)].len(), entry)
@@ -131,14 +171,9 @@ priv fn replace_value(mut h: Heap, node: u64, shift: u64, code: u64, spot: Spot,
 
 /// A copy of `node` with one more entry. Its key is not there yet.
 priv fn add_entry(mut h: Heap, node: u64, shift: u64, code: u64, move entry: Vec<Held>, width: u64) -> u64 {
+    if shift >= HASH_END { return put_twin(mut h, node, move entry, width) }
     let xs = h.inner[inner_at(h, node)].clone()
     let leaf = leaf_at(h, xs[NODE_LEAF])
-    if shift >= HASH_END {
-        let items = h.leaves[leaf].clone()
-        items.append_move(move entry)
-        xs[NODE_LEAF] = add_leaf(mut h, move items)
-        return add_inner(mut h, move xs)
-    }
     let bit = bit_of(code, shift)
     let at = before(xs[NODE_DATA], bit) * width
     let c = KIDS_FROM + before(xs[NODE_KIDS], bit)
@@ -165,6 +200,14 @@ priv fn add_entry(mut h: Heap, node: u64, shift: u64, code: u64, move entry: Vec
     add_inner(mut h, spliced(xs, c, 0, [child]))
 }
 
+/// A copy of `node`, below the hash, with the entry in it.
+priv fn put_twin(mut h: Heap, node: u64, move entry: Vec<Held>, width: u64) -> u64 {
+    let outer = heap_enter(mut h)
+    let (new, _) = grow_twin(mut h, node, move entry, width)
+    heap_leave(mut h, outer)
+    new
+}
+
 /// `xs` without `gone` items from `at` on, and with `more` there.
 priv fn spliced<A: std.Clone>(xs: Vec<A>, at: u64, gone: u64, more: Vec<A>) -> Vec<A> {
     let out: Vec<A> = Vec.with_capacity(xs.len() + more.len() - gone)
@@ -185,10 +228,14 @@ priv fn drop_key(mut h: Heap, t: Table, k: Held, width: u64) -> Table {
 /// A copy of `node` without the entry at `spot`. A child with one entry goes back into its parent, so the form of a
 /// tree does not depend on the keys that were there before.
 priv fn remove_entry(mut h: Heap, node: u64, shift: u64, code: u64, spot: Spot, width: u64) -> u64 {
+    if shift >= HASH_END {
+        let key = take_out(h, h.leaves[leaf_at(h, spot.leaf)][spot.at])
+        return without_twin(mut h, node, key, spot, width)
+    }
     let xs = h.inner[inner_at(h, node)].clone()
     if xs[NODE_LEAF] == spot.leaf {
         let items = spliced(h.leaves[leaf_at(h, spot.leaf)], spot.at, width, [])
-        if shift < HASH_END { xs[NODE_DATA] = xs[NODE_DATA] ^ bit_of(code, shift) }
+        xs[NODE_DATA] = xs[NODE_DATA] ^ bit_of(code, shift)
         xs[NODE_LEAF] = if items.is_empty() { 0u64 } else { add_leaf(mut h, move items) }
         return add_inner(mut h, move xs)
     }
@@ -206,4 +253,19 @@ priv fn remove_entry(mut h: Heap, node: u64, shift: u64, code: u64, spot: Spot, 
     xs[NODE_DATA] = xs[NODE_DATA] | bit
     xs[NODE_KIDS] = xs[NODE_KIDS] ^ bit
     add_inner(mut h, spliced(xs, c, 1, []))
+}
+
+/// The same below the hash. The last entry of a child takes the child away, and an only child takes the place of its parent.
+priv fn without_twin(mut h: Heap, node: u64, key: Val, spot: Spot, width: u64) -> u64 {
+    let xs = h.inner[inner_at(h, node)].clone()
+    if xs[NODE_KIDS] == 0 {
+        let items = spliced(h.leaves[leaf_at(h, spot.leaf)], spot.at, width, [])
+        xs[NODE_LEAF] = if items.is_empty() { 0u64 } else { add_leaf(mut h, move items) }
+        return add_inner(mut h, move xs)
+    }
+    let c = twin_kid(h, node, key)
+    let child = without_twin(mut h, xs[c], key, spot, width)
+    let i = inner_at(h, child)
+    xs = spliced(xs, c, 1, if h.inner[i][NODE_KIDS] == 0 && h.inner[i][NODE_LEAF] == 0 { [] } else { [child] })
+    if xs.len() == KIDS_FROM + 1 { xs[KIDS_FROM] } else { add_inner(mut h, move xs) }
 }

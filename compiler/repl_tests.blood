@@ -59,6 +59,10 @@ test "a library needs an entry in package.blood" {
     let names = "\"bloonk_start\", \"bloonk_step\""
     assert with_ffi("Package { name: \"a\" }") == "Package {\n    ffi: Ffi { symbols: [${names}] }, name: \"a\" }"
     assert with_ffi("Package { ffi: Ffi { symbols: [\"f\"] } }") == "Package { ffi: Ffi { symbols: [${names}, \"f\"] } }"
+    // A comment has no code, but a text can have two of these signs.
+    let notes = "// The Package { } of\n"
+    assert with_ffi("${notes}Package { name: \"é//\" }") == "${notes}Package {\n    ffi: Ffi { symbols: [${names}] }, name: \"é//\" }"
+    assert with_ffi("Package {\n// é ffi: Ffi { symbols: [\"f\"] }\n}") == "Package {\n    ffi: Ffi { symbols: [${names}] },\n// é ffi: Ffi { symbols: [\"f\"] }\n}"
     assert with_ffi("Package { ffi: Ffi {} }") == "Package { ffi: Ffi { symbols: [${names}],} }"
 }
 
@@ -69,4 +73,21 @@ test "a message names the text that has the mistake" {
     assert text_place("repl", below, 7) == ("an earlier line", 2)
     assert is_unfinished((try read("(a [1")).err() ?? problem(Pos { line: 1, col: 1 }, ""))
     assert !is_unfinished((try read("(a))")).err() ?? problem(Pos { line: 1, col: 1 }, ""))
+}
+
+test "a method goes away with its `defmulti`" {
+    let head = read_head(read("(ns a.b (:require [c.d :as s :refer [n]]))")?)?
+    let multis = multis_in(read("(defmulti m :k) (defn f [x] 1)")?, head)
+    for (line, is_out) in [
+        ("(defmethod m 1 [_] 1)", false), ("(defmethod a.b/m 1 [_] 1)", false), ("(defmethod f 1 [_] 1)", true), ("(defmethod gone 1 [_] 1)", true), ("(defmethod s/m 1 [_] 1)", false),
+        ("(defmethod n 1 [_] 1)", false), ("(defmulti m :k)", true), ("(defn f [x] 2)", true), ("(defn g [x] 2)", false), ("(def x 1)", false),
+    ] { assert is_replaced(read(line)?[0], ["m", "f"], multis, head) == is_out }
+}
+
+test "what the methods of a file take the place of" {
+    let head = read_head(read("(ns a.b (:require [c.d :as s :refer [Q]]))")?)?
+    let keys = [std.text.join(method_keys(f, head), ", ") for f in read("(extend-type R P (f [_] 1) s/Q (g [_] 2)) (extend-protocol Q a.b/R (g [_] 1) nil (g [_] 2)) (defrecord R [x] P (f [_] 1)) (defmethod s/m ::x [_] 1) (defmethod c.d/m :a.b/x [_] 1) (defn f [] 1) (extend-type)")?]
+    assert keys == ["a.b.P a.b.R, c.d.Q a.b.R", "c.d.Q a.b.R, c.d.Q nil", "a.b.P a.b.R", "c.d.m :a.b/x", "c.d.m :a.b/x", "", ""]
+    let sent = read("(extend-type R Z (z [_] 1) P (f [_] 1) (g [_] 2) Q (g [_] 2))")?[0]
+    assert form_text(without_groups(sent, ["a.b.P a.b.R".clone()], head)) == "(extend-type R Z (z [_] 1) Q (g [_] 2))"
 }

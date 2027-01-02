@@ -156,6 +156,15 @@
 (check "a place" {:file (url real-main) :line 9 :column 1 :name "six" :ns "app.main" :arglists-str "[]" :status ["done"]} (about "info" :symbol "six"))
 (check "a place in another file" [(url (.getCanonicalPath (io/file tools))) 4] ((juxt :file :line) (about "info" :sym "t/triple")))
 (check "a namespace" [(url (.getCanonicalPath (io/file tools))) 1] ((juxt :file :line) (:info (about "lookup" :sym "t"))))
+;; A folder that nobody can read takes away only its own names.
+(def closed (io/file folder "closed"))
+(.mkdir closed)
+(.setExecutable closed false false)
+(.setReadable closed false false)
+(check "names with a folder that nobody can read" ["t/triple"] (offered :prefix "t/tr"))
+(.setReadable closed true)
+(.setExecutable closed true)
+(.delete closed)
 (check "parameters on lines of their own" "[f]\n[f xs]\n[f xs & more]" (:arglists-str (about "info" :symbol "map")))
 (check "a special form" ["(if test then else?)" "true" nil] ((juxt :forms-str :special-form :arglists-str) (about "info" :symbol "if")))
 (check "eldoc" [["f"] ["f" "xs"] ["f" "xs" "&" "more"]] (:eldoc (about "eldoc" :sym "map")))
@@ -205,6 +214,8 @@
   (ask client {:op "interrupt" :session session :interrupt-id "long"})
   @answer)
 (check "a line that ran is a name" ["later-one"] (do (in "(def later-one 1)" :ns "app.main") (offered :prefix "later")))
+(check "the parameters of the function that runs" [["#'app.main/twelve"] [["a" "b"]] 10]
+       [(:values (in "(defn twelve [a b] a)" :ns "app.main")) (:eldoc (about "eldoc" :sym "twelve")) (:line (about "info" :sym "twelve"))])
 (check "the words before `doc`" ["nil"] (:values (in "(require 'clojure.repl)" :ns "app.main")))
 (check "`doc` in an editor" true (str/includes? (:out (in "(clojure.repl/doc map)" :ns "app.main")) "([f xs])"))
 (check "`apropos` gives a list" ["(clojure.core/sort clojure.core/sort-by)"] (:values (in "(apropos \"sort\")" :ns "app.main")))
@@ -233,6 +244,30 @@
   (.write (.getOutputStream s) (.getBytes "POST / HTTP/1.1\r\nHost: localhost\r\n\r\n2:op"))
   (check "HTTP is refused" -1 (.read (.getInputStream s))))
 (check "after HTTP" ["3"] (:values (in "(+ 1 2)" :ns "app.main")))
+
+;; Connections that end before the server takes them, or that never end.
+(defn socket [] (doto (java.net.Socket. "localhost" (int port)) (.setSoTimeout 5000)))
+(defn send-to [s text] (.write (.getOutputStream s) (.getBytes text)))
+(def question "d2:op8:describee")
+(defn answers? "True when the server takes one more editor." []
+  (try (with-open [s (socket)] (send-to s question) (pos? (.read (.getInputStream s)))) (catch java.io.IOException _ false)))
+(defn soon? [f] (boolean (some (fn [_] (or (f) (Thread/sleep 100))) (range 200))))
+
+(dotimes [_ 300] (try (doto (java.net.Socket. "localhost" (int port)) (.setSoLinger true 0) .close) (catch java.io.IOException _)))
+(check "after many connections that ended at once" true (soon? answers?))
+(let [idle (atom [])]
+  (check "one editor too many" true (soon? #(do (try (swap! idle conj (socket)) (catch java.io.IOException _)) (not (answers?)))))
+  (check "with many editors" ["3"] (:values (in "(+ 1 2)" :ns "app.main")))
+  (run! #(.close %) @idle)
+  (check "after many editors" true (soon? answers?)))
+
+;; An editor that asks and never reads.
+(with-open [s (socket)]
+  (let [code "(dotimes [i 200000] (println \"a line that is a bit longer than the other ones\" i))"]
+    (send-to s (str "d2:op4:eval2:ns8:app.main4:code" (count code) ":" code "e"))
+    (future (try (dotimes [_ 100000] (send-to s question)) (catch java.io.IOException _)))
+    (Thread/sleep 1000)
+    (check "with an editor that does not read" ["3"] (:values (in "(+ 1 2)" :ns "app.main")))))
 
 (.close connection)
 (let [children (mapv identity (iterator-seq (.iterator (.descendants (.toHandle process)))))]

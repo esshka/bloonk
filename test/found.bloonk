@@ -1,4 +1,5 @@
-(ns test.found)
+(ns test.found
+  (:require [clojure.data :as data] [clojure.edn :as edn] [clojure.string :as str] [clojure.walk :as walk]))
 
 ; Random programs found these. Each of them was refused, or gave another result than Clojure.
 
@@ -113,6 +114,13 @@
   (provide [std.sys.Stdio.Null]
     (is (= (asked (Box {:items [1 2 3]})) ["78" 3]))))
 
+(defn put-in [xs :- (Vec i64) i :- i64 x :- i64] :- (Vec i64) {:fails [std.NotFound]} (assoc xs i x))
+
+(deftest a-place-in-a-typed-vector
+  (is (= (put-in [1 2] 2 3) [1 2 3]))
+  (is (= (put-in [1 2] 0 3) [3 2]))
+  (is (thrown? std.NotFound (put-in [1 2] 3 3))))
+
 ; A block of code can be a value for a function of Clojure.
 (deftest blocks-in-calls
   (let [n 2]
@@ -158,10 +166,171 @@
   (is (thrown? Exception (weight "abc")))
   (is (thrown? Exception (size (->Stone 5)))))
 
+; A place that is no place in a typed vector, as plain data and as a number.
+(defn has [xs :- (Vec i64) i] (contains? xs i))
+(defn at [xs :- (Vec i64) i] (get xs i 0))
+(defn sum-around [xs :- (Vec i64)] (map (fn [i] (+ (get xs (dec i) 0) (get xs (inc i) 0))) (range (count xs))))
+(deftest places-in-a-vector
+  (is (= (map (fn [i] (has [1 2 3] i)) [-1 1.5 nil :a 0 2 3]) [false false false false true true false]))
+  (is (= (map (fn [i] (at [1 2 3] i)) [-1 1.5 nil 2]) [0 0 0 3]))
+  (is (= (sum-around [1 2 3]) [2 4 2]))
+  (let [xs [1 2]] (is (= [(get xs -1 0) (contains? xs -1)] [0 false]))))
+
+; A map with types goes into loops and into `conj` as plain data.
+(defn doubled [m :- (Map str i64)] (map (fn [[k v]] [k (* 2 v)]) m))
+(defn with-b [m :- (Map str i64)] (conj m ["b" 2]))
+(deftest typed-maps
+  (is (= (map (fn [[k v]] [k (inc v)]) {"a" 1 "b" 2}) [["a" 2] ["b" 3]]))
+  (is (= (reduce (fn [a [k v]] (+ a v)) 0 {"a" 1 "b" 2}) 3))
+  (is (= (filter (fn [[k v]] (> v 1)) {"a" 1 "b" 2}) [["b" 2]]))
+  (is (= (for [[k v] {"a" 1}] k) ["a"]))
+  (is (= (mapv val {1 2}) [2]))
+  (is (= (doubled {"a" 2}) [["a" 4]]))
+  (is (= (with-b {"a" 1}) {"a" 1 "b" 2}))
+  (is (= [(conj {} {:a 1}) (conj {"a" 1} ["b" 2] nil)] [{:a 1} {"a" 1 "b" 2}])))
+
+(deftest a-new-map-from-assoc
+  (is (= [(assoc nil :a 1) (assoc {} :a 1 :b 2) (-> {} (assoc :a 1) (assoc :b 2))] [{:a 1} {:a 1 :b 2} {:a 1 :b 2}]))
+  (is (= (map (fn [x] (assoc {} :i x)) [1 2]) [{:i 1} {:i 2}])))
+
+; `nil` from a step that gives nothing, in each place.
+(defn quiet [] nil)
+(deftest nothing-is-nil
+  (is (= [(str "a" (do) "b") (str [] (do)) (str (doseq [x [1]] x))] ["ab" "[]" ""]))
+  (is (= (let [r (doseq [x [1]] x)] [r (nil? r) (str r) (pr-str r)]) [nil true "" "nil"]))
+  (is (= [(or (doseq [x [1]] x) 5) (and (do) 5)] [5 nil])))
+
+; A division by zero is a failure where a `catch` waits for it, also for numbers with a type.
+(defn average [xs] (try (quot 100 (count xs)) (catch Exception _ :empty)))
+(defn rests [a :- i64 b :- i64] (try [(rem a b) (mod a b)] (catch Exception e (ex-message e))))
+(deftest typed-division
+  (is (= [(average []) (average [1 2])] [:empty 50]))
+  (is (= [(rests -7 0) (rests -7 2)] ["a number cannot be divided by zero" [-1 1]]))
+  (is (= (try (mapv (fn [xs] (quot 6 (count xs))) [[1 2] []]) (catch Exception _ :no)) :no)))
+
+; `update` takes the old value out of its own copy of the map.
+(defrecord Counted [n xs])
+(deftest update-leaves-its-map
+  (let [m (same {:a [1] :b 2})]
+    (is (= [(update m :a conj 3) (update m :c conj 1) m] [{:a [1 3] :b 2} {:a [1] :b 2 :c [1]} {:a [1] :b 2}]))
+    (is (= (update m :a (fn [old] [old (:a m)])) {:a [[1] [1]] :b 2}))
+    (is (= (try (update m :a (fn [old] (throw (ex-info "no" {})))) (catch Exception _ m)) m))
+    (is (= (keys (update m :a conj 1)) [:a :b])))
+  (is (= (update [1 2 3] 1 inc) [1 3 3]))
+  (is (= (update nil :a (fn [x] [x])) {:a [nil]}))
+  (is (instance? Counted (update (->Counted 1 [2]) :xs conj 3)))
+  (is (instance? Counted (merge-with + (->Counted 1 2) {:n 2}))))
+
+; A literal in a field whose type is a type parameter.
+(defstruct Holder [v :- T n :- i64] {:types [T]})
+(deftest literals-in-an-open-field
+  (is (= (:v (Holder {:v 5 :n 1})) 5))
+  (is (= (let [b (Holder {:v [1 2] :n 1})] (:v b)) [1 2])))
+
+; Names that Blood or Bloonk itself needs.
+(defn rest-of [std :- i64] :- i64 (mod std 3))
+(defstruct Spread [std :- i64])
+(defn spread [{:keys [std]} :- Spread] :- i64 {:fails [Spread]} (if (> std 0) std (throw (Spread {:std 7}))))
+(deftest names-that-blood-has
+  (is (= [(spread (Spread {:std 2})) (try (spread (Spread {:std 0})) (catch Spread {:keys [std]} std))] [2 7]))
+  (is (= [(rest-of 5) (let [- 5] [- (clojure.core/- 1 3)])] [2 [5 -2]])))
+
+(defn short-ones [] [(reduce #(count (into [%1] [%2])) 0 [1 2]) (#(count (conj [%1 2] 3)) 1)])
+(deftest vectors-in-a-short-function (is (= (short-ones) [2 3])))
+
 ; The old struct is made before the new values of `assoc`.
 (defn said [n :- i64] :- i64 {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (println n) n)
 (defn made [] :- Box {:needs [std.sys.Stdio] :fails [std.sys.IoError]} (Box {:items [(said 1)]}))
 
+; As data, a field has the key that the user wrote.
+(defstruct Row [user_id :- i64 first-name :- (Option str)] {:derive [Eq Show Data]})
+(defenum Role Guest (Admin [level_no :- i64]) {:derive [Eq Show Data]})
+(defn row-of [m] :- Row m)
+(defn role-of [x] :- Role x)
+
+(deftest keys-with-an-underscore
+  (is (= (same (Row {:user_id 7 :first-name Option/None})) {:user_id 7 :first-name nil}))
+  (is (= (:user_id (same (Row {:user_id 7 :first-name Option/None}))) 7))
+  (is (= (:user_id (row-of {:user_id 8 :first-name "Ann"})) 8))
+  (is (= (same (role-of [:Admin {:level_no 3}])) [:Admin {:level_no 3}]))
+  (is (= (role-of [:Guest {}]) Role/Guest))
+  (is (thrown? Exception (role-of [:Guest 5]))))
+
+; `keys` of an empty map is `nil`, but not for a place with a type.
+(defn names-of [m] :- i64 (let [ks :- (Vec str) (keys m)] (count ks)))
+(deftest keys-of-an-empty-map
+  (is (= [(names-of {}) (names-of {"a" 1})] [0 1]))
+  (is (= (or (keys (same {})) :none) :none)))
+
+; A map from `{}` with a key of plain data.
+(defn one-entry [k] :- (Map str i64) (assoc {} k 1))
+(defn maybe-one [b k] (let [m (if b (assoc {} k 1) {})] (count m)))
+(deftest entries-in-an-empty-map
+  (is (= (assoc {} (same "a") 1 :b 2) {"a" 1 :b 2}))
+  (is (= (get (assoc {} (same "a") 1) "a" 0) 1))
+  (is (= (one-entry "a") {"a" 1}))
+  (is (= [(maybe-one true 1) (maybe-one false 1)] [1 0])))
+
+; Deep data has a text, and a comparison of it is a failure.
+(defn deep [n] (loop [i 0 x (same nil)] (if (= i n) x (recur (inc i) [x]))))
+(deftest deep-data
+  (is (= (count (str (deep 9000))) 18003))
+  (is (= (count (pr-str (deep 9000))) 18003))
+  (is (= (try (compare (deep 9000) (deep 9000)) "" (catch Exception e (ex-message e))) "the data is nested too deep")))
+
+; A record that has the protocol without this method does not get the one of `Object`.
+(defprotocol Named (label [x]) (tag [x]))
+(defrecord Unnamed [] Named (label [_] :empty))
+(extend-type Object Named (label [_] :object) (tag [_] :object))
+(deftest a-method-that-is-not-there
+  (is (= [(label (->Unnamed)) (label 1) (tag 1)] [:empty :object :object]))
+  (is (thrown? Exception (tag (->Unnamed)))))
+
+; The first parameter can have any form, and other locals can hide it.
+(defprotocol Down (down [this x]) (up [this x y]))
+(defrecord Steps [n] Down
+  (down [this x] (let [this 1] (if (= x 0) n (recur (- x this)))))
+  (up [{:keys [n]} x y] (if (> x 3) [n x y] (or false (recur (inc x) n)))))
+(deftest recur-in-a-method
+  (is (= (down (->Steps 5) 3) 5))
+  (is (= (up (->Steps 5) 1 2) [5 4 5])))
+
+(defn typed-loop [n :- i64] :- i64 (loop [a 1 a :- i64 (+ a n) b (* a 2)] (if (> a 20) b (recur 0 (+ a b) (+ b 1)))))
+(defn long-cond [x :- i64] :- i64 (cond (= x 1) 1 (= x 2) 2 (= x 3) 3 (= x 4) 4 (= x 5) 5 (= x 6) 6 (= x 7) 7 (= x 8) 8 (= x 9) 9 (= x 10) 10 (= x 11) 11 (= x 12) 12 :else 0))
+(defn typed-or [n :- i64] :- bool (or (= n 0) (recur (- n 1))))
+(deftest loops-and-conds-with-types
+  (is (= (typed-loop 1) 8))
+  (is (typed-or 3))
+  (is (= (map long-cond [1 11 12 13]) [1 11 12 0])))
+
+; Each of these copied all items for each new one, so they needed minutes.
+(defn add-item [old x] (conj (or old []) x))
+(defn by-rest [m x] (update m (rem x 2) add-item x))
+(deftest groups-in-a-loop
+  (let [xs (range 40000) sizes (fn [m] (map count (vals m)))]
+    (is (= (sizes (reduce (fn [m x] (update m (rem x 2) (fnil conj []) x)) {} xs)) [20000 20000]))
+    (is (= (sizes (reduce (fn [m x] (update m (rem x 2) (fnil add-item [0]) x)) {} xs)) [20001 20001]))
+    (is (= (sizes (reduce by-rest {} xs)) [20000 20000]))
+    (is (= (sizes (reduce (fn [m x] (let [k (rem x 2)] (if (contains? m k) (update m k conj x) (assoc m k [x])))) {} xs)) [20000 20000]))
+    (is (= (count (get (reduce (fn [m x] (assoc m :k (conj (get m :k) x))) {:k []} xs) :k)) 40000))))
+(deftest a-lazy-sequence-with-a-memory
+  (is (= (count (sequence (distinct) (take-while (fn [x] (< x 40000)) (iterate inc 0)))) 40000))
+  (is (= (take 2 (sequence (comp (distinct) (partition-all 2)) (cycle [1 1 2 3 4 5]))) [[1 2] [3 4]])))
+
+; EDN can have 500 levels, and the stack ended before that.
+(defn nested [x] (edn/read-string (str (str/join (repeat 499 "{\"a\" ")) x (str/join (repeat 499 "}")))))
+(defn levels [x] (loop [x x n 0] (if (map? x) (recur (first (vals x)) (inc n)) n)))
+(deftest walks-in-deep-data
+  (is (= (levels (walk/keywordize-keys (nested 1))) 499))
+  (is (= (levels (walk/prewalk (fn [x] (if (= x 1) 2 x)) (nested 1))) 499))
+  (is (= (map levels (data/diff (nested 1) (nested 2))) [499 499 0])))
+
 (defn main []
   (println (pr-str (assoc (made) :items [(said 2)])))
-  (println (contains? [(said 3)] (said 0))))
+  (println (contains? [(said 3)] (said 0)))
+  (println (try (assoc (made) :items (same "x")) (catch Exception _ :no)))
+  (println "x" (println "y") (if (> (count [1]) 0) (doseq [x [1]] x))))
+
+; The value of an `if-let` with an `Option` has the type of its two numbers.
+(deftest a-number-from-an-option
+  (is (= (let [n (if-let [v (Option/Some 6)] 1 2)] n) 1)))

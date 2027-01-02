@@ -145,7 +145,7 @@ priv fn variant_field(a: Adapter, path: str, name: str) -> Option<str> {
 }
 
 /// The type of a name in a pattern, when the matched value has the type `ty`.
-priv fn pattern_type(a: Adapter, ty: Option<str>, name: PatternName) -> Option<str> {
+priv fn pattern_type(mut a: Adapter, ty: Option<str>, name: PatternName) -> Option<str> {
     let .Some(whole) = ty else { return .None }
     if name.path.is_empty() { return ty.clone() }
     let variant = last_part(name.path)
@@ -164,14 +164,17 @@ priv fn pattern_type(a: Adapter, ty: Option<str>, name: PatternName) -> Option<s
         let args = type_args(whole)
         return if args.len() == 1 && args[0] != "?" { .Some(bare(args[0])) } else { .None }
     }
-    let .Some(def) = find_type(a, whole) else { return .None }
+    let own = find_type(a, whole)
+    // An enum of a Blood file.
+    let home: str = if own is .None && !whole.contains("<") && !whole.contains("[") && is_type_path(bare(whole)) { full_name(mut a, bare(whole), a.ns) } else { "" }
+    let .Some(def) = (if home.is_empty() { own } else { definition(mut a, home) }) else { return .None }
     let .Enum(variants) = def.shape else { return .None }
     for v in variants {
         if v.name != variant { continue }
-        for f in v.fields {
-            if f.name == name.field || (name.field.is_empty() && v.fields.len() == 1) {
-                return .Some(fill(f.ty, [t.name.clone() for t in def.types], type_args(whole)))
-            }
+        for i in 0..v.fields.len() {
+            let f = v.fields[i]
+            if f.name != name.field && name.field != "${i}" && !(name.field.is_empty() && v.fields.len() == 1) { continue }
+            return .Some(if home.is_empty() { fill(f.ty, [t.name.clone() for t in def.types], type_args(whole)) } else { absolute(mut a, f.ty, home, []) })
         }
     }
     .None
@@ -199,22 +202,45 @@ priv fn built_type(mut a: Adapter, path: str, args: Vec<Node>) -> Option<str> {
 
 /// The type of the items of a vector.
 priv fn item_type(mut a: Adapter, source: Node) -> Option<str> {
-    if is_late(mut a, source) { return item_type(mut a, at_once(source)) }
-    let .Some(ty) = type_of(mut a, source) else { return .None }
-    if bare(ty) == VAL || ty == UNIT || is_unknown(source, ty) { return .Some(VAL) }
+    let ty = type_of(mut a, source)
+    items_of(mut a, source, ty)
+}
+
+/// The same for a `source` of type `found`. To ask for the type again would need twice the time at each level.
+priv fn items_of(mut a: Adapter, source: Node, found: Option<str>) -> Option<str> {
+    if is_val(found) && is_late(mut a, source) { return item_type(mut a, at_once(source)) }
+    let .Some(ty) = found else { return .None }
+    if bare(ty) == VAL || ty == UNIT || is_unknown(source, ty) || has_no_loop(ty) { return .Some(VAL) }
     let args = type_args(ty)
     if last_part(type_head(ty)) == "Vec" && args.len() == 1 && args[0] != "?" { .Some(args[0].clone()) } else { .None }
 }
 
 /// The type of an operator's result: a number without a type of its own comes last.
-priv fn number_type(mut a: Adapter, xs: Vec<Node>) -> str {
-    let best = "?"
+priv fn number_type(mut a: Adapter, xs: Vec<Node>) -> str { number_from(xs, types_to_data(mut a, xs)) }
+
+/// The types of `xs` up to the first plain data, because that one decides.
+priv fn types_to_data(mut a: Adapter, xs: Vec<Node>) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
     for x in xs {
-        let .Some(ty) = type_of(mut a, x) else { continue }
+        out.push(type_of(mut a, x))
+        if is_val(out[out.len() - 1]) { break }
+    }
+    out
+}
+
+/// The same as `number_type` when `types` are known.
+priv fn number_from(xs: Vec<Node>, types: Vec<Option<str>>) -> str {
+    let best = "?"
+    let first: Option<str> = .None
+    for i in 0..types.len() {
+        let x = xs[i]
+        let found = types[i].clone()
+        if i == 0 { first = found.clone() }
+        let .Some(ty) = found else { continue }
         if bare(ty) == VAL { return VAL }
         if (best == "?" || best.contains("?")) && literal_type(x) is .None { best = ty.clone() }
     }
-    if best == "?" && xs.len() > 0 { type_of(mut a, xs[0]) ?? "?" } else { best }
+    if best == "?" { first ?? "?" } else { best }
 }
 
 /// The type of a value that stands next to others. With `is_open`, it is a number that takes the type of its neighbors.
@@ -249,21 +275,23 @@ priv fn one_type(a: Adapter, xs: Vec<Beside>) -> str {
 
 /// Like `common_type` for the items of a literal. There two kinds of numbers are plain data, as in `[1 0.5]`.
 priv fn shared_type(mut a: Adapter, xs: Vec<Node>) -> str {
+    // One look at each item: a second one would double the time at each level.
+    let all = [beside(mut a, x) for x in xs]
     let number = "?"
     // A number such as `1` takes the type of its neighbors, but it is not `0.5`.
     let is_open = true
-    for x in xs {
-        let .Some(ty) = type_of(mut a, x) else { continue }
-        let plain = plain_type(a, ty)
-        if !is_scalar(plain) || plain == "bool" { return common_type(mut a, xs) }
-        let is_literal = literal_type(x) is .Some(_)
+    for i in 0..xs.len() {
+        if all[i].ty == "?" { continue }
+        let plain = plain_type(a, all[i].ty)
+        if !is_scalar(plain) || plain == "bool" { return one_type(a, all) }
+        let is_literal = literal_type(xs[i]) is .Some(_)
         let is_same = if is_literal || is_open { (number == "f64") == (plain == "f64") } else { number == plain }
         if number != "?" && !is_same { return VAL }
         if is_literal && number != "?" { continue }
         number = move plain
         is_open = is_literal
     }
-    common_type(mut a, xs)
+    one_type(a, all)
 }
 
 priv fn fold_type(mut a: Adapter, acc: Binding, item: str, source: Node, body: Node) -> Option<str> {
@@ -299,7 +327,11 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
         .Infix { op, args } => {
             if op == "&&" || op == "||" { return .Some(if gives_val(mut a, args) { VAL } else { "bool" }) }
             if !is_number_operator(op) { return .Some("bool") }
-            let ty = number_type(mut a, args)
+            // `quot`, see `val_operator`.
+            let parts = if op == "|" && args[0].expr is .Infix { args: inner, .. } { inner.clone() } else { args.clone() }
+            let types = types_to_data(mut a, parts)
+            if op == "|" && types.any({ t => is_data_number(t) }) { return .Some(VAL) }
+            let ty = number_from(parts, types)
             if ty == "?" { .None } else { .Some(move ty) }
         },
         .Name(x) | .Mut(x) | .Give(x) => match find_local_type(a, x) {
@@ -309,8 +341,12 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
         .Call { target, args } => {
             if is_type_path(target) { return built_type(mut a, target, args) }
             if find_local_type(a, target) is .Some(_) { return .Some(VAL) }
-            if target == "std.i64.rem_floor" && has_val(mut a, args) || open_path(a, target) is .Some(_) { return .Some(VAL) }
-            if target == "bloonk.data.run" && typed_run(mut a, n.at, args) is .Some(new) { return type_of(mut a, new) }
+            if target == "std.i64.rem_floor" && needs_data(mut a, args) || open_path(a, target) is .Some(_) { return .Some(VAL) }
+            if target == OPENED {
+                let ty = type_of(mut a, args[0])
+                return if ty is .Some(t) && (t == UNIT || is_unknown(args[0], t)) { .Some(VAL) } else { ty }
+            }
+            if target == "bloonk.data.run" && typed_run(mut a, n.at, args) is .Some((_, ty)) { return .Some(ty.clone()) }
             let f = find_function(mut a, target, a.ns)
             if f is .None { check_missing(mut a, n.at, target) }
             result_type(mut a, f, args)
@@ -374,8 +410,9 @@ priv fn found_type(mut a: Adapter, n: Node) -> Option<str> {
         },
         .Core { name, args } => core_type(mut a, name, args),
         .Each { item, source, body, .. } => {
-            if is_late(mut a, n) { return .Some(VAL) }
-            let item_ty = item_type(mut a, source)
+            let found = type_of(mut a, source)
+            if is_late_from(mut a, n, found) { return .Some(VAL) }
+            let item_ty = items_of(mut a, source, found)
             push_local(mut a, item, true, move item_ty)
             let ty = type_of(mut a, body)
             a.locals.truncate(kept)
@@ -413,15 +450,18 @@ priv fn core_type(mut a: Adapter, name: str, args: Vec<Node>) -> Option<str> {
         "pr-str" | "ex-message" => return .Some("str"),
         "call" | "partial" | "comp" | "apply" | "deref" | "swap!" | "reset!" | "alter" | "ref-set" | "ex-data" => return .Some(VAL),
         "ref" => return .Some(REF),
+        // `service.blood` refuses it here.
+        "atom" => return .None,
         _ => (),
     }
     let .Some(ty) = type_of(mut a, args[0]) else { return .None }
     let parts = type_args(ty)
-    if is_plain_source(name, args[0], ty) { return .Some(if name == "keys" || name == "vals" { "Vec<${VAL}>" } else { VAL }) }
+    if is_plain_source(mut a, name, args, ty) { return .Some(VAL) }
     match name {
         "dissoc" => .Some(move ty),
         "keys" | "vals" => if parts.len() == 2 { .Some("Vec<${if name == "keys" { parts[0] } else { parts[1] }}>") } else { .None },
         "conj" => {
+            if is_map(ty) { return .Some(VAL) }
             if !ty.contains("?") { return .Some(move ty) }
             let item = type_of(mut a, args[1]) ?? "?"
             .Some("${type_head(ty)}<${item}>")
@@ -430,7 +470,9 @@ priv fn core_type(mut a: Adapter, name: str, args: Vec<Node>) -> Option<str> {
             if !ty.contains("?") { return .Some(move ty) }
             let value = type_of(mut a, args[2]) ?? "?"
             if parts.len() != 2 { return .Some("${type_head(ty)}<${value}>") }
-            .Some("${type_head(ty)}<${type_of(mut a, args[1]) ?? "?"}, ${value}>")
+            let key = type_of(mut a, args[1]) ?? "?"
+            // A map of plain data stays fast with keys that somebody chose to have one hash, and Blood's `Map` does not.
+            .Some(if bare(key) == VAL { VAL } else { "${type_head(ty)}<${key}, ${value}>" })
         },
         _ => {
             if parts.is_empty() { return .None }
@@ -460,16 +502,25 @@ priv fn push_binding(mut a: Adapter, b: Binding) {
 }
 
 priv fn push_typed(mut a: Adapter, b: Binding, move ty: Option<str>) {
-    if b.keys.is_empty() { return push_local(mut a, b.name, false, move ty) }
+    if b.keys.is_empty() { return push_local(mut a, b.name, ty == .Some(REF) && !is_own_ref(a, b.init), move ty) }
     for k in b.keys {
-        let field: Option<str> = if is_val(ty) { .Some(VAL) } else if ty is .Some(t) { field_type(a, t, k) } else { .None }
+        let field: Option<str> = if is_val(ty) { .Some(VAL) } else if ty is .Some(t) { field_type(a, t, field_of(k)) } else { .None }
         push_local(mut a, k, false, move field)
+    }
+}
+
+/// False for a new name of a ref from outside of the function.
+priv fn is_own_ref(a: Adapter, n: Node) -> bool {
+    match n.expr {
+        .Core { name, .. } => name == "ref",
+        .Name(x) => find_local_type(a, x) is .Some(l) && !l.is_borrowed,
+        _ => false,
     }
 }
 
 priv fn push_pattern(mut a: Adapter, whole: Option<str>, arm: Arm) {
     for n in arm.names {
-        let ty = pattern_type(a, whole, n)
+        let ty = pattern_type(mut a, whole, n)
         push_local(mut a, n.name, true, move ty)
     }
 }

@@ -7,6 +7,112 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 
 ## [Unreleased]
 
+### Security
+
+- A short text in a `sandbox` cannot stop, block or fill the program around it any more. Each of these could do it: a `loop` with one name two times, `(bloonk.data/pull)`, `(Thread/sleep)` with no value, `(format "%é" 1)`, a `perform` with too few values, a very long pattern, `loop` in `loop`, `finally` in `finally`, macros that make much code, transducers with some hundred steps, and a `range` whose step is too small for its numbers.
+- A `sandbox` counts all work: long patterns, functions that hold big data, `into` and `conj` on lists, and each `perform` below many `handle`. Code with more than 2,000 definitions, with more than about 240 steps of transducers inside of each other, or with too much work before its first step, is refused.
+- Code in a `sandbox` cannot use names that start with `bloonk`, and `println` there is only the first word of a call. Before, a local with this name turned the memory limit off.
+- A `defmulti` with many `derive` pays for its work in a `sandbox`, and one value with 200 levels does not turn the memory limit off.
+- A lazy sequence that your program gives into a `sandbox` becomes a list there, and one with no end is a failure. Before, it could go past the limit for steps.
+- A function from one `sandbox` does not run in another one. Before, it ran other code there.
+- Keys that somebody chose to have equal hashes do not make plain maps and sets slow. This is also true for EDN from outside, for atoms and for refs. Typed maps of Blood, such as `(Map str i64)`, do not have this protection.
+- The values of a REPL are in a folder that only you can read, and they are gone when the REPL ends. Before, other users of the computer could read them.
+- `bloonk eval` uses only the server of the package of its file, and a message to the server has a size limit.
+- A `\r` in the text of a function cannot put code into your program, also in a `defservice`.
+- `edn/read-string` refuses the text of a `reify` value, such as `#app.main.ring/reify-1{:outer 3}`. Before, a text from outside could put its own locals behind the methods of your program.
+- Code in a `sandbox` cannot make a failure that goes past `catch`, and in WebAssembly its symbols, such as `chan-0`, do not count as channels of your program. Before, such a failure could end the whole program, and such a symbol could keep it alive for ever.
+- The commands refuse a package in which `.blood`, `.blood/bloonk` or a lock file in it is a link. Before, they made files and folders in the place behind the link. They also refuse a source file that is a pipe or a link to a device such as `/dev/zero`, which filled the memory.
+
+### Changed
+
+- `keys` and `vals` of an empty map and of `nil` are `nil`, as in Clojure. Before, they were `[]`. In a place for a `Vec`, and for a map with types, they are still an empty vector.
+- As data, a field of a `defstruct` or of a variant of a `defenum` has the key that you wrote: `user_id` is `:user_id`. Before, it was `:user-id`. Change the key in EDN that you saved with an older version. With the old key, a field with a type `(Option ..)` is empty, with no message, and each other one is a failure.
+- When a `finally` fails after a failure, its own failure counts, as in Clojure. Before, a compiled program gave the first one.
+- A map or a set with the same key two times, such as `{:a 1 :a 2}` or `#{[1] [1]}`, is refused, in code and in EDN.
+- Refused, because these did nothing before: `:pre` and `:post` in a `fn`, `:post` of a `main` that works with plain data, more than one test in a `defproperty` or a `never`, and a model that cannot leave its start.
+- A model whose state has floats or plain data is refused. Use whole numbers, or a `defstruct` of them.
+- An `offer!` in a function that a `dosync` calls is refused, as other channel calls in a `dosync` were before. Do it before or after the `dosync`.
+- After a caught `waits for ever` failure, a `mult`, a `pub` or a `pipe` goes on and takes the later values of its channel, as in Clojure. Give other readers a channel of their own.
+- The `:pre` of a `main` that works with plain data is checked. Before, it did nothing.
+- A failure inside of an `is` is a failure of the test, as in Clojure, also with a `try` and a `catch` around the `is`. Before, the `catch` took it, and the test could pass.
+- A call of a local that has the name of a macro from `:refer` is refused. Before, the macro ran in place of the local. Give the local another name, or use `:as` for the macro.
+- Two files with the same `ns` are refused. Before, one of them won with no message. Give one of them another `ns`, or move it out of the package.
+- `bloonk build` does not write over a file that is not a program, and the commands do not write over a Blood file that Bloonk did not make.
+- `bloonk run` becomes your program, so each signal goes to it. Before, a stop signal for the command left the program alive.
+- A second `bloonk nrepl` or `bloonk dev` in one folder ends with a message. `bloonk dev` writes `.nrepl-port` next to the `package.blood`.
+- `bloonk test` says it when a test fails, and then passes in a second run. Before, such a test next to a property was hidden.
+- A plain `x` in a template is refused in all patterns and loops of a macro, such as `for` and `{:keys [x]}`, in `match`, `catch`, `letfn` and `as->`, in the methods of `reify`, `defmethod`, `defrecord` and others, and as the name of a `fn`. Write `x#`, for example `(catch Exception e# ..)`. For a field of a `defrecord` with methods, write `~'x`.
+- `sort` and `compare` put keywords with a namespace in the order of Clojure.
+- A layer with a `Ref` parameter cannot have a function that takes another ref. Before, a `dosync` over both of them did not happen all together.
+- A function with a `catch` around a call of a service can fail with `bloonk.data.Bad`. Blood code that calls it must handle this.
+- In a Blood file, `(ex-message e)` for a failure type of your own gives the text of its value, such as `Unknown { name: Ann }`, so the type needs `@derive(Show)`. Before, the text was `a call that can fail`.
+- In Blood code, `Val.Map` and `Val.Set` hold a `bloonk.data.Dict`, and not a `Map` or a `Set`. Make one with `bloonk.data.Dict.new()`. For a set, write `s.keys()` for `s.items()`, and `s.insert(x, ())` for `s.insert(x)`. For `get`, `is_empty` and `remove`, use `get_cloned`, `len() == 0` and `shift_remove`.
+- Code in a `sandbox` pays for more of its work, so code near its `:steps` limit can need a higher one. A list as a value in the `( )` of a `case` is refused there, and `doseq` gives `nil`, as in Clojure.
+
+### Added
+
+- Use keyword arguments: `(defn draw [shape & {:keys [color]}] ..)`, and `(draw "box" :color "red")` or `(draw "box" {:color "red"})`. Before, all of these names were `nil`, with no message.
+- Use `:>>` in `condp`: `(condp some [1 2 3] #{9} :a #{3} :>> inc)`.
+- Use `(doall n xs)` and `(dorun n xs)`.
+- Use `recur` at the end of `and` and `or`.
+- Walk a map with types, such as `{"a" 1}`, with `map`, `filter`, `reduce`, `for` and `doseq`, and add to it with `conj`.
+- Write `(assoc {} :a 1)` and `(assoc nil :a 1)` in compiled code.
+- In a Blood file: a parameter such as `[i64]`, a helper with a text, helpers that call each other, and failure types in `uses`, so that `(catch Unknown {:keys [name]} ..)` works. The [guide](GUIDE.md#bloonk-inside-a-blood-file) has the rules.
+- `quot`, `rem` and `mod` of typed numbers by zero give a failure that the `try` around them can catch. Outside of a `try`, they still stop the program.
+
+### Faster
+
+- `map` over two lists of 100,000 items needs less than a second. Before, it needed minutes.
+- `distinct`, `some`, `take-while`, `partition` and others are fast on a long lazy sequence, and so are `update`, `update-in` and `assoc-in` in a loop that grows a collection.
+- A loop with `(timeout n)` or `(go ..)` gives its memory back, and does not get slower.
+- Code with many levels of arithmetic, of `->>` or of `transduce` compiles fast. Before, each level doubled the time.
+
+### Fixed
+
+- A `go` that changes a ref from outside runs to its end. Before, the change could get lost.
+- What the steps of a channel print or save is not lost when the function ends, also behind a `mult`.
+- `put!` and then `close!` keeps the value, and `alts!` takes each ready channel at some time.
+- A `catch` around a wait does not take the stop of its task. Before, the function could wait for ever, also with `with-timeout`.
+- When no thread comes free for a `go` because all of them wait, the `go` fails with a message after 10 minutes or more. Before, the program waited for ever.
+- A failure of a `go` is not lost when somebody catches the failure of another one.
+- A very big number of milliseconds does not stop the program.
+- `reduce` ends also when the `reduced` value comes from another function or from a map.
+- `mapv` and `filterv` always give a vector, and `distinct` keeps only one `nil` and one `false` of a lazy sequence.
+- Your own `conj`, `get` or `reduce` does not change what the macros and the patterns of Clojure do.
+- `alter` and `swap!` read the old value after their arguments run, and run the expression for the ref one time.
+- `max` and `min` with a value that is no number, `mod` and `quot` with floats, also with types, `-0.0`, `(str (/ 1.0 0.0))`, and `parse-double` of `inf` give the same as Clojure.
+- `(+ nil)` and `(* nil)` are `nil`, also with `apply` and `transduce`, and the maps of `data/diff` have their keys in the order of Clojure.
+- `find`, `get` on a set and `select-keys` give the key that is in the collection.
+- Data that is nested very deep does not stop the program when it prints.
+- `merge-with` keeps the type of a record, `some-fn` can give `false`, `run!` stops at a `reduced`, and `update-in` works with an empty path.
+- After `prefer-method`, the method for exactly this value wins. Before, the method for its parent could run. And a method whose value is a call, a `def` or a quoted keyword has its place in the hierarchy.
+- `map`, `filter`, `reduce`, `for` and `doseq` work on a typed set, such as a `(Set i64)`.
+- `recur` works in a function with a parameter `_`, `(Circle. 2)` makes a record of another file, `set/join` takes `nil` as its third value, a function can have the name `self`, and a local can have the name of a namespace.
+- `bloonk dev` and the REPL go on when you change a protocol that an earlier line uses, and a saved method takes the place of one that you sent. A `defmethod` that you sent for a `defmulti` of the file stays after `:reload` and after a save.
+- `(go-on)`, `(at ..)` and the story of a failure use the names of the right file, and work for a line with a `reify`.
+- Completion in a large project is fast, and the help of an editor shows the function that you sent.
+- The story after a failure, `(go-on)` and `bloonk dev` use the new code after each change, also when another file changes while the server compiles, when a Blood file is gone, and when a method or a macro of another file changes.
+- One `def` with a value that has no text does not lose the other values of a REPL. This is also true for the website.
+- A REPL whose server or folder is gone ends. Before, it started again for ever.
+- One editor that does not read its answers, or a connection that fails, does not stop `bloonk nrepl` for the others.
+- `(callers f)` finds each call next to a local with the same name, also in an `:or`, and the lines of Blood files that call the function. It does not list the local, or a field of a `defstruct`.
+- `(source f)` shows all of a function that ends with a long text.
+- When the program of a REPL dies between two lines, the next line still gets its own answer. Before, each later answer of `bloonk dev` was the one of the question before.
+- A `.bloonk` file that is not UTF-8 stops only the command that needs it, and the message has its name.
+- After a change of the fields of a type, each question for an old value of it fails. Before, a plain question showed the old value.
+- `bloonk dev` in a folder with no `package.blood` ends, and its message names your file. And when the code of an earlier line does not fit any more, the message says what to do.
+- On the website and in a `sandbox`, a function can have its full name, such as `clojure.core/map`.
+- A `.bloonk` file that only a Blood file calls is translated again after a change.
+- A `.bloonk` file that got another name leaves no old code. Before, `bloonk check` accepted a function that no file had any more.
+- A REPL goes on when the Blood file of another file is gone, and `:reload` works after a `require` and a method for that file.
+- On the website, a Tab before the program is there does not stop the lines after it.
+- Macros work in a package with the name `macros` or `calls`.
+- The programs of macros in `~/.cache/bloonk` go away after the folder of their file. You can delete the ones of older versions yourself.
+- `(atom [1 2])` outside of a layer gets the message that only a layer can have an atom. Before, the compiler stopped.
+- The errors for a `cond` with more than about 500 clauses, and for a workspace with the package `bloonk` and no `Dep` for it, say what to do.
+- In WebAssembly, a `recur` runs the `defer` of its step, a program can call itself as deep as a native one, and values from a wait with a type are checked.
+- In a Blood file, `first-name` in a quote stays as it is, `case` can have a text with a `$`, and two kinds of failure in one `try` work.
+
 ## [0.35.0] - 2027-01-01
 
 ### Added
@@ -32,6 +138,7 @@ Before 1.0.0, a new minor version can break your code. The entry then says what 
 ### Fixed
 
 - A `condp` with a long function and many tests cannot fill the program around a `sandbox` any more.
+- `bloonk repl` works in a folder that has a new line in its name.
 - On plain data, `(rem x -1)` and `(mod x -1)` are 0 for the smallest number too. Before, they failed.
 - `(println (println 1))` shows `nil` for the inner call, and `(str (println 1))` is an empty text. Before, both showed `()` in a compiled program.
 - On the website and in a `sandbox`, your function can have a name such as `whole'`. Before, it could take the place of code of Bloonk.

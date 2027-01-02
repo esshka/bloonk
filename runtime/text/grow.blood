@@ -32,9 +32,10 @@ priv fn own_leaf(mut h: Heap, id: u64) -> u64 {
 
 /// The node with the entry in it, and true when its key is new.
 priv fn grow_node(mut h: Heap, id: u64, shift: u64, code: u64, move entry: Vec<Held>, width: u64) -> (u64, bool) {
+    if shift >= HASH_END { return grow_twin(mut h, id, move entry, width) }
     let node = own_inner(mut h, id)
     let i = inner_at(h, node)
-    let bit = if shift < HASH_END { bit_of(code, shift) } else { 0u64 }
+    let bit = bit_of(code, shift)
     if h.inner[i][NODE_KIDS] & bit != 0 {
         let c = KIDS_FROM + before(h.inner[i][NODE_KIDS], bit)
         let old = h.inner[i][c]
@@ -46,14 +47,6 @@ priv fn grow_node(mut h: Heap, id: u64, shift: u64, code: u64, move entry: Vec<H
     let leaf = own_leaf(mut h, old_leaf)
     h.inner[i][NODE_LEAF] = leaf
     let l = leaf_at(h, leaf)
-    if shift >= HASH_END {
-        if scan_leaf(h, leaf, entry[0], width, h.leaves[l].len()) is .Some(spot) {
-            if width == 2 { h.leaves[l][spot.at + 1] = entry[1].clone() }
-            return (node, false)
-        }
-        h.leaves[l].append_move(move entry)
-        return (node, true)
-    }
     let at = before(h.inner[i][NODE_DATA], bit) * width
     if h.inner[i][NODE_DATA] & bit == 0 {
         h.inner[i][NODE_DATA] = h.inner[i][NODE_DATA] | bit
@@ -74,6 +67,44 @@ priv fn grow_node(mut h: Heap, id: u64, shift: u64, code: u64, move entry: Vec<H
     h.inner[i][NODE_KIDS] = h.inner[i][NODE_KIDS] | bit
     insert_at(mut h.inner[i], KIDS_FROM + before(h.inner[i][NODE_KIDS], bit), [child])
     (node, true)
+}
+
+/// The same below the hash.
+priv fn grow_twin(mut h: Heap, id: u64, move entry: Vec<Held>, width: u64) -> (u64, bool) {
+    let key = take_out(h, entry[0])
+    let (nodes, is_new) = grow_twins(mut h, id, key, move entry, width)
+    (if nodes.len() == 1 { nodes[0] } else { add_inner(mut h, [0, TWIN_KIDS, 0, nodes[0], nodes[1]]) }, is_new)
+}
+
+/// The node with the entry, and a second one with its last half when it has too much then.
+priv fn grow_twins(mut h: Heap, id: u64, key: Val, move entry: Vec<Held>, width: u64) -> (Vec<u64>, bool) {
+    let node = own_inner(mut h, id)
+    let i = inner_at(h, node)
+    if h.inner[i][NODE_KIDS] != 0 {
+        let c = twin_kid(h, node, key)
+        let old = h.inner[i][c]
+        let (kids, is_new) = grow_twins(mut h, old, key, move entry, width)
+        h.inner[i][c] = kids[0]
+        if kids.len() > 1 { insert_at(mut h.inner[i], c + 1, [kids[1]]) }
+        if h.inner[i].len() <= KIDS_FROM + MOST_TWINS { return ([node], is_new) }
+        let more: Vec<u64> = [0, TWIN_KIDS, 0]
+        more.append_move(cut_off(mut h.inner[i], KIDS_FROM + MOST_TWINS / 2))
+        return ([node, add_inner(mut h, move more)], is_new)
+    }
+    let old_leaf = h.inner[i][NODE_LEAF]
+    let leaf = own_leaf(mut h, old_leaf)
+    h.inner[i][NODE_LEAF] = leaf
+    let l = leaf_at(h, leaf)
+    let (at, is_there) = twin_spot(h, leaf, key, width)
+    if is_there {
+        if width == 2 { h.leaves[l][at + 1] = entry[1].clone() }
+        return ([node], false)
+    }
+    insert_at(mut h.leaves[l], at, move entry)
+    if h.leaves[l].len() <= MOST_TWINS * width { return ([node], true) }
+    let more = cut_off(mut h.leaves[l], MOST_TWINS / 2 * width)
+    let new_leaf = add_leaf(mut h, move more)
+    ([node, add_inner(mut h, [0, 0, new_leaf])], true)
 }
 
 /// `more` goes before item `at`.

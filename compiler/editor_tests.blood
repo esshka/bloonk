@@ -69,6 +69,20 @@ test "the namespaces of a package that got its `package.blood` late" {
     }
 }
 
+test "when the server ends, it does not ask Blood for the names that still wait" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+        let index = std.sync.Mutex.new(new_index("/app", "blood"))
+        index.with { mut x => { x.wanted = ["std.text", "std.time"] } }
+        let bell: std.sync.Channel<()> = std.sync.Channel.unbounded()
+        scope {
+            std.tasks.scope_token().cancel()
+            std.tasks.Task.join_ok(fork { ask_early(index, bell) })
+        }
+        std.sync.Channel.release(move bell)
+        assert std.sync.Mutex.into_inner(move index).wanted == ["std.text", "std.time"]
+    }
+}
+
 test "a file of another package, and one in no package" {
     provide { std.sys.MemFs } {
         for (path, text) in [("/work/app/package.blood", ""), ("/work/app/main.bloonk", "(ns app.main)\n(defn six [] 6)"), ("/work/app/lib/more.bloonk", "(ns app.lib.more)"), ("/home/one.bloonk", "(ns one)"), ("/home/two.bloonk", "(ns two)")] {
@@ -82,6 +96,42 @@ test "a file of another package, and one in no package" {
         let spaces = [f.head.name.clone() for f in x.names.files.values_view()]
         spaces.sort()
         assert spaces == ["app.lib.more", "app.main", "one"] && find_named(x.names, "app.main", "six") is .Some(_)
+    }
+}
+
+test "a line of the REPL counts until its text in the file is another one" {
+    provide { std.sys.MemFs } {
+        let path = "/app/main.bloonk"
+        std.sys.Fs.make_dir_all("/app")?
+        let index = std.sync.Mutex.new(new_index("/app", "blood"))
+        defer { let _ = std.sync.Mutex.into_inner(move index) }
+        let steps = [("(ns app.main)\n(defn two [a b] a)", "(defn two [q] q)", "[q]"), ("(ns app.main)\n(defn two [a b] a)\n(defn six [] 6)", "", "[q]"), ("(ns app.main)\n(defn two [a b c] a)", "", "[a b c]"),
+            // The server did not see this change of the file before the line came.
+            ("(ns app.main)\n(defn two [] 2)", "(defn two [r] r)", "[r]")]
+        for (text, line, want) in steps {
+            std.sys.Fs.write_atomic(path, text)?
+            if !line.is_empty() { note_run(index, path, line, false) }
+            let got = index.with { mut x => {
+                refresh(mut x)
+                if find_named(x.names, "app.main", "two") is .Some(n) { std.text.join(n.lists, " ") } else { "" }
+            } }
+            assert "${text}: ${got}" == "${text}: ${want}"
+        }
+    }
+}
+
+test "a file that changed with the same size and the same time" {
+    provide { std.sys.MemFs } {
+        let path = "/app/main.bloonk"
+        std.sys.Fs.make_dir_all("/app")?
+        let x = new_index("/app", "blood")
+        std.sys.Fs.write_atomic(path, "(ns app.main)\n(def old 1)")?
+        refresh(mut x)
+        let at = std.sys.Fs.stat(path)?.modified
+        std.sys.Fs.write_atomic(path, "(ns app.main)\n(def new 1)")?
+        std.sys.Fs.set_times(path, .At(at), .At(at))?
+        refresh(mut x)
+        assert std.sys.Fs.stat(path)?.modified == at && find_named(x.names, "app.main", "new") is .Some(_)
     }
 }
 

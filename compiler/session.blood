@@ -133,15 +133,15 @@ priv fn split_steps(forms: Vec<Form>) -> (Vec<Form>, Vec<str>, Vec<Form>, bool) 
         if f.kind is .Nil && !is_after { is_after = true } else if is_definition_in(own, f) {
             top.push(f.clone())
             is_extended = is_extended || is_after && is_extension(f)
-            if is_after && head_name(f) != VALUE && !is_extension(f) && f.kind is .List(xs) && xs[1].kind is .Sym(name) { names.push(name.clone()) }
+            if is_after && head_name(f) != VALUE && !is_extension(f) && f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) { names.push(name.clone()) }
         } else if is_after { steps.push(f.clone()) }
     }
     (top, names, steps, is_extended)
 }
 
-/// `top` and `steps` with functions for records, protocols and methods.
-priv fn opened_types(top: Vec<Form>, steps: Vec<Form>) -> (Vec<Form>, Vec<Form>) fails { Error } {
-    let out = open_alone(both(top, [joined_list(top[0].at, [sym(top[0].at, "do")], steps.clone())]))?
+/// `top` and `steps` with functions for records, protocols and methods. The lines after `above` are earlier ones.
+priv fn opened_types(top: Vec<Form>, steps: Vec<Form>, above: u32) -> (Vec<Form>, Vec<Form>) fails { Error } {
+    let out = open_alone(both(top, [joined_list(top[0].at, [sym(top[0].at, "do")], steps.clone())]), above)?
     let last = out.pop() ?? list(top[0].at, [])
     (out, if last.kind is .List(xs) { [xs[i].clone() for i in 1..xs.len()] } else { [] })
 }
@@ -258,6 +258,13 @@ priv fn group_text(input: str, forms: Vec<Form>, group: Vec<Form>) -> str {
     cut(input, group[0].at, after)
 }
 
+/// The Blood files that people wrote. They have no forms.
+priv fn blood_pages(root: str) -> Vec<Page> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Page> = []
+    for path in own_files(root)?.1 { out.push(Page { shown: shown_path(path)?, below: [], text: without_notes((try std.sys.Fs.read_text(path)).ok() ?? continue), forms: [], head: blank_head("") }) }
+    out
+}
+
 /// The other files of the package. One with a mistake is not there.
 priv fn pages_of(s: Session) -> Vec<Page> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let files: Vec<str> = []
@@ -265,7 +272,7 @@ priv fn pages_of(s: Session) -> Vec<Page> needs { std.sys.Fs } fails { std.Malfo
     let out: Vec<Page> = []
     for path in files {
         if path == std.path.join(s.root, std.path.join(s.folder, "${s.stem}.bloonk")) { continue }
-        let text = std.sys.Fs.read_text(path)?
+        let text = (try std.sys.Fs.read_text(path)).ok() ?? continue
         let shown = shown_path(path)?
         let _: Option<()> = try {
             let forms = read(text)?
@@ -299,6 +306,7 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     if look_of(group, old)? is .Some((word, name)) {
         let session = Page { shown: s.shown.clone(), below: below(s, ""), text: text.clone(), forms: latest(read(text)?), head: read_head(with_new(old, [], ns)?)? }
         let pages = both([session].to_vec(), pages_of(s)?)
+        if word == "callers" { pages.append_move(blood_pages(s.root)?) }
         let blood: Map<str, Vec<Named>> = Map.new()
         if needed_blood(word, name, pages) is .Some(space) { blood.insert(space.clone(), (try blood_names(find_blood()?, s.root, space, LATER)).ok() ?? []) }
         let said = look(group[0].at, word, name, pages, blood)?
@@ -315,7 +323,7 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
         tell(s, "nil")?
         return SAME
     }
-    let source = Source { shown: "repl", folder: std.path.join(work, s.folder), stem: s.stem.clone(), text: whole.clone(), head: read_head(forms)?, forms: forms.clone() }
+    let source = Source { shown: "repl", folder: std.path.join(work, s.folder), stem: s.stem.clone(), text: whole.clone(), head: read_head(forms)?, forms: forms.clone(), below: below(s, input) }
     let needed = needed_files(work, s, source, text, input.is_empty())?
     let known_path = std.path.join(work, "known")
     let noted: Option<Noted> = if hears { noted_of(asking_of(work, s, text, input, part)?, group) } else { .None }
@@ -324,7 +332,7 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
     let (all_top, names, all_steps, is_extended) = split_steps(expand_file(source, needed)?)
     let kept = kept_types(group, all_top, all_steps)?
     let mine_opened = lifted_types(both(latest(all_top), [joined_list(all_top[0].at, [sym(all_top[0].at, "do")], all_steps)]))?
-    let noted_key = "${noted_text(needed, noted)}${std.text.join(forms_for_others(source.head, mine_opened, needed), "\n")}"
+    let noted_key = "${noted_text(sources_key(s.root, needed)?, noted)}${std.text.join(forms_for_others(source.head, mine_opened, needed), "\n")}"
     let is_noted = std.sys.Fs.exists(noted_path)? && (!hears || std.sys.Fs.read_text(noted_path)? == noted_key)
     let known = read_known(known_path)?
     if is_changed || !is_noted { known = lasting(known) }
@@ -341,6 +349,7 @@ priv fn compile(work: str, s: Session, text: str, input: str, part: u64, library
         files.push(lifted_types(if is_plain_file && is_noted { x.forms.clone() } else { expand_file(x, needed)? })?)
     }
     for f in both(files, [mine_opened.clone()]) { add_names(mut w, f)? }
+    mine_opened = fitting_lines(w, mine_opened, source.below[1].above)?
     for f in both(files, [mine_opened.clone()]) { add_methods(mut w, f)? }
     let top = open_in(w, mine_opened)?
     let last = top.pop() ?? list(top[0].at, [])

@@ -10,21 +10,37 @@ priv const TOO_SLOW: u8 = 3
 /// The seconds that code can run without a `--timeout`.
 priv const LIMIT: i64 = 60
 
+/// More seconds than this do not fit into a time.
+priv const MOST_SECONDS: i64 = 9_000_000_000
+
 /// `eval FILE.bloonk [CODE] [--timeout SECONDS]`
 priv fn is_ask_ok(args: Vec<str>) -> bool {
     let rest = if args.len() > 2 && args[2] != "--timeout" { 3 } else { 2 }
-    args.len() == rest || args.len() == rest + 2 && args[rest] == "--timeout" && (std.num.parse_i64(args[rest + 1]) ?? 0) > 0
+    if args.len() != rest + 2 || args[rest] != "--timeout" { return args.len() == rest }
+    let limit = std.num.parse_i64(args[rest + 1]) ?? 0
+    limit > 0 && limit <= MOST_SECONDS
 }
 
-priv fn ask(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+priv fn ask(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
     let file = std.path.resolve(args[1])?
     let limit = if args[args.len() - 1] != args[1] && args[args.len() - 2] == "--timeout" { std.num.parse_i64(args[args.len() - 1]) ?? LIMIT } else { LIMIT }
     let code: str = if args.len() == 3 || args.len() == 5 { args[2].clone() } else { std.sys.Stdio.read_all_bytes(1 << 26)?.to_str()? }
     let how = "start `bloonk dev ${args[1]}`, and keep it running"
-    let .Some(port) = server_port(std.path.parent(file) ?? "/") else {
+    let .Some(port) = server_port(std.path.parent(file) ?? "/")? else {
         std.sys.Stdio.eprintln("bloonk: no server runs here: ${how}")
         return NO_SERVER
     }
+    scope {
+        let clock = fork { end_after(limit) }
+        defer {
+            std.tasks.scope_token().cancel()
+            std.tasks.Task.join_ok(move clock)
+        }
+        ask_server(port, file, code, how)?
+    }
+}
+
+priv fn ask_server(port: u16, file: str, code: str, how: str) -> u8 needs { std.sys.Net, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
     let connected = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
     let .Ok(fd) = move connected else {
         std.sys.Stdio.eprintln("bloonk: the server is gone: ${how}")
@@ -32,29 +48,85 @@ priv fn ask(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio
     }
     // When this connection ends, the server stops the code. So a `Ctrl-C` here stops it too.
     defer std.sys.Net.close_quiet(move fd)
-    let out = std.bytes.Bytes.new()
-    write_ben(mut out, .Dict([entry("op", "eval"), entry("id", "1"), entry("file", file), entry("code", code)]))
-    std.sys.Net.send(fd, out.view_of())?
-    try { with_timeout(std.time.seconds(limit)) { hear_answer(fd)? } } catch {
-        std.tasks.Timeout { .. } => {
+    if !is_bloonk(fd) {
+        std.sys.Stdio.eprintln("bloonk: the server on port ${port} is not from Bloonk: ${how}")
+        return NO_SERVER
+    }
+    send_message(fd, [entry("op", "eval"), entry("id", "1"), entry("file", file), entry("code", code)])?
+    hear_answer(fd)?
+}
+
+/// Ends this program when the time is over, and with it the connection. A write to a pager that waits can block all else here.
+priv fn end_after(limit: i64) needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    if (try std.tasks.sleep(std.time.seconds(limit))) is .Err(_) { return }
+    scope {
+        let note = fork {
             std.sys.Stdio.eprintln("bloonk: stopped after ${limit} seconds")
-            TOO_SLOW
-        },
-        _ => ?,
+            std.sys.Process.exit(TOO_SLOW)
+        }
+        let _ = try std.tasks.sleep(std.time.seconds(1))
+        std.sys.Process.exit(TOO_SLOW)
+        std.tasks.Task.join_ok(move note)
     }
 }
 
-/// The port of the nearest server: an editor or `bloonk dev` can run in the folder of the file, or above it.
-priv fn server_port(folder: str) -> Option<u16> needs { std.sys.Fs } {
+priv fn send_message(fd: std.os.Fd, entries: Vec<Entry>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    write_ben(mut out, .Dict(entries.clone()))
+    std.sys.Net.send(fd, out.view_of())?
+}
+
+/// True when Bloonk is on the other side. Only then it gets the code: an old file can have the port of another program.
+priv fn is_bloonk(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let answer: Option<bool> = try {
+        send_message(fd, [entry("op", "describe"), entry("id", "0")])?
+        let bytes = std.bytes.Bytes.new()
+        loop {
+            if std.sys.Net.recv_upto(fd, mut bytes, 65536)? == 0 { break false }
+            if take_message(mut bytes)? is .Some(m) { break value_at(m, "versions") is .Some(v) && value_at(v, "bloonk") is .Some(_) }
+        }
+    }
+    answer ?? false
+}
+
+/// True when a server of Bloonk answers on this port.
+priv fn is_server(port: u16) -> bool needs { std.sys.Net, std.tasks.Tasks } {
+    let answer: Option<bool> = try {
+        with_timeout(std.time.seconds(2)) {
+            let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+            defer std.sys.Net.close_quiet(move fd)
+            is_bloonk(fd)
+        }
+    }
+    answer ?? false
+}
+
+/// The port of the server for a file in `folder`. It can run in each folder of the package, but one above it has the code of somebody else.
+priv fn server_port(folder: str) -> Option<u16> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let root = package_root(folder)?
     let home = folder.clone()
     loop {
-        let text = (try std.sys.Fs.read_text(std.path.join(home, ".nrepl-port"))).ok() ?? ""
-        let port = std.num.parse_u64(text.trim()) ?? 0
-        if port > 0 && port < 65536 { return .Some(port.to_u16()) }
-        let .Some(parent) = (try std.path.parent(home)).ok() else { return .None }
-        home = move parent
+        let path = std.path.join(home, ".nrepl-port")
+        if read_port(path) is .Some(port) && is_own_file(path) { return .Some(port) }
+        if home == root { return .None }
+        home = std.path.parent(home) ?? return .None
         continue
     }
+}
+
+/// The port in a normal small file, and not in a link or a pipe.
+priv fn read_port(path: str) -> Option<u16> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read_regular_bounded_nofollow(path, 16)).ok() ?? return .None
+    let port = std.num.parse_u64((bytes.to_str() ?? "").trim()) ?? 0
+    if port > 0 && port < 65536 { .Some(port.to_u16()) } else { .None }
+}
+
+/// True when the file belongs to this user. Blood does not tell the owner of a file.
+priv fn is_own_file(path: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("test")
+    c.args = ["-O", path.clone()]
+    let ended: Option<std.sys.Output> = try std.sys.Process.run_status(c)
+    ended is .Some(end) && end.status is .Code(0)
 }
 
 /// Shows all that the server says, until the code is over: 0 when it went well.

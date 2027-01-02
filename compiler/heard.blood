@@ -27,7 +27,7 @@ priv enum Heard { Ask { id: u64, job: u64, name: str, args: Vec<bloonk.data.Val>
 
 /// The answers in the text that the program wrote.
 priv fn answers_of(text: str) -> Vec<bloonk.data.Known> {
-    let unknown = Result<bloonk.data.Val, bloonk.data.Bad>.Err(bloonk.data.bad(bloonk.data.OUTSIDE))
+    let unknown = Result<bloonk.data.Val, bloonk.data.Bad>.Err(bloonk.data.outside())
     // Two tasks can write their lines in another order than they have.
     let lines: Vec<(u64, Heard)> = []
     for l in text.lines() { if heard_line(l) is .Some(x) { lines.push(x.clone()) } }
@@ -56,7 +56,7 @@ priv fn answers_of(text: str) -> Vec<bloonk.data.Known> {
 
 /// `[3 :ask 1 "std.sys.Fs.read_text" ["a.txt"]]`, `[4 :got 3 "text"]` or `[4 :missed 3 "what is wrong" {}]`, with the number of the line first.
 priv fn heard_line(text: str) -> Option<(u64, Heard)> {
-    let .Some(.Vector(xs)) = (try bloonk.data.read_edn(text)).ok() else { return .None }
+    let .Some(.Vector(xs)) = (try bloonk.data.read_saved(text)).ok() else { return .None }
     if xs.len() < 4 || !(xs[0] is .Int(_)) || !(xs[2] is .Int(_)) { return .None }
     let n = whole_number(xs[0])
     let id = whole_number(xs[2])
@@ -79,11 +79,13 @@ priv fn changed_names(before: Asking, now: Asking) -> Vec<str> fails { Error } {
     // Code that is as it was cannot use a new value of the session.
     let values = value_texts(now)
     for name in std.Map.keys(new) { if !old.contains(name) && !values.contains(name) { out.push(name.clone()) } }
+    let spaces = changed_spaces(before, now)
+    if !spaces.is_empty() { out = both(out, blood_users(now, spaces)?) }
     let is_done = false
     while !is_done {
         is_done = true
         for (name, text) in new.entries() {
-            if !out.contains(name) && words_in(text).any({ w => out.contains(w) }) {
+            if !out.contains(name) && !values.contains(name) && words_in(text).any({ w => out.contains(w) }) {
                 out.push(name.clone())
                 is_done = false
             }
@@ -92,7 +94,65 @@ priv fn changed_names(before: Asking, now: Asking) -> Vec<str> fails { Error } {
     out
 }
 
-/// The text of each definition by its last name. A layer counts for its service too, and a value of the session for its name.
+/// The names that mean something else after a change of `f`, each with the text that counts for it: also the service of a layer,
+/// and the methods of a type.
+priv fn named_by(f: Form) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let .List(xs) = f.kind else { return out }
+    let is_record = head_name(f) == "defrecord"
+    let has_methods = is_extension(f) || is_record
+    // The code that makes a record does not use its methods.
+    let own = if is_record { form_text(list(f.at, [xs[i].clone() for i in 0..std.num.min(xs.len(), 3)])) } else { form_text(f) }
+    for name in top_names([f.clone()]) { out.insert(last_word(name), own.clone()) }
+    let from: u64 = if is_record { 3 } else { 1 }
+    for i in from..xs.len() {
+        // `(deflayer Memory "doc" [size :- i64] :- Notes ..)`
+        let is_service = head_name(f) == "deflayer" && xs[i - 1].kind is .Key(k) && k == "-"
+        if (has_methods || is_service) && xs[i].kind is .Sym(name) { out.insert(last_word(name), form_text(f)) }
+        if has_methods && !head_name(xs[i]).is_empty() { out.insert(head_name(xs[i]), form_text(f)) }
+    }
+    out
+}
+
+/// The namespaces of Blood files whose code, or code that they call, is not the same in both, see `blood_lines`.
+priv fn changed_spaces(before: Asking, now: Asking) -> Vec<str> {
+    let old = before.blood.lines()
+    let new = now.blood.lines()
+    [l.split(" ")[0].clone() for l in both(old, new) if !old.contains(l) || !new.contains(l)]
+}
+
+/// The names whose code calls code of `spaces`.
+priv fn blood_users(a: Asking, spaces: Vec<str>) -> Vec<str> fails { Error } {
+    let texts = [a.session.clone()].to_vec()
+    for o in a.others { texts.push(o.text.clone()) }
+    let out: Vec<str> = []
+    for text in texts {
+        let forms = read(text)?
+        let aliases = read_head([with_requires(forms[0], forms)?])?.aliases
+        for f in forms { if calls_blood(f, aliases, spaces) { out.append_move(std.Map.keys(named_by(f))) } }
+    }
+    out
+}
+
+priv fn calls_blood(f: Form, aliases: Vec<Alias>, spaces: Vec<str>) -> bool {
+    match f.kind {
+        .Sym(name) => is_in_space(bloonk.data.clojure_name(referred(aliases, name) ?? unalias(aliases, name)), spaces),
+        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => head_name(f) != "ns" && xs.any({ x => calls_blood(x, aliases, spaces) }),
+        _ => false,
+    }
+}
+
+/// True for `a.util.twice` and `a.util.Store.get` when `a.util` is one of `spaces`.
+priv fn is_in_space(path: str, spaces: Vec<str>) -> bool {
+    for s in spaces {
+        if !path.starts_with("${s}.") { continue }
+        let rest = path[s.len() + 1..]
+        if !rest.contains(".") || is_upper(rest) { return true }
+    }
+    false
+}
+
+/// The text of all definitions behind each name, see `named_by`. A value of the session counts for its name.
 priv fn texts_by_name(a: Asking) -> Map<str, str> fails { Error } {
     let out: Map<str, str> = Map.new()
     let texts = [a.session.clone()].to_vec()
@@ -101,15 +161,9 @@ priv fn texts_by_name(a: Asking) -> Map<str, str> fails { Error } {
     let askers = [word.clone() for word in ASKS]
     for text in texts {
         for f in read(text)? {
-            let .List(xs) = f.kind else { continue }
-            if xs.len() < 2 || !head_name(f).starts_with("def") && !is_extension(f) { continue }
             if is_fact(f) { facts.push("${form_text(f)}\n") }
-            if head_name(f) == "defmulti" && xs[1].kind is .Sym(name) { askers.push(last_word(name)) }
-            for i in 1..xs.len() {
-                // `(deflayer Memory "doc" [size :- i64] :- Notes ..)`
-                let is_named = i == 1 || head_name(f) == "deflayer" && i > 1 && xs[i - 1].kind is .Key(k) && k == "-"
-                if is_named && xs[i].kind is .Sym(name) { out.insert(last_word(name), "${out.lookup(last_word(name)) ?? ""}${form_text(f)}\n") }
-            }
+            if head_name(f) == "defmulti" && f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) { askers.push(last_word(name)) }
+            for (name, text) in named_by(f).entries() { out.insert(name.clone(), "${out.lookup(name) ?? ""}${text}\n") }
         }
     }
     // A fact counts for all that asks for tags.
@@ -120,7 +174,7 @@ priv fn texts_by_name(a: Asking) -> Map<str, str> fails { Error } {
 
 priv fn value_texts(a: Asking) -> Map<str, str> {
     let out: Map<str, str> = Map.new()
-    if (try bloonk.data.read_edn(a.values)).ok() is .Some(.Map(all)) { for (k, v) in all.entries() { if k is .Text(name) { out.insert(name.clone(), bloonk.data.edn(v)) } } }
+    if (try bloonk.data.read_saved(a.values)).ok() is .Some(.Map(all)) { for (k, v) in all.entries() { if k is .Text(name) { out.insert(name.clone(), bloonk.data.edn(v)) } } }
     out
 }
 
@@ -141,13 +195,11 @@ priv fn note_words(f: Form, mut out: Vec<str>) {
     }
 }
 
-/// True when the answer of `name` can be wrong now. `changed` is what `changed_names` gives.
-priv fn is_old_answer(name: str, changed: Vec<str>, is_same_blood: bool, known: Vec<str>) -> bool {
+/// True when the answer of `name` can be wrong now. `changed` is what `changed_names` gives, and `spaces` what `changed_spaces` gives.
+priv fn is_old_answer(name: str, changed: Vec<str>, spaces: Vec<str>) -> bool {
     if name.starts_with("std.") || name == PROVIDE { return false }
     let parts = name.split(".")
-    let last = parts[parts.len() - 1]
-    let owner: str = if parts.len() > 1 { parts[parts.len() - 2].clone() } else { "" }
-    changed.contains(last) || changed.contains(owner) || !is_same_blood && !known.contains(last) && !known.contains(owner)
+    changed.contains(parts[parts.len() - 1]) || parts.len() > 1 && changed.contains(parts[parts.len() - 2]) || is_in_space(name, spaces)
 }
 
 /// What is outside for the session of `a` with the definitions of `group`. `.None` when the machine cannot run any of it.
@@ -157,8 +209,4 @@ priv fn noted_of(a: Asking, group: Vec<Form>) -> Option<Noted> {
 }
 
 /// Changes when `make_needed` has to run again.
-priv fn noted_text(needed: Vec<Source>, noted: Option<Noted>) -> str {
-    let parts = [x.text.clone() for x in needed]
-    parts.push(if noted is .Some(n) { std.text.join(n.closed, " ") } else { "none" })
-    std.text.join(parts, "\n")
-}
+priv fn noted_text(key: str, noted: Option<Noted>) -> str { "${key}\n${if noted is .Some(n) { std.text.join(n.closed, " ") } else { "none" }}" }

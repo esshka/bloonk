@@ -16,6 +16,9 @@ priv struct Entry { key: str, value: Ben }
 /// More brackets than this are an attack and not a message.
 priv const MOST_BRACKETS: u64 = 32
 
+/// The same for more bytes than this. `bloonk eval` sends up to half of it.
+priv const MOST_BYTES: u64 = 1 << 27
+
 /// The value at `at`, and where it ends. `.None` when the rest must come first.
 /// All else, such as a web page that sends HTTP to this port, is a failure.
 priv fn read_ben(bytes: std.bytes.Bytes, at: u64, depth: u64) -> Option<(Ben, u64)> fails { std.Malformed } {
@@ -49,7 +52,7 @@ priv fn read_ben(bytes: std.bytes.Bytes, at: u64, depth: u64) -> Option<(Ben, u6
         },
         _ => {
             let (n, start) = read_length(bytes, at, ':')? ?? return .None
-            if n < 0 { fail std.Malformed { at } }
+            if n < 0 || std.i64.to_u64(n) > MOST_BYTES { fail std.Malformed { at } }
             let end = start + std.i64.to_u64(n)
             if end > bytes.len() { return .None }
             .Some((.Text(bytes.to_str_range(start, end)?), end))
@@ -72,7 +75,10 @@ priv fn read_length(bytes: std.bytes.Bytes, at: u64, last: u8) -> Option<(i64, u
 
 /// Takes the first message out of `bytes` when all of it is there.
 priv fn take_message(mut bytes: std.bytes.Bytes) -> Option<Ben> fails { std.Malformed } {
-    let (message, end) = read_ben(bytes, 0, 0)? ?? return .None
+    let .Some((message, end)) = read_ben(bytes, 0, 0)? else {
+        if bytes.len() > MOST_BYTES { fail std.Malformed { at: MOST_BYTES } }
+        return .None
+    }
     if !(message is .Dict(_)) { fail std.Malformed { at: 0 } }
     bytes.consume(end)
     .Some(move message)
@@ -120,13 +126,15 @@ priv fn number_at(message: Ben, key: str) -> u64 {
 priv enum Said {
     Out(str),
     Value(str),
+    /// The program has read the line, and runs it now.
+    Started,
     /// The line is over, and it went well or not.
     Done(bool),
     /// The REPL waits for the first line, also after a crash. This is the process that `Ctrl-C` stops.
     Ready(u64),
 }
 
-/// `kind` is `v`, `d` or `r`. `runtime/repl` writes the same.
+/// `kind` is `v`, `s`, `d` or `r`. `runtime/repl` writes the same.
 priv fn marked(mark: str, kind: str, text: str) -> str { "${mark}${kind}${text.len()}\n${text}" }
 
 /// Takes all that is complete out of `bytes`.
@@ -151,6 +159,7 @@ priv fn take_said(mut bytes: std.bytes.Bytes, mark: str) -> Vec<Said> {
         let text = bytes.to_str_range(end + 1, end + 1 + size) ?? ""
         out.push(match bytes.byte(mark.len()) {
             'v' => .Value(move text),
+            's' => .Started,
             'd' => .Done(text == "0"),
             _ => .Ready(std.num.parse_u64(text) ?? 0),
         })

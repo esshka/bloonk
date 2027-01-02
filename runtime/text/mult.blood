@@ -3,9 +3,9 @@ namespace bloonk
 
 pub const RUNTIME_MULT: str = r###"
 
-/// `open` has the puts that nobody took yet. `job` is the task, or 0 before its first turn. With `has_work`, a channel from
-/// outside of the function is a tap, so the end of the function waits for the values on their way.
-priv struct Mult { taps: Vec<Tap>, open: Vec<Given>, held: Option<Given>, is_over: bool, job: u64, has_work: bool }
+/// `open` has the puts that nobody took yet. `task` is the one that gives them on, and `job` is its job, or 0 before its first turn. With `has_work`, somebody
+/// outside of the function can see what a tap gets, so the end of the function waits for the values on their way.
+priv struct Mult { taps: Vec<Tap>, open: Vec<Given>, held: Option<Given>, is_over: bool, job: u64, has_work: bool, task: u64 = 0 }
 
 /// A channel, and the topic that it wants. All taps of a `mult` have the topic `nil`.
 priv struct Tap { id: u64, topic: Kept, closes: bool }
@@ -37,7 +37,7 @@ priv fn tap_cell(mut h: Hub, m: u64, topic: Kept, id: u64, closes: bool) -> bool
     let s = h.mults.lookup(m) ?? return false
     s.taps = other_taps(s, topic, id)
     s.taps.push(Tap { id, topic: topic.clone(), closes })
-    if frame_at(h, id) != frame_at(h, m) { s.has_work = true }
+    if h.cells.lookup(id) is .Some(c) && c.frame != frame_at(h, m) || steps_work(h, id) { s.has_work = true }
     h.mults.insert(m, s)
     note_work(mut h, m)
     true
@@ -49,8 +49,7 @@ priv fn frame_at(h: Hub, id: u64) -> u64 { if h.cells.lookup(id) is .Some(c) { c
 
 priv fn note_work(mut h: Hub, m: u64) {
     let s = h.mults.lookup(m) ?? return
-    if !s.has_work || s.job == 0 { return }
-    for id in h.tasks.keys() { if h.tasks.lookup(id) is .Some(t) && t.job == s.job { h.tasks.insert(id, Task { has_work: true, ..t }) } }
+    if s.has_work && h.tasks.lookup(s.task) is .Some(t) { h.tasks.insert(s.task, Task { has_work: true, ..t }) }
 }
 
 /// `(untap m c)` and `(unsub p topic c)`

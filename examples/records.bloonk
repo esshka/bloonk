@@ -66,6 +66,16 @@
   (is (= (scale (->Halves 3) 20) 2))
   (is (thrown? Exception (count (ring 3 1)))))
 
+(defprotocol Countdown
+  (after [this n]))
+
+; As in Clojure, `recur` takes only the values after `this`.
+(defrecord Timer [name] Countdown
+  (after [_ n] (if (= n 0) name (recur (dec n)))))
+
+(deftest a-method-that-goes-back
+  (is (= (after (->Timer "tea") 3) "tea")))
+
 (deftest a-record-is-a-map
   (let [ann (->User "Ann" 41)]
     (is (= (:name ann) "Ann"))

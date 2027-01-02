@@ -54,13 +54,16 @@ priv fn look(at: Pos, word: str, name: str, pages: Vec<Page>, blood: Map<str, Ve
     for p in pages {
         for g in p.forms {
             if g.at == f.at && p.shown == pages[n].shown || head_name(g) == REIFIED { continue }
-            let hidden: Vec<str> = []
-            note_locals(g, mut hidden)
             let uses: Vec<Form> = []
-            note_uses(g, g, path, p, hidden, mut uses)
+            note_uses(g, g, path, p, [], mut uses)
             // The reader takes a template apart, so its line says more.
             for u in uses { out.push("${place_in_page(p, u.at)}  ${defines(g) ?? "ns"}  ${cut_text(if head_name(u) == "bloonk-quote" { p.text.split("\n")[u.at.line.to_u64() - 1].trim() } else { form_text(u) })}") }
         }
+    }
+    for p in pages {
+        if !p.shown.ends_with(".blood") { continue }
+        let lines = p.text.split("\n")
+        for i in 0..lines.len() { if has_space(lines[i], path) { out.push("${p.shown}:${i + 1}  ${cut_text(lines[i].trim())}") } }
     }
     if out.is_empty() { "nothing here uses `${name}`" } else { std.text.join(out, "\n") }
 }
@@ -97,7 +100,14 @@ priv fn source_text(p: Page, f: Form) -> str {
     let next: Option<Pos> = .None
     for g in p.forms { if next is .None && comes_after(g.at, f.at) { next = .Some(g.at) } }
     let lines = cut(p.text, f.at, next).split("\n")
-    while !lines.is_empty() && (lines[lines.len() - 1].trim().is_empty() || lines[lines.len() - 1].trim().starts_with(";")) { let _ = try lines.pop() }
+    while !lines.is_empty() && (lines[lines.len() - 1].trim().is_empty() || lines[lines.len() - 1].trim().starts_with(";")) {
+        let last = lines.pop() ?? ""
+        // This line can also be the end of a text in `f`.
+        if (try read(std.text.join(lines, "\n"))) is .Err(_) {
+            lines.push(last)
+            break
+        }
+    }
     std.text.join(lines, "\n")
 }
 
@@ -135,19 +145,129 @@ priv fn note_uses(f: Form, around: Form, path: str, p: Page, hidden: Vec<str>, m
         .Sym(name) => if !hidden.contains(name) && full_path(name, p) == path && !out.any({ u => u.at == around.at }) { out.push(around.clone()) },
         .List(xs) if has_methods(f) => {
             let home = ""
+            let fields = both(hidden, params_from(xs, 2))
             for i in 0..xs.len() {
                 // `extend-protocol` has the types after the protocol.
                 if xs[i].kind is .Sym(name) && i > 0 && (i == 1 || head_name(f) != "extend-protocol") { home = full_path(name, p) }
-                if home.is_empty() || head_name(xs[i]).is_empty() { note_uses(xs[i], f, path, p, hidden, mut out); continue }
+                if home.is_empty() || head_name(xs[i]).is_empty() { note_uses(xs[i], f, path, p, if xs[i].kind is .Vector(_) { fields } else { hidden }, mut out); continue }
                 // A method has the name from the file of its protocol.
                 let .List(ys) = xs[i].kind else { continue }
                 if "${home[..last_cut(home)]}.${blood_space(head_name(xs[i]))}" == path { out.push(xs[i].clone()) }
-                for k in 1..ys.len() { note_uses(ys[k], xs[i], path, p, hidden, mut out) }
+                for k in 1..ys.len() { note_uses(ys[k], xs[i], path, p, both(fields, params_from(ys, 1)), mut out) }
             }
         },
-        .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) => { for x in xs { note_uses(x, if f.kind is .List(_) { f } else { around }, path, p, hidden, mut out) } },
-        _ => (),
+        _ => { for (x, names) in with_locals(f) { note_uses(x, if f.kind is .List(_) { f } else { around }, path, p, both(hidden, names), mut out) } },
     }
+}
+
+/// The parts of `f`, each with the names that `f` gives to values there. They hide functions.
+priv fn with_locals(f: Form) -> Vec<(Form, Vec<str>)> {
+    let .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) = f.kind else { return [] }
+    let head = head_name(f)
+    let out: Vec<(Form, Vec<str>)> = []
+    let names: Vec<str> = []
+    let has_params = false
+    for i in 0..xs.len() {
+        match head {
+            "let" | "loop" | "if-let" | "when-let" | "if-some" | "when-some" | "for" | "doseq" | "dotimes" | "go-loop" => {
+                if i == 1 && xs[1].kind is .Vector(all) {
+                    names = note_bindings(all, [], mut out)
+                    continue
+                }
+                // The other branch.
+                if (head == "if-let" || head == "if-some") && i == 3 { names = [] }
+            },
+            // The value that picks a method can be a vector too.
+            "fn" | "defn" | "defmacro" | "defproperty" | "defmethod" => {
+                if head == "fn" && i == 1 && xs[1].kind is .Sym(own) { names = [own.clone()] }
+                if has_params || head == "defmethod" && i == 2 { } else if xs[i].kind is .List(ys) && !ys.is_empty() && ys[0].kind is .Vector(_) {
+                    note_defaults(ys[0], names, local_names(ys[0]), mut out)
+                    out.push((xs[i].clone(), both(names, local_names(ys[0]))))
+                    continue
+                } else if xs[i].kind is .Vector(_) {
+                    has_params = true
+                    note_defaults(xs[i], names, local_names(xs[i]), mut out)
+                    names = both(names, local_names(xs[i]))
+                }
+            },
+            "catch" => if i == 2 { names = local_names(xs[2]) },
+            "as->" => if i == 2 { names = local_names(xs[2]) },
+            // Here the value of an `as->` stands before it.
+            "->" | "some->" => if i > 1 && head_name(xs[i]) == "as->" && xs[i].kind is .List(ys) && ys.len() > 1 {
+                for y in ys { out.push((y.clone(), local_names(ys[1]))) }
+                continue
+            },
+            "defstruct" => if xs[i].kind is .Vector(_) { names = local_names(xs[i]) },
+            "deflayer" | "defservice" | "defmodel" => {
+                if xs[i].kind is .Vector(_) { names = local_names(xs[i]) }
+                if xs[i].kind is .Map(all) { names = note_bindings(all, names, mut out); continue }
+                if xs[i].kind is .List(ys) { out.push((xs[i].clone(), both(names, params_from(ys, 1)))); continue }
+            },
+            "sandbox" | "handle" => if xs[i].kind is .List(ys) && !ys.is_empty() && ys[0].kind is .Key(_) { out.push((xs[i].clone(), params_from(ys, 1))); continue },
+            "letfn" => if i == 1 && xs[1].kind is .Vector(all) {
+                for x in all { if x.kind is .List(ys) && !ys.is_empty() { names = both(names, local_names(ys[0])) } }
+                for x in all {
+                    let .List(ys) = x.kind else { continue }
+                    if ys.len() > 1 && ys[1].kind is .Vector(_) { out.push((x.clone(), both(names, local_names(ys[1])))) } else { for y in ys { out.push((y.clone(), both(names, params_from([y.clone()], 0)))) } }
+                }
+                continue
+            },
+            "match" => if i > 1 && i % 2 == 0 {
+                names = []
+                match_names(xs[i], mut names)
+            },
+            _ => if i == 0 { note_own_locals(f, xs, mut names) },
+        }
+        out.push((xs[i].clone(), names.clone()))
+    }
+    out
+}
+
+/// The parts of `[a (f) b (g a)]`: each value sees only the names before it, and `before`. Gives all names.
+priv fn note_bindings(all: Vec<Form>, before: Vec<str>, mut out: Vec<(Form, Vec<str>)>) -> Vec<str> {
+    let names = before.clone()
+    let new: Vec<str> = []
+    let is_name = true
+    for i in 0..all.len() {
+        let is_type = !type_at(all, i).is_empty() || i > 0 && !type_at(all, i - 1).is_empty()
+        if !is_type && is_name {
+            new = local_names(all[i])
+            note_defaults(all[i], names, new, mut out)
+        }
+        // `:let [c 3]`
+        if !is_type && !is_name && all[i - 1].kind is .Key(k) && k == "let" && all[i].kind is .Vector(more) { new = note_bindings(more, names, mut out) } else { out.push((all[i].clone(), if !is_type && is_name { both(names, new) } else { names.clone() })) }
+        if is_type { continue }
+        if !is_name { names = both(names, new) }
+        is_name = !is_name
+    }
+    names
+}
+
+/// The values after `:or` in `pattern`. Each sees only the names of `own` that come before its own one.
+priv fn note_defaults(pattern: Form, before: Vec<str>, own: Vec<str>, mut out: Vec<(Form, Vec<str>)>) {
+    let .Vector(xs) | .Map(xs) = pattern.kind else { return }
+    for i in 0..xs.len() {
+        note_defaults(xs[i], before, own, mut out)
+        if !(i > 0 && xs[i - 1].kind is .Key(k) && k == "or") { continue }
+        let .Map(values) = xs[i].kind else { continue }
+        for j in 0..values.len() / 2 {
+            let n = own.find_index({ x => is_sym(values[j * 2], x) }) ?? continue
+            out.push((values[j * 2 + 1].clone(), both(before, [own[k].clone() for k in 0..n])))
+        }
+    }
+}
+
+priv fn local_names(pattern: Form) -> Vec<str> {
+    let out: Vec<str> = []
+    pattern_names(pattern, mut out)
+    out
+}
+
+/// The names in the first list of parameters of `xs`, or in each such list, from `from`.
+priv fn params_from(xs: Vec<Form>, from: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    note_params(xs, from, mut out)
+    out
 }
 
 /// True for a form with methods of protocols, such as `(extend-type Circle Shape (area [c] ..))`.
@@ -194,8 +314,8 @@ priv fn has_part(text: str, part: str) -> bool fails { Error } {
 priv fn listed(at: Pos, word: str, name: str, pages: Vec<Page>, blood: Map<str, Vec<Named>>) -> str fails { Error } {
     let x = names_in_pages(pages, blood)
     if word == "dir" {
-        let full = clojure_path(names_here(x, pages[0].head.name).head.aliases, "${name}/x")
-        let names = [n.name.clone() for n in names_in_space(x, full[..full.len() - 2])]
+        let full = clojure_path(names_here(x, pages[0].head.name, true).head.aliases, "${name}/x")
+        let names = [n.name.clone() for n in names_in_space(x, pages[0].head.name, full[..full.len() - 2])]
         if names.is_empty() { fail problem(at, if name.starts_with("clojure.") { no_library(name) } else { "there is no namespace `${name}` here" }) }
         names.sort()
         return std.text.join(names, "\n")

@@ -12,14 +12,14 @@ priv fn who_acts(codes: Vec<Code>) -> Vec<bool> {
 }
 
 /// True when no function in `v` is one of them.
-priv fn is_quiet_value(acts: Vec<bool>, v: Val) -> bool {
+priv fn is_quiet_value(codes: Vec<Code>, acts: Vec<bool>, v: Val) -> bool {
     match v {
-        .Fn(f) => !(code_of(f) is .Some(n) && n < acts.len() && acts[n]) && f.held.all({ x => is_quiet_value(acts, x) }),
-        .List(xs) | .Vector(xs) => xs.all({ x => is_quiet_value(acts, x) }),
-        .Set(xs) => xs.items_view().all({ x => is_quiet_value(acts, x) }),
-        .Map(m) => m.keys_view().all({ x => is_quiet_value(acts, x) }) && m.values_view().all({ x => is_quiet_value(acts, x) }),
-        .Record(r) => r.view().fields.values_view().all({ x => is_quiet_value(acts, x) }),
-        .Lazy(l) => is_quiet_value(acts, .Fn(l.code.clone())) && l.ready.all({ x => is_quiet_value(acts, x) }) && l.after.all({ x => is_quiet_value(acts, x) }),
+        .Fn(f) => !(code_of(codes, f) is .Some(n) && n < acts.len() && acts[n]) && f.held.all({ x => is_quiet_value(codes, acts, x) }),
+        .List(xs) | .Vector(xs) => xs.all({ x => is_quiet_value(codes, acts, x) }),
+        .Set(xs) => xs.keys_view().all({ x => is_quiet_value(codes, acts, x) }),
+        .Map(m) => m.keys_view().all({ x => is_quiet_value(codes, acts, x) }) && m.values_view().all({ x => is_quiet_value(codes, acts, x) }),
+        .Record(r) | .Reified(r) => r.view().fields.values_view().all({ x => is_quiet_value(codes, acts, x) }),
+        .Lazy(l) => is_quiet_value(codes, acts, .Fn(l.code.clone())) && l.ready.all({ x => is_quiet_value(codes, acts, x) }) && l.after.all({ x => is_quiet_value(codes, acts, x) }),
         _ => true,
     }
 }
@@ -43,14 +43,18 @@ priv fn code_in(codes: Vec<Code>, s: Step) -> Option<u64> {
     match s {
         .Close(n, _) | .Traffic(.Go(n, _, _), _) => .Some(n),
         .Named(name) | .TrafficNamed(name, _, _, _) => number_of(codes, name),
-        .Push(.Fn(f)) => if code_of(f) is .Some(n) && n < codes.len() { .Some(codes[n].newer ?? n) } else { .None },
+        .Push(.Fn(f)) => if code_of(codes, f) is .Some(n) { .Some(codes[n].newer ?? n) } else { .None },
         _ => .None,
     }
 }
 
-priv fn code_of(f: Function) -> Option<u64> {
-    if f.held.len() > 1 && f.held[0] is .Sym(mark) && mark == HELD_CODE && f.held[1] is .Int(n) && n >= 0 { .Some(n.to_u64()) } else { .None }
+/// The number of the code in `f`. `.None` for a function of the runtime, and for one of another program.
+priv fn code_of(codes: Vec<Code>, f: Function) -> Option<u64> {
+    if f.held.len() > 1 && f.held[0] is .Sym(mark) && mark == mark_of(codes) && f.held[1] is .Int(n) && n >= 0 && n < codes.len().to_i64() { .Some(n.to_u64()) } else { .None }
 }
+
+/// The first value that a function of this program holds. Each text of a sandbox has its own, because its numbers mean other codes.
+priv fn mark_of(codes: Vec<Code>) -> str { if codes.is_empty() { HELD_CODE.clone() } else { codes[0].mark.clone() } }
 
 priv fn number_of(codes: Vec<Code>, name: str) -> Option<u64> {
     for i in 0..codes.len() { if codes[i].name == name { return .Some(i) } }
@@ -58,23 +62,23 @@ priv fn number_of(codes: Vec<Code>, name: str) -> Option<u64> {
 }
 
 /// The name of the code in a function value.
-pub fn code_name(codes: Vec<Code>, v: Val) -> Option<str> { if v is .Fn(f) && code_of(f) is .Some(n) { .Some(codes[n].name.clone()) } else { .None } }
+pub fn code_name(codes: Vec<Code>, v: Val) -> Option<str> { if v is .Fn(f) && code_of(codes, f) is .Some(n) { .Some(codes[n].name.clone()) } else { .None } }
 
 /// A function value for the code number `n`.
 pub fn code_value(codes: Vec<Code>, n: u64, held: Vec<Val>) -> Val {
-    let all: Vec<Val> = [.Sym(HELD_CODE), .Int(n.to_i64())]
+    let all: Vec<Val> = [.Sym(codes[n].mark.clone()), .Int((codes[n].was ?? n).to_i64())]
     for x in held { all.push(x.clone()) }
     // Only a machine can run it.
-    .Fn(Function { name: codes[n].name.clone(), takes: codes[n].takes, has_rest: codes[n].has_rest, held: move all, code: { move _held, move _args => .Err(bad("this function cannot run here")) } })
+    .Fn(Function { name: codes[n].name.clone(), takes: codes[n].takes, has_rest: codes[n].has_rest, held: move all, code: { move _held, move _args => .Err(bad(NOT_HERE)) } })
+}
+
+/// A function of `core/functions.bloonk`. The user can have one with the same name.
+priv fn helper_code(codes: Vec<Code>, name: str) -> Val {
+    for i in 0..codes.len() { if codes[i].is_core && codes[i].name == name { return code_value(codes, i, []) } }
+    .Nil
 }
 
 priv fn find_code(codes: Vec<Code>, name: str) -> Val {
     for i in 0..codes.len() { if codes[i].name == name { return code_value(codes, i, []) } }
-    .Nil
-}
-
-/// The same for a function of `core/functions.bloonk`.
-priv fn find_core(codes: Vec<Code>, name: str) -> Val {
-    for i in 0..codes.len() { if codes[i].is_core && codes[i].name == name { return code_value(codes, i, []) } }
     .Nil
 }

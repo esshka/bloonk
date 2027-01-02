@@ -58,6 +58,12 @@ test "a name in a pattern looks into the value, so it is copied when it stays" {
     assert !adapted("(defn f [n :- (Option i64)] :- i64 (match n (Option/Some i) i Option/None 0))")?.contains("clone")
 }
 
+test "a name in a pattern by position has the type of its own place" {
+    let out = adapted("(defn f [l :- h.Line] :- str (match l (h.Line/Item n s) (let [k n t s] (str t k)) _ \"\"))")?
+    assert out.contains("let k = n;") && out.contains("let t = s.clone();")
+    assert adapted("(defn f [l :- h.Line] :- str (match l (h.Line/Item _ s) s _ \"\"))")?.contains("s.clone()")
+}
+
 test "a parameter with move belongs to the function" {
     assert adapted("(defn f [(move s) :- str] :- str s)")?.starts_with("pub fn f(move s: str) -> str {\n    s\n}")
     let both = adapted("(defn g [(move s) :- str] :- str s)\n(defn f [] :- str (let [a (str 1)] (g a)))")?

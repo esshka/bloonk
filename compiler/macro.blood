@@ -95,10 +95,11 @@ const PROGRAM: str = r#"// Made by Bloonk.
 namespace bloonk.program
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad } {
-    let macros = bloonk.data.table([])
+    // A package of the user can have each other name.
+    let bloonk_macros = bloonk.data.table([])
     TABLES
-    let calls = std.sys.Stdio.read_all_bytes(1 << 30)?.to_str() ?? ""
-    std.sys.Stdio.write_out(bloonk.data.edn(bloonk.data.expand_calls(macros, bloonk.data.read_edn(calls)?)?))?
+    let bloonk_calls = std.sys.Stdio.read_all_bytes(1 << 30)?.to_str() ?? ""
+    std.sys.Stdio.write_out(bloonk.data.edn(bloonk.data.expand_calls(bloonk_macros, bloonk.data.read_edn(bloonk_calls)?)?))?
 }
 "#
 
@@ -106,6 +107,23 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad }
 priv struct Part {
     source: Source
     forms: Vec<Form>
+    /// How the other code calls its macros.
+    names: Vec<str>
+}
+
+/// The macros that `s` can call: its own, and the ones of the other files among `sources`.
+priv fn macro_parts_for(s: Source, sources: Vec<Source>) -> Vec<Part> fails { Error } {
+    let own = own_keys(s.forms)?
+    let parts: Vec<Part> = []
+    if !own.is_empty() { parts.push(Part { source: s.clone(), forms: macro_file(s.forms, own)?, names: [k.key.clone() for k in own] }) }
+    for other in sources {
+        if other.head.name == s.head.name { continue }
+        let keys = keys_for(s.head, other)?
+        if keys.is_empty() { continue }
+        let forms = [with_namespace(f, other.head, top_names(other.forms)) for f in other.forms]
+        parts.push(Part { source: other.clone(), forms: macro_file(forms, keys)?, names: [k.key.clone() for k in keys] })
+    }
+    parts
 }
 
 /// Expands all macros of `s`. When it has its own, or uses some of `sources`, this builds and runs their program.
@@ -114,24 +132,15 @@ pub fn expand_file(s: Source, sources: Vec<Source>) -> Vec<Form>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { Error, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
-    let own = own_keys(s.forms)?
-    let names = [k.key.clone() for k in own]
-    let parts: Vec<Part> = []
-    if !own.is_empty() { parts.push(Part { source: s.clone(), forms: macro_file(s.forms, own)? }) }
-    for other in sources {
-        if other.head.name == s.head.name { continue }
-        let keys = keys_for(s.head, other)?
-        if keys.is_empty() { continue }
-        for k in keys { names.push(k.key.clone()) }
-        let forms = [with_namespace(f, other.head, top_names(other.forms)) for f in other.forms]
-        parts.push(Part { source: other.clone(), forms: macro_file(forms, keys)? })
-    }
+    let parts = macro_parts_for(s, sources)?
+    let names: Vec<str> = []
+    for p in parts { names.append_move(p.names.clone()) }
     let known: Map<str, Form> = Map.new()
     let state = expand_all(s.forms, names, known)?
     if parts.is_empty() { return state.forms }
     let path = std.path.join(s.folder, s.stem)
     let home = std.path.join(own_folder(), "macros-${std.text.fmt_hex_u64(std.hash.xxh64(std.bytes.of_str(path), 0), 16)}")
-    let program = build_macros(home, parts)?
+    let program = build_macros(home, s.folder, parts)?
     let rounds: u64 = 0
     while !state.asks.is_empty() {
         rounds += 1
@@ -143,7 +152,8 @@ pub fn expand_file(s: Source, sources: Vec<Source>) -> Vec<Form>
     state.forms
 }
 
-priv fn build_macros(home: str, parts: Vec<Part>) -> str
+/// `folder` is where the file is.
+priv fn build_macros(home: str, folder: str, parts: Vec<Part>) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
@@ -169,7 +179,7 @@ priv fn build_macros(home: str, parts: Vec<Part>) -> str
         std.sys.Fs.write_atomic(made, emitted.text)?
         let origin = Origin { shown: parts[i].source.shown.clone(), source: parts[i].source.text.clone(), made: move made, marks: emitted.marks.clone(), below: [] }
         if blood([origin.clone()], work, ["check", "macros${i}.blood"], .Errors)? != 0 { fail Shown {} }
-        tables.push("bloonk.data.conj(mut macros, ${module.name}.bloonk_table())?")
+        tables.push("bloonk.data.conj(mut bloonk_macros, ${module.name}.bloonk_table())?")
     }
     let start = std.path.join(work, "program.blood")
     std.sys.Fs.write_atomic(start, PROGRAM.replace("TABLES", std.text.join(tables, "\n    ")))?
@@ -177,6 +187,8 @@ priv fn build_macros(home: str, parts: Vec<Part>) -> str
     let origin = Origin { shown: "the macros", source: "", made: move start, marks: [Mark { line: 1, col: 1, at: Pos { line: 1, col: 1 } }], below: [] }
     if blood([origin.clone()], work, ["build", "bloonk.program.main", "--dev", "-o", fresh.clone()], .Errors)? != 0 { fail Shown {} }
     std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.write_atomic(std.path.join(home, "folder"), folder)?
+    remove_unused(std.path.parent(home) ?? home)
     // Without its key first gone, a stop right here could leave the new program with the old key.
     if std.sys.Fs.exists(key_path)? { std.sys.Fs.remove(key_path)? }
     std.sys.Fs.rename(fresh, program)?
@@ -191,6 +203,16 @@ priv fn macro_module(p: Part, names: Vec<str>) -> Module fails { Error } {
         fail problem(state.asks[0].at, "a macro cannot run another macro of its own file, only make code that uses it: write a function for the shared part")
     }
     analyze(state.forms)?
+}
+
+/// Each program needs some megabytes, so it goes away after the folder of its file.
+priv fn remove_unused(home: str) needs { std.sys.Fs } {
+    for e in (try std.sys.Fs.list(home)).ok() ?? [] {
+        if !e.name.starts_with("macros-") { continue }
+        let path = std.path.join(home, e.name)
+        let folder = (try std.sys.Fs.read_text(std.path.join(path, "folder"))).ok() ?? continue
+        if (try std.sys.Fs.exists(folder)).ok() == Option.Some(false) { remove_folder(path) }
+    }
 }
 
 priv fn remove_folder(path: str) needs { std.sys.Fs } {

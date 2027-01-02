@@ -111,8 +111,8 @@ pub const DOCS: str = r###"
 {:name cycle :in [[xs]] :doc "The items again and again, as a lazy sequence that never stops." :try (take 5 (cycle [1 2])) :gives [1 2 1 2 1]}
 {:name lazy-seq :kind macro :in [[& body]] :doc "A sequence whose code runs only when somebody needs its items. The body gives a list or nil." :try (take 3 ((fn from [n] (lazy-seq (cons n (from (inc n))))) 1)) :gives [1 2 3]}
 {:name lazy-cat :kind macro :in [[& colls]] :doc "As `concat`, but the code of each list runs only when somebody needs its items." :try (take 3 (lazy-cat [1 2] (range))) :gives [1 2 0]}
-{:name doall :in [[xs]] :doc "Makes all items of a lazy sequence, and gives them as a list." :try (doall (take-while pos? (iterate dec 2))) :gives (2 1)}
-{:name dorun :in [[xs]] :doc "Makes all items of a lazy sequence, and gives nil." :try (dorun [1 2]) :gives nil}
+{:name doall :in [[xs] [n xs]] :doc "Makes all items of a lazy sequence, and gives them as a list. With `n`, only the first ones must be ready." :try (doall (take-while pos? (iterate dec 2))) :gives (2 1)}
+{:name dorun :in [[xs] [n xs]] :doc "Makes all items of a lazy sequence, or the first `n`, and gives nil." :try (dorun [1 2]) :gives nil}
 {:name list :in [[& items]] :doc "A list of the values." :try (list 1 2) :gives (1 2)}
 {:name list* :in [[xs] [x xs] [x y & more]] :doc "A list of the values, and the last one is a list whose items come after the others." :try (list* 1 2 [3 4]) :gives (1 2 3 4)}
 {:name vector :in [[& items]] :doc "A vector of the values." :try (vector 1 2) :gives [1 2]}
@@ -157,8 +157,8 @@ pub const DOCS: str = r###"
 {:name find :in [[m key]] :doc "The entry `[key value]`, or nil." :try (find {:a nil} :a) :gives [:a nil]}
 {:name key :in [[entry]] :doc "The key of an entry of a map." :try (key (first {:a 1})) :gives :a}
 {:name val :in [[entry]] :doc "The value of an entry of a map." :try (val (first {:a 1})) :gives 1}
-{:name keys :in [[m]] :doc "The keys of a map. An empty map gives an empty vector here, and nil in Clojure." :try (keys {:a 1 :b 2}) :gives [:a :b]}
-{:name vals :in [[m]] :doc "The values of a map. An empty map gives an empty vector here, and nil in Clojure." :try (vals {:a 1 :b 2}) :gives [1 2]}
+{:name keys :in [[m]] :doc "The keys of a map, or nil when it is empty." :try [(keys {:a 1 :b 2}) (keys {})] :gives [[:a :b] nil]}
+{:name vals :in [[m]] :doc "The values of a map, or nil when it is empty." :try [(vals {:a 1 :b 2}) (vals {})] :gives [[1 2] nil]}
 {:name hash-map :in [[] [& keys-and-values]] :doc "A map of keys and values that stand in turn." :try (hash-map :a 1) :gives {:a 1}}
 {:name hash-set :in [[] [& items]] :doc "A set of the values." :try (hash-set 1 1) :gives #{1}}
 {:name set :in [[xs]] :doc "The items as a set, each only once." :try (set [1 1]) :gives #{1}}
@@ -203,7 +203,7 @@ pub const DOCS: str = r###"
 {:name throw :kind special-form :in [[failure]] :doc "Stops with a failure, such as `(ex-info \"text\" {})`. The next `try` with a fitting `catch` gets it." :use (throw (ex-info "no such user" {:id 7}))}
 {:name try :kind special-form :in [[body* catch* finally?]] :doc "Runs its body. When a step fails, the first `catch` that fits gives the value." :try (try (throw (ex-info "no" {})) (catch Exception e (ex-message e))) :gives "no"}
 {:name catch :kind special-form :in [[type name & body]] :doc "At the end of a `try`: runs when the body failed with this type. `Exception` is each failure." :try (try (nth [] 5) (catch Exception _ :none)) :gives :none}
-{:name finally :kind special-form :in [[& body]] :doc "The last part of a `try`: runs after the body, also after a failure." :use (try (work) (finally (println "done")))}
+{:name finally :kind special-form :in [[& body]] :doc "The last part of a `try`: runs after the body, also after a failure. When it fails too, its own failure counts." :use (try (work) (finally (println "done")))}
 {:name ns :kind macro :in [[name & requires]] :doc "The first form of a file: its name, and the files and libraries that it needs." :use (ns app.main (:require [app.tools :as t :refer [half]] [clojure.string :as str]))}
 {:name defn :kind macro :in [[name doc? params & body] [name doc? & lists]] :doc "Defines a function. Types are optional: `[n :- i64] :- i64`. A map before the body has `:pre`, `:post`, `:needs` and `:fails`." :use (defn half "Half of `n`." [n :- i64] :- i64 {:pre [(pos? n)]} (quot n 2))}
 {:name defmacro :kind macro :in [[name doc? params & body]] :doc "Defines a macro: it gets code as data, and gives new code. It runs while Bloonk compiles the file." :use (defmacro unless [test & body] `(if ~test nil (do ~@body)))}
@@ -231,7 +231,7 @@ pub const DOCS: str = r###"
 {:name if-some :kind macro :in [[binding then] [binding then else]] :doc "As `if-let`, but only nil is no value: `false` is one." :try (if-some [x false] [x] :none) :gives [false]}
 {:name when-some :kind macro :in [[binding & body]] :doc "As `when-let`, but only nil is no value: `false` is one." :try (when-some [x false] [x]) :gives [false]}
 {:name cond :kind macro :in [[& tests-and-values]] :doc "The value after the first test that is not nil or false. `:else` is a test that is always true." :try (cond (neg? 5) :below (pos? 5) :above :else :zero) :gives :above}
-{:name condp :kind macro :in [[f x & tests-and-values]] :doc "The value after the first test for which `(f test x)` is true. A last value alone is for all else." :try (condp = 2 1 :one 2 :two :many) :gives :two}
+{:name condp :kind macro :in [[f x & tests-and-values]] :doc "The value after the first test for which `(f test x)` is true. `test :>> g` gives `(g (f test x))`, and a last value alone is for all else." :try (condp = 2 1 :one 2 :two :many) :gives :two}
 {:name case :kind macro :in [[x & values-and-results]] :doc "The result after the fixed value that is equal to `x`. `(1 2)` stands for 1 or 2, and a last result alone is for all else." :try (case 2 1 "one" (2 3) "few" "many") :gives "few"}
 {:name for :kind macro :in [[bindings body]] :doc "The value of the body for each item, and for each pair of items with more lists. It knows `:when`, `:let` and `:while`. It is lazy when one of the lists is, and else works at once." :try (for [x [1 2 3] :when (odd? x) y [:a :b]] [x y]) :gives [[1 :a] [1 :b] [3 :a] [3 :b]]}
 {:name doseq :kind macro :in [[bindings & body]] :doc "Runs its body for each item, and gives nil. It knows `:when`, `:let` and `:while`." :use (doseq [x [1 2 3] :when (odd? x)] (println x))}

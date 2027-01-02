@@ -1,0 +1,42 @@
+(ns machine.edges
+  (:require [clojure.core.async :as a :refer [chan go >! <!]]))
+
+; What had another result in WebAssembly before.
+
+(defn each-round [c :- Chan]
+  (loop [i 0]
+    (defer (>! c [:out i]))
+    (let [j i i 7]
+      (if (< j 2) (recur (inc j)) [:done i]))))
+
+(defn last-round [c :- Chan]
+  (loop [i 0]
+    (errdefer (>! c [:failed i]))
+    (<! c)
+    (if (< i 2) (recur (inc i)) (throw (ex-info "end" {:i i})))))
+
+(defn typed-local [c :- Chan] (let [x :- i64 (<! c)] :ok))
+(defn typed-value [c :- Chan] :- i64 (<! c))
+
+(defn chained [n] {:needs [std.tasks.Tasks std.sys.Stdio] :fails [std.sys.IoError]}
+  (reduce (fn [before x] (go (println "before" x (<! before)) x)) (go 0) [1 2 3])
+  (Thread/sleep 50)
+  n)
+
+(defn parts-of [c :- Chan] [(quot 10 (<! c)) (/ 10 (<! c)) (quot (<! c) (<! c))])
+(defn fails-with [c :- Chan] (throw (ex-info (str "bad " (<! c)) {:v (<! c)})))
+
+(defn doubled [xs] {:needs [std.tasks.Tasks]} (pmap (fn [x] (* x 2)) xs))
+(defn two [k] {:needs [std.tasks.Tasks]} (let [[x y] (pvalues (+ k 1) (+ k 2))] [x y]))
+
+(defn all-edges [] {:needs [std.tasks.Tasks std.sys.Stdio] :fails [std.sys.IoError]}
+  (let [c (chan 20)]
+    (println (each-round c) (<! c) (<! c) (<! c) (a/poll! c))
+    (doseq [x [1 2 3]] (>! c x))
+    (println (try (last-round c) (catch Exception e (ex-message e))) (a/poll! c) (a/poll! c))
+    (doseq [x ["a" "b" 5]] (>! c x))
+    (println (try (typed-local c) (catch Exception e (ex-message e))) (try (typed-value c) (catch Exception e (ex-message e))) (typed-value c))
+    (println (chained 4))
+    (doseq [x [5 5 9 2 :x :y]] (>! c x))
+    (println (parts-of c) (try (fails-with c) (catch Exception e [(ex-message e) (ex-data e)])))
+    (println (doubled [1 2]) (two 1))))

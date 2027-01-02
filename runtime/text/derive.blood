@@ -5,8 +5,8 @@ pub const RUNTIME_DERIVE: str = r###"
 
 /// The functions that derived code calls.
 pub fn record(names: Vec<str>, move values: Vec<Val>) -> Val {
-    let out: Map<Val, Val> = Map.new()
-    for i in 0..names.len() { out.insert(.Key(names[i].clone()), values[i].clone()) }
+    let out: Dict<Val> = Dict.new()
+    for i in 0..names.len() { let _ = out.insert(.Key(names[i].clone()), values[i].clone()) }
     .Map(move out)
 }
 
@@ -27,8 +27,11 @@ pub fn is_variant(v: Val, name: str) -> bool {
     }
 }
 
+/// The same for a variant with no fields: a second value would get lost, if it is not `{}`.
+pub fn is_unit(v: Val, name: str) -> bool { is_variant(v, name) && body(v) == Val.Map(Dict.new()) }
+
 /// The fields of a variant. A variant that is only a keyword has none.
-pub fn body(v: Val) -> Val { match v { .Vector(xs) | .List(xs) => xs[1].clone(), _ => .Map(Map.new()) } }
+pub fn body(v: Val) -> Val { match v { .Vector(xs) | .List(xs) => xs[1].clone(), _ => .Map(Dict.new()) } }
 
 pub fn no_variant<T>(v: Val, names: str) -> T fails { Bad } { fail wrong("one of ${names}", v) }
 
@@ -37,14 +40,19 @@ pub fn clojure_name(name: str) -> str {
     let out = name.clone()
     for (word, sign) in [
         ("_QMARK_", "?"), ("_BANG_", "!"), ("_STAR_", "*"), ("_PLUS_", "+"), ("_EQ_", "="), ("_LT_", "<"), ("_GT_", ">"),
-        ("_PERCENT_", "%"), ("_SINGLEQUOTE_", "'"), ("_SLASH_", "/"), ("_", "-"),
+        ("_PERCENT_", "%"), ("_SINGLEQUOTE_", "'"), ("_SLASH_", "/"), ("_MINUS_", "-"), ("_", "-"),
     ] { out = out.replace(word, sign) }
     out
 }
 
+/// `@bloonk.data.Data(key: "user_id")`: Bloonk writes it for a name with a `_` of the user, which would become a `-`.
+pub struct KeyName { pub key: str = "" }
+
+priv fn key_of(name: str, attrs: Vec<std.meta.AttrArg>) -> str fails { std.meta.Refused } { std.meta.attr_str(attrs, "key", clojure_name(name))? }
+
 /// A call of `record` with the fields that `read` gives.
 priv fn record_of(mut b: std.meta.Builder, record: std.meta.Def, names: Vec<str>, move values: Vec<std.meta.Expr>) -> std.meta.Expr {
-    let keys = [std.meta.str_lit(mut b, clojure_name(n)) for n in names]
+    let keys = [std.meta.str_lit(mut b, n) for n in names]
     quote { $(record)([..$keys], [..$values]) }
 }
 
@@ -63,20 +71,21 @@ pub fn derive_data(s: std.meta.Schema) -> std.meta.DerivePlan {
                 let inits: Vec<std.meta.FieldInit> = []
                 for f in fields {
                     let name = f.name.clone()
-                    let key = clojure_name(name)
+                    let key = key_of(name, f.attrs)?
                     values.push(quote { $(s.trait_def).to_val($x.$name) })
                     inits.push(std.meta.FieldInit { name: name.clone(), value: quote { $(field)($x, $key)? } })
                 }
-                (record_of(mut b, record, [f.name.clone() for f in fields], move values), quote { $target { ..$inits } })
+                (record_of(mut b, record, [key_of(f.name, f.attrs)? for f in fields], move values), quote { $target { ..$inits } })
             },
             std.meta.DefShape.Enum { variants, .. } => {
                 let unit = std.meta.declared_use(s, "bloonk.data.unit")?
                 let variant = std.meta.declared_use(s, "bloonk.data.variant")?
                 let is_variant = std.meta.declared_use(s, "bloonk.data.is_variant")?
+                let is_unit = std.meta.declared_use(s, "bloonk.data.is_unit")?
                 let body = std.meta.declared_use(s, "bloonk.data.body")?
                 let no_variant = std.meta.declared_use(s, "bloonk.data.no_variant")?
                 let arms: Vec<std.meta.MatchArm> = []
-                let names = std.text.join(["`:${clojure_name(v.name)}`" for v in variants], ", ")
+                let names = std.text.join(["`:${key_of(v.name, v.attrs)?}`" for v in variants], ", ")
                 let read = quote { $(no_variant)($x, $names)? }
                 for i in 0..variants.len() {
                     let v = variants[variants.len() - 1 - i]
@@ -84,11 +93,11 @@ pub fn derive_data(s: std.meta.Schema) -> std.meta.DerivePlan {
                         fail std.meta.Refused { field: v.name.clone(), reason: "a variant whose fields have no names cannot become data" }
                     }
                     let name = v.name.clone()
-                    let word = clojure_name(name)
+                    let word = key_of(name, v.attrs)?
                     let values: Vec<std.meta.Expr> = []
                     let inits: Vec<std.meta.FieldInit> = []
                     for f in v.fields {
-                        let key = clojure_name(f.name)
+                        let key = key_of(f.name, f.attrs)?
                         let local = std.meta.local(mut b, "of_${f.name}")
                         values.push(quote { $(s.trait_def).to_val($local) })
                         inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $(field)($(body)($x), $key)? } })
@@ -96,13 +105,13 @@ pub fn derive_data(s: std.meta.Schema) -> std.meta.DerivePlan {
                     let shown = if v.fields.is_empty() {
                         quote { $(unit)($word) }
                     } else {
-                        let all = record_of(mut b, record, [f.name.clone() for f in v.fields], move values)
+                        let all = record_of(mut b, record, [key_of(f.name, f.attrs)? for f in v.fields], move values)
                         quote { $(variant)($word, $all) }
                     }
                     let pat = std.meta.variant_bind_pat(mut b, target, name, "of_", v.fields)
                     arms.push(std.meta.arm(mut b, pat, shown))
                     let built = if v.fields.is_empty() { std.meta.enum_unit(mut b, target, name) } else { quote { $target.$name { ..$inits } } }
-                    read = quote { if $(is_variant)($x, $word) { $built } else { $read } }
+                    read = quote { if $(if v.fields.is_empty() { is_unit } else { is_variant })($x, $word) { $built } else { $read } }
                 }
                 (quote { match $x { ..$arms } }, read)
             },

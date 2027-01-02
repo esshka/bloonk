@@ -27,15 +27,26 @@ priv fn pay(mut t: Thread, cost: u64) fails { Bad } {
 
 /// Stops the code when it has too much data.
 priv fn look(mut t: Thread) {
-    let all = (try data_of_thread(t)).ok() ?? 0
-    t.unseen = std.num.max(all, LOOK_AFTER)
-    if all > MOST_DATA { let _ = try stop(mut t, NO_ROOM) }
+    match try data_of_thread(t) {
+        .Ok(all) => {
+            t.unseen = std.num.max(all, LOOK_AFTER)
+            if all > MOST_DATA { let _ = try stop(mut t, NO_ROOM) }
+        },
+        .Err(e) => { let _ = try stop(mut t, e.message) },
+    }
 }
 
 priv fn data_of_thread(t: Thread) -> u64 fails { Bad } {
-    let all = weights(t.stack, 0)?
-    for c in t.calls { all += 1 + weights(c.places, 0)? + weight(c.f)? + weights(c.items, 0)? + weights(c.out, 0)? }
+    let all = own_weights(t.stack)?
+    for c in t.calls { all += 1 + own_weights(c.places)? + weight(c.f)? + own_weights(c.items)? + own_weights(c.out)? }
     all
+}
+
+/// Each of `xs` can be as deep as `give` lets it be, and not one level less as in a list.
+priv fn own_weights(xs: [Val]) -> u64 fails { Bad } {
+    let n: u64 = 0
+    for x in xs { n += weight(x)? }
+    n
 }
 
 /// Deeper data could overflow the stack.
@@ -50,19 +61,21 @@ priv fn plus(a: u64, b: u64) -> u64 { std.num.min((try std.u64.checked_add(a, b)
 
 /// The number of small parts in `v`.
 priv fn weight(v: Val, depth: u64 = 0) -> u64 fails { Bad } {
-    if depth > DEEPEST_DATA { fail bad("the data is nested too deep") }
+    if depth > DEEPEST_DATA { fail bad(TOO_DEEP) }
     match v {
         .Nil | .Bool(_) | .Int(_) | .Float(_) => 1,
+        // The mark of a function, see `mark_of`: with its real size, each call would cost much more.
+        .Sym(x) if x.len() < 48 && x.starts_with(HELD_CODE) => 1,
         .Text(x) | .Key(x) | .Sym(x) => 1 + x.len() / 16,
         .List(xs) | .Vector(xs) => 1 + weights(xs, depth)?,
-        .Set(xs) => 1 + weights(xs.items_view(), depth)?,
+        .Set(xs) => 1 + weights(xs.keys_view(), depth)?,
         .Map(m) => 1 + weights(m.keys_view(), depth)? + weights(m.values_view(), depth)?,
-        .Fn(f) => 1 + weights(f.held, depth)?,
+        .Fn(f) => 1 + f.name.len() / 16 + weights(f.held, depth)?,
         .Record(r) | .Reified(r) => {
             let m = r.view()
             2 + m.name.len() / 16 + weights(m.fields.keys_view(), depth)? + weights(m.fields.values_view(), depth)?
         },
-        .Lazy(l) => 1 + weights(l.ready, depth)? + weights(l.code.held, depth)? + weights(l.after, depth)?,
+        .Lazy(l) => 1 + l.code.name.len() / 16 + weights(l.ready, depth)? + weights(l.code.held, depth)? + weights(l.after, depth)?,
     }
 }
 
@@ -84,6 +97,7 @@ priv fn made_by(name: str, args: Vec<Val>) -> u64 fails { Bad } {
         "read_edn" | "read_edn_with" if n > 0 => parts_of(args[n - 1]),
         // Each level of a collection can start its lines two columns more to the right.
         "pprint_text" if n == 1 => times(weight(args[0])?, 2 + depth_of(args[0]) / 8),
+        "method_number" if n == 6 => if args[1] is .Vector(_) { tags_noted(args)? } else { 0 },
         "clojure.string/join" if n == 2 => times(weight(args[0])?, parts_of(args[1])),
         "clojure.string/replace" if n == 3 => times(parts_of(args[0]) + 1, weight(args[2])?),
         _ => 0,
@@ -102,9 +116,9 @@ priv fn pay_plain(mut t: Thread, name: str, args: Vec<Val>) fails { Bad } {
 priv fn depth_of(v: Val) -> u64 {
     match v {
         .List(xs) | .Vector(xs) => deepest(xs),
-        .Set(xs) => deepest(xs.items_view()),
+        .Set(xs) => deepest(xs.keys_view()),
         .Map(m) => std.num.max(deepest(m.keys_view()), deepest(m.values_view())),
-        .Record(r) => { let m = r.view(); std.num.max(deepest(m.fields.keys_view()), deepest(m.fields.values_view())) },
+        .Record(r) | .Reified(r) => { let m = r.view(); std.num.max(deepest(m.fields.keys_view()), deepest(m.fields.values_view())) },
         _ => 1,
     }
 }
@@ -116,34 +130,42 @@ priv fn deepest(xs: [Val]) -> u64 {
 }
 
 /// What a function of the runtime costs with these values, before it runs. Most of them look at each part once.
-priv fn cost_of(name: str, args: Vec<Val>) -> u64 fails { Bad } {
+/// Nobody needs to know how much more than `left` it is.
+priv fn cost_of(name: str, args: Vec<Val>, left: u64) -> u64 fails { Bad } {
     let n = args.len()
     let all = 1 + weights(args, 0)?
     let made = made_by(name, args)?
-    if name.starts_with("clojure.string/") { return plus(plus(all, made), string_cost(name["clojure.string/".len()..], args)) }
+    if name.starts_with("clojure.string/") { return plus(plus(all, made), string_cost(name["clojure.string/".len()..], args, left)) }
     let more: u64 = match name {
         "sort" => times(all, 20),
         "replace" | "select-keys" | "disj" | "dissoc" if n > 1 => times(weight(args[0])?, weights(args[1..], 0)?),
-        // `conj` puts a new item before all others of a list.
-        "into" | "conj" if n > 1 => {
-            let added = weights(args[1..], 0)?
-            if args[0] is .List(xs) { times(added, plus(added, xs.len())) / 8 } else { 0 }
-        },
         "get-in" | "assoc-in" if n > 1 => {
             let depth = parts_of(args[1])
-            if depth > DEEPEST_DATA { fail bad("the data is nested too deep") }
+            if depth > DEEPEST_DATA { fail bad(TOO_DEEP) }
             times(all, depth)
         },
+        // Each method with rivals can need a look at all tags, and at each `prefer-method` for each rival.
+        "method_number" if n == 6 => plus(tags_noted(args)?, times(with_rivals(args[3], args[2])?, plus(parts_of(args[4]), times(parts_of(args[2]), parts_of(args[5]))))),
         _ => 0,
     }
     plus(plus(all, made), more)
 }
 
+/// The parts of the methods with rivals.
+priv fn with_rivals(lists: Val, values: Val) -> u64 fails { Bad } {
+    let n: u64 = 0
+    if lists is .Vector(xs) && values is .Vector(ys) && xs.len() == ys.len() { for i in 0..xs.len() { if !(xs[i] is .Text(places) && places.is_empty()) { n += weight(ys[i])? } } }
+    n
+}
+
+/// How many tags `method_number` can collect: each part of the value that a method has a part for can have all tags above it.
+priv fn tags_noted(args: Vec<Val>) -> u64 fails { Bad } { times(std.num.min(weight(args[1])?, weight(args[2])?), parts_of(args[4])) }
+
 priv fn size_of(v: Val) -> u64 { if v is .Int(i) && i > 0 { i.to_u64() } else { 0 } }
 
 priv fn parts_of(v: Val) -> u64 { match v { .List(xs) | .Vector(xs) => xs.len(), .Set(xs) => xs.len(), .Map(m) => m.len(), .Record(r) => r.view().fields.len(), .Lazy(l) => l.ready.len(), .Text(s) => s.len(), _ => 0 } }
 
-/// How many numbers `range` makes. A step that is too small next to a number with a point never ends.
+/// How many numbers `range` makes, or a few more. When it stands still on the way, `range` itself fails.
 priv fn range_size(args: Vec<Val>) -> u64 {
     let xs: Vec<f64> = [match x { .Int(i) => i.to_f64(), .Float(f) => f, _ => 0.0 } for x in args]
     if xs.is_empty() || xs.len() > 3 { return 0 }
@@ -170,27 +192,50 @@ priv fn format_size(s: str, all: u64) -> u64 {
     out
 }
 
-priv fn string_cost(name: str, args: Vec<Val>) -> u64 {
+/// How many places `split` finds in a long text. It can make a string from each letter, and nobody knows that before.
+priv fn split_size(name: str, args: Vec<Val>) -> u64 fails { Bad } {
+    if args.is_empty() || parts_of(args[0]) <= MOST_DATA { return 0 }
+    let .Text(s) = args[0] else { return 0 }
+    match name {
+        "clojure.string/split" if args.len() == 2 || args.len() == 3 => {
+            let all = matches(chars_of(s), ways_of(args[1])?).len()
+            if args.len() == 3 && size_of(args[2]) > 0 { std.num.min(all, size_of(args[2])) } else { all }
+        },
+        "clojure.string/split-lines" => matches(chars_of(s), read_pattern("\\r?\\n")?).len(),
+        _ => 0,
+    }
+}
+
+priv fn string_cost(name: str, args: Vec<Val>, left: u64) -> u64 {
     let sizes = [parts_of(x) for x in args]
     let n = sizes.len()
     if n == 0 { return 0 }
     match name {
-        "replace" | "replace-first" | "split" if n > 1 => search_cost(args[0], args[1]),
+        "replace" | "replace-first" | "split" if n > 1 => search_cost(args[0], args[1], left),
         "index-of" | "last-index-of" | "includes?" if n > 1 => times(sizes[0] + 1, sizes[1] + 1) / 4,
         _ => sizes[0],
     }
 }
 
 /// A `*` or a `+` can take each part of the longest run of its characters, and the pieces after it start again for each one.
-priv fn search_cost(v: Val, by: Val) -> u64 {
+priv fn search_cost(v: Val, by: Val, left: u64) -> u64 {
     let .Text(s) = v else { return 0 }
-    let ways = (try ways_of(by)).ok() ?? return 0
+    // Somebody must read the pattern too, also a wrong one.
+    let out = if by is .List(xs) && xs.len() == 2 { parts_of(xs[1]) } else { parts_of(by) }
+    // Each letter of a pattern becomes a piece, and they need much memory.
+    if out > MOST_DATA { return TOO_MUCH }
+    let ways = (try ways_of(by)).ok() ?? return out
     let cs = chars_of(s)
-    let out: u64 = 0
     for pieces in ways {
+        // Each character is compared with all characters and ranges in a `[ ]`.
+        let size: u64 = 1
+        for p in pieces { size += if p is .Take { ranges, .. } { std.num.max(ranges.len(), 1) } else { 1 } }
+        let once = times(cs.len() + 1, size)
+        // `longest_run` does so much work too.
+        if plus(out, once) >= left { return plus(out, once) }
         let tries: u64 = 1
         for p in pieces { if p is .Take { least, most, .. } && most > least { tries = times(tries, 1 + std.num.min(most, longest_run(cs, p))) } }
-        out = plus(out, times(times(cs.len() + 1, pieces.len() + 1), tries))
+        out = plus(out, times(once, tries))
     }
     out
 }

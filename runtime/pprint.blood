@@ -14,7 +14,8 @@ pub fn pprint_text(v: Val) -> str {
 /// Adds `v` at the column `col`. `after` is how much comes after it until the next place for a new line.
 priv fn lay(mut out: str, v: Val, col: u64, after: u64) {
     let line = written(v, .Pretty)
-    if col + line.char_count() + after <= MARGIN { return out.push(line) }
+    // Each level moves `col`, so this is also the end for data that is too deep for the stack.
+    if col + line.char_count() + after <= MARGIN || col > MAX_DEPTH { return out.push(line) }
     match v {
         .List(xs) => {
             let mark = reader_mark(xs)
@@ -23,7 +24,7 @@ priv fn lay(mut out: str, v: Val, col: u64, after: u64) {
             lay(mut out, xs[1], col + mark.len(), after)
         },
         .Vector(xs) => lay_all(mut out, "[", xs, "]", col, after),
-        .Set(xs) => lay_all(mut out, "#{", xs.items_view(), "}", col, after),
+        .Set(xs) => lay_all(mut out, "#{", xs.keys_view(), "}", col, after),
         .Map(entries) => lay_entries(mut out, entries, col, after),
         .Record(r) => lay_entries(mut out, r.view().fields, col, after),
         .Lazy(l) => if (try whole_list(l)) is .Ok(xs) { lay_all(mut out, "(", xs, ")", col, after) } else { out.push(line) },
@@ -42,7 +43,7 @@ priv fn lay_all(mut out: str, open: str, xs: [Val], close: str, col: u64, after:
 }
 
 /// A value that has no room next to its key stands below it.
-priv fn lay_entries(mut out: str, entries: Map<Val, Val>, col: u64, after: u64) {
+priv fn lay_entries(mut out: str, entries: Dict<Val>, col: u64, after: u64) {
     out.push("{")
     let start = col + 1
     let ks = entries.keys_view()

@@ -48,7 +48,7 @@ priv fn plan_one_pattern(mut w: Planner, mut r: PatternText, path: str, field: s
     let fields: Vec<std.meta.PatField> = []
     if takes(mut r, "(") {
         while !takes(mut r, ")") {
-            fields.push(std.meta.PatField { name: "${fields.len()}", pat: plan_pattern(mut w, mut r, word, "")? })
+            fields.push(std.meta.PatField { name: "${fields.len()}", pat: plan_pattern(mut w, mut r, word, "${fields.len()}")? })
             let _ = takes(mut r, ", ")
         }
     } else if takes(mut r, " { ") {
@@ -73,7 +73,7 @@ priv fn plan_one_pattern(mut w: Planner, mut r: PatternText, path: str, field: s
 priv fn unescaped(mut r: PatternText) -> str {
     let out = ""
     while !takes(mut r, "\"") && r.i < r.text.len() {
-        if takes(mut r, "$$") { out.push("$") } else if takes(mut r, "\\n") { out.push("\n") } else if takes(mut r, "\\r") { out.push("\r") } else if takes(mut r, "\\t") { out.push("\t") } else if takes(mut r, "\\u{") {
+        if takes(mut r, "$$$$") { out.push("$") } else if takes(mut r, "\\n") { out.push("\n") } else if takes(mut r, "\\r") { out.push("\r") } else if takes(mut r, "\\t") { out.push("\t") } else if takes(mut r, "\\u{") {
             let end = r.text.find_from("}", r.i) ?? r.text.len()
             let code: u32 = 0
             for i in r.i..end { code = code * 16 + (hex_value(r.text.byte(i)) ?? 0) }

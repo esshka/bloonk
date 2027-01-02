@@ -30,7 +30,7 @@ test "pvalues, race and with-timeout" {
     assert out.contains("-> (i64, str)\n    needs { std.tasks.Tasks }\n{\n    all { bloonk_task_0(a), bloonk_task_1(b) }\n}")
     assert dynamic("(defn f [a :- i64] :- i64 ${NEEDS} (race a (inc a)))")?.contains("    race { bloonk_task_0(a), bloonk_task_1(a) }\n")
     let late = dynamic("(defn f [a :- i64] :- i64 ${NEEDS} (try (with-timeout 5 a) (catch Exception _ 0)))")?
-    assert late.contains("with_timeout(std.time.millis(bloonk_ms)) { bloonk_task_0(a) }") && late.contains("pub fn f(a: i64) -> i64\n    needs { std.tasks.Tasks }\n{")
+    assert late.contains("with_timeout(std.time.millis(std.num.clamp(bloonk_ms, 0, 100000000000))) { bloonk_task_0(a) }") && late.contains("pub fn f(a: i64) -> i64\n    needs { std.tasks.Tasks }\n{")
 }
 
 test "main and tests get the threads by themselves" {
@@ -45,4 +45,17 @@ test "what is refused in tasks" {
     assert refused("(defn f [] (loop [i 0] (race (recur 1) 2)))").contains("`recur` has no `loop`")
     assert refused("(defn f [xs] (let [g (fn [y] (pmap inc y))] (g xs)))").contains("a function value cannot use the outside world")
     assert refused("(defn f [xs :- (Vec T)] :- (Vec T) {:types [T] :needs [std.tasks.Tasks]} (pmap (fn [x] x) xs))").contains("a type from `:types`")
+}
+
+test "a pmap makes a value for its function once" {
+    let made = "(defn made [n] (fn [x] n))\n"
+    let out = dynamic("${made}(defn f [xs] ${NEEDS} (pmap (made (count xs)) xs))")?
+    assert out.contains("let bloonk_v_0: i64 = count(xs)?") && out.contains("made(val(bloonk_v_0))")
+    // This value can be a function, and then it cannot go into a task.
+    assert !dynamic("${made}(defn f [xs] ${NEEDS} (pmap (made (first xs)) xs))")?.contains("let bloonk_v_0: Val")
+}
+
+test "a loop with no end and no failure has a type" {
+    assert dynamic("(defn g [x] (+ x 1))\n(defn f [] (loop [n 0] (try (g n) (catch Exception _ nil)) (recur (inc n))))")?.contains("if false {")
+    assert !dynamic("(defn g [x] (+ x 1))\n(defn f [] (loop [n 0] (g n) (recur (inc n))))")?.contains("if false {")
 }

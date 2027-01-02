@@ -78,16 +78,21 @@ priv fn read_fields(s: Scope, f: Form) -> Vec<Field> fails { Error } {
         for f in fields {
             if f.name == out { fail problem(at, "the field `${name}` is here twice") }
         }
-        fields.push(Field { at, name: move out, ty: type_name(s.aliases, xs[i + 2])? })
+        fields.push(Field { at, name: move out, ty: type_name(s.aliases, xs[i + 2])?, key: written_key(name) })
         i += 3
     }
     fields
 }
 
+priv fn written_key(name: str) -> str { if name.contains("_") { name.clone() } else { "" } }
+
+/// Tells the derive of `Data` a key that it cannot find out from the Blood name.
+priv fn key_mark(t: TypeDef, key: str) -> str { if key.is_empty() || !t.derive.contains(DATA) { "" } else { "@${DATA}(key: ${quoted(key)}) " } }
+
 priv fn read_variant(s: Scope, f: Form) -> Variant fails { Error } {
-    if f.kind is .Sym(name) && is_upper(name) { return Variant { at: f.at, name: munge(name, f.at)?, fields: [] } }
+    if f.kind is .Sym(name) && is_upper(name) { return Variant { at: f.at, name: munge(name, f.at)?, fields: [], key: written_key(name) } }
     if f.kind is .List(parts) && parts.len() == 2 && parts[0].kind is .Sym(name) && is_upper(name) {
-        return Variant { at: f.at, name: munge(name, f.at)?, fields: read_fields(s, parts[1])? }
+        return Variant { at: f.at, name: munge(name, f.at)?, fields: read_fields(s, parts[1])?, key: written_key(name) }
     }
     fail problem(f.at, "a variant is `Name` or `(Name [field :- type ..])`, with a capital letter first")
 }
@@ -135,7 +140,8 @@ priv fn val_pattern(f: Form) -> str {
         },
         .Nil => "${VAL}.Nil",
         .List(parts) if parts.len() > 1 && is_sym(parts[0], "or") => {
-            let texts = [val_pattern(parts[i]) for i in 1..parts.len()]
+            // An `:else` in here is a keyword as any other.
+            let texts = [if parts[i].kind is .Key(k) { "${VAL}.Key(${quoted(k)})" } else { val_pattern(parts[i]) } for i in 1..parts.len()]
             if texts.any({ t => t.is_empty() }) { "" } else { std.text.join(texts, " | ") }
         },
         _ => "",
@@ -168,7 +174,7 @@ priv fn pattern(mut s: Scope, f: Form, mut names: Vec<PatternName>, path: str, f
             let texts: Vec<str> = []
             if head == "or" {
                 let before = names.len()
-                for i in 1..parts.len() { texts.push(pattern(mut s, parts[i], mut names, path, field)?) }
+                for i in 1..parts.len() { texts.push(if parts[i].kind is .Key(_) { val_pattern(list(f.at, [parts[0].clone(), parts[i].clone()])) } else { pattern(mut s, parts[i], mut names, path, field)? }) }
                 if names.len() > before { fail problem(f.at, "a pattern with `or` cannot have names in it") }
                 return std.text.join(texts, " | ")
             }
@@ -177,7 +183,7 @@ priv fn pattern(mut s: Scope, f: Form, mut names: Vec<PatternName>, path: str, f
             if parts.len() == 2 && parts[1].kind is .Map(entries) {
                 return "${variant} { ${field_patterns(mut s, entries, mut names, variant)?}.. }"
             }
-            for i in 1..parts.len() { texts.push(pattern(mut s, parts[i], mut names, variant, "")?) }
+            for i in 1..parts.len() { texts.push(pattern(mut s, parts[i], mut names, variant, "${i - 1}")?) }
             "${variant}(${std.text.join(texts, ", ")})"
         },
         _ => fail problem(f.at, "this is not a pattern"),
@@ -220,7 +226,7 @@ priv fn emit_type(mut w: Writer, t: TypeDef) {
             for f in fields {
                 start_line(mut w)
                 enter(mut w, f.at)
-                put(mut w, "pub ${f.name}: ${f.ty},")
+                put(mut w, "${key_mark(t, f.key)}pub ${f.name}: ${f.ty},")
                 leave(mut w)
             }
             w.indent -= 1
@@ -233,11 +239,11 @@ priv fn emit_type(mut w: Writer, t: TypeDef) {
             for v in variants {
                 start_line(mut w)
                 enter(mut w, v.at)
-                put(mut w, v.name)
+                put(mut w, "${key_mark(t, v.key)}${v.name}")
                 for i in 0..v.fields.len() {
                     put(mut w, if i == 0 { " { " } else { ", " })
                     enter(mut w, v.fields[i].at)
-                    put(mut w, "${v.fields[i].name}: ${v.fields[i].ty}")
+                    put(mut w, "${key_mark(t, v.fields[i].key)}${v.fields[i].name}: ${v.fields[i].ty}")
                     leave(mut w)
                 }
                 put(mut w, if v.fields.is_empty() { "," } else { " }," })

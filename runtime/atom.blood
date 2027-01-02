@@ -22,7 +22,8 @@ pub enum Kept {
 /// Stands for a value that cannot be kept, in what a REPL writes down.
 pub const ANY: str = "bloonk-any"
 
-pub fn keep(v: Val) -> Kept fails { Bad } {
+pub fn keep(v: Val, depth: u64 = 0) -> Kept fails { Bad } {
+    if depth > MOST_LEVELS { fail bad(TOO_DEEP) }
     match v {
         .Nil => .Nil,
         .Bool(b) => .Bool(b),
@@ -31,27 +32,30 @@ pub fn keep(v: Val) -> Kept fails { Bad } {
         .Text(s) => .Text(s.clone()),
         .Key(s) => .Key(s.clone()),
         .Sym(s) => .Sym(s.clone()),
-        .List(xs) => .List([keep(x)? for x in xs]),
-        .Vector(xs) => .Vector([keep(x)? for x in xs]),
-        .Set(xs) => .Set([keep(x)? for x in xs.items_view()]),
-        .Map(m) => .Map(kept_entries(m)?),
-        .Record(r) | .Reified(r) => .Record(r.view().name.clone(), kept_entries(r.view().fields)?),
+        .List(xs) => .List([keep(x, depth + 1)? for x in xs]),
+        .Vector(xs) => .Vector([keep(x, depth + 1)? for x in xs]),
+        .Set(xs) => .Set([keep(x, depth + 1)? for x in xs.keys_view()]),
+        .Map(m) => .Map(kept_entries(m, depth)?),
+        .Record(r) | .Reified(r) => .Record(r.view().name.clone(), kept_entries(r.view().fields, depth)?),
         .Lazy(l) => {
             if is_for_machine(l) { fail bad("a lazy sequence cannot go to another task: use `vec` first") }
-            .List([keep(x)? for x in whole_list(l)?])
+            .List([keep(x, depth + 1)? for x in whole_list(l)?])
         },
         .Fn(_) => fail wrong("data with no function in it, because this goes to another task", v),
     }
 }
 
 /// The failure of `(def name v)` in a REPL.
-pub fn not_kept(name: str, v: Val) -> Bad { bad(if is_endless(v) { "the REPL cannot keep a sequence with no end: write `(defn ${name} [] ..)`" } else { "the REPL cannot keep a function inside a value: write `(defn ${name} [..] ..)`" }) }
+pub fn not_kept(name: str, v: Val) -> Bad {
+    if (try keep(v)) is .Err(e) && e.message == TOO_DEEP { return e.clone() }
+    bad(if is_endless(v) { "the REPL cannot keep a sequence with no end: write `(defn ${name} [] ..)`" } else { "the REPL cannot keep a function inside a value: write `(defn ${name} [..] ..)`" })
+}
 
-priv fn kept_entries(m: Map<Val, Val>) -> Vec<Kept> fails { Bad } {
+priv fn kept_entries(m: Dict<Val>, depth: u64) -> Vec<Kept> fails { Bad } {
     let out: Vec<Kept> = []
-    for (k, x) in m.entries() {
-        out.push(keep(k)?)
-        out.push(keep(x)?)
+    for i in 0..m.len() {
+        out.push(keep(m.keys[i], depth + 1)?)
+        out.push(keep(m.values[i], depth + 1)?)
     }
     out
 }
@@ -67,12 +71,67 @@ pub fn kept(k: Kept) -> Val {
         .Sym(s) => .Sym(s.clone()),
         .List(xs) => .List([kept(x) for x in xs]),
         .Vector(xs) => .Vector([kept(x) for x in xs]),
-        .Set(xs) => {
-            let out: Set<Val> = Set.new()
-            for x in xs { out.insert(kept(x)) }
-            .Set(move out)
-        },
+        .Set(xs) => set_from([kept(x) for x in xs]),
         .Map(xs) => table([kept(x) for x in xs]),
         .Record(name, xs) => record_of_table(name, table([kept(x) for x in xs])),
+    }
+}
+
+/// The text of `k` for a file of a REPL: `read_saved` makes the same value from it. EDN has no text for a name such as `(keyword "a b")`,
+/// so this one is `(bloonk-key "a b")` here.
+pub fn saved_text(k: Kept) -> str { edn(kept(with_odd_names(k))) }
+
+/// False when the file of a REPL would be nested deeper than `read_edn` can read. The file has all values in one map.
+pub fn can_save(k: Kept) -> bool { kept_depth(with_odd_names(k)) < MAX_DEPTH }
+
+pub const CANNOT_SAVE: str = "the REPL cannot keep data that is nested deeper than 499"
+
+priv fn kept_depth(k: Kept) -> u64 {
+    match k {
+        .List(xs) | .Vector(xs) | .Set(xs) | .Map(xs) | .Record(_, xs) => {
+            let most: u64 = 0
+            for x in xs { most = std.num.max(most, kept_depth(x)) }
+            most + 1
+        },
+        _ => 0,
+    }
+}
+
+pub fn read_saved(text: str) -> Val fails { Bad } { kept(without_odd_names(keep(read_own(text)?)?)) }
+
+priv const ODD_KEY: str = "bloonk-key"
+priv const ODD_SYM: str = "bloonk-sym"
+
+priv fn with_odd_names(k: Kept) -> Kept {
+    match k {
+        // Large data has many of these, and the full check is slow.
+        .Key(name) if is_plain(name) => k.clone(),
+        .Key(name) | .Sym(name) => {
+            // A name that looks like a mark is odd too, so no list of the user can look like one.
+            if name != ODD_KEY && name != ODD_SYM && (try read_own(edn(kept(k)))).ok() is .Some(v) && v == kept(k) { return k.clone() }
+            .List([.Sym(if k is .Key(_) { ODD_KEY } else { ODD_SYM }), .Text(name.clone())])
+        },
+        _ => in_parts(k, with_odd_names),
+    }
+}
+
+priv fn is_plain(name: str) -> bool { !name.is_empty() && std.bytes.of_str(name).all({ b => b >= 'a' && b <= 'z' || b == '-' }) }
+
+priv fn without_odd_names(k: Kept) -> Kept {
+    if k is .List(xs) && xs.len() == 2 && xs[0] is .Sym(mark) && (mark == ODD_KEY || mark == ODD_SYM) && xs[1] is .Text(name) {
+        return if mark == ODD_KEY { .Key(name.clone()) } else { .Sym(name.clone()) }
+    }
+    in_parts(k, without_odd_names)
+}
+
+/// `k` with what `f` makes from each value in it.
+priv fn in_parts(k: Kept, f: (Kept) -> Kept) -> Kept {
+    match k {
+        .List(xs) => .List([f(x) for x in xs]),
+        .Vector(xs) => .Vector([f(x) for x in xs]),
+        .Set(xs) => .Set([f(x) for x in xs]),
+        .Map(xs) => .Map([f(x) for x in xs]),
+        .Record(name, xs) => .Record(name.clone(), [f(x) for x in xs]),
+        _ => k.clone(),
     }
 }

@@ -7,8 +7,8 @@ fn library_breaks() -> Vec<Break> { [
         right: r#"if (bloonk.data.count(a)? < bloonk.data.count(b)?) {"#, broken: r#"if (bloonk.data.count(a)? > bloonk.data.count(b)?) {"# },
     Break { what: "`pprint` makes a line that is one letter too long", file: "runtime/pprint.blood", check: .Prints(1),
         right: r#"if col + line.char_count() + after <= MARGIN"#, broken: r#"if col + line.char_count() + after <= MARGIN + 1"# },
-    Break { what: "`name` gives the namespace too", file: "runtime/function.blood", check: .Forms,
-        right: r#"whole[at + 1..].clone())"#, broken: r#"whole.clone())"# },
+    Break { what: "`name` gives the namespace too", file: "runtime/core.blood", check: .Forms,
+        right: r#"x[at + 1..].clone())"#, broken: r#"x.clone())"# },
     Break { what: "each private name of a library is accepted", file: "compiler/library.blood", check: .Laws("compiler/library_tests.blood"),
         right: r#"name.ends_with("'") && !runtime_signature(library_home(path)).is_empty()"#, broken: r#"name.ends_with("'")"# },
     Break { what: "a local with the name `println` hides the one of `pprint`", file: "core/macros.blood", check: .Laws("compiler/library_tests.blood"),
@@ -24,7 +24,7 @@ fn library_breaks() -> Vec<Break> { [
     Break { what: "`are` fills the program around a sandbox", file: "compiler/play.blood", check: .Laws("compiler/library_tests.blood"),
         right: r#"library_macro(aliases, name) == "are'""#, broken: r#"library_macro(aliases, name) == "?""# },
     Break { what: "the function of a `condp` fills the program around a sandbox", file: "compiler/expand.blood", check: .Laws("compiler/library_tests.blood"),
-        right: r#"form_text(f).len() + again"#, broken: r#"form_text(f).len() + again / 1000"# },
+        right: r#"copied * items.len()"#, broken: r#"copied"# },
     Break { what: "the page takes a function of the user for one of Bloonk", file: "runtime/codes.blood", check: .Laws("compiler/library_tests.blood"),
         right: r#"codes[i].is_core && codes[i].name == name"#, broken: r#"codes[i].name == name"# },
     Break { what: "a library is missing when the user has the name of its function", file: "compiler/play.blood", check: .Laws("compiler/library_tests.blood"),
@@ -32,7 +32,7 @@ fn library_breaks() -> Vec<Break> { [
     Break { what: "the rest of the smallest number by -1 is too big", file: "runtime/data.blood", check: .Laws("runtime/data_tests.blood"),
         right: r#"if y == -1 { 0 } else { std.i64.rem_floor(x, y) }"#, broken: r#"if y == -1 { x } else { std.i64.rem_floor(x, y) }"# },
     Break { what: "a print in a print shows `()`", file: "compiler/dynamic.blood", check: .Laws("compiler/library_tests.blood"),
-        right: r#"shows_as_data(a, ty) || ty == UNIT)"#, broken: r#"shows_as_data(a, ty))"# },
+        right: r#"ty.contains(VAL) || ty == UNIT || shows"#, broken: r#"ty.contains(VAL) || shows"# },
     Break {
         what: "a mistake hides a function of the file", file: "compiler/named.blood", check: .Laws("compiler/named_tests.blood"),
         right: r#"if open.is_empty() || is_head && b == ']' && open.len() == 1 {"#,
@@ -44,9 +44,9 @@ fn library_breaks() -> Vec<Break> { [
         broken: r#"else if !skips && b == part.byte(i) { i += 1 } else { return false }"#,
     },
     Break {
-        what: "a line of the REPL wins over the file", file: "compiler/offer.blood", check: .Laws("compiler/offer_tests.blood"),
-        right: r#"if !out.names.any({ o => o.name == n.name }) { out.names.push(n.clone()) }"#,
-        broken: r#"out.names = both([n.clone()], out.names)"#,
+        what: "a line of the REPL hides the place in the file", file: "compiler/offer.blood", check: .Laws("compiler/offer_tests.blood"),
+        right: r#"out.names[i] = Named { file: out.names[i].file.clone(), line: out.names[i].line, column: out.names[i].column, ..n.clone() }"#,
+        broken: r#"out.names[i] = n.clone()"#,
     },
     Break {
         what: "an editor gets all lists of parameters in one line", file: "compiler/editor.blood", check: .Editor,
@@ -148,7 +148,171 @@ fn library_breaks() -> Vec<Break> { [
     },
     Break {
         what: "the other files of a session ask for a version that it does not have", file: "compiler/session.blood", check: .Editor,
-        right: r#"analyze(both(plain, read("(defn ${LINE} [] :- i32 0)")?), lists)?"#,
-        broken: r#"analyze(plain, lists)?"#,
+        right: r#"is_sym(xs[1], NAMES)))], empty_line), lists)?"#,
+        broken: r#"is_sym(xs[1], NAMES)))], []), lists)?"#,
+    },
+    // What code and projects from somebody else could do
+    Break {
+        what: "code in a sandbox makes a failure that no `catch` takes", file: "runtime/machine.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"priv fn stop_key() -> Val { function("stops the task", 0, false, { move _held, move _args => .Ok(.Nil) }, []) }"#,
+        broken: r#"priv fn stop_key() -> Val { .Key("stops the task") }"#,
+    },
+    Break {
+        what: "the words of a failure end the whole machine", file: "runtime/trace.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"    e.is_outside
+"#,
+        broken: r#"    e.message == outside().message
+"#,
+    },
+    Break {
+        what: "a `catch` in a sandbox takes the stop of the task around it", file: "runtime/machine.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"if is_stop_value(t.stack[t.stack.len() - 1]) { fail task_stop() }"#,
+        broken: r#"()"#,
+    },
+    Break {
+        what: "in WebAssembly, a symbol of a user counts as a channel", file: "compiler/steps.blood", check: .Laws("compiler/steps_tests.blood"),
+        right: r#"if l.ty is .Some(t) && bare(t) == CHAN { chans.push"#,
+        broken: r#"if l.ty is .Some(t) { chans.push"#,
+    },
+    Break {
+        what: "text from outside makes the value of a `reify`", file: "runtime/edn.blood", check: .Laws("runtime/data_tests.blood"),
+        right: r#"if name.contains("/") && !r.can_reify { fail"#,
+        broken: r#"if name.contains("//") && !r.can_reify { fail"#,
+    },
+    Break {
+        what: "a command makes files behind a link of the package", file: "compiler/project.blood", check: .Laws("compiler/project_tests.blood"),
+        right: r#"for path in [".blood", ".blood/bloonk", ".blood/bloonk/lock"]"#,
+        broken: r#"for path in [".blood/bloonk/repl"]"#,
+    },
+    Break {
+        what: "a command reads a device to its end", file: "compiler/project.blood", check: .Laws("compiler/project_tests.blood"),
+        right: r#"&& is_endless(path) { fail"#,
+        broken: r#"&& is_endless(path) && path.is_empty() { fail"#,
+    },
+    // Names, files and sessions
+    Break {
+        what: "a `:let` does not count as a local in a Blood file", file: "compiler/inside.blood", check: .Laws("compiler/macro_tests.blood"),
+        right: r#"if i % 2 == 1 && pairs"#,
+        broken: r#"if i % 2 == 3 && pairs"#,
+    },
+    Break {
+        what: "a field is a use of the function with its name", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),
+        right: r#"if xs[i].kind is .Vector(_) { fields }"#,
+        broken: r#"if xs[i].kind is .Set(_) { fields }"#,
+    },
+    Break {
+        what: "a local of one clause hides a call in the whole `sandbox`", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),
+        right: r#""sandbox" | "handle" => if xs"#,
+        broken: r#""handle" => if xs"#,
+    },
+    Break {
+        what: "the text of a function in a service can have code", file: "compiler/service.blood", check: .Laws("compiler/service_tests.blood"),
+        right: r#"for l in doc_lines(o.doc) {"#,
+        broken: r#"for l in o.doc.lines() {"#,
+    },
+    Break {
+        what: "two files with one `ns`, and nobody says so", file: "compiler/project.blood", check: .Laws("compiler/project_tests.blood"),
+        right: r#"if other.head.name == s.head.name { fail"#,
+        broken: r#"if other.head.name.is_empty() { fail"#,
+    },
+    Break {
+        what: "the old code of a file with a new name stays", file: "compiler/project.blood", check: .Laws("compiler/project_tests.blood"),
+        right: r#"&& spaces.contains(lines[1]) {"#,
+        broken: r#"&& spaces.contains(lines[0]) {"#,
+    },
+    Break {
+        what: "a method in a template takes the name of the user", file: "compiler/quote.blood", check: .Laws("compiler/macro_tests.blood"),
+        right: r#"has_code = true; check_parameters(xs)? }"#,
+        broken: r#"has_code = true }"#,
+    },
+    Break {
+        what: "one vector can be two keys of a map", file: "compiler/read.blood", check: .Laws("compiler/read_tests.blood"),
+        right: r#"xs.any({ x => has_call_in(x) })"#,
+        broken: r#"!xs.is_empty()"#,
+    },
+    Break {
+        what: "a full name goes past the checks of a sandbox", file: "compiler/play.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"if is_core(word) ||"#,
+        broken: r#"if !word.is_empty() ||"#,
+    },
+    Break {
+        what: "the type of a field in a template is a field too", file: "compiler/quote.blood", check: .Laws("compiler/macro_tests.blood"),
+        right: r#"&& !(i > 0 && fields[i - 1].kind is .Key(_))"#,
+        broken: "",
+    },
+    Break {
+        what: "each call in a template with `handle` is a clause", file: "compiler/quote.blood", check: .Laws("compiler/macro_tests.blood"),
+        right: r#"&& xs[0].kind is .Key(_) { check_parameters"#,
+        broken: r#"&& xs[1].kind is .Vector(_) { check_parameters"#,
+    },
+    Break {
+        what: "a list and a vector with equal items are two keys of a map", file: "compiler/read.blood", check: .Laws("compiler/read_tests.blood"),
+        right: r#"if is_map && constant_text(x"#,
+        broken: r#"if is_map && !is_map && constant_text(x"#,
+    },
+    Break {
+        what: "a name hides the calls in its own `:or`", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),
+        right: r#"own[k].clone() for k in 0..n]"#,
+        broken: r#"own[k].clone() for k in 0..n + 1]"#,
+    },
+    Break {
+        what: "each level of `transduce` doubles the code", file: "compiler/flow.blood", check: .Laws("compiler/flow_tests.blood"),
+        right: r#"list_with(param_lists(f.at, xs), 0)?"#,
+        broken: r#"list_with(param_lists(f.at, xs), 9)?"#,
+    },
+    Break {
+        what: "`mod` of a number with a point goes to Blood", file: "compiler/dynamic.blood", check: .Laws("compiler/dynamic_tests.blood"),
+        right: r#"if !needs_data(mut a, args) { return .None }"#,
+        broken: r#"if !has_val(mut a, args) { return .None }"#,
+    },
+    Break {
+        what: "the program of a macro stays for ever", file: "compiler/macro.blood", check: .Laws("compiler/macro_tests.blood"),
+        right: r#"== Option.Some(false) { remove_folder"#,
+        broken: r#"is .None { remove_folder"#,
+    },
+    Break {
+        what: "a key that is gone leaves a free slot before another key", file: "runtime/dict.blood", check: .Laws("runtime/dict_tests.blood"),
+        right: r#"d.slots[free] = d.slots[s]"#,
+        broken: r#"d.slots[free] = 0"#,
+    },
+    Break {
+        what: "the keys after one that is gone have their old places", file: "runtime/dict.blood", check: .Laws("runtime/dict_tests.blood"),
+        right: r#"if all[n] > last {"#,
+        broken: r#"if all[n] > last + 1 {"#,
+    },
+    Break {
+        what: "two prices have the same hash", file: "runtime/data.blood", check: .Laws("runtime/dict_tests.blood"),
+        right: r#"if x.len() > 16 { return x.hash() }"#,
+        broken: r#"if x.len() > 2 { return x.hash() }"#,
+    },
+    Break {
+        what: "a macro of Clojure ends the story of a failure", file: "compiler/why.blood", check: .Laws("compiler/why_tests.blood"),
+        right: r#"&& !name.starts_with(CLOJURE)"#,
+        broken: r#"&& !name.is_empty()"#,
+    },
+    Break {
+        what: "a question gets the answer of the one before it", file: "compiler/nrepl.blood", check: .Dev,
+        right: r#"if has_line { over = .Some(.Again) }"#,
+        broken: r#"over = .Some(.Again)"#,
+    },
+    Break {
+        what: "a REPL shows an old value of a type that changed", file: "compiler/direct.blood", check: .Laws("compiler/direct_tests.blood"),
+        right: r#"&& is_plain_type(xs[3], [])"#,
+        broken: r#"&& !xs.is_empty()"#,
+    },
+    Break {
+        what: "the name of a `fn` is a use of the function with this name", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),
+        right: r#"if head == "fn" && i == 1"#,
+        broken: r#"if head == "fn" && i == 9"#,
+    },
+    Break {
+        what: "nobody says that a Blood file calls a function", file: "compiler/look.blood", check: .Laws("compiler/look_tests.blood"),
+        right: r#"if has_space(lines[i], path) {"#,
+        broken: r#"if lines[i] == path {"#,
+    },
+    Break {
+        what: "each level of maps in keys doubles the work", file: "runtime/dict.blood", check: .Laws("runtime/dict_tests.blood"),
+        right: r#"y.values[ys[n].to_u64()], grows)"#,
+        broken: r#"y.values[place_of(y, x.keys[xs[n].to_u64()]) ?? 0], grows)"#,
     },
 ] }

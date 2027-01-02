@@ -2,8 +2,8 @@
 /// `defmulti` becomes a `match` as before, only with more values in it.
 namespace bloonk
 
-/// `(prefer-method area ::rect ::shape)`, with full names.
-priv struct Preferred { multi: str, first: str, second: str }
+/// `(prefer-method area ::rect ::shape)`, with full names. `pair` is `[::rect ::shape]` as the file `home` has it.
+priv struct Preferred { multi: str, home: str, first: str, second: str, pair: Form }
 
 /// The parents of each tag by its text, and the tags as forms.
 priv struct Tags { parents: Map<str, Vec<str>>, forms: Map<str, Form> }
@@ -57,7 +57,53 @@ priv fn is_fact_in(own: Vec<str>, f: Form) -> bool { is_fact(f) && !own.contains
 /// `::a` or `'a.b/c`
 priv fn is_tag(f: Form) -> bool { f.kind is .Key(_) || is_quoted(f) && f.kind is .List(xs) && xs.len() == 2 && xs[1].kind is .Sym(_) }
 
-priv fn tag_text(f: Form) -> str { if is_tag(f) && f.kind is .List(xs) { form_text(xs[1]) } else { form_text(f) } }
+priv fn tag_text(f: Form) -> str { if is_tag(f) && f.kind is .List(xs) { form_text(xs[1]) } else { same_text(f) } }
+
+/// `form_text`, but the same one for two sets, maps or numbers that are equal.
+priv fn same_text(f: Form) -> str {
+    // A list of data is equal to a vector with the same items.
+    if is_quoted(f) && f.kind is .List(pair) && pair.len() == 2 && pair[1].kind is .List(xs) {
+        return "[${std.text.join([same_text(unquoted(quote_form(f.at, x.clone(), head_name(f)))) for x in xs], " ")}]"
+    }
+    match f.kind {
+        .Float(s) => if (try std.num.parse_f64(s)).ok() is .Some(x) { "${x}" } else { s.clone() },
+        .List(xs) => "(${std.text.join([same_text(x) for x in xs], " ")})",
+        .Vector(xs) => "[${std.text.join([same_text(x) for x in xs], " ")}]",
+        .Set(xs) => "#{${in_abc([same_text(x) for x in xs])}}",
+        .Map(xs) => "{${in_abc(["${same_text(xs[i * 2])} ${same_text(xs[i * 2 + 1])}" for i in 0..xs.len() / 2])}}",
+        _ => form_text(f),
+    }
+}
+
+priv fn in_abc(xs: Vec<str>) -> str {
+    let out = xs.clone()
+    out.sort()
+    std.text.join(out, " ")
+}
+
+/// `[::a (quote b)]` for `'[::a b]`.
+priv fn unquoted(f: Form) -> Form {
+    match f.kind {
+        .Vector(xs) => return Form { at: f.at, kind: .Vector([unquoted(x) for x in xs]) },
+        .Map(xs) => return Form { at: f.at, kind: .Map([unquoted(x) for x in xs]) },
+        .Set(xs) => return Form { at: f.at, kind: .Set([unquoted(x) for x in xs]) },
+        _ => (),
+    }
+    if !is_quoted(f) { return f.clone() }
+    let .List(pair) = f.kind else { return f.clone() }
+    if pair.len() != 2 { return f.clone() }
+    let word = head_name(f)
+    match pair[1].kind {
+        .Sym(_) | .List(_) => f.clone(),
+        .Vector(xs) => Form { at: f.at, kind: .Vector([unquoted(quote_form(f.at, x.clone(), word)) for x in xs]) },
+        .Map(xs) => Form { at: f.at, kind: .Map([unquoted(quote_form(f.at, x.clone(), word)) for x in xs]) },
+        .Set(xs) => Form { at: f.at, kind: .Set([unquoted(quote_form(f.at, x.clone(), word)) for x in xs]) },
+        _ => pair[1].clone(),
+    }
+}
+
+/// True for a call or a name, whose value only the program knows: it can be a tag.
+priv fn is_unsure(f: Form) -> bool { f.kind is .Sym(name) && !is_upper(name) || f.kind is .List(_) && !is_quoted(f) }
 
 /// `t` with the fact in `(derive ..)` or `(underive ..)`, whose last two parts are the tags. `is_strict`: a fact that others say
 /// already is a mistake, as in Clojure. In two files, it is none, because their order can change.
@@ -95,7 +141,6 @@ priv fn add_facts(mut w: World, forms: Vec<Form>) fails { Error } {
     let own = top_names(forms)
     // The same mistakes as in Clojure, for the facts of one file.
     let mine = no_tags()
-    let now: Option<Tree> = .None
     for f in forms {
         let word = head_name(f)
         let .List(xs) = f.kind else { continue }
@@ -108,7 +153,6 @@ priv fn add_facts(mut w: World, forms: Vec<Form>) fails { Error } {
             }
             add_fact(mut mine, f, true)?
             add_fact(mut w.tags, f, false)?
-            now = .None
         }
         if word == "prefer-method" {
             if xs.len() != 4 { fail problem(f.at, PREFER_SHAPE) }
@@ -116,12 +160,15 @@ priv fn add_facts(mut w: World, forms: Vec<Form>) fails { Error } {
             let multi = full_name_in(head, name, f.at)?
             if !w.multis.contains(multi) { fail problem(f.at, "there is no `(defmulti ${last_part(name.replace("/", "."))} ..)` ${where_multi(head, name)}") }
             for i in 2..4 { if xs[i].kind is .Sym(x) && !x.contains("/") { fail problem(xs[i].at, "`${x}` is not a value of a method: did you mean `::${x}`?") } }
-            let first = tag_text(with_full_names(xs[2], f.at, head, own))
-            let second = tag_text(with_full_names(xs[3], f.at, head, own))
-            if now is .None { now = .Some(tree_of(w.tags)) }
-            let said = [p.clone() for p in w.preferred if p.multi == multi]
-            if if w.trees.get_view(multi) is .Some(own) { is_preferred(own, said, second, first) } else { now is .Some(known) && is_preferred(known, said, second, first) } { fail problem(f.at, "`${second}` is preferred to `${first}` already") }
-            w.preferred.push(Preferred { multi, first, second })
+            let values = [unquoted(with_full_names(xs[i], f.at, head, own)) for i in 2..4]
+            let (first, second) = (tag_text(values[0]), tag_text(values[1]))
+            let is_said = if w.trees.get_view(multi) is .Some(own) { w.preferred.any({ p => p.multi == multi && holds_for(own, p, second, first) }) } else {
+                // A tree for each `derive` and the `prefer-method` after it would be too much work.
+                let (above_second, above_first) = (ancestors_of(w.tags, second), ancestors_of(w.tags, first))
+                w.preferred.any({ p => p.multi == multi && (p.first == second || above_second.contains(p.first)) && (p.second == first || above_first.contains(p.second)) })
+            }
+            if is_said { fail problem(f.at, "`${second}` is preferred to `${first}` already") }
+            w.preferred.push(Preferred { multi, home: head.path.clone(), first, second, pair: Form { at: f.at, kind: .Vector([unquoted(xs[i]) for i in 2..4]) } })
         }
     }
 }
@@ -173,27 +220,32 @@ priv fn have_child(t: Tree, a: str, b: str) -> bool {
 }
 
 priv fn is_a(t: Tree, a: Form, b: Form) -> bool {
-    if form_text(a) == form_text(b) { return true }
     if a.kind is .Vector(xs) && b.kind is .Vector(ys) { return xs.len() == ys.len() && !(for i in 0..xs.len() { if !is_a(t, xs[i], ys[i]) { break true } } else { false }) }
+    if same_text(a) == same_text(b) { return true }
     is_tag(a) && is_tag(b) && is_above(t, tag_text(b), tag_text(a))
 }
 
 /// As `prefers` in `MultiFn.java`: what is said about a parent holds for its children.
-priv fn is_preferred(t: Tree, said: Vec<Preferred>, a: str, b: str) -> bool {
-    said.any({ p => (p.first == a || is_above(t, p.first, a)) && (p.second == b || is_above(t, p.second, b)) })
-}
+priv fn holds_for(t: Tree, p: Preferred, a: str, b: str) -> bool { (p.first == a || is_above(t, p.first, a)) && (p.second == b || is_above(t, p.second, b)) }
 
-priv fn wins(t: Tree, said: Vec<Preferred>, a: Method, b: Method) -> bool { is_a(t, a.value, b.value) || is_preferred(t, said, method_text(a), method_text(b)) }
+/// What is said about `::shape` holds for its child `::square` too, but not against `::square` itself.
+priv fn wins(t: Tree, said: Vec<Preferred>, a: Method, b: Method) -> bool {
+    if is_a(t, a.value, b.value) { return true }
+    if said.is_empty() || is_a(t, b.value, a.value) { return false }
+    let (first, second) = (method_text(a), method_text(b))
+    said.any({ p => holds_for(t, p, first, second) })
+}
 
 priv fn method_text(m: Method) -> str { if is_tag(m.value) { tag_text(m.value) } else { m.key.clone() } }
 
 /// True when a value can fit both `a` and `b`.
 priv fn can_meet(t: Tree, a: Form, b: Form) -> bool {
     if a.kind is .Vector(xs) && b.kind is .Vector(ys) { return xs.len() == ys.len() && !(for i in 0..xs.len() { if !can_meet(t, xs[i], ys[i]) { break true } } else { false }) }
-    is_a(t, a, b) || is_a(t, b, a) || is_tag(a) && is_tag(b) && have_child(t, tag_text(a), tag_text(b))
+    is_unsure(a) || is_unsure(b) || is_a(t, a, b) || is_a(t, b, a) || is_tag(a) && is_tag(b) && have_child(t, tag_text(a), tag_text(b))
 }
 
-priv fn has_below(t: Tree, f: Form) -> bool { if f.kind is .Vector(xs) { xs.any({ x => has_below(t, x) }) } else { is_tag(f) && t.children.contains(tag_text(f)) } }
+/// True when another value can be below `f`.
+priv fn has_below(t: Tree, f: Form) -> bool { if f.kind is .Vector(xs) { xs.any({ x => has_below(t, x) }) } else if is_unsure(f) { !t.children.is_empty() } else { is_tag(f) && t.children.contains(tag_text(f)) } }
 
 /// True when `t` says something about `f`.
 priv fn is_in_tree(t: Tree, f: Form) -> bool { if f.kind is .Vector(xs) { xs.any({ x => is_in_tree(t, x) }) } else { is_tag(f) && t.tags.forms.contains(tag_text(f)) } }
@@ -205,7 +257,7 @@ priv fn picked_by_tags(at: Pos, t: Tree, said: Vec<Preferred>, name: str, kind: 
         let order = best_first(t, said, methods)
         let sorted = [methods[i].clone() for i in order]
         let rivals = [text_form(at, std.text.join(["${j}" for j in i + 1..sorted.len() if can_meet(t, sorted[i].value, sorted[j].value) && !wins(t, said, sorted[i], sorted[j])], " ")) for i in 0..sorted.len()]
-        let which = list(at, [sym(at, "bloonk.data/method_number"), text_form(at, name), kind.clone(), Form { at, kind: .Vector([m.value.clone() for m in sorted]) }, Form { at, kind: .Vector(rivals) }, parents_table(at, t, sorted)])
+        let which = list(at, [sym(at, "bloonk.data/method_number"), text_form(at, name), kind.clone(), Form { at, kind: .Vector([m.value.clone() for m in sorted]) }, Form { at, kind: .Vector(rivals) }, parents_table(at, t, sorted), Form { at, kind: .Vector([p.pair.clone() for p in said if methods.any({ m => has_unsure(m.value) })]) }])
         return numbered(at, which, [calls[i].clone() for i in order], code)
     }
     // All values are simple, so it is known which method each tag gets.
@@ -270,14 +322,17 @@ priv fn best_first(t: Tree, said: Vec<Preferred>, methods: Vec<Method>) -> Vec<u
 priv fn parents_table(at: Pos, t: Tree, methods: Vec<Method>) -> Form {
     let tops: Vec<str> = []
     for m in methods { note_tags(m.value, mut tops) }
+    let some_unsure = methods.any({ m => has_unsure(m.value) })
     let entries: Vec<Form> = []
     for (x, f) in t.tags.forms.entries() {
-        if !tops.any({ top => is_above(t, top, x) }) { continue }
+        if !some_unsure && !tops.any({ top => is_above(t, top, x) }) { continue }
         entries.push(f.clone())
         entries.push(tag_set(at, t, t.tags.parents.lookup(x) ?? []))
     }
     Form { at, kind: .Map(entries) }
 }
+
+priv fn has_unsure(f: Form) -> bool { if f.kind is .Vector(xs) { xs.any({ x => has_unsure(x) }) } else { is_unsure(f) } }
 
 priv fn note_tags(f: Form, mut out: Vec<str>) {
     if f.kind is .Vector(xs) { for x in xs { note_tags(x, mut out) } }

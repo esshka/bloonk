@@ -48,13 +48,21 @@ priv struct Adapter {
     open_types: Vec<str>
     /// The services of this file with a `:default`, and that layer.
     with_default: Map<str, str>
+    /// True where a `catch` takes bad data, so that a division by zero must be one.
+    is_guarded: bool
     /// Names of values that the function around has only as copies.
     held: Vec<str>
     in_layer: bool
+    /// The service of this layer is from another file, and its function cannot fail. So a `catch` must keep the end of a task too.
+    keeps_stop: bool
     /// The hub of the channels that the function around has.
     hub: Option<str>
     /// The store of the refs that the function around has.
     store: Option<str>
+    /// The code is in the body of a `try`.
+    in_try: bool
+    /// The failures in this body that an `is` keeps for the test.
+    tested: Vec<str>
     /// The functions of this file.
     fns: Vec<Defn>
     /// Each `go` of the function around.
@@ -66,6 +74,10 @@ priv struct Adapter {
     /// services as `path.*`.
     is_inside: bool
     open: Vec<str>
+    /// How each of these can fail, when the trait says it.
+    open_fails: Map<str, Vec<str>>
+    /// The code is in a `try` that reads the text of each failure.
+    in_named_try: bool
     /// The functions that `find_function` read from `known` already, by name and home.
     read: Map<str, Signature>
     /// For a REPL, see `heard.blood`. `hears` is true in code that writes down its questions.
@@ -97,7 +109,7 @@ priv fn new_adapter(m: Module, known: Map<str, str>) -> Adapter {
     }
     let a = Adapter {
         known: known.clone(), ns: m.name.clone(), own: move own, types: move types, asks: [], problem: .None,
-        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, hub: .None, store: .None, fns: [d.clone() for item in m.items if item is .Fn(d)], starts: [], codes: [], leaves: [], is_inside: false, open: [], read: Map.new(), noted: .None, hears: false, written: Map.new(),
+        locals: [], needs: [], fails: [], next_types: [], made: 0, lifted: [], done: [], open_types: [], with_default: move with_default, held: [], in_layer: false, keeps_stop: false, hub: .None, store: .None, in_try: false, tested: [], is_guarded: false, fns: [d.clone() for item in m.items if item is .Fn(d)], starts: [], codes: [], leaves: [], is_inside: false, open: [], open_fails: Map.new(), in_named_try: false, read: Map.new(), noted: .None, hears: false, written: Map.new(),
     }
     add_outside(mut a)
     a
@@ -119,14 +131,21 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
     a.next_types = []
     a.hub = .None
     a.store = .None
+    a.in_try = false
+    a.in_named_try = false
     a.starts = []
     a.hears = false
+    // Each function value can fail with bad data.
+    a.is_guarded = item is .Fn(d) && d.name.starts_with("bloonk_fn_")
     a.open_types = if item is .Fn(d) { [t.name.clone() for t in d.types] } else { [] }
     match item {
         .Type(_) | .Split(_) => item.clone(),
         .Model(m) => .Model(adapt_model(mut a, m)),
         .Property(p) => .Property(adapt_property(mut a, p)),
-        .Service(v) => .Service(adapt_service(a, v)),
+        .Service(v) => {
+            for o in v.ops { check_failures(mut a, o.at, o.fails) }
+            .Service(adapt_service(a, v))
+        },
         .Layer(l) => .Layer(adapt_layer(mut a, l)),
         .Test { at, title, body } => {
             let code = own(mut a, body, .Drop, [])
@@ -142,6 +161,7 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
             }
             a.hub = hub_of(a.locals)
             a.store = if d.name.starts_with(SHARED) { .Some(STORE) } else { store_of(a.locals) }
+            check_failures(mut a, d.at, d.fails)
             let pre = [adapt_contract(mut a, p) for p in d.pre]
             push_local(mut a, RESULT, true, .Some(d.returns.clone()))
             let post = [adapt_contract(mut a, p) for p in d.post]
@@ -161,7 +181,10 @@ priv fn adapt_item(mut a: Adapter, item: Item) -> Item {
             }
             let stated = without_all(failures, [BAD])
             if d.name == "main" || d.name == LINE_OUT {
-                if d.name == "main" { body = with_threads(mut a, body) }
+                if d.name == "main" {
+                    if failures.contains(BAD) && !post.is_empty() { fault(mut a, d.at, "`main` cannot have a `:post` when it works with plain data: put its work into a function with the `:post`") }
+                    body = with_threads(mut a, body)
+                }
                 needs = without_all(needs, [TASKS])
                 check_main(mut a, d.at, if d.name == "main" { "`main`" } else { "this code" })
                 needs = join_names(needs, a.needs)
@@ -321,7 +344,7 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         .Each { item, source, keep, body, .. } => own_each(mut a, item, source, keep, body, ty, live),
         .Fold { acc, item, source, body, .. } => own_fold(mut a, acc, item, source, body, live),
         .Build { path, fields, base } => {
-            if base.is_empty() || base[0].expr is .Name(_) || fields.all({ f => is_still(f.value) }) {
+            if base.is_empty() || base[0].expr is .Name(_) || fields.all({ f => is_fixed_value(f.value) }) {
                 own_build(mut a, at, path, fields, base, live)
             } else {
                 // Blood makes the new values before the old struct, and Clojure after it.
@@ -346,10 +369,12 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
         },
         .Call { target, args } => {
             if quick_name(target, args) is .Some(name) && args[1].expr is .Vector(xs) && ref_part(mut a, at, name, xs) is .Some(new) { return own(mut a, new, want, live) }
+            let target = taking(mut a, target, args, live)
             let f = find_function(mut a, target, a.ns)
             if f is .None { check_missing(mut a, at, target) }
             if f is .Some(found) && found.has_rest { return own_call(mut a, at, target, packed(found, at, args), f, want, live) }
-            return own_call(mut a, at, target, args, f, want, live)
+            let done = own_call(mut a, at, target, args, f, want, live)
+            return if target == "bloonk.data.take" || target == "bloonk.data.put" || target == "bloonk.data.alts" { not_in_sync(mut a, at, done) } else { done }
         },
         .Method { name, args } => return own_method(mut a, n, name, args, want, live),
         .Infix { op, .. } if op == "&&" || op == "||" => return own_test(mut a, n, live),
@@ -405,7 +430,8 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             for i in 0..xs.len() {
                 let is_last = i + 1 == xs.len()
                 if xs[i].expr is .Defer { word, step, .. } {
-                    out.push(Node { at: xs[i].at, expr: own_defer(mut a, word, step, kept) })
+                    if word == FINALLY { return Node { at, expr: own_finally(mut a, xs[i].at, step, xs[i + 1], ty, end, live) } }
+                    out.push(Node { at: xs[i].at, expr: own_defer(mut a, word, step, xs[xs.len() - 1], kept) })
                     kept = join_names(kept, free(step))
                     continue
                 }
@@ -423,18 +449,34 @@ priv fn own_slot(mut a: Adapter, n: Node, ty: Option<str>, want: Want, live: Vec
             if a.hears { noted_provide(mut a, at, made) } else { made }
         },
         .Fail(x) => own_fail(mut a, at, x, live),
-        .Go(body) => return own_go(mut a, at, body, !(want is .Drop), live),
+        .Go(body) => {
+            let work = own_go(mut a, at, body, !(want is .Drop), live)
+            return not_in_sync(mut a, at, work)
+        },
         .Sync(body) => return own_sync(mut a, at, body, ty, end, live),
         .Store(body) => return own_store(mut a, at, body, ty, end, live),
         .Frame { has_go, body } => return own_frame(mut a, at, has_go, body, ty, end, live),
-        .Tasks { word, item, from, arms } => return own_tasks(mut a, at, word, item, from, arms, ty, end, live),
-        .Try { body, catches } => own_try(mut a, body, catches, ty, end, live),
+        .Tasks { word, item, from, arms } => {
+            let work = own_tasks(mut a, at, word, item, from, arms, ty, end, live)
+            return if word == "sandbox" { work } else { not_in_sync(mut a, at, work) }
+        },
+        .Try { body, catches } => {
+            let was_in = std.mem.replace(mut a.in_try, true)
+            let made = own_try(mut a, body, catches, ty, end, live)
+            a.in_try = was_in
+            made
+        },
         .Pass(x) => {
             let inner = own(mut a, x, want, live)
             if inner.expr is .Pass(_) | .Owned(_) || is_noted_work(inner) { return inner }
             .Pass(move inner)
         },
         .Assert(x) => {
+            if a.in_try {
+                let probe = Adapter { fails: [], ..a.clone() }
+                let _ = own_test(mut probe, x, live)
+                if !probe.fails.is_empty() { return Node { at, expr: guarded_test(mut a, at, x, probe.fails, live) } }
+            }
             let done = own_test(mut a, x, live)
             // Blood shows the two values of a failed `==` only for its own simple types.
             let is_data = x.expr is .Infix { op, args } && op == "==" && args.len() == 2 && has_val(mut a, args)
@@ -505,6 +547,8 @@ priv fn own_binding(mut a: Adapter, b: Binding, slot: Option<str>, live: Vec<str
         if ty is .None { fault(mut a, b.at, "Bloonk does not know the type here: write it after the fields, `{:keys [..]} :- User`") }
     }
     if ty is .None && needs_type(b.init) { ty = complete(type_of(mut a, b.init)) }
+    // `plan.blood` must know each type, and only the code before this change tells it.
+    if ty is .None && a.is_inside { ty = complete(known_type(mut a, b.init)) }
     if ty is .None { init = pin(a, init) }
     Binding { ty: move ty, init: move init, ..b.clone() }
 }
@@ -529,7 +573,12 @@ priv fn own_build(mut a: Adapter, at: Pos, path: str, fields: Vec<FieldInit>, ba
     let wants: Vec<Want> = [Want.Keep for _ in parts]
     let values = own_parts(mut a, parts, wants, types, live)
     let out: Vec<FieldInit> = []
-    for i in 0..fields.len() { out.push(FieldInit { value: values[base.len() + i].clone(), ..fields[i].clone() }) }
+    for i in 0..fields.len() {
+        let value = values[base.len() + i].clone()
+        // The type parameter of the struct tells Blood nothing about a literal.
+        if base.is_empty() && is_open_field(a, owner, fields[i].name) { value = with_type(mut a, fields[i].value, value) }
+        out.push(FieldInit { value, ..fields[i].clone() })
+    }
     .Build { path: move owner, fields: move out, base: [values[i].clone() for i in 0..base.len()] }
 }
 
@@ -566,7 +615,7 @@ priv fn own_let(mut a: Adapter, bindings: Vec<Binding>, body: Node, ty: Option<s
     }
     let out: Vec<Binding> = []
     for i in 0..bindings.len() {
-        let b = bindings[i]
+        let b = with_taken(mut a, bindings[i])
         let slot = local_type(mut a, b)
         let new = own_binding(mut a, b, slot, join_names(live, after[bindings.len() - 1 - i]))
         push_typed(mut a, b, move slot)

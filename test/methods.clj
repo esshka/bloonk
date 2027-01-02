@@ -22,6 +22,8 @@
 
 (defn code "`x` as code that gives it." [x] (cond (vector? x) (mapv code x) (set? x) (list 'set/union #{(first x)} (set (rest x))) :else (quoted x)))
 
+(defn late "`x` as code whose value only the program knows, in some cases." [x] (cond (chance 8) (list 'identity (code x)) (vector? x) (mapv late x) :else (code x)))
+
 (defn doubled? "True when a parent of a tag is above another one too." [h] (some (fn [[_ ps]] (some (fn [p] (some #(isa? h % p) (disj ps p))) ps)) (:parents h)))
 
 (defn derived
@@ -47,14 +49,21 @@
   [h prefers methods default x]
   (let [up (fn [a] (conj (set (ancestors h a)) a))
         wins (fn [a b] (or (isa? h a b) (some (fn [[p q]] (and (contains? (up a) p) (contains? (up b) q))) prefers)))
-        fits (filter (fn [[v _]] (isa? h x v)) methods)]
-    (if (empty? fits)
-      #{(get (into {} methods) default :none)}
-      (set (for [order (orders fits)]
-             (second (reduce (fn [best new]
-                               (let [best (if (or (nil? best) (wins (first new) (first best))) new best)]
-                                 (if (wins (first best) (first new)) best (reduced [nil :two]))))
-                             nil order)))))))
+        fits (filter (fn [[v _]] (isa? h x v)) methods)
+        exact (find (into {} methods) x)]
+    (cond
+      ;; `MultiFn` looks for the value itself first.
+      exact #{(val exact)}
+      (empty? fits) #{(get (into {} methods) default :none)}
+      :else
+      (let [all (set (for [order (orders fits)]
+                       (second (reduce (fn [best new]
+                                         (let [best (if (or (nil? best) (wins (first new) (first best))) new best)]
+                                           (if (wins (first best) (first new)) best (reduced [nil :two]))))
+                                       nil order))))
+            ;; For Bloonk, `isa?` is stronger than a preference.
+            better (fn [a b] (or (isa? h a b) (and (not (isa? h b a)) (wins a b))))]
+        (if (next all) (into all (for [[v k] fits :when (every? #(better v (first %)) fits)] k)) all)))))
 
 (defn family
   "The forms of one `defmulti` with its tags, and what each question can answer."
@@ -80,7 +89,7 @@
                     [(concat (list 'defmulti m 'identity)
                              (when-not (nil? option) [:default (code option)])
                              (when own? [:hierarchy (list 'atom (if in-function? (list (symbol (str "tree" i))) hierarchy))]))]
-                    (for [[v k] methods] (list 'defmethod m (code v) '[_] k))
+                    (for [[v k] methods] (list 'defmethod m (if (= v default) (code v) (late v)) '[_] k))
                     (for [[a b] prefers] (list 'prefer-method m (code a) (code b))))
      :asks (concat (for [a asks] [(list 'try-it m (code a)) (answers h prefers methods default a)])
                    (for [f '[parents ancestors descendants] t tags]

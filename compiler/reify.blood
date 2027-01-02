@@ -32,7 +32,11 @@ priv struct Lifter {
     shorts: Vec<str>
     /// The names in the `:types` of this function.
     types: Vec<str>
+    matched: Vec<Matched>
 }
+
+/// A local from outside of a `reify` that a `match` in it takes as the enum `ty`. `level` is the one of its `Seen`.
+priv struct Matched { name: str, level: u64, ty: Form }
 
 /// The owner of all code that has no name.
 priv const NO_OWNER: str = "line"
@@ -47,10 +51,9 @@ priv fn lifted_types(forms: Vec<Form>) -> Vec<Form> fails { Error } {
     let out: Vec<Form> = []
     let counts: Map<str, u64> = Map.new()
     let known: Set<str> = Set.new()
-    for f in forms { if head_name(f) == REIFIED { let _ = known.insert(type_word(f)?) } }
     for f in forms {
         let owner: str = if f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Sym(name) && head_name(f).starts_with("def") { last_part(name.replace("/", ".")) } else { NO_OWNER }
-        let l = Lifter { path: home.clone(), owner: owner.clone(), count: counts.lookup(owner) ?? 0, made: [], held: [], cells: cells.clone(), shorts: shorts.clone(), types: types_of(f) }
+        let l = Lifter { path: home.clone(), owner: owner.clone(), count: counts.lookup(owner) ?? 0, made: [], held: [], cells: cells.clone(), shorts: shorts.clone(), types: types_of(f), matched: [] }
         let new = lifted(mut l, f, [])?
         counts.insert(owner, l.count)
         for m in l.made { if known.insert(type_word(m)?) { out.push(m.clone()) } }
@@ -74,7 +77,11 @@ priv fn types_of(f: Form) -> Vec<str> {
 /// The types in `steps`, as text for the session, when `group` is a `def`: its value lives longer than the code of the line.
 /// `top` has the definitions of the session.
 priv fn kept_types(group: Vec<Form>, top: Vec<Form>, steps: Vec<Form>) -> str fails { Error } {
-    if !group.any({ f => head_name(f) == "def" }) || has_own(top, "reify")? { return "" }
+    if group.any({ f => head_name(f) == "def" }) { step_types(top, steps)? } else { "" }
+}
+
+priv fn step_types(top: Vec<Form>, steps: Vec<Form>) -> str fails { Error } {
+    if has_own(top, "reify")? { return "" }
     let all = lifted_types([top[0].clone(), joined_list(top[0].at, [sym(top[0].at, "do")], steps.clone())])?
     std.text.join(["${form_text(all[i])}\n" for i in 1..all.len() - 1], "")
 }
@@ -155,6 +162,7 @@ priv fn lifted_form(mut l: Lifter, word: str, xs: Vec<Form>, seen: Vec<Seen>) ->
                 let arm = seen.clone()
                 let names: Vec<str> = []
                 match_names(xs[i - 1], mut names)
+                note_enum(mut l, xs[1], xs[i - 1], seen)
                 for n in names { see(mut arm, sym(xs[i].at, n), [], level) }
                 out.push(lifted(mut l, xs[i], arm)?)
             }
@@ -164,6 +172,15 @@ priv fn lifted_form(mut l: Lifter, word: str, xs: Vec<Form>, seen: Vec<Seen>) ->
         "handle" | "sandbox" => [if x.kind is .List(ys) && ys.len() > 1 && ys[0].kind is .Key(_) && ys[1].kind is .Vector(_) { lifted_method(mut l, x, seen)? } else { lifted(mut l, x, seen)? } for x in xs],
         _ => lifted_all(mut l, xs, 0, seen)?,
     }
+}
+
+/// Without its type, a held value is plain data, and no variant such as `Shape/Circle` fits that.
+priv fn note_enum(mut l: Lifter, value: Form, arm: Form, seen: Vec<Seen>) {
+    let word: str = if arm.kind is .Sym(name) { name.clone() } else { head_name(arm) }
+    let end = word.replace("/", ".").rfind(".") ?? 0
+    let ty = word[..end].clone()
+    if !is_type_path(word) || !is_type_path(ty) || ty == "Val" { return }
+    for s in seen { if is_sym(value, s.name) && s.level < l.held.len() { l.matched.push(Matched { name: s.name.clone(), level: s.level, ty: sym(arm.at, ty) }) } }
 }
 
 /// The bindings of a `let`. After it, `seen` has their names too.
@@ -267,6 +284,7 @@ priv fn lifted_reify(mut l: Lifter, at: Pos, xs: Vec<Form>, seen: Vec<Seen>) -> 
     l.count += 1
     let count = l.count
     l.held.push([])
+    let before = l.matched.len()
     let parts: Vec<Form> = []
     for i in 1..xs.len() {
         if xs[i].kind is .List(ys) && !lists_of(ys, 1).is_empty() { fail problem(xs[i].at, "in a `reify`, each list of parameters stands alone: `(${head_name(xs[i])} [this] ..) (${head_name(xs[i])} [this x] ..)`") }
@@ -278,11 +296,13 @@ priv fn lifted_reify(mut l: Lifter, at: Pos, xs: Vec<Form>, seen: Vec<Seen>) -> 
     for s in seen {
         if !held.contains(s.name) { continue }
         if !s.cell.is_empty() { fail problem(at, "a `reify` cannot hold the ${s.cell} `${s.name}`: read it first, `(let [now ${if s.cell == "failure" { "(ex-data ${s.name})" } else { "@${s.name}" }}] (reify ..))`") }
+        let ty = s.ty.clone()
+        for m in l.matched[before..] { if ty.is_empty() && m.name == s.name && m.level == s.level { ty = [Form { at, kind: .Key("-") }, m.ty.clone()] } }
         let names: Vec<str> = []
-        for t in s.ty { note_names(t, mut names) }
+        for t in ty { note_names(t, mut names) }
         for n in names { if l.types.contains(n) { fail problem(at, "a `reify` cannot hold `${s.name}`, a value of a type from `:types`, and here this is `${n}`") } }
         fields.push(sym(at, s.name))
-        for t in s.ty { fields.push(t.clone()) }
+        for t in ty { fields.push(t.clone()) }
         entries.push(Form { at, kind: .Key(s.name.clone()) })
         entries.push(sym(at, s.name))
     }

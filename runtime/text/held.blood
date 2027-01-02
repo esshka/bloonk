@@ -22,7 +22,8 @@ pub enum Held {
     Reified(str, Table),
 }
 
-priv fn put_in(mut h: Heap, v: Val) -> Held fails { Bad } {
+priv fn put_in(mut h: Heap, v: Val, depth: u64 = 0) -> Held fails { Bad } {
+    if depth > MOST_LEVELS { fail bad(TOO_DEEP) }
     match v {
         .Nil => Held.Nil,
         .Bool(x) => Held.Bool(x),
@@ -34,7 +35,7 @@ priv fn put_in(mut h: Heap, v: Val) -> Held fails { Bad } {
         .List(xs) => {
             let p = no_items()
             for i in 0..xs.len() {
-                let x = put_in(mut h, xs[xs.len() - 1 - i])?
+                let x = put_in(mut h, xs[xs.len() - 1 - i], depth + 1)?
                 p = push_item(mut h, p, move x)
             }
             Held.List(p)
@@ -42,19 +43,19 @@ priv fn put_in(mut h: Heap, v: Val) -> Held fails { Bad } {
         .Vector(xs) => {
             let p = no_items()
             for x in xs {
-                let y = put_in(mut h, x)?
+                let y = put_in(mut h, x, depth + 1)?
                 p = push_item(mut h, p, move y)
             }
             Held.Vector(p)
         },
         .Set(xs) => {
-            let entries: Vec<Vec<Held>> = [[put_in(mut h, x)?] for x in xs.items_view()]
-            Held.Set(table_of(mut h, move entries, 1))
+            let entries: Vec<Vec<Held>> = [[put_in(mut h, x, depth + 1)?] for x in xs.keys_view()]
+            Held.Set(table_of(mut h, entries, xs.hashes, 1))
         },
-        .Map(m) => Held.Map(put_entries(mut h, m)?),
-        .Record(r) => Held.Record(r.view().name.clone(), put_entries(mut h, r.view().fields)?),
-        .Reified(r) => Held.Reified(r.view().name.clone(), put_entries(mut h, r.view().fields)?),
-        .Lazy(l) => put_in(mut h, .List(whole_list(l)?))?,
+        .Map(m) => Held.Map(put_entries(mut h, m, depth)?),
+        .Record(r) => Held.Record(r.view().name.clone(), put_entries(mut h, r.view().fields, depth)?),
+        .Reified(r) => Held.Reified(r.view().name.clone(), put_entries(mut h, r.view().fields, depth)?),
+        .Lazy(l) => put_in(mut h, .List(whole_list(l)?), depth)?,
         // It has the text for the user.
         .Fn(_) => {
             let _ = keep(v)?
@@ -63,17 +64,50 @@ priv fn put_in(mut h: Heap, v: Val) -> Held fails { Bad } {
     }
 }
 
-priv fn put_entries(mut h: Heap, m: Map<Val, Val>) -> Table fails { Bad } {
-    let entries: Vec<Vec<Held>> = [[put_in(mut h, k)?, put_in(mut h, x)?] for (k, x) in m.entries()]
-    table_of(mut h, move entries, 2)
+priv fn put_entries(mut h: Heap, m: Dict<Val>, depth: u64) -> Table fails { Bad } {
+    let entries: Vec<Vec<Held>> = [[put_in(mut h, m.keys[i], depth + 1)?, put_in(mut h, m.values[i], depth + 1)?] for i in 0..m.len()]
+    table_of(mut h, entries, m.hashes, 2)
 }
 
-priv fn table_of(mut h: Heap, move entries: Vec<Vec<Held>>, width: u64) -> Table {
+/// A table with these entries. Their keys are all different, and `hashes` has the hash of each: nested data would be slow if each
+/// level looked at all keys below it again.
+priv fn table_of(mut h: Heap, entries: Vec<Vec<Held>>, hashes: Vec<u64>, width: u64) -> Table {
+    let len = entries.len()
+    if len <= SMALL_TABLE { return Table { len, is_tree: false, node: if len == 0 { 0u64 } else { add_leaf(mut h, in_one_leaf(entries)) } } }
     let outer = heap_enter(mut h)
-    let t = no_entries()
-    for x in move entries { t = grow_table(mut h, t, move x, width) }
+    let node = node_of(mut h, entries, hashes, [i for i in 0..len], 0, width)
     heap_leave(mut h, outer)
-    t
+    Table { len, is_tree: true, node }
+}
+
+priv fn in_one_leaf(parts: Vec<Vec<Held>>) -> Vec<Held> {
+    let out: Vec<Held> = []
+    for x in parts { out.append_cloned(x) }
+    out
+}
+
+/// The node with the entries at `places`. Their hashes are equal below `shift`.
+priv fn node_of(mut h: Heap, entries: Vec<Vec<Held>>, hashes: Vec<u64>, places: Vec<u64>, shift: u64, width: u64) -> u64 {
+    if shift >= HASH_END {
+        let node = add_inner(mut h, [0, 0, 0])
+        for i in places { node = grow_node(mut h, node, shift, 0, entries[i].clone(), width).0 }
+        return node
+    }
+    let parts: Vec<Vec<u64>> = [[] for _ in 0..32]
+    for i in places { parts[((hashes[i] & h.hash_bits) >> shift) & 31].push(i) }
+    let node: Vec<u64> = [0, 0, 0]
+    let own: Vec<Vec<Held>> = []
+    for n in 0..32 {
+        if parts[n].len() == 1 {
+            node[NODE_DATA] = node[NODE_DATA] | 1u64 << n
+            own.push(entries[parts[n][0]].clone())
+        } else if parts[n].len() > 1 {
+            node[NODE_KIDS] = node[NODE_KIDS] | 1u64 << n
+            node.push(node_of(mut h, entries, hashes, parts[n], shift + 5, width))
+        }
+    }
+    if !own.is_empty() { node[NODE_LEAF] = add_leaf(mut h, in_one_leaf(own)) }
+    add_inner(mut h, move node)
 }
 
 priv fn take_out(h: Heap, v: Held) -> Val {
@@ -131,18 +165,18 @@ priv fn same_table(h: Heap, x: Table, y: Table, width: u64) -> bool {
     true
 }
 
-/// Equal values have equal hashes.
+/// Equal values have equal hashes. It is the hash of the plain value too, because `table_of` takes that one.
 priv fn held_hash(h: Heap, v: Held) -> u64 { full_hash(h, v) & h.hash_bits }
 
 priv fn full_hash(h: Heap, v: Held) -> u64 {
     match v {
-        .Nil => mix(1, 0),
+        .Nil => 1,
         .Bool(x) => mix(2, x.hash()),
         .Int(x) => mix(3, x.hash()),
         .Float(x) => mix(4, x.hash()),
-        .Text(x) => mix(5, x.hash()),
-        .Key(x) => mix(6, x.hash()),
-        .Sym(x) => mix(7, x.hash()),
+        .Text(x) => mix(5, text_hash(x)),
+        .Key(x) => mix(6, text_hash(x)),
+        .Sym(x) => mix(7, text_hash(x)),
         .List(p) => {
             let out: u64 = 8
             for i in 0..p.len { out = mix(out, full_hash(h, item_at(h, p, p.len - 1 - i))) }

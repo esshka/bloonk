@@ -10,6 +10,8 @@ pub struct Source {
     pub text: str
     pub forms: Vec<Form>
     pub head: Head
+    /// As in `Origin`.
+    pub below: Vec<Below> = []
 }
 
 /// `source` in Blood.
@@ -25,7 +27,7 @@ pub struct Shown {}
 
 /// Shows an error of `source` with its line. The caller stops with the answer.
 priv fn show_error(source: Source, at: Pos, message: str) -> Shown needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln(report(source.shown, source.text, at, message))
+    std.sys.Stdio.eprintln(report_below(source.shown, source.text, source.below, at, message))
     Shown {}
 }
 
@@ -51,7 +53,22 @@ pub fn load_sources(file: str, text: str) -> Vec<Source>
     let seen: Vec<str> = []
     let files: Vec<str> = []
     add_source(first, root, mut files, mut seen, mut out)?
+    refuse_twin(out[out.len() - 1], root)?
     out
+}
+
+/// Blood would take the code of only one of two files with the same `ns`. `find_source` looks after the needed files.
+priv fn refuse_twin(s: Source, root: str) needs { std.sys.Fs, std.sys.Stdio } fails { Shown, std.sys.IoError } {
+    let files: Vec<str> = []
+    list_files(root, ".bloonk", mut files)?
+    for path in files {
+        if path == std.path.join(s.folder, "${s.stem}.bloonk") { continue }
+        let text = (try std.sys.Fs.read_text(path)).ok() ?? continue
+        if !has_ns(text, s.head.name) { continue }
+        // A file with a mistake in it does not stop this one.
+        let other = (try read_source(path, path, text)).ok() ?? continue
+        if other.head.name == s.head.name { fail show_error(s, s.forms[0].at, "`${s.head.name}` is the `ns` of `${std.path.relative(root, path)}` too: change or delete one of the two files") }
+    }
 }
 
 /// Adds the files that `s` needs, and then `s`.
@@ -65,22 +82,58 @@ priv fn add_source(s: Source, root: str, mut files: Vec<str>, mut seen: Vec<str>
         if files.is_empty() { list_files(root, ".bloonk", mut files)? }
         if find_source(files, name)? is .Some(other) {
             add_source(other, root, mut files, mut seen, mut out)?
-        } else if old_file(root, name)? is .Some(old) {
+            continue
+        }
+        if old_file(root, name)? is .Some(old) {
             fail show_error(s, where_is(s.forms[0], name) ?? s.forms[0].at, "there is no `.bloonk` file with `(ns ${name})`. Only `${old}` is still here, which Bloonk made from one: remove it, or bring the other file back")
         }
+        seen.push(name.clone())
+        for called in behind(blood_codes(root)?, files, name) { if !seen.contains(called) && find_source(files, called)? is .Some(other) { add_source(other, root, mut files, mut seen, mut out)? } }
     }
     out.push(s.clone())
 }
 
+/// The folder of Bloonk in the package. In a package from somebody else, it or its lock file could be a link to what the user has.
+priv fn own_home(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let home = std.path.join(root, ".blood/bloonk")
+    for path in [".blood", ".blood/bloonk", ".blood/bloonk/lock"] { refuse_link(std.path.join(root, path))? }
+    std.sys.Fs.make_dir_all(home)?
+    home
+}
+
+priv fn refuse_link(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind is .Symlink { fail std.sys.IoError { kind: .Invalid, path: "${path} (a link to another folder)" } }
+}
+
+/// True for a pipe or a device, also behind a link. It can have no end, so a read of it would never stop.
+priv fn is_endless(path: str) -> bool needs { std.sys.Fs } { kind_behind(path) is .Some(.Other) }
+
+/// `.None` when nothing is there.
+priv fn kind_behind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } { try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind } }
+
+/// Many steps read the files of the package, and Blood does too. So this looks at all of them first.
+priv fn refuse_endless(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<str> = []
+    let odd: Vec<str> = []
+    walk_files(root, "", mut files, mut odd)?
+    for path in odd { if (path.ends_with(".bloonk") || is_code_file(path)) && is_endless(path) { fail std.sys.IoError { kind: .Invalid, path: "${path} (a pipe or a device, and no normal file)" } } }
+}
+
 /// All files of the package whose names end with `end`. A folder with its own `package.blood` is another package.
 priv fn list_files(folder: str, end: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let odd: Vec<str> = []
+    walk_files(folder, end, mut out, mut odd)?
+}
+
+/// `odd` gets what is no file.
+priv fn walk_files(folder: str, end: str, mut out: Vec<str>, mut odd: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     for e in std.sys.Fs.list(folder)? {
         let path = std.path.join(folder, e.name)
         if e.name.starts_with(".") { continue }
         if e.kind is .Dir {
-            if !std.sys.Fs.exists(std.path.join(path, "package.blood"))? { list_files(path, end, mut out)? }
+            if !std.sys.Fs.exists(std.path.join(path, "package.blood"))? { walk_files(path, end, mut out, mut odd)? }
         } else if e.name.ends_with(end) {
-            out.push(move path)
+            if e.kind is .File || kind_behind(path) is .Some(.File) { out.push(move path) } else { odd.push(move path) }
         }
     }
 }
@@ -96,27 +149,51 @@ priv fn names_data(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoErr
     false
 }
 
+/// True when `text` has `(ns NAME` with this full name.
+priv fn has_ns(text: str, name: str) -> bool {
+    let from: u64 = 0
+    while (try text.find_from("(ns", from)).ok() is .Some(at) {
+        from = at + "(ns".len()
+        let start = from
+        while from < text.len() && is_blank(text.byte(from)) { from += 1 }
+        let end = from + name.len()
+        if from > start && text[from..].starts_with(name) && (end == text.len() || ends_token(text.byte(end))) { return true }
+    }
+    false
+}
+
 /// The file whose `ns` is `name`. `.None` when it is a Blood file.
 priv fn find_source(files: Vec<str>, name: str) -> Option<Source>
     needs { std.sys.Fs, std.sys.Stdio }
     fails { Shown, std.Malformed, std.sys.IoError }
 {
+    let found: Option<Source> = .None
     for path in files {
-        let text = std.sys.Fs.read_text(path)?
+        let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else {
+            if has_ns(std.text.from_utf8_lossy(std.sys.Fs.read(path)?), name) { fail std.sys.IoError { kind: .Invalid, path: "${path} (no UTF-8 text)" } }
+            continue
+        }
         if !text.contains(name) { continue }
         let here = "${std.path.resolve(".")?}/"
         let shown: str = if path.starts_with(here) { path[here.len()..].clone() } else { path.clone() }
         let source = try { read_source(shown, path, text)? } catch {
             Error { at, message } => {
                 // Another file with a mistake must not stop this one, if it only has the name somewhere.
-                if !text.contains("(ns ${name}") { continue }
+                if !has_ns(text, name) { continue }
                 std.sys.Stdio.eprintln(report(shown, text, at, message))
                 fail Shown {}
             },
         }
-        if source.head.name == name { return .Some(move source) }
+        if source.head.name != name { continue }
+        if found is .Some(first) { fail show_error(source, source.forms[0].at, "`${name}` is the `ns` of `${first.shown}` too: change or delete one of the two files") }
+        found = .Some(move source)
     }
-    .None
+    found
+}
+
+/// A Blood file that somebody wrote stays as it is.
+priv fn refuse_foreign(made: str) needs { std.sys.Fs } fails { NotOurs, std.Malformed, std.sys.IoError } {
+    if std.sys.Fs.exists(made)? && !std.sys.Fs.read_text(made)?.starts_with(HEADER) { fail NotOurs { path: made.clone() } }
 }
 
 /// The file that Bloonk made for the namespace `name`. Without its `.bloonk` file, Blood would use the old code.
@@ -131,6 +208,22 @@ priv fn old_file(root: str, name: str) -> Option<str> needs { std.sys.Fs } fails
     }
     .None
 }
+
+/// Empties each file that Bloonk made for the `ns` of one of `sources` when that one had another name. Else its code would still answer.
+priv fn empty_moved(sources: Vec<Source>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let own = [made_path(s) for s in sources]
+    let spaces = ["namespace ${s.head.path}" for s in sources]
+    let files: Vec<str> = []
+    list_files(package_root(sources[0].folder)?, ".blood", mut files)?
+    for path in files {
+        if own.contains(path) { continue }
+        let lines = ((try std.sys.Fs.read_text(path)).ok() ?? continue).lines()
+        if lines.len() > 2 && lines[0].starts_with("${HEADER} from ") && spaces.contains(lines[1]) { empty_made(path, lines)? }
+    }
+}
+
+/// The file stays without its code until a command needs it.
+priv fn empty_made(path: str, lines: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, "${lines[0]}\n${lines[1]}\n")? }
 
 /// What a file had before this command. `.None` when it was not there.
 priv struct Kept { path: str, text: Option<str> }
@@ -151,11 +244,15 @@ pub fn make_files(sources: Vec<Source>, shows: Shows, has_threads: bool = true) 
 {
     let old = kept_files([made_path(s) for s in sources])?
     errdefer { let _: Option<()> = try put_back(old) }
+    empty_moved(sources)?
     let this = sources[sources.len() - 1]
     let (all, is_complete) = translate(sources, has_threads)?
     // `blood test` and `blood build` leave out the place of some errors, `blood check` gives them all.
-    let code = check_made(all, this.folder, if is_complete { shows } else { .Errors })?
-    if code == 0 && !is_complete { fail show_error(this, this.forms[0].at, "Blood did not give the signatures that this file needs") }
+    let code = check_made(all, this.folder, if is_complete || shows is .Never { shows } else { .Errors })?
+    if code == 0 && !is_complete {
+        if !(shows is .Never) { fail show_error(this, this.forms[0].at, "Blood did not give the signatures that this file needs") }
+        code = 1
+    }
     if code != 0 { put_back(old)? }
     (move all, code)
 }
@@ -177,8 +274,10 @@ priv fn translate(sources: Vec<Source>, has_threads: bool = true) -> (Vec<Transl
             _ => ?,
         }
         let made = made_path(s)
-        if s.stem == "package" || s.stem == "workspace" { fail NotOurs { path: move made } }
-        if std.sys.Fs.exists(made)? && !std.sys.Fs.read_text(made)?.starts_with(HEADER) { fail NotOurs { path: move made } }
+        // On many disks, `Package.blood` is `package.blood` too.
+        let stem = std.text.lower(s.stem)
+        if stem == "package" || stem == "workspace" { fail NotOurs { path: move made } }
+        refuse_foreign(made)?
     }
     let w = world_of(sources, expanded)?
     for i in 0..sources.len() {

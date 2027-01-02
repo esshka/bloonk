@@ -78,21 +78,24 @@ priv fn next_turn(move memory: Val, x: Option<Kept>) -> Val { if x is .Some(k) {
 pub fn break_flow(c: Chan, e: Bad) { c.hub.with { h => fail_flow(mut h, c.id, e) } }
 
 priv fn fail_flow(mut h: Hub, id: u64, e: Bad) {
-    if e.message == STOPPED { return }
+    if e.is_stop { return }
     let c = h.cells.lookup(id) ?? return
     h.cells.insert(id, Cell { flow: .Over, is_closed: true, failure: .Some(e.clone()), ..c })
+    // Nobody gets the answer for a `put!`.
     let is_told = false
     if chosen_wait(h, id) is .Some((i, _)) {
+        is_told = h.waits[i].job != NOBODY
         answer(mut h, i, .Failed(e.clone()))
-        is_told = true
     }
     loop {
         let .Some((i, _)) = find_wait(h, { op => op is .Take(x) | .Put(x, _) && x == id }) else { break }
+        is_told = is_told || h.waits[i].job != NOBODY
         answer(mut h, i, .Failed(e.clone()))
-        is_told = true
     }
     wake_after(mut h, id)
-    if !is_told && h.frames.lookup(c.frame) is .Some(f) && f.failure is .None { h.frames.insert(c.frame, Frame { failure: .Some(e.clone()), ..f }) }
+    // The steps can have failed only because all waited, and that is no news.
+    let is_old = c.steps is .Some(task) && h.tasks.lookup(task) is .Some(t) && t.is_stopped
+    if !is_told && !is_old { note_lost(mut h, c.frame, .Some(id), e) }
 }
 
 /// The wait whose value the steps of the channel `id` work on now.
@@ -126,6 +129,8 @@ priv fn next_work(mut h: Hub, id: u64) -> Option<Option<Kept>> {
     let .Some((i, k)) = find_wait(h, { op => op is .Put(x, _) && x == id }) else { return if c.is_closed { .Some(.None) } else { .None } }
     if !has_room(c) { return .None }
     h.waits[i].chosen = .Some(k)
+    // No timer can end it now.
+    h.waits[i].ends_at = .None
     if h.waits[i].ops[k] is .Put(_, x) { .Some(.Some(x.clone())) } else { .None }
 }
 
@@ -154,4 +159,5 @@ priv fn end_step(mut h: Hub, id: u64, made: Vec<Kept>, is_over: bool) {
         answer(mut h, i, .Done(k, .Some(.Bool(true))))
     }
     wake_after(mut h, id)
+    tidy(mut h, id)
 }

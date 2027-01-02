@@ -8,10 +8,17 @@ pub struct Ref { pub db: view std.sync.Mutex<Store>, pub id: u64 }
 
 /// `owner` is the task with the transaction that runs, or 0. `old` has the values from before it. The other
 /// transactions wait at `gate`, and not at the lock of the store, so that tasks can read.
+/// `made` has the refs of functions that got this store from another one. When such a function ends, their places go to
+/// `free`. `first` is the `last` from before the transaction. `parts` is the number of `alter` that still work, so their parts are not only in `refs`.
 pub linear struct Store {
     priv heap: Heap, priv refs: Vec<Held>, priv old: Vec<Held>, priv owner: u64, priv start: HeapMark, priv outer: HeapMark
+    priv made: Vec<MadeRef>, priv last: u64, priv first: u64, priv free: Vec<u64>, priv parts: u64
     priv gate: std.sync.Shared<std.sync.Semaphore>
 }
+
+/// The ref at the place `id`, from the task `job`. A later one has a bigger `number`.
+@derive(Copy)
+priv struct MadeRef { id: u64, job: u64, number: u64 }
 
 pub fn refs() -> std.sync.Mutex<Store> { refs_on(new_heap(), []) }
 
@@ -28,7 +35,7 @@ pub fn atom_ref(a: std.sync.Mutex<Store>) -> Ref { ref_at(a, 0) }
 priv fn refs_on(move heap: Heap, move refs: Vec<Held>) -> std.sync.Mutex<Store> {
     let mark = heap.floor
     let gate = std.sync.Shared.new(std.sync.Semaphore.new(1))
-    std.sync.Mutex.new(Store { heap: move heap, refs: move refs, old: [], owner: 0, start: mark, outer: mark, gate: move gate })
+    std.sync.Mutex.new(Store { heap: move heap, refs: move refs, old: [], owner: 0, start: mark, outer: mark, made: [], last: 0, first: 0, free: [], parts: 0, gate: move gate })
 }
 
 pub fn free_refs(move db: std.sync.Mutex<Store>) {
@@ -49,16 +56,27 @@ pub fn sync_begin(db: std.sync.Mutex<Store>) -> bool {
         s.outer = heap_enter(mut s.heap)
         s.start = s.heap.floor
         s.owner = me
+        s.parts = 0
+        s.first = s.last
     }
     true
+}
+
+/// A task can wait for the end of a `dosync`, which then must not wait for a task.
+pub fn no_sync(db: std.sync.Mutex<Store>) fails { Bad } {
+    let me = std.tasks.job_id()
+    if db.with({ s => s.owner == me }) { fail bad("a `dosync` cannot start tasks or wait for a channel, because a task can wait for the `dosync`: do this before or after it") }
 }
 
 /// The body failed: each ref has its old value again.
 pub fn sync_undo(db: std.sync.Mutex<Store>, is_new: bool) {
     if !is_new { return }
+    let me = std.tasks.job_id()
     db.with { s =>
         heap_leave(mut s.heap, s.outer)
-        s.refs = s.old.clone()
+        for i in 0..s.refs.len() { s.refs[i] = s.old.get_cloned(i) ?? Held.Nil }
+        // Only the body had its new refs.
+        drop_made(mut s, me, s.first)
         s.owner = 0
         heap_forget(mut s.heap, s.start)
         s.gate.with { g => g.release(1) }
@@ -88,8 +106,34 @@ pub fn ref(db: std.sync.Mutex<Store>, x: Val) -> Ref fails { Bad } {
 
 priv fn add_ref(mut s: Store, x: Val) -> u64 fails { Bad } {
     let v = put_in(mut s.heap, x)?
-    s.refs.push(move v)
-    s.refs.len() - 1
+    let id = s.free.pop() ?? s.refs.len()
+    if id == s.refs.len() { s.refs.push(move v) } else { s.refs[id] = move v }
+    s.last += 1
+    s.made.push(MadeRef { id, job: std.tasks.job_id(), number: s.last })
+    id
+}
+
+/// The start of a function that makes refs in the store of another one. `drop_refs` ends it.
+pub fn refs_mark(db: std.sync.Mutex<Store>) -> u64 { db.with { s => s.last } }
+
+/// Drops the refs that this task made after `mark`. Nobody else can have them.
+pub fn drop_refs(db: std.sync.Mutex<Store>, mark: u64) {
+    let me = std.tasks.job_id()
+    db.with { s => drop_made(mut s, me, mark) }
+}
+
+priv fn drop_made(mut s: Store, job: u64, mark: u64) {
+    let i = s.made.len()
+    while i > 0 && s.made[i - 1].number > mark {
+        i -= 1
+        let it = s.made[i]
+        if it.job != job { continue }
+        let _ = try s.made.remove(i)
+        s.refs[it.id] = Held.Nil
+        // A failure of the transaction around it must not bring the value back.
+        if it.id < s.old.len() { s.old[it.id] = Held.Nil }
+        s.free.push(it.id)
+    }
 }
 
 pub fn ref_at(db: std.sync.Mutex<Store>, id: u64) -> Ref { Ref { db, id } }
@@ -168,7 +212,13 @@ pub fn ref_set(r: Ref, x: Val) -> Val fails { Bad } {
     x.clone()
 }
 
-priv fn set_ref(mut s: Store, id: u64, x: Val) fails { Bad } { s.refs[id] = put_in(mut s.heap, x)? }
+priv fn set_ref(mut s: Store, id: u64, x: Val) fails { Bad } {
+    s.refs[id] = put_in(mut s.heap, x)?
+    drop_unused(mut s)
+}
+
+/// A long transaction drops the values that it does not need any more, when all of them are in `refs`.
+priv fn drop_unused(mut s: Store) { if s.parts == 0 { heap_turn(mut s.heap, mut s.refs) } }
 
 /// `(alter r f a b)`: the new value is `(f old a b)`.
 pub fn alter(r: Ref, f: Val, args: Vec<Val>) -> Val fails { Bad } {
@@ -226,15 +276,25 @@ priv fn core_name(f: Val) -> str {
 /// The value of `r`, for `alter`.
 pub fn part_ref(r: Ref) -> Held fails { Bad } {
     need_sync(r, "alter")?
-    r.db.with { s => s.refs[r.id].clone() }
+    r.db.with { s =>
+        s.parts += 1
+        s.refs[r.id].clone()
+    }
 }
 
-pub fn set_part(r: Ref, x: Held) { r.db.with { s => s.refs[r.id] = x.clone() } }
+/// The end of an `alter`. After it, `x` is no part any more.
+pub fn set_part(r: Ref, x: Held) {
+    r.db.with { s =>
+        s.refs[r.id] = x.clone()
+        if s.parts > 0 { s.parts -= 1 }
+        drop_unused(mut s)
+    }
+}
 
 /// `set_part` when somebody uses the new value.
 pub fn put_part(r: Ref, x: Held) -> Val {
     set_part(r, x)
-    part_val(r.db, x)
+    read_ref(r)
 }
 
 pub fn part_of(db: std.sync.Mutex<Store>, x: Val) -> Held fails { Bad } {
@@ -243,6 +303,9 @@ pub fn part_of(db: std.sync.Mutex<Store>, x: Val) -> Held fails { Bad } {
 }
 
 pub fn part_val(db: std.sync.Mutex<Store>, m: Held) -> Val { db.with { s => take_out(s.heap, m) } }
+
+/// What a map pattern opens, see `opened_map`.
+pub fn part_opened(db: std.sync.Mutex<Store>, m: Held) -> Held fails { Bad } { if m is .List(_) { part_of(db, opened_map(part_val(db, m)))? } else { m.clone() } }
 
 /// `(get m k)`
 pub fn part_get(db: std.sync.Mutex<Store>, m: Held, k: Val) -> Held { part_get_or(db, m, k, Held.Nil) }

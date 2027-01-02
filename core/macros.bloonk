@@ -2,19 +2,27 @@
 
 ; The macros that every Bloonk file has. The compiler uses the Blood file made from this one.
 ; After a change: ./bloonk macros core/macros.bloonk, and then build the compiler again.
+; `clojure.core/conj` is the built-in function, also where the user has a `conj`.
 
 (defmacro when [test & body]
   `(if ~test (do ~@body)))
 
-(defmacro cond [& clauses]
-  (if clauses
+; One run makes at most `left` forms inside of each other, because their reader has a limit.
+(defn cond-steps [clauses left]
+  (if (nil? clauses)
+    nil
     (if (nil? (next clauses))
       (throw (ex-info "the last test of `cond` has no value after it" {}))
       (if (= (first clauses) :else)
         (if (next (next clauses))
           (throw (ex-info "nothing can follow `:else`" {}))
           (second clauses))
-        `(if ~(first clauses) ~(second clauses) (cond ~@(next (next clauses))))))))
+        (if (= left 0)
+          (cons 'cond clauses)
+          (list 'if (first clauses) (second clauses) (cond-steps (next (next clauses)) (- left 1))))))))
+
+(defmacro cond [& clauses]
+  (cond-steps clauses 10))
 
 (defmacro -> [x & steps]
   (reduce (fn [acc step] (if (seq? step) `(~(first step) ~acc ~@(rest step)) (list step acc))) x steps))
@@ -33,22 +41,24 @@
 
 (defmacro if-some [binding yes & no]
   (let [[name value] binding]
-    `(let [v# :- Val ~value] (if (nil? v#) ~(first no) (let [~name v#] ~yes)))))
+    `(let [v# :- Val ~value] (if (clojure.core/nil? v#) ~(first no) (let [~name v#] ~yes)))))
 
 (defmacro when-some [binding & body]
   `(if-some ~binding (do ~@body)))
 
 (defmacro as-> [x name & steps]
-  `(let ~(reduce (fn [all step] (conj all name step)) [name x] steps) ~name))
+  (if steps
+    `(let ~(reduce (fn [all step] (conj all name step)) [name x] (butlast steps)) ~(last steps))
+    x))
 
 (defmacro some-> [x & steps]
   (if steps
-    `(let [v# :- Val ~x] (if (nil? v#) nil (some-> (-> v# ~(first steps)) ~@(rest steps))))
+    `(let [v# :- Val ~x] (if (clojure.core/nil? v#) nil (some-> (-> v# ~(first steps)) ~@(rest steps))))
     x))
 
 (defmacro some->> [x & steps]
   (if steps
-    `(let [v# :- Val ~x] (if (nil? v#) nil (some->> (->> v# ~(first steps)) ~@(rest steps))))
+    `(let [v# :- Val ~x] (if (clojure.core/nil? v#) nil (some->> (->> v# ~(first steps)) ~@(rest steps))))
     x))
 
 (defmacro cond-> [x & clauses]
@@ -61,21 +71,25 @@
 
 (defmacro comment [& _] nil)
 
-; `(1 "a" (2 3) "b" "else")` as the cases of a `match`.
-(defn case-arms [clauses]
-  (cond
-    (nil? clauses) '(:else (throw (ex-info "no case fits this value" {})))
-    (nil? (next clauses)) (list :else (first clauses))
-    :else (concat [(case-pattern (first clauses)) (second clauses)] (case-arms (next (next clauses))))))
-
 (defn case-pattern [x]
   (cond
-    (seq? x) (cons 'or (map case-pattern x))
+    (seq? x) (if (some seq? x)
+               (throw (ex-info "a list in the `( )` of a `case` cannot be a value: use `cond` with `=`" {}))
+               (cons 'or (map (fn [y] (if (symbol? y) (list 'quote y) y)) x)))
     (symbol? x) (list 'quote x)
+    ; `match` takes a plain `:else` for all other values.
+    (= x :else) '(or :else)
     :else x))
 
+; `(1 "a" (2 3) "b" "else")` as the cases of a `match`. It goes by numbers, as the steps of `condp`: `next` copies all
+; that is left, and long code needs much memory then. Alone, `:else` would be the pattern for all values.
+(defn case-arms [xs]
+  (let [pairs (quot (count xs) 2)
+        arms (reduce (fn [out i] (let [x (nth xs (* 2 i))] (conj out (if (= x :else) '(or :else) (case-pattern x)) (nth xs (+ 1 (* 2 i)))))) [] (range pairs))]
+    (if (odd? (count xs)) (conj arms :else (last xs)) (conj arms :else '(throw (clojure.core/ex-info "no case fits this value" {}))))))
+
 (defmacro case [x & clauses]
-  `(match ~x ~@(case-arms clauses)))
+  `(match ~x ~@(case-arms (vec clauses))))
 
 ; What `for` and `doseq` say about their bindings.
 (defn check-bindings [bindings text]
@@ -104,7 +118,7 @@
 (defmacro dotimes [binding & body]
   (let [[name n] binding]
     `(let [n# ~n]
-       (loop [i# 0] (if (< i# n#) (do (let [~name i#] ~@body) (recur (+ i# 1))) nil)))))
+       (loop [i# 0] (if (clojure.core/< i# n#) (do (let [~name i#] ~@body) (recur (clojure.core/+ i# 1))) nil)))))
 
 ; Each item of `for` goes to the end of `all`.
 (defn for-steps [bindings all body]
@@ -125,20 +139,26 @@
   (let [text "`for` starts with a name and its collection, and each name has a value: `(for [x xs :when (odd? x)] x)`"]
     (check-bindings bindings text)
     (if (or (empty? bindings) (keyword? (first bindings))) (throw (ex-info text {})) nil)
-    (for-loop bindings 'for__all [] body)))
+    (for-loop bindings `all# [] body)))
 
-(defn condp-steps [f x clauses]
-  (cond
-    (nil? clauses) '(throw (ex-info "no test fits this value" {}))
-    (nil? (next clauses)) (first clauses)
-    :else `(if (~f ~(first clauses) ~x) ~(second clauses) ~(condp-steps f x (next (next clauses))))))
+; `test :>> g` gives what `f` said to `g`.
+(defn condp-steps [f x clauses i]
+  (let [left (- (count clauses) i)]
+    (cond
+      (= left 0) '(throw (clojure.core/ex-info "no test fits this value" {}))
+      (= left 1) (nth clauses i)
+      (and (> left 2) (= (nth clauses (+ i 1)) :>>))
+      `(let [v# :- Val (~f ~(nth clauses i) ~x)] (if v# (~(nth clauses (+ i 2)) v#) ~(condp-steps f x clauses (+ i 3))))
+      :else `(if (~f ~(nth clauses i) ~x) ~(nth clauses (+ i 1)) ~(condp-steps f x clauses (+ i 2))))))
 
+; As in Clojure, the code for `f` is there one time.
 (defmacro condp [f x & clauses]
-  (let [value 'condp__x]
-    `(let [~value ~x] ~(condp-steps f value clauses))))
+  (let [value `x#
+        test (if (symbol? f) f `f#)]
+    `(let [~@(if (symbol? f) [] [test f]) ~value ~x] ~(condp-steps test value (vec clauses) 0))))
 
 (defmacro doto [x & steps]
-  (let [value 'doto__x]
+  (let [value `x#]
     `(let [~value ~x]
        ~@(map (fn [step] (if (seq? step) `(~(first step) ~value ~@(rest step)) (list step value))) steps)
        ~value)))
@@ -152,7 +172,7 @@
 (defn letfn-body [names all hidden body]
   (let [used (set (symbols-in body))
         own (set (symbols-in hidden))
-        lets (vec (apply concat (map-indexed (fn [i name] (if (and (used name) (not (own name))) [name (list all i)] [])) names)))]
+        lets (reduce (fn [out i] (let [name (nth names i)] (if (and (used name) (not (own name))) (conj out name (list all i)) out))) [] (range (count names)))]
     (if (empty? lets) body (list (concat (list 'let lets) body)))))
 
 (defn letfn-list [names all name [params & body]]
@@ -160,15 +180,15 @@
     (concat (list params :- (second body)) (letfn-body names all [name params] (rest (rest body))))
     (cons params (letfn-body names all [name params] body))))
 
-; Values cannot form a circle. So when a function calls a later one, `letfn__all` makes each function by its number, and each
+; Values cannot form a circle. So when a function calls a later one, `all#` makes each function by its number, and each
 ; function asks it for the others that it calls.
 (defmacro letfn [functions & body]
   (if (not (and (vector? functions) (every? seq? functions))) (throw (ex-info "write this as `(letfn [(name [x] ..)] ..)`" {})))
-  (let [all 'letfn__all
-        names (map first functions)
+  (let [all `all#
+        names (mapv first functions)
         plain (map (fn [f] (cons 'fn f)) functions)
         is-circle (some identity (map-indexed (fn [i f] (some (set (symbols-in f)) (drop (+ i 1) names))) functions))
-        codes (map (fn [[name & code]]
+        codes (mapv (fn [[name & code]]
                      (concat (list 'fn name)
                              (if (vector? (first code)) (letfn-list names all name code) (map (fn [part] (letfn-list names all name part)) code))))
                    functions)]
@@ -181,7 +201,7 @@
   `(bloonk.data/later (fn [] ~@body) false))
 
 (defmacro lazy-cat [& colls]
-  `(concat ~@(map (fn [xs] `(lazy-seq ~xs)) colls)))
+  `(clojure.core/concat ~@(map (fn [xs] `(lazy-seq ~xs)) colls)))
 
 ; The next ones are macros of a library: `print-table'` is `clojure.pprint/print-table`, see `compiler/library.blood`.
 

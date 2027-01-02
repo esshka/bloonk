@@ -1,0 +1,140 @@
+/// The connections of `nrepl.blood`: each editor has a task that reads its messages, and the answers that it did not read yet.
+namespace bloonk
+
+/// A connection. What its socket does not take yet waits here, so an editor that does not read stops nobody else.
+priv struct Client {
+    id: u64
+    raw: i32
+    waiting: std.bytes.Bytes
+    /// The editor still sends. Its last answers can go out after that.
+    is_open: bool
+}
+
+/// An editor with more bytes than this to read gets no more output, and the program waits.
+priv const MOST_WAITING: u64 = 1 << 26
+
+/// Each one needs a thread, and there are 256.
+priv const MOST_CLIENTS: u64 = 100
+
+/// Gives each editor a task of its own.
+priv fn accept_all(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>, jobs: std.sync.Channel<Job>, listener: std.os.Fd)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+{
+    scope {
+        let editors = std.Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        loop {
+            let accepted = try std.sys.Net.accept_nonblocking(listener)
+            let .Ok(fd) = move accepted else {
+                // This one is gone, or there are too many open files. The next one can be well.
+                if (try std.tasks.sleep(std.time.millis(10))) is .Err(_) { break }
+                continue
+            }
+            if desk.with({ d => d.clients.len() }) >= MOST_CLIENTS {
+                std.sys.Net.close_quiet(move fd)
+                continue
+            }
+            let raw = std.os.into_raw(move fd)
+            let client = desk.with { mut d => {
+                d.count += 1
+                d.clients.push(Client { id: d.count, raw, waiting: std.bytes.Bytes.new(), is_open: true })
+                d.count
+            } }
+            editors.push_linear(fork { serve_client(desk, index, bell, jobs, client, raw) })
+            continue
+        }
+        editors.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+/// Reads the messages of one editor until it goes away.
+priv fn serve_client(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>, jobs: std.sync.Channel<Job>, client: u64, raw: i32) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let fd = std.os.from_raw(raw)
+    // What is no message ends the connection.
+    let _: Option<()> = try { provide { std.sys.Poll.Live } { read_messages(desk, index, bell, jobs, client, fd)? } }
+    desk.with { mut d => {
+        for i in 0..d.clients.len() { if d.clients[i].id == client { d.clients[i].is_open = false } }
+        // Nobody else can stop these lines.
+        for i in 0..d.turns.len() { if d.turns[i].to.client == client { d.turns[i].is_stopped = true } }
+    } }
+    let _: Option<()> = try { while count_waiting(desk, client) > 0 { std.tasks.sleep(std.time.millis(10))? } }
+    desk.with { mut d => { d.clients.retain { c => c.id != client } } }
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn read_messages(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>, jobs: std.sync.Channel<Job>, client: u64, fd: std.os.Fd)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.Malformed, std.sys.IoError, std.tasks.Cancelled }
+{
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        // An editor that only asks and never reads has to wait too.
+        while count_waiting(desk, client) > 2 * MOST_WAITING { std.tasks.sleep(std.time.millis(10))? }
+        let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+        let size = try { std.sys.Net.recv_upto(fd, mut bytes, 65536)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                // The wait also ends when the server ends.
+                std.tasks.sleep(std.time.millis(0))?
+                continue
+            },
+            _ => ?,
+        }
+        if size == 0 { return }
+        while take_message(mut bytes)? is .Some(m) { receive(desk, index, bell, jobs, client, m) }
+    }
+}
+
+/// The bytes that this editor still has to read.
+priv fn count_waiting(desk: std.sync.Mutex<Desk>, client: u64) -> u64 {
+    desk.with { d => { for c in d.clients { if c.id == client { return c.waiting.len() } } else { 0 } } }
+}
+
+/// Sends what did not go out at once.
+priv fn send_waiting(desk: std.sync.Mutex<Desk>) needs { std.os.Libc, std.sys.Net, std.tasks.Tasks } {
+    while (try std.tasks.sleep(std.time.millis(10))) is .Ok(_) {
+        desk.with { mut d => { for i in 0..d.clients.len() { send_now(mut d.clients[i]) } } }
+    }
+}
+
+/// Sends what the socket takes now.
+priv fn send_now(mut c: Client) needs { std.os.Libc, std.sys.Net } {
+    if c.waiting.is_empty() { return }
+    let fd = std.os.from_raw(c.raw)
+    let from: u64 = 0
+    while from < c.waiting.len() {
+        match (try std.sys.Net.send_from(fd, c.waiting, from)) {
+            .Ok(n) => from += n,
+            .Err(e) => {
+                // When the editor is gone, its own task ends the connection.
+                if !(e.kind is .WouldBlock) { from = c.waiting.len() }
+                break
+            },
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+    c.waiting.consume(from)
+}
+
+priv fn reply(desk: std.sync.Mutex<Desk>, to: To, entries: Vec<Entry>) needs { std.os.Libc, std.sys.Net, std.sys.Stdio } {
+    if to.client == WATCHER {
+        for e in entries { if (e.key == "err" || e.key == "out") && e.value is .Text(text) { let _ = try std.sys.Stdio.write_out(text) } }
+        return
+    }
+    let all = entries.clone()
+    all.push(Entry { key: "id", value: to.id.clone() })
+    if !to.session.is_empty() { all.push(entry("session", to.session)) }
+    let out = std.bytes.Bytes.new()
+    write_ben(mut out, .Dict(move all))
+    desk.with { mut d => {
+        for i in 0..d.clients.len() {
+            if d.clients[i].id != to.client { continue }
+            let is_first = d.clients[i].waiting.is_empty()
+            d.clients[i].waiting.push_bytes(out.view_of())
+            // If not, `send_waiting` sends all of it.
+            if is_first { send_now(mut d.clients[i]) }
+        }
+    } }
+}

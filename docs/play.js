@@ -2,7 +2,11 @@
 // Each line gets a new copy of the program, so a crash cannot leave anything broken behind.
 import { run } from "./wasm.js"
 
-export const answer = async (program, asked) => JSON.parse((await run(program, JSON.stringify(asked))).out)
+export const answer = async (program, asked) => {
+  const { out, err, code } = await run(program, JSON.stringify(asked))
+  if (code) throw new Error(err.trim() || "the program stopped: maybe this line needs more memory than the page has")
+  return JSON.parse(out)
+}
 
 // As a worker, this file answers the page. The page ends the worker when a line takes too long.
 if (globalThis.WorkerGlobalScope) {

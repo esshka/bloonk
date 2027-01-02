@@ -7,8 +7,16 @@ namespace bloonk
 /// True for a loop that needs both ways.
 priv fn is_late(mut a: Adapter, n: Node) -> bool {
     if n.expr is .Fold { .. } { return is_late_for(mut a, n) }
+    let .Each { source, is_whole, .. } = n.expr else { return false }
+    if is_whole { return false }
+    let ty = type_of(mut a, source)
+    is_late_from(mut a, n, ty)
+}
+
+/// The same for a loop over a value of type `ty`.
+priv fn is_late_from(mut a: Adapter, n: Node, ty: Option<str>) -> bool {
     let .Each { item, source, keep, body, is_whole } = n.expr else { return false }
-    if is_whole || !is_val(type_of(mut a, source)) || makes_all(source) { return false }
+    if is_whole || !is_val(ty) || makes_all(source) { return false }
     let outer = without_all(join_names(free(keep), free(body)), [item.clone()])
     if !is_pure(mut a, keep, outer) || !is_pure(mut a, body, outer) { return false }
     can_hold(a, outer)

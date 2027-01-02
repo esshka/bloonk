@@ -2,11 +2,12 @@
 namespace bloonk
 
 /// The form that builds what `` `f `` means.
-priv fn template(f: Form, at: Pos) -> Form fails { Error } {
+/// `home` is a word for the file.
+priv fn template(f: Form, at: Pos, home: str) -> Form fails { Error } {
     match f.kind {
         .Nil | .Bool(_) | .Int(_) | .Float(_) | .Text(_) | .Key(_) => f.clone(),
-        // Two templates can both have an `x#`, so the place is part of the name.
-        .Sym(name) => quote_form(f.at, sym(f.at, if is_fresh(name) { "${name[..name.len() - 1]}__${at.line}_${at.col}__auto__" } else { name.clone() }), "bloonk-quote"),
+        // Two templates can both have an `x#`, so the file and the place are parts of the name.
+        .Sym(name) => quote_form(f.at, sym(f.at, if is_fresh(name) || is_hole(name) { "${name.replace("#", "").replace("%", "p")}__${home}${at.line}_${at.col}__auto__" } else { name.clone() }), "bloonk-quote"),
         .List(items) => {
             let head = head_name(f)
             if head.starts_with("unquote") && items.len() != 2 { fail problem(f.at, "`${head}` takes one form") }
@@ -14,15 +15,30 @@ priv fn template(f: Form, at: Pos) -> Form fails { Error } {
             if head == "unquote-splicing" { fail problem(f.at, "`~@` works only inside a list, a vector or a map") }
             if head == "bloonk.data/list_of" { fail problem(f.at, "a `` ` `` inside another one is not supported") }
             check_names(items)?
-            joined_parts("list_of", items, at)?
+            joined_parts("list_of", items, at, home)?
         },
-        .Vector(items) => joined_parts("vector_of", items, at)?,
-        .Map(items) => joined_parts("map_of", items, at)?,
-        .Set(items) => joined_parts("set_of", items, at)?,
+        .Vector(items) => joined_parts("vector_of", items, at, home)?,
+        .Map(items) => joined_parts("map_of", items, at, home)?,
+        .Set(items) => joined_parts("set_of", items, at, home)?,
     }
 }
 
+/// `demo_tools_` for a text with `(ns demo.tools ..)`.
+priv fn home_word(text: str) -> str {
+    let from = (text.find("(ns") ?? return "") + 3
+    while from < text.len() && is_blank(text.byte(from)) { from += 1 }
+    let end = from
+    while end < text.len() && !ends_token(text.byte(end)) { end += 1 }
+    let name: view str = text[from..end]
+    let out = ""
+    for c in name.chars() { out.push(if c < 128 && is_word(c.to_u8()) { std.text.from_scalar(c) } else { "_" }) }
+    "${out}_"
+}
+
 priv fn is_fresh(name: str) -> bool { name.len() > 1 && name.ends_with("#") }
+
+/// True for the `%1` that the reader makes from the `%` of a `#( )`.
+priv fn is_hole(name: str) -> bool { name.len() == 2 && name.starts_with("%") && is_digit(name.byte(1)) }
 
 /// A name from a template has its own word, because `macro.blood` can give it a namespace. `~'x` stays `x`.
 priv fn quote_form(at: Pos, move f: Form, word: str) -> Form { list(at, [sym(at, word), move f]) }
@@ -33,7 +49,7 @@ priv fn is_quoted(f: Form) -> bool {
 }
 
 /// `(bloonk.data/list_of [[a b] c [d]])` for `(a b ~@c d)`.
-priv fn joined_parts(name: str, items: Vec<Form>, at: Pos) -> Form fails { Error } {
+priv fn joined_parts(name: str, items: Vec<Form>, at: Pos, home: str) -> Form fails { Error } {
     let parts: Vec<Form> = []
     let run: Vec<Form> = []
     for x in items {
@@ -41,7 +57,7 @@ priv fn joined_parts(name: str, items: Vec<Form>, at: Pos) -> Form fails { Error
             if !run.is_empty() { parts.push(Form { at, kind: .Vector(std.mem.replace(mut run, [])) }) }
             parts.push(pair[1].clone())
         } else {
-            run.push(template(x, at)?)
+            run.push(template(x, at, home)?)
         }
     }
     if !run.is_empty() { parts.push(Form { at, kind: .Vector(move run) }) }
@@ -50,24 +66,98 @@ priv fn joined_parts(name: str, items: Vec<Form>, at: Pos) -> Form fails { Error
 
 /// Refuses `` `(let [x 1] ..) ``: this `x` could hide an `x` of the user, and nobody would see it.
 priv fn check_names(items: Vec<Form>) fails { Error } {
-    if items.is_empty() { return }
-    let .Sym(head) = items[0].kind else { return }
-    let is_let = head == "let" || head == "loop"
-    if !is_let && head != "fn" && head != "defn" { return }
-    for f in items {
-        let .Vector(xs) = f.kind else { continue }
-        let i: u64 = 0
-        while i < xs.len() {
-            // After `~@` nobody knows which place is a name.
-            if head_name(xs[i]) == "unquote-splicing" { return }
-            if xs[i].kind is .Sym(name) && !is_fresh(name) && name != "_" && name != "&" {
-                fail problem(xs[i].at, "a name that a macro makes must end with `#`, such as `${name}#`: a plain `${name}` could hide a name of the user")
+    if items.len() < 2 { return }
+    let .Sym(full) = items[0].kind else { return }
+    // `a/go-loop`
+    let parts = full.split("/")
+    match parts[parts.len() - 1] {
+        "let" | "loop" | "go-loop" | "if-let" | "when-let" | "if-some" | "when-some" | "dotimes" | "for" | "doseq" => {
+            if items[1].kind is .Vector(xs) { check_new_names(xs, true)? }
+        },
+        "fn" => {
+            if items[1].kind is .Sym(_) { check_new_name(items[1])? }
+            check_parameters(items)?
+        },
+        "defn" => check_parameters(items)?,
+        "defmethod" => check_parameters([items[i].clone() for i in 3..items.len()])?,
+        // Another list is code: `(f [a b])`.
+        "sandbox" | "handle" => { for f in items { if f.kind is .List(xs) && xs.len() > 1 && xs[0].kind is .Key(_) { check_parameters(xs)? } } },
+        "reify" | "extend-type" | "extend-protocol" | "defrecord" | "deflayer" => {
+            let has_code = false
+            for f in items { if f.kind is .List(xs) && xs.len() > 1 && xs[1].kind is .Vector(_) { has_code = true; check_parameters(xs)? } }
+            if has_code && parts[parts.len() - 1] == "defrecord" && items.len() > 2 && items[2].kind is .Vector(fields) {
+                for i in 0..fields.len() { let f = fields[i]; if f.kind is .Sym(name) && !is_fresh(name) && !(i > 0 && fields[i - 1].kind is .Key(_)) { fail problem(f.at, "the field `${name}` could hide a name of the user in the methods here. If the user must see it, write `~'${name}`") } }
             }
-            i += 1
-            if i < xs.len() && xs[i].kind is .Key(k) && k == "-" { i += 2 }
-            if is_let { i += 1 }
-        }
-        return
+        },
+        "match" => { for i in 2..items.len() {
+            if head_name(items[i]) == "unquote-splicing" { return }
+            if i % 2 == 0 { check_match(items[i])? }
+        } },
+        "letfn" => if items[1].kind is .Vector(functions) {
+            for f in functions { if f.kind is .List(xs) && !xs.is_empty() && head_name(f) != "unquote" && head_name(f) != "unquote-splicing" { check_new_name(xs[0])?; check_parameters(xs)? } }
+        },
+        "catch" | "as->" => if items.len() > 2 { check_new_name(items[2])? },
+        _ => (),
+    }
+}
+
+/// The names in a pattern of `match`.
+priv fn check_match(f: Form) fails { Error } {
+    match f.kind {
+        .Sym(name) => if !is_type_path(name) { check_new_name(f)? },
+        .List(xs) if !head_name(f).starts_with("unquote") && !is_quoted(f) => { for i in 1..xs.len() { check_match(xs[i])? } },
+        .Vector(xs) | .Map(xs) => { for x in xs { check_match(x)? } },
+        _ => (),
+    }
+}
+
+/// The names in `[x ..]`, or in each `([x ..] ..)`.
+priv fn check_parameters(items: Vec<Form>) fails { Error } {
+    for f in items { if f.kind is .Vector(xs) { return check_new_names(xs, false)? } }
+    for f in items { if f.kind is .List(parts) && !parts.is_empty() && parts[0].kind is .Vector(xs) { check_new_names(xs, false)? } }
+}
+
+/// `xs` has only names, or with `has_values` a name and its value in turn.
+priv fn check_new_names(xs: Vec<Form>, has_values: bool) fails { Error } {
+    let i: u64 = 0
+    while i < xs.len() {
+        // After `~@` nobody knows which place is a name.
+        if head_name(xs[i]) == "unquote-splicing" { return }
+        // `:let [y 1]` in a `for`
+        if has_values && xs[i].kind is .Key(k) && k == "let" && i + 1 < xs.len() && xs[i + 1].kind is .Vector(more) { check_new_names(more, true)? }
+        check_new_name(xs[i])?
+        i += 1
+        if i < xs.len() && xs[i].kind is .Key(k) && k == "-" { i += 2 }
+        if has_values { i += 1 }
+    }
+}
+
+priv fn check_new_name(f: Form) fails { Error } {
+    match f.kind {
+        .Sym(name) => if !is_fresh(name) && !is_hole(name) && name != "_" && name != "&" {
+            fail problem(f.at, "a name that a macro makes must end with `#`, such as `${name}#`: a plain `${name}` could hide a name of the user")
+        },
+        // A pattern. After `~@`, nobody knows what is a name.
+        .Vector(xs) => check_new_names(xs, false)?,
+        .Map(xs) => {
+            if xs.any({ x => head_name(x) == "unquote-splicing" }) { return }
+            for i in 0..xs.len() / 2 {
+                let .Key(word) = xs[i * 2].kind else { check_new_name(xs[i * 2])?; continue }
+                if word == "as" { check_new_name(xs[i * 2 + 1])? }
+                if word == "keys" && xs[i * 2 + 1].kind is .Vector(names) { for x in names { check_key_name(x)? } }
+            }
+        },
+        // `(move x)` and `(mut x)`
+        .List(parts) => if parts.len() == 2 && (is_sym(parts[0], "move") || is_sym(parts[0], "mut")) { check_new_name(parts[1])? },
+        _ => (),
+    }
+}
+
+/// With `#`, a name in `:keys` would look for another key.
+priv fn check_key_name(f: Form) fails { Error } {
+    if f.kind is .Sym(name) && name != "_" {
+        let key = if name.ends_with("#") { name[..name.len() - 1].clone() } else { name.clone() }
+        fail problem(f.at, "a name that a macro makes must end with `#`, such as `{${key}# :${key}}` for this key: a plain `${key}` could hide a name of the user. If the user must see it, write `~'${key}`")
     }
 }
 

@@ -8,7 +8,7 @@ test "patterns become plain bindings" {
 }
 
 test "patterns with keys, other values and the whole" {
-    assert body_of("(let [{a :a b \"k\" :as m} x] b)")? == "let m = x.clone(); let a = get(m, Val.Key(\"a\")); let b = get(m, Val.Text(\"k\")); b"
+    assert body_of("(let [{a :a b \"k\" :as m} x] b)")? == "let m = opened_map(x.clone()); let a = get(m, Val.Key(\"a\")); let b = get(m, Val.Text(\"k\")); b"
     assert body_of("(let [{:keys [a] :or {a 5}} x] a)")?.contains("get_or(bloonk_part1, Val.Key(\"a\"), Val.Int(5))")
     assert body_of("(let [[a :as all] x] all)")?.contains("let r#all = x.clone(); let a = item(r#all, 0)?;")
     // A struct works too, but it always has all of its values.
@@ -17,6 +17,15 @@ test "patterns with keys, other values and the whole" {
     assert refused("(defn f [x] (let [{a :a :or {b 1}} x] a))").contains("`:or` has a name that is not in this pattern")
     assert refused("(defn f [x] (let [[a :as 1] x] a))").contains("`:as` takes a name")
     assert refused("(defn f [x] (let [{:keys a :as m} x] a))").contains("`:keys [name ..]`")
+}
+
+test "a map pattern opens a list of names and values" {
+    assert body_of("(let [[a & {:keys [k]}] x] k)")?.contains("by_name(after(bloonk_part1, 1)?)?;")
+    let out = dynamic("(defn f [a & {:keys [k] :as m}] [k m])")?
+    assert out.contains("let m = by_name(bloonk_rest.clone())?;")
+    assert dynamic("(defn main [& {b \"-b\"}] (println b))")?.contains("by_name(")
+    // A struct opens as it is, also for a pattern with names only.
+    assert !dynamic("(defstruct P [x :- i64])\n(defn f [p :- P] :- i64 (let [{:keys [x]} p] x))")?.contains("opened_map")
 }
 
 test "patterns in parameters" {
@@ -50,6 +59,9 @@ test "if-let keeps the type of an Option" {
 test "the macros for daily work" {
     assert form_text(expand(read("(when-let [a b] c d)")?[0])?) == "(if-let [a b] (do c d))"
     assert form_text(expand(read("(case x 1 a (2 b) c d)")?[0])?) == "(match x 1 a (or 2 (quote b)) c :else d)"
+    assert form_text(expand(read("(case x :else 1 (:a :else) 2 3)")?[0])?) == "(match x (or :else) 1 (or :a :else) 2 :else 3)"
+    assert form_text(expand(read("(as-> x a (f a) (g a))")?[0])?) == "(let [a x a (f a)] (g a))"
+    assert (try expand(read("(case x ((1 2)) 1)")?[0])).err() is .Some(e) && e.message.contains("a list in the `( )` of a `case`")
     assert form_text(expand(read("(doseq [x xs :when a] b)")?[0])?).contains("(if a (do b true) true)")
 }
 

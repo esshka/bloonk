@@ -10,7 +10,7 @@ priv struct Method {
     multi: str = ""
     home: str = ""
     value: Form
-    /// The value as text, with full names. Two files can each have a `Kind/Round`.
+    /// The value as `same_text`, with full names. Two files can each have a `Kind/Round`.
     key: str = ""
     /// The name of its function.
     name: str
@@ -41,7 +41,7 @@ priv fn open_multis(w: World, forms: Vec<Form>) -> Vec<Form> fails { Error } {
                 }
                 let parts = multi_parts(f)?
                 parts.default = with_full_names(parts.default, f.at, head, tops)
-                let said = [p.clone() for p in w.preferred if p.multi == multi]
+                let said = [if p.home == head.path { p.clone() } else { Preferred { pair: far_form(w, p.home, f.at, p.pair), ..p.clone() } } for p in w.preferred if p.multi == multi]
                 out.push(if w.trees.get_view(multi) is .Some(own_tree) { picking_function(f, parts, all, own_tree, said)? } else { picking_function(f, parts, all, tree, said)? })
             },
             "defmethod" => {
@@ -100,8 +100,8 @@ priv fn methods_in(forms: Vec<Form>, multis: Vec<str>) -> Vec<Method> fails { Er
         if !multis.contains(multi) { fail problem(f.at, "there is no `(defmulti ${last_part(name.replace("/", "."))} ..)` ${where_multi(head, name)}") }
         let .List(xs) = f.kind else { continue }
         if xs.len() < 4 || !(xs[3].kind is .Vector(_) | .List(_)) { fail problem(f.at, "write this as `(defmethod ${name} :value [x] ..)`") }
-        let key = form_text(with_full_names(xs[2], f.at, head, tops))
-        if !seen.insert("${multi} ${key}") { fail problem(f.at, "`${name}` has another method for `${form_text(xs[2])}`") }
+        let full = with_full_names(xs[2], f.at, head, tops)
+        if !seen.insert("${multi} ${form_text(full)}") { fail problem(f.at, "`${name}` has another method for `${form_text(xs[2])}`") }
         // `demo.a-b/f` and `demo.a.b/f` have the same start.
         let start = "${far_prefix(multi, head.path)}${last_part(name.replace("/", "."))}"
         let count = (counts.lookup(start) ?? 0) + 1
@@ -112,7 +112,7 @@ priv fn methods_in(forms: Vec<Form>, multis: Vec<str>) -> Vec<Method> fails { Er
             word = "method-${count}"
         }
         counts.insert(start.clone(), count)
-        out.push(Method { at: f.at, multi: multi.clone(), home: head.path.clone(), value: xs[2].clone(), key: move key, name: "${start}-${word}", code: one_or_more([xs[i].clone() for i in 3..xs.len()]) })
+        out.push(Method { at: f.at, multi: multi.clone(), home: head.path.clone(), value: unquoted(xs[2]), key: same_text(unquoted(full)), name: "${start}-${word}", code: one_or_more([xs[i].clone() for i in 3..xs.len()]) })
     }
     out
 }
@@ -128,12 +128,12 @@ priv fn picking_function(f: Form, m: MultiParts, methods: Vec<Method>, tree: Tre
     let head = head_of(at, methods)?
     // Methods with different parameters get all arguments in one list.
     let args: Vec<Form> = if head is .Some(h) { h.names.clone() } else { [sym(at, "bloonk-args")] }
-    let first: Vec<Form> = if head is .Some(_) { [] } else { [sym(at, "apply")] }
+    let first: Vec<Form> = if head is .Some(_) { [] } else { [sym(at, "clojure.core/apply")] }
     let kind = sym(at, "bloonk-arg")
     let code = list(at, [sym(at, "throw"), list(at, [sym(at, "bloonk.data/no_method"), text_form(at, multi_name(f)?), kind.clone()])])
     let others: Vec<Method> = []
     for x in methods {
-        let is_default = x.key == form_text(m.default)
+        let is_default = x.key == same_text(unquoted(m.default))
         if is_default { code = call_with(first, sym(x.at, x.name), args) }
         // Its value can also have a place in the hierarchy.
         if !is_default || is_in_tree(tree, x.value) { others.push(x.clone()) }
@@ -173,15 +173,17 @@ priv fn opened_call(f: Form, args: Vec<Form>) -> Form fails { Error } {
     if head_name(f) != "fn" || xs.len() < 3 || goes_back(list(f.at, [xs[i].clone() for i in 2..xs.len()])) { return usual }
     let .Vector(params) = xs[1].kind else { return usual }
     if count_params(list(f.at, [xs[1].clone()]))? != (args.len(), false) || type_at(xs, 2).len() > 0 { return usual }
-    let pairs: Vec<Form> = []
+    let names: Vec<Form> = []
+    // They come last, because an `:or` in them can use each name.
+    let patterns: Vec<Form> = []
     let i: u64 = 0
     for x in args {
         let next = i + 1 + type_at(params, i + 1).len()
-        for k in i..next { pairs.push(params[k].clone()) }
-        pairs.push(x.clone())
+        let pair = both([params[k].clone() for k in i..next], [x.clone()])
+        if params[i].kind is .Sym(_) { names.append_move(pair) } else { patterns.append_move(pair) }
         i = next
     }
-    joined_list(f.at, [sym(f.at, "let"), Form { at: f.at, kind: .Vector(move pairs) }], [xs[i].clone() for i in 2..xs.len()])
+    joined_list(f.at, [sym(f.at, "let"), Form { at: f.at, kind: .Vector(both(names, patterns)) }], [xs[i].clone() for i in 2..xs.len()])
 }
 
 /// The parameters of a function that picks a method, and what comes after them: `[a :- T] :- R {:needs [..]}`.

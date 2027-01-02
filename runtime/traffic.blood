@@ -5,7 +5,7 @@ namespace bloonk.data
 priv fn frame_of(codes: Vec<Code>, mut h: Hub, mut t: Thread, k: u64) -> u64 {
     let i = k
     while i > 0 && (!(t.calls[i].kind is .Code) || codes[t.calls[i].code].is_part) { i -= 1 }
-    if t.calls[i].frame == 0 { t.calls[i].frame = add_frame(mut h, t.job) }
+    if t.calls[i].frame == 0 { t.calls[i].frame = add_frame(mut h, t.job, false) }
     t.calls[i].frame
 }
 
@@ -27,7 +27,7 @@ priv fn step_traffic(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64, wh
         .Timer | .Sleep => {
             let ms = whole(t.stack.pop() ?? .Nil, std.i64.MIN, std.i64.MAX)?
             let me = frame_of(codes, mut m.hub, mut t, k)
-            let id = add_cell(mut m.hub, me, 0, .Waits, .Some(time_of(m.hub) + std.num.max(ms, 0).to_u64() * 1_000_000))
+            let id = add_timer(mut m.hub, me, ms)
             if what is .Timer { t.stack.push(chan_mark(id)) } else { ask(mut m.hub, mut t, [.Take(id)], .Take, false)? }
         },
         .Close => {
@@ -48,12 +48,22 @@ priv fn step_traffic(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64, wh
             let id = chan_in(t.stack.pop() ?? .Nil)?
             ask(mut m.hub, mut t, [.Put(id, x)], .Put, false, if what is .Put { [] } else { [.Nil] })?
         },
+        .PutSoon => {
+            let x = given_value(t.stack.pop() ?? .Nil)?
+            let id = chan_in(t.stack.pop() ?? .Nil)?
+            t.stack.push(.Bool(queue(mut m.hub, id, x)?))
+        },
+        .Help => {
+            let _ = try t.stack.pop()
+            note_helper(mut m.hub, t.job)
+            t.stack.push(.Nil)
+        },
         .Alts(puts, has_other) => {
             let other: Val = if has_other { t.stack.pop() ?? .Nil } else { .Nil }
             let is_in_order = is_true(t.stack.pop() ?? .Nil)
             let given = pop_many(mut t, puts.len() * 2)
             let n = puts.len()
-            let first = if is_in_order { 0 } else { next(mut m.hub) % n }
+            let first = if is_in_order { 0 } else { turn_of(mut m.hub, n) }
             let ops: Vec<Op> = []
             let ids: Vec<u64> = []
             for i in 0..n {
@@ -66,21 +76,21 @@ priv fn step_traffic(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64, wh
         },
         .Any => {
             let ids = [chan_in(x)? for x in items(t.stack.pop() ?? .Nil)?]
-            let first = next(mut m.hub) % std.num.max(ids.len(), 1)
+            let first = turn_of(mut m.hub, std.num.max(ids.len(), 1))
             let turned = [ids[(first + i) % ids.len()] for i in 0..ids.len()]
             let ops: Vec<Op> = [.Take(id) for id in turned]
             ask(mut m.hub, mut t, ops, .Alts(turned), false)?
         },
         .Go(code, from, wants) => {
-            let held = [t.calls[k].places[i].clone() for i in from]
-            // Values with a function in them cannot go into a task. This comes first: a task that never starts would never end.
-            for v in held { let _ = keep(v)? }
+            // Values with a function in them cannot go into a task. A lazy sequence becomes a list.
+            let held = [kept(keep(t.calls[k].places[i])?) for i in from]
             let me = frame_of(codes, mut m.hub, mut t, k)
-            let chans = [id for v in held if (try chan_in(v)).ok() is .Some(id)]
+            let known = codes[code].chans ?? [i for i in 0..held.len()]
+            let chans = [id for i in known if (try chan_in(held[i])).ok() is .Some(id)]
             let ticket = add_task(mut m.hub, me, wants, m.prints[code], chans)
             let new = Thread { job: ticket + 1, ticket, calls: [], stack: [], waits: .No, wait: 0, place: "", is_stopped: false, left: t.left, unseen: LOOK_AFTER, why: NO_STEPS }
             begin_whole(codes, mut new, code_value(codes, code, held), [])?
-            begin_task(mut m.hub, ticket, ticket + 1)
+            let _ = begin_task(mut m.hub, ticket, ticket + 1)
             m.threads.push(move new)
             t.stack.push(if wants { chan_mark(ticket - 1) } else { .Nil })
         },

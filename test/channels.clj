@@ -108,7 +108,9 @@
            `(~'let [~'to ~(chan-form)] (~(pick ['a/pipeline 'a/pipeline-blocking]) ~n ~'to ~(step-form) (~'a/to-chan! ~xs)) ~(read-all 'to))
            `(~'let [~'to (~'chan 99)] (~'<!! (~'a/pipeline ~n ~'to ~(step-form) (~'a/to-chan! ~xs) false)) (~'>!! ~'to :last) (~'close! ~'to) ~(read-all 'to))
            `(~'let [~'c ~(chan-form)] (~'a/onto-chan! ~'c ~xs) ~(read-all 'c))
-           `(~'let [~'c (~'chan 99)] (~'<!! (~'a/onto-chan! ~'c ~xs false)) (~'a/put! ~'c :last) (~'<!! (~'timeout 5)) (~'close! ~'c) ~(read-all 'c))])))
+           `(~'let [~'c (~'chan 99)] (~'<!! (~'a/onto-chan! ~'c ~xs false)) (~'a/put! ~'c :last) (~'close! ~'c) ~(read-all 'c))
+           ;; A `put!` keeps its place, also after the end of the channel.
+           `(~'let [~'c ~(chan-form)] [~@(map (fn [x] (list 'a/put! 'c x)) xs) ~@(when (chance 2) ['(a/poll! c)]) (~'close! ~'c) (~'a/put! ~'c 5) ~(read-all 'c)])])))
 
 (defn flows
   "Channels with a transducer."
@@ -116,7 +118,7 @@
   (let [xs (values (upto 9)) n (inc (upto 4)) fixed #(list 'chan (inc (upto 4)) (steps))]
     (pick [;; No step waits, so each answer shows what is in the channel then.
            `(~'let [~'c (~'chan ~(room) ~(steps))]
-              [~@(repeatedly (+ 3 (upto 9)) #(pick [(list 'a/offer! 'c (first (values 1))) (list 'a/offer! 'c (first (values 1))) '(a/poll! c) '(first (alts!! [c] :default :none))
+              [~@(repeatedly (+ 3 (upto 9)) #(pick [(list 'a/offer! 'c (first (values 1))) (list (pick ['a/offer! 'a/put!]) 'c (first (values 1))) '(a/poll! c) '(first (alts!! [c] :default :none))
                                                    (list 'first (list 'alts!! [['c (first (values 1))]] :default :full)) '(first (alts!! [[c 1] c] :priority true :default 0))]))
                (~'close! ~'c) (~'a/poll! ~'c) (~'a/offer! ~'c 5) ~@(when (chance 2) ['(a/poll! c)]) ~(read-all 'c)])
            `(~'let [~'c ~(fixed)] ~(from-list 'c xs true) ~(read-all 'c))
@@ -146,7 +148,7 @@
            ;; The readers of two topics come in another order than the values.
            `(~'let [~'c ~(chan-form) ~'p (~'a/pub ~'c ~(pick ['number? '(fn [x] (number? x))])) ~'yes (~'a/sub ~'p true ~(chan-form)) ~'no (~'a/sub ~'p false ~(chan-form)) ~'all (~'chan 9)]
               ~@(when (chance 3) ['(a/sub p true all)])
-              ~@(when (chance 3) ['(a/sub p 5 all) '(a/unsub p false no) '(close! no)])
+              ~@(when (chance 3) ['(a/sub p 5 all false) '(a/unsub p false no) '(close! no)])
               ~(from-list 'c (vec (concat (filter number? xs) (remove number? xs))) true)
               (~'let [~'r (~'a/into [] ~'yes) ~'s (~'a/into [] ~'no)] [(~'<!! ~'r) (~'<!! ~'s) (~'close! ~'all) (~'<!! (~'a/into [] ~'all))]))
            ;; A slow reader of one topic does not stop the other one, up to its next value.

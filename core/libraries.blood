@@ -258,7 +258,7 @@ pub fn core_set_map_invert_SINGLEQUOTE_(m: bloonk.data.Val) -> bloonk.data.Val
 pub fn core_set_rename_keys_SINGLEQUOTE_(m: bloonk.data.Val, names: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    let gone = bloonk.data.run("set", [bloonk.data.val(bloonk.data.keys(names)?)])?;
+    let gone = bloonk.data.run("set", [bloonk.data.keys(names)?])?;
     {
         let out = if (bloonk.data.is_true(bloonk.data.run("map?", [m])?) && (!bloonk.data.is_true(bloonk.data.run("record?", [m])?))) {
             bloonk.data.run("into", [bloonk.data.table([]), bloonk.data.made(if bloonk.data.is_lazy(m) {
@@ -359,17 +359,17 @@ pub fn core_set_join_SINGLEQUOTE_(a: bloonk.data.Val, b: bloonk.data.Val, bloonk
     } else {
         a.clone()
     };
-    if bloonk.data.is_true(names) {
+    if bloonk.data.is_true(more_names) {
         let names = if a_is_few {
             core_set_map_invert_SINGLEQUOTE_(names)?
         } else {
             names
         };
-        core_set_joined_SINGLEQUOTE_(few, more, bloonk.data.val(bloonk.data.vals(names)?), bloonk.data.function("bloonk.data/fn:80:54", 1, false, { move held, move args => try library_fn_11(mut held, mut args) }, [names.clone()]))?
+        core_set_joined_SINGLEQUOTE_(few, more, bloonk.data.vals(names)?, bloonk.data.function("bloonk.data/fn:80:54", 1, false, { move held, move args => try library_fn_11(mut held, mut args) }, [names.clone()]))?
     } else if (bloonk.data.is_true(bloonk.data.run("empty?", [a])?) || bloonk.data.is_true(bloonk.data.run("empty?", [b])?)) {
         bloonk.data.set_from([])
     } else {
-        let ks = core_set_intersection_SINGLEQUOTE_(bloonk.data.run("set", [bloonk.data.val(bloonk.data.keys(bloonk.data.run("first", [a])?)?)])?, bloonk.data.Val.List([bloonk.data.run("set", [bloonk.data.val(bloonk.data.keys(bloonk.data.run("first", [b])?)?)])?]))?;
+        let ks = core_set_intersection_SINGLEQUOTE_(bloonk.data.run("set", [bloonk.data.keys(bloonk.data.run("first", [a])?)?])?, bloonk.data.Val.List([bloonk.data.run("set", [bloonk.data.keys(bloonk.data.run("first", [b])?)?])?]))?;
         core_set_joined_SINGLEQUOTE_(few, more, ks, bloonk.data.function("bloonk.data/fn:83:44", 1, false, { move held, move args => try library_fn_12(mut held, mut args) }, [ks.clone()]))?
     }
 }
@@ -409,34 +409,79 @@ pub fn core_walk_walk_SINGLEQUOTE_(inner: bloonk.data.Val, outer: bloonk.data.Va
     }])?
 }
 
+pub fn core_walk_parts_SINGLEQUOTE_(f: bloonk.data.Val, is_before: bloonk.data.Val, form: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    if bloonk.data.is_true(bloonk.data.run("seq?", [form])?) {
+        bloonk.data.apply([bloonk.data.core("list"), if bloonk.data.is_lazy(form) {
+            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:95:33", 1, false, { move held, move args => try library_fn_13(mut held, mut args) }, [f.clone(), is_before.clone()]), form)?
+        } else {
+            bloonk.data.val([core_walk_all_SINGLEQUOTE_(f, is_before, x)? for x in bloonk.data.items(form)?])
+        }])?
+    } else if bloonk.data.is_true(bloonk.data.run("record?", [form])?) {
+        {
+            let out = form.clone();
+            for x in bloonk.data.items(form)? {
+                out = {
+                    let bloonk_v13: bloonk.data.Val = out;
+                    bloonk.data.conj(mut bloonk_v13, core_walk_all_SINGLEQUOTE_(f, is_before, x)?)?;
+                    bloonk_v13
+                };
+            };
+            out
+        }
+    } else if bloonk.data.is_true(bloonk.data.run("coll?", [form])?) {
+        let bloonk_part1: bloonk.data.Val = bloonk.data.run("empty", [form])?;
+        let bloonk_part2 = if bloonk.data.is_lazy(form) {
+            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:97:41", 1, false, { move held, move args => try library_fn_14(mut held, mut args) }, [f.clone(), is_before.clone()]), form)?
+        } else {
+            bloonk.data.val([core_walk_all_SINGLEQUOTE_(f, is_before, x)? for x in bloonk.data.items(form)?])
+        };
+        bloonk.data.pour(mut bloonk_part1, bloonk_part2)?;
+        bloonk_part1
+    } else {
+        form.clone()
+    }
+}
+
+pub fn core_walk_all_SINGLEQUOTE_(f: bloonk.data.Val, is_before: bloonk.data.Val, form: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    if bloonk.data.is_true(is_before) {
+        core_walk_parts_SINGLEQUOTE_(f, is_before, bloonk.data.call(f, [form.clone()])?)?
+    } else {
+        bloonk.data.call(f, [core_walk_parts_SINGLEQUOTE_(f, is_before, form)?])?
+    }
+}
+
 pub fn core_walk_postwalk_SINGLEQUOTE_(f: bloonk.data.Val, form: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    core_walk_walk_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:93:43", 1, false, { move held, move args => try library_fn_13(mut held, mut args) }, [f.clone()]), f, form)?
+    core_walk_all_SINGLEQUOTE_(f, bloonk.data.Val.Bool(false), form)?
 }
 
 pub fn core_walk_prewalk_SINGLEQUOTE_(f: bloonk.data.Val, form: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    core_walk_walk_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:94:42", 1, false, { move held, move args => try library_fn_14(mut held, mut args) }, [f.clone()]), bloonk.data.core("identity"), bloonk.data.call(f, [form.clone()])?)?
+    core_walk_all_SINGLEQUOTE_(f, bloonk.data.Val.Bool(true), form)?
 }
 
 pub fn core_walk_keys_SINGLEQUOTE_(f: bloonk.data.Val, form: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    core_walk_postwalk_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:97:19", 1, false, { move held, move args => try library_fn_15(mut held, mut args) }, [f.clone()]), form)?
+    core_walk_postwalk_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:105:19", 1, false, { move held, move args => try library_fn_15(mut held, mut args) }, [f.clone()]), form)?
 }
 
 pub fn core_walk_keywordize_keys_SINGLEQUOTE_(m: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    core_walk_keys_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:99:45", 1, false, { move held, move args => try library_fn_16(mut held, mut args) }, []), m)?
+    core_walk_keys_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:107:45", 1, false, { move held, move args => try library_fn_16(mut held, mut args) }, []), m)?
 }
 
 pub fn core_walk_stringify_keys_SINGLEQUOTE_(m: bloonk.data.Val) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
-    core_walk_keys_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:100:44", 1, false, { move held, move args => try library_fn_17(mut held, mut args) }, []), m)?
+    core_walk_keys_SINGLEQUOTE_(bloonk.data.function("bloonk.data/fn:108:44", 1, false, { move held, move args => try library_fn_17(mut held, mut args) }, []), m)?
 }
 
 pub fn core_walk_new_form_SINGLEQUOTE_(forms: bloonk.data.Val, x: bloonk.data.Val) -> bloonk.data.Val
@@ -454,7 +499,7 @@ pub fn core_walk_new_parts_SINGLEQUOTE_(forms: bloonk.data.Val, is_before: bloon
 {
     if bloonk.data.is_true(bloonk.data.run("seq?", [form])?) {
         bloonk.data.apply([bloonk.data.core("list"), if bloonk.data.is_lazy(form) {
-            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:105:33", 1, false, { move held, move args => try library_fn_18(mut held, mut args) }, [forms.clone(), is_before.clone()]), form)?
+            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:113:33", 1, false, { move held, move args => try library_fn_18(mut held, mut args) }, [forms.clone(), is_before.clone()]), form)?
         } else {
             bloonk.data.val([core_walk_replace_SINGLEQUOTE_(forms, is_before, x)? for x in bloonk.data.items(form)?])
         }])?
@@ -463,9 +508,9 @@ pub fn core_walk_new_parts_SINGLEQUOTE_(forms: bloonk.data.Val, is_before: bloon
             let out = form.clone();
             for x in bloonk.data.items(form)? {
                 out = {
-                    let bloonk_v13: bloonk.data.Val = out;
-                    bloonk.data.conj(mut bloonk_v13, core_walk_replace_SINGLEQUOTE_(forms, is_before, x)?)?;
-                    bloonk_v13
+                    let bloonk_v14: bloonk.data.Val = out;
+                    bloonk.data.conj(mut bloonk_v14, core_walk_replace_SINGLEQUOTE_(forms, is_before, x)?)?;
+                    bloonk_v14
                 };
             };
             out
@@ -473,7 +518,7 @@ pub fn core_walk_new_parts_SINGLEQUOTE_(forms: bloonk.data.Val, is_before: bloon
     } else if bloonk.data.is_true(bloonk.data.run("coll?", [form])?) {
         let bloonk_part1: bloonk.data.Val = bloonk.data.run("empty", [form])?;
         let bloonk_part2 = if bloonk.data.is_lazy(form) {
-            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:107:41", 1, false, { move held, move args => try library_fn_19(mut held, mut args) }, [forms.clone(), is_before.clone()]), form)?
+            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:115:41", 1, false, { move held, move args => try library_fn_19(mut held, mut args) }, [forms.clone(), is_before.clone()]), form)?
         } else {
             bloonk.data.val([core_walk_replace_SINGLEQUOTE_(forms, is_before, x)? for x in bloonk.data.items(form)?])
         };
@@ -535,28 +580,34 @@ pub fn core_data_diff_key_SINGLEQUOTE_(a: bloonk.data.Val, b: bloonk.data.Val, k
 {
     let x = bloonk.data.get(a, k);
     let y = bloonk.data.get(b, k);
-    let bloonk_part1 = core_data_diff_SINGLEQUOTE_(x, y)?;
+    core_data_key_parts_SINGLEQUOTE_(a, b, k, x, y, core_data_diff_SINGLEQUOTE_(x, y)?)?
+}
+
+pub fn core_data_key_parts_SINGLEQUOTE_(a: bloonk.data.Val, b: bloonk.data.Val, k: bloonk.data.Val, x: bloonk.data.Val, y: bloonk.data.Val, parts: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    let bloonk_part1 = parts.clone();
     let only_x = bloonk.data.item(bloonk_part1, 0)?;
     let only_y = bloonk.data.item(bloonk_part1, 1)?;
     let both = bloonk.data.item(bloonk_part1, 2)?;
     let in_a = bloonk.data.contains(a, k)?;
     let in_b = bloonk.data.contains(b, k)?;
     let same = {
-        let bloonk_v14: bloonk.data.Val = bloonk.data.val(in_a);
-        if bloonk.data.is_true(bloonk_v14) {
-            let bloonk_v15: bloonk.data.Val = bloonk.data.val(in_b);
-            if bloonk.data.is_true(bloonk_v15) {
-                let bloonk_v16: bloonk.data.Val = bloonk.data.run("some?", [both])?;
-                if bloonk.data.is_true(bloonk_v16) {
-                    bloonk_v16
+        let bloonk_v15: bloonk.data.Val = bloonk.data.val(in_a);
+        if bloonk.data.is_true(bloonk_v15) {
+            let bloonk_v16: bloonk.data.Val = bloonk.data.val(in_b);
+            if bloonk.data.is_true(bloonk_v16) {
+                let bloonk_v17: bloonk.data.Val = bloonk.data.run("some?", [both])?;
+                if bloonk.data.is_true(bloonk_v17) {
+                    bloonk_v17
                 } else {
                     bloonk.data.val(((x == bloonk.data.Val.Nil) && (y == bloonk.data.Val.Nil)))
                 }
             } else {
-                bloonk_v15
+                bloonk_v16
             }
         } else {
-            bloonk_v14
+            bloonk_v15
         }
     };
     bloonk.data.Val.Vector([if (in_a && (bloonk.data.is_true(bloonk.data.run("some?", [only_x])?) || (!bloonk.data.is_true(same)))) {
@@ -587,8 +638,14 @@ pub fn core_data_as_vector_SINGLEQUOTE_(m: bloonk.data.Val) -> bloonk.data.Val
     if bloonk.data.is_true(bloonk.data.run("empty?", [m])?) {
         bloonk.data.Val.Nil
     } else {
-        bloonk.data.val([bloonk.data.get(m, i) for i in bloonk.data.items(bloonk.data.run("range", [bloonk.data.add(bloonk.data.apply([bloonk.data.core("max"), bloonk.data.val(bloonk.data.keys(m)?)])?, bloonk.data.Val.Int(1))?])?)?])
+        bloonk.data.val([bloonk.data.get(m, i) for i in bloonk.data.items(bloonk.data.run("range", [bloonk.data.add(bloonk.data.apply([bloonk.data.core("max"), bloonk.data.keys(m)?])?, bloonk.data.Val.Int(1))?])?)?])
     }
+}
+
+pub fn core_data_diff_sets_SINGLEQUOTE_(a: bloonk.data.Val, b: bloonk.data.Val) -> bloonk.data.Val
+    fails { bloonk.data.Bad }
+{
+    bloonk.data.Val.Vector([core_data_no_empty_SINGLEQUOTE_(core_set_difference_SINGLEQUOTE_(a, bloonk.data.Val.List([b.clone()]))?)?, core_data_no_empty_SINGLEQUOTE_(core_set_difference_SINGLEQUOTE_(b, bloonk.data.Val.List([a.clone()]))?)?, core_data_no_empty_SINGLEQUOTE_(core_set_intersection_SINGLEQUOTE_(a, bloonk.data.Val.List([b.clone()]))?)?])
 }
 
 pub fn core_data_diff_SINGLEQUOTE_(a: bloonk.data.Val, b: bloonk.data.Val) -> bloonk.data.Val
@@ -600,9 +657,9 @@ pub fn core_data_diff_SINGLEQUOTE_(a: bloonk.data.Val, b: bloonk.data.Val) -> bl
     } else if ((kind == bloonk.data.Val.Key("atom")) || (kind != core_data_kind_of_SINGLEQUOTE_(b)?)) {
         bloonk.data.Val.Vector([a.clone(), b.clone(), bloonk.data.Val.Nil])
     } else if (kind == bloonk.data.Val.Key("set")) {
-        bloonk.data.Val.Vector([core_data_no_empty_SINGLEQUOTE_(core_set_difference_SINGLEQUOTE_(a, bloonk.data.Val.List([b.clone()]))?)?, core_data_no_empty_SINGLEQUOTE_(core_set_difference_SINGLEQUOTE_(b, bloonk.data.Val.List([a.clone()]))?)?, core_data_no_empty_SINGLEQUOTE_(core_set_intersection_SINGLEQUOTE_(a, bloonk.data.Val.List([b.clone()]))?)?])
+        core_data_diff_sets_SINGLEQUOTE_(a, b)?
     } else if (kind == bloonk.data.Val.Key("map")) {
-        bloonk.data.apply([bloonk.data.core("list"), core_data_diff_keys_SINGLEQUOTE_(a, b, bloonk.data.run("distinct", [bloonk.data.run("concat", [bloonk.data.val(bloonk.data.keys(a)?), bloonk.data.val(bloonk.data.keys(b)?)])?])?)?])?
+        bloonk.data.apply([bloonk.data.core("list"), core_data_diff_keys_SINGLEQUOTE_(a, b, bloonk.data.run("distinct", [core_set_union_SINGLEQUOTE_(bloonk.data.Val.List([bloonk.data.apply([bloonk.data.core("list"), bloonk.data.keys(a)?])?, bloonk.data.apply([bloonk.data.core("list"), bloonk.data.keys(b)?])?]))?])?)?])?
     } else {
         bloonk.data.val([core_data_as_vector_SINGLEQUOTE_(bloonk_item0)? for bloonk_item0 in bloonk.data.items(core_data_diff_keys_SINGLEQUOTE_(bloonk.data.run("vec", [a])?, bloonk.data.run("vec", [b])?, bloonk.data.run("range", [bloonk.data.val(std.num.max(bloonk.data.count(a)?, bloonk.data.count(b)?))])?)?)?])
     }
@@ -645,7 +702,7 @@ pub fn core_pprint_table_text_SINGLEQUOTE_(ks_or_rows: bloonk.data.Val, bloonk_r
     let ks = if bloonk.data.is_true(more) {
         ks_or_rows.clone()
     } else {
-        bloonk.data.val(bloonk.data.keys(bloonk.data.run("first", [rows])?)?)
+        bloonk.data.keys(bloonk.data.run("first", [rows])?)?
     };
     let widths = [{
         let bloonk_item0 = std.u64.to_i64(std.text.char_count("${k}"));
@@ -654,11 +711,11 @@ pub fn core_pprint_table_text_SINGLEQUOTE_(ks_or_rows: bloonk.data.Val, bloonk_r
         };
         bloonk_item0
     } for k in bloonk.data.items(ks)?];
-    let cell = bloonk.data.function("bloonk.data/fn:170:14", 2, false, { move held, move args => try library_fn_20(mut held, mut args) }, [bloonk.data.val(widths)]);
-    let line = bloonk.data.function("bloonk.data/fn:171:14", 1, false, { move held, move args => try library_fn_21(mut held, mut args) }, [cell]);
+    let cell = bloonk.data.function("bloonk.data/fn:183:14", 2, false, { move held, move args => try library_fn_20(mut held, mut args) }, [bloonk.data.val(widths)]);
+    let line = bloonk.data.function("bloonk.data/fn:184:14", 1, false, { move held, move args => try library_fn_21(mut held, mut args) }, [cell]);
     let ruler = "|-${bloonk.data.apply([bloonk.data.core("str"), bloonk.data.run("interpose", [bloonk.data.Val.Text("-+-"), bloonk.data.val([bloonk.data.apply([bloonk.data.core("str"), bloonk.data.run("repeat", [bloonk.data.val(n), bloonk.data.Val.Text("-")])?])? for n in widths])])?])?}-|";
     let lines = if bloonk.data.is_lazy(rows) {
-        bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:173:15", 1, false, { move held, move args => try library_fn_22(mut held, mut args) }, [line.clone(), ks.clone()]), rows)?
+        bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:186:15", 1, false, { move held, move args => try library_fn_22(mut held, mut args) }, [line.clone(), ks.clone()]), rows)?
     } else {
         bloonk.data.val([bloonk.data.call(line, [bloonk.data.val(["${bloonk.data.get(row, k)}" for k in bloonk.data.items(ks)?])])? for row in bloonk.data.items(rows)?])
     };
@@ -897,9 +954,9 @@ pub fn library_fn_6(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<
     let out: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     let k: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     let v: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
-    let bloonk_v17: bloonk.data.Val = out;
-    bloonk.data.assoc(mut bloonk_v17, move v, move k)?;
-    bloonk_v17
+    let bloonk_v18: bloonk.data.Val = out;
+    bloonk.data.assoc(mut bloonk_v18, move v, move k)?;
+    bloonk_v18
 }
 
 pub fn library_fn_7(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
@@ -943,7 +1000,7 @@ pub fn library_fn_11(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec
 {
     let names: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let m: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
-    core_set_rename_keys_SINGLEQUOTE_(bloonk.data.run("select-keys", [m, bloonk.data.val(bloonk.data.keys(names)?)])?, names)?
+    core_set_rename_keys_SINGLEQUOTE_(bloonk.data.run("select-keys", [m, bloonk.data.keys(names)?])?, names)?
 }
 
 pub fn library_fn_12(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
@@ -958,16 +1015,18 @@ pub fn library_fn_13(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec
     fails { bloonk.data.Bad }
 {
     let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let is_before: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
-    core_walk_postwalk_SINGLEQUOTE_(f, x)?
+    core_walk_all_SINGLEQUOTE_(f, is_before, x)?
 }
 
 pub fn library_fn_14(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
     fails { bloonk.data.Bad }
 {
     let f: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
+    let is_before: bloonk.data.Val = bloonk.data.next_of(mut bloonk_held);
     let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
-    core_walk_prewalk_SINGLEQUOTE_(f, x)?
+    core_walk_all_SINGLEQUOTE_(f, is_before, x)?
 }
 
 pub fn library_fn_15(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec<bloonk.data.Val>) -> bloonk.data.Val
@@ -977,16 +1036,16 @@ pub fn library_fn_15(mut bloonk_held: Vec<bloonk.data.Val>, mut bloonk_args: Vec
     let x: bloonk.data.Val = bloonk.data.next_of(mut bloonk_args);
     if bloonk.data.is_true(bloonk.data.run("map?", [x])?) {
         bloonk.data.run("into", [bloonk.data.table([]), bloonk.data.made(if bloonk.data.is_lazy(x) {
-            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:97:49", 1, false, { move held, move args => try library_fn_23(mut held, mut args) }, [f]), x)?
+            bloonk.data.map_later(bloonk.data.function("bloonk.data/fn:105:49", 1, false, { move held, move args => try library_fn_23(mut held, mut args) }, [f]), x)?
         } else {
             bloonk.data.val([{
-                let bloonk_v18: bloonk.data.Val = {
+                let bloonk_v19: bloonk.data.Val = {
                     let bloonk_part2 = bloonk_part1.clone();
                     let k = bloonk.data.item(bloonk_part2, 0)?;
                     let v = bloonk.data.item(bloonk_part2, 1)?;
                     bloonk.data.Val.Vector([bloonk.data.call(f, [k])?, v])
                 };
-                bloonk_v18
+                bloonk_v19
             } for bloonk_part1 in bloonk.data.items(x)?])
         })])?
     } else {

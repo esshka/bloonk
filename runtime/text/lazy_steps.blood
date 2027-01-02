@@ -9,38 +9,104 @@ priv const MOST_STEPPED: u64 = 100_000
 /// The code in `core/functions.bloonk` that makes each sequence in a value whole. A program without it has no such sequences.
 priv const WHOLE: str = "whole'"
 
-/// These look into each part of their values.
-priv fn looks_inside(name: str) -> bool {
+/// The name for the call of a map or a set.
+priv const CALLED: str = "called"
+
+/// True when `name` compares or shows a part of `args[i]` that is a sequence of a machine. The runtime cannot do this.
+priv fn needs_whole(name: str, args: Vec<Val>, i: u64) -> bool {
     match name {
-        "=" | "not=" | "str" | "pr-str" | "same" | "println" | "shown" | "pprint_text" | "list_of" | "vector_of" | "map_of" | "set_of" | "flatten" => true,
+        "=" | "not=" | "str" | "pr-str" | "same" | "println" | "shown" | "pprint_text" | "list_of" | "vector_of" | "map_of" | "set_of" | "flatten"
+        | "ex-info" | "format" | "clojure.string/join" => return has_lazy_part(args[i]),
+        _ => (),
+    }
+    // The items come first, and then what is in them.
+    if lacks(name, args, i) > 0 { return false }
+    match name {
+        "set" | "hash-set" | "distinct" | "frequencies" => has_lazy_part(args[i]),
+        "called" | "zipmap" | "grouped'" | "same_number" => i == 0 && has_lazy_part(args[i]),
+        "get" | "contains?" | "find" | "get-in" | "assoc-in" | "select-keys" | "replace" => i == 1 && has_lazy_part(args[i]),
+        "method_number" => (i == 1 || i == 2 || i == 5) && has_lazy_part(args[i]),
+        "dissoc" | "disj" => i > 0 && has_lazy_part(args[i]),
+        "assoc" => i % 2 == 1 && has_lazy_part(args[i]),
+        "hash-map" => i % 2 == 0 && has_lazy_part(args[i]),
+        "conj" => i > 0 && is_lazy_in(args[0], args[i]),
+        // After `nil`, the first map or set comes later.
+        "merge" => i > 0 && (is_lazy_in(args[0], args[i]) || args[0] is .Nil && !(args[i] is .Map(_) | .Record(_)) && has_lazy_part(args[i])),
+        "into" => i == 1 && match args[1] {
+            .List(xs) | .Vector(xs) => xs.any({ x => is_lazy_in(args[0], x) }),
+            .Set(xs) => xs.keys_view().any({ x => is_lazy_in(args[0], x) }),
+            // Its entries are the new items.
+            .Map(_) | .Record(_) => is_lazy_in(args[0], args[1]),
+            _ => false,
+        },
         _ => false,
     }
 }
 
-priv fn has_lazy_part(v: Val) -> bool {
-    match v {
-        .Lazy(l) => is_for_machine(l),
-        .List(xs) | .Vector(xs) => xs.any({ x => has_lazy_part(x) }),
-        .Set(xs) => xs.items_view().any({ x => has_lazy_part(x) }),
-        .Map(m) => m.keys_view().any({ x => has_lazy_part(x) }) || m.values_view().any({ x => has_lazy_part(x) }),
-        .Record(r) | .Reified(r) => r.view().fields.values_view().any({ x => has_lazy_part(x) }),
+/// True when `x` as a new item of `to` has a lazy part that must be compared. In a map, that is only the key.
+priv fn is_lazy_in(to: Val, x: Val) -> bool {
+    match to {
+        .Set(_) => has_lazy_part(x),
+        .Map(_) | .Record(_) => x is .Vector(pair) && pair.len() == 2 && has_lazy_part(pair[0]),
         _ => false,
     }
+}
+
+/// `v` from the program around a sandbox, with a list for each lazy sequence of that program. Its code counts no steps, and it
+/// cannot call a function of the sandbox.
+pub fn without_lazy(move v: Val) -> Val fails { Bad } { if has_lazy_part(v, false) { listed(v, 0)? } else { move v } }
+
+priv fn listed(v: Val, depth: u64) -> Val fails { Bad } {
+    if depth > DEEPEST_DATA { fail bad(TOO_DEEP) }
+    match v {
+        .Lazy(l) => {
+            if is_for_machine(l) { return v.clone() }
+            if l.is_endless { fail bad(NO_END) }
+            let all = grow(l.clone(), MOST_DATA + 1)?
+            if all is .Lazy(_) { fail too_long(MOST_DATA) }
+            listed(all, depth)?
+        },
+        .List(xs) => .List([listed(x, depth + 1)? for x in xs]),
+        .Vector(xs) => .Vector([listed(x, depth + 1)? for x in xs]),
+        .Set(xs) => set_from([listed(x, depth + 1)? for x in xs.keys_view()]),
+        .Map(m) => listed_map(m, depth)?,
+        .Record(r) | .Reified(r) => record_of_table(r.view().name, listed_map(r.view().fields, depth)?),
+        _ => v.clone(),
+    }
+}
+
+priv fn listed_map(m: Dict<Val>, depth: u64) -> Val fails { Bad } {
+    let all: Vec<Val> = []
+    for i in 0..m.len() {
+        all.push(listed(m.keys[i], depth + 1)?)
+        all.push(listed(m.values[i], depth + 1)?)
+    }
+    table(all)
 }
 
 /// How many more items `args[i]` needs, or 0.
 priv fn lacks(name: str, args: Vec<Val>, i: u64) -> u64 {
     let .Lazy(l) = args[i] else { return 0 }
     if !is_for_machine(l) { return 0 }
-    let n = wants(name, lent(args), i)
+    let n = wants_of(name, args, i)
     if n > l.ready.len() { n } else { 0 }
+}
+
+/// `wants` with only the values that it looks at: a list of all of them for each one would be slow.
+priv fn wants_of(name: str, args: Vec<Val>, i: u64) -> u64 {
+    let first: Vec<view Val> = []
+    for k in 0..std.num.min(args.len(), 2) {
+        let x: view Val = args[k]
+        first.push(x)
+    }
+    wants(name, first, args.len(), i)
 }
 
 /// Starts the work that `f` needs before it runs with `args`. False when it can run now. `f` is a function, or the name of one
 /// of `call_plain` as a symbol.
 priv fn prepare(codes: Vec<Code>, mut t: Thread, name: str, f: Val, args: Vec<Val>) -> bool {
     let is_ready = true
-    for i in 0..args.len() { if looks_inside(name) && has_lazy_part(args[i]) || !looks_inside(name) && lacks(name, args, i) > 0 { is_ready = false } }
+    for i in 0..args.len() { if needs_whole(name, args, i) || lacks(name, args, i) > 0 { is_ready = false } }
     if is_ready { return false }
     let c = no_call(.Grow)
     c.f = f.clone()
@@ -67,7 +133,6 @@ priv fn step_grow(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64) fails
         if !go_on_lazy(mut l, move made, mut t.calls[k].out)? {
             t.calls[k].items.insert(i, .List(t.calls[k].out.clone())) ?? ()
             t.calls[k].out = []
-            t.calls[k].at = i + 1
             return
         }
         t.calls[k].items.insert(i, .Lazy(move l)) ?? ()
@@ -75,16 +140,21 @@ priv fn step_grow(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64) fails
     if i >= t.calls[k].items.len() {
         let c = t.calls.pop() ?? no_call(.Grow)
         if c.f is .Sym(plain) { return step_plain(codes, mut m, mut t, plain, c.items.clone())? }
-        return if looks_inside(name) { give_call(mut t, name, c.f, c.items.clone())? } else { begin_call(codes, mut t, c.f, c.items.clone())? }
+        // What is still lazy has no end, and the runtime knows that.
+        let is_open = false
+        for j in 0..c.items.len() { is_open = is_open || needs_whole(name, c.items, j) }
+        return if is_open { give_call(mut t, name, c.f, c.items.clone())? } else { begin_call(codes, mut t, c.f, c.items.clone())? }
     }
-    if looks_inside(name) {
-        if !has_lazy_part(t.calls[k].items[i]) {
+    if needs_whole(name, t.calls[k].items, i) {
+        let whole = helper_code(codes, if name == "ex-info" { "whole-data'" } else { WHOLE })
+        // Then this sequence comes from another sandbox. Only one with no end can do that.
+        if whole is .Nil {
             t.calls[k].at = i + 1
             return
         }
         t.calls[k].code = 2
         let v = t.calls[k].items[i].clone()
-        return begin_call(codes, mut t, find_core(codes, WHOLE), [v])?
+        return begin_call(codes, mut t, whole, [v])?
     }
     if !(t.calls[k].items[i] is .Lazy(_)) {
         t.calls[k].at = i + 1
@@ -100,14 +170,15 @@ priv fn step_grow(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64) fails
     let is_endless = l.is_endless
     let f = l.code.clone()
     t.calls[k].items.insert(i, .Lazy(move l)) ?? ()
-    let n = wants(name, lent(t.calls[k].items), i)
+    let n = wants_of(name, t.calls[k].items, i)
     let have = t.calls[k].out.len()
     if n == ALL_ITEMS && is_endless && !is_known { fail bad(NO_END) }
     if n == ALL_ITEMS && have > MOST_STEPPED { fail too_long(MOST_STEPPED) }
     if have >= n || is_known {
         let ready = t.calls[k].out.clone()
         t.calls[k].out = []
-        t.calls[k].items[i] = put_before(move ready, t.calls[k].items[i])
+        let rest = t.calls[k].items.remove(i) ?? .Nil
+        t.calls[k].items.insert(i, put_before(move ready, move rest)) ?? ()
         t.calls[k].at = i + 1
         return
     }
@@ -115,11 +186,11 @@ priv fn step_grow(codes: Vec<Code>, mut m: Machine, mut t: Thread, k: u64) fails
     begin_call(codes, mut t, .Fn(f), [])?
 }
 
-priv fn grown_name(f: Val) -> str { match f { .Fn(it) => it.name.clone(), .Sym(name) => name.clone(), _ => "" } }
+priv fn grown_name(f: Val) -> str { match f { .Fn(it) => it.name.clone(), .Sym(name) => name.clone(), .Map(_) | .Set(_) => CALLED.clone(), _ => "" } }
 
 /// Calls `f` for a value that leaves the machine, so each sequence in it must be whole.
 priv fn begin_whole(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>) fails { Bad } {
-    let whole = find_core(codes, WHOLE)
+    let whole = helper_code(codes, WHOLE)
     if whole is .Fn(_) {
         let c = no_call(.Comp)
         c.items = [move whole]

@@ -13,10 +13,15 @@ priv struct Expander {
     known: Map<str, Form>
     /// The calls that the program must run next.
     asks: Vec<Form>
-    /// How many letters all calls of macros can still have, for code that nobody trusts. `.None` is no limit.
+    /// How many letters all calls of macros and what they make can still have, for code that nobody trusts. `.None` is no limit.
     left: Option<u64>
     /// What the `ns` form of the file says.
     aliases: Vec<Alias>
+    /// The macros of other files with a name from `:refer`, and the ones of them that are a local here.
+    referred: Vec<str>
+    hidden: Vec<str>
+    /// How many forms are around this one.
+    deep: u64
 }
 
 /// Many parts in one call can become as many forms inside of each other, and these could overflow the stack.
@@ -30,7 +35,8 @@ pub struct Expanded {
 /// Expands the forms of a file. The result is complete when `asks` is empty.
 pub fn expand_all(forms: Vec<Form>, names: Vec<str>, known: Map<str, Form>, limit: Option<u64> = .None) -> Expanded fails { Error } {
     let aliases = if !forms.is_empty() && head_name(forms[0]) == "ns" { read_head(forms)?.aliases } else { [] }
-    let x = Expander { core: bloonk.core.bloonk_table(), names: names.clone(), known: known.clone(), asks: [], left: limit, aliases: move aliases }
+    let others = [a.name.clone() for a in aliases if a.is_name && names.contains(a.name)]
+    let x = Expander { core: bloonk.core.bloonk_table(), names: names.clone(), known: known.clone(), asks: [], left: limit, aliases: move aliases, referred: move others, hidden: [], deep: 0 }
     let out: Vec<Form> = []
     for f in forms {
         // As the last form of a file, for a REPL.
@@ -51,24 +57,38 @@ priv fn push_top(mut out: Vec<Form>, f: Form) {
 
 /// Expands only the macros of `core/macros.bloonk`.
 pub fn expand(f: Form) -> Form fails { Error } {
-    let x = Expander { core: bloonk.core.bloonk_table(), names: [], known: Map.new(), asks: [], left: .None, aliases: [] }
+    let x = Expander { core: bloonk.core.bloonk_table(), names: [], known: Map.new(), asks: [], left: .None, aliases: [], referred: [], hidden: [], deep: 0 }
     expand_form(mut x, f, 0)?
 }
 
-/// The outer call comes first, because it decides what its arguments mean.
 priv fn expand_form(mut x: Expander, f: Form, depth: u64) -> Form fails { Error } {
+    x.deep += 1
+    // The reader looked only at the text of each macro alone. A macro and the form that it makes both count here.
+    if x.deep > 2 * MOST_DEEP { fail problem(f.at, TOO_DEEP) }
+    let out = expand_one(mut x, f, depth)?
+    x.deep -= 1
+    out
+}
+
+/// The outer call comes first, because it decides what its arguments mean.
+priv fn expand_one(mut x: Expander, f: Form, depth: u64) -> Form fails { Error } {
     let name = head_name(f)
     if is_quoted(f) { return f.clone() }
+    if x.hidden.contains(name) { fail problem(f.at, "`${name}` is a macro of another file, and a local here: use a different name for the local") }
     let made: Option<Form> = if x.names.contains(name) {
         let found = x.known.get_cloned(form_text(f))
         if found is .None { x.asks.push(f.clone()) }
         found
     } else if !name.is_empty() && !name.ends_with("'") && bloonk.data.get(x.core, .Text(name.clone())) is .Fn(_) {
         check_size(mut x, f)?
-        .Some(expand_core(x.core, f)?)
+        let new = expand_core(x.core, f)?
+        spend(mut x, f, form_text(new).len())?
+        .Some(new)
     } else if !library_macro(x.aliases, name).is_empty() {
         check_size(mut x, f)?
-        library_call(x.core, x.aliases, f)?
+        let new = library_call(x.core, x.aliases, f)?
+        if new is .Some(made) { spend(mut x, f, form_text(made).len())? }
+        new
     } else {
         .None
     }
@@ -76,23 +96,70 @@ priv fn expand_form(mut x: Expander, f: Form, depth: u64) -> Form fails { Error 
         if depth > MAX_NESTED { fail problem(f.at, "the macro `${name}` never ends: it makes itself again and again") }
         return expand_form(mut x, new, depth + 1)?
     }
+    if x.names.contains(name) && f.kind is .List(items) {
+        // Its macro did not run yet, so nobody knows if a name in it is a local.
+        let (referred, hidden) = (std.mem.replace(mut x.referred, []), std.mem.replace(mut x.hidden, []))
+        let out = [expand_form(mut x, i, depth)? for i in items]
+        x.referred = referred
+        x.hidden = hidden
+        return list(f.at, out)
+    }
     match f.kind {
-        .List(items) => Form { at: f.at, kind: .List([expand_form(mut x, i, depth)? for i in items]) },
-        .Vector(items) => Form { at: f.at, kind: .Vector([expand_form(mut x, i, depth)? for i in items]) },
+        .List(items) => Form { at: f.at, kind: .List(expand_scope(mut x, items, name == "match", 0, depth)?) },
+        // In `[a (f a)]`, the name counts after its value.
+        .Vector(items) => Form { at: f.at, kind: .Vector(expand_scope(mut x, items, false, 1, depth)?) },
         .Map(items) => Form { at: f.at, kind: .Map([expand_form(mut x, i, depth)? for i in items]) },
         .Set(items) => Form { at: f.at, kind: .Set([expand_form(mut x, i, depth)? for i in items]) },
         _ => f.clone(),
     }
 }
 
+/// Expands `items`. A local is in the code after it, and with `later`, after the next item too.
+priv fn expand_scope(mut x: Expander, items: Vec<Form>, is_match: bool, later: u64, depth: u64) -> Vec<Form> fails { Error } {
+    if x.referred.is_empty() { return [expand_form(mut x, i, depth)? for i in items] }
+    let before = x.hidden.clone()
+    let out: Vec<Form> = []
+    for i in 0..items.len() {
+        out.push(expand_form(mut x, items[i], depth)?)
+        if i >= later { note_hidden(mut x, items[i - later], is_match) }
+        // A pattern has names only for its own code.
+        if is_match && i % 2 == 1 { x.hidden = before.clone() }
+    }
+    x.hidden = before
+    out
+}
+
+/// A macro cannot be a value, so its name in the place of one is a local. A list has names of its own, but not in a `match`.
+priv fn note_hidden(mut x: Expander, f: Form, is_match: bool) {
+    match f.kind {
+        .Sym(name) => if x.referred.contains(name) { x.hidden.push(name.clone()) },
+        .Vector(items) | .Map(items) | .Set(items) => { for i in items { note_hidden(mut x, i, is_match) } },
+        .List(items) if is_match && !is_quoted(f) => { for i in 1..items.len() { note_hidden(mut x, items[i], is_match) } },
+        _ => (),
+    }
+}
+
 priv fn check_size(mut x: Expander, f: Form) fails { Error } {
     let .Some(left) = x.left else { return }
     let .List(items) = f.kind else { return }
-    // The function of a `condp` comes again for each of its tests.
-    let again = if items.len() > 1 && items[0].kind is .Sym(name) && name == "condp" { form_text(items[1]).len() * items.len() / 2 } else { 0 }
-    let size = form_text(f).len() + again
-    if items.len() > MAX_PARTS || items.any({ i => i.kind is .Vector(xs) && xs.len() > MAX_PARTS }) { fail problem(f.at, "this `${head_name(f)}` has more than ${MAX_PARTS} parts, which is too many for a sandbox") }
-    if size > left { fail problem(f.at, "this code has too many macros for a sandbox") }
+    let size = form_text(f).len()
+    // These two write one of their parts again for each step.
+    let copied = match head_name(f) { "as->" if items.len() > 2 => form_text(items[2]).len(), "condp" if items.len() > 1 => form_text(items[1]).len(), _ => 0 }
+    for i in 0..items.len() {
+        let n = if i == 0 { items.len() } else if items[i].kind is .Vector(xs) { xs.len() } else { 0 }
+        // The reader refuses what these two make from more parts, but only after much work.
+        let most: u64 = if i < 2 && (head_name(f) == "for" || head_name(f) == "condp") { 240 } else { MAX_PARTS }
+        if n > most { fail problem(f.at, "this `${head_name(f)}` has more than ${most} parts, which is too many for a sandbox") }
+    }
+    if size + copied * items.len() > left { fail problem(f.at, TOO_MANY) }
+    spend(mut x, f, size)?
+}
+
+priv const TOO_MANY: str = "this code has too many macros for a sandbox"
+
+priv fn spend(mut x: Expander, f: Form, size: u64) fails { Error } {
+    let .Some(left) = x.left else { return }
+    if size > left { fail problem(f.at, TOO_MANY) }
     x.left = .Some(left - size)
 }
 
@@ -191,10 +258,13 @@ priv fn texts(items: Vec<Form>) -> str { std.text.join([form_text(x) for x in it
 /// `255` for `0xFF`, which EDN does not have. A number that is too big stays as it is.
 priv fn decimal(s: str) -> str {
     let at = s.find("0x") ?? s.len()
-    if at == s.len() || s.len() - at > 17 { return s.clone() }
+    if at == s.len() { return s.clone() }
+    let from = at + 2
+    while from < s.len() && s.byte(from) == '0' { from += 1 }
+    if s.len() - from > 16 { return s.clone() }
     let n: u64 = 0
-    for i in at + 2..s.len() { n = n * 16 + (hex_value(s.byte(i)) ?? 0).to_u64() }
-    if n > std.i64.MAX.to_u64() { s.clone() } else { "${s[..at]}${n}" }
+    for i in from..s.len() { n = n * 16 + (hex_value(s.byte(i)) ?? 0).to_u64() }
+    if n > std.i64.MAX.to_u64() + if s.starts_with("-") { 1 } else { 0 } { s.clone() } else { "${s[..at]}${n}" }
 }
 
 priv fn sym(at: Pos, name: str) -> Form { Form { at, kind: .Sym(name.clone()) } }
@@ -237,7 +307,8 @@ priv fn note_names(f: Form, mut out: Vec<str>) {
     match f.kind {
         .Sym(name) => {
             // `Shape/Circle` uses `Shape`.
-            let first = name[..name.find("/") ?? name.len()]
+            let own = without_home(name)
+            let first = own[..own.find("/") ?? own.len()]
             if !out.contains(first) { out.push(first.clone()) }
         },
         .List(items) | .Vector(items) | .Map(items) | .Set(items) => { for x in items { note_names(x, mut out) } },

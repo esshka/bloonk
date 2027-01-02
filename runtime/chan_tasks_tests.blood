@@ -1,0 +1,183 @@
+/// Tests for the functions with channels and their tasks. They move the hub by hand, and job 1 is the first function.
+namespace bloonk.data
+
+priv fn new_frame(mut h: Hub, has_go: bool) -> u64 {
+    h.clock = .Some(0)
+    add_frame(mut h, 1, has_go)
+}
+
+/// A task that runs as job `job`.
+priv fn running(mut h: Hub, me: u64, job: u64, has_work: bool, chans: Vec<u64>) -> u64 {
+    let id = add_task(mut h, me, true, has_work, chans)
+    assert begin_task(mut h, id, job)
+    id
+}
+
+test "a channel that is closed and empty is forgotten" {
+    let h = new_hub(1)
+    let me = new_frame(mut h, false)
+    let c = add_cell(mut h, me, 1, .Waits, .None)
+    assert (try queue(mut h, c, .Int(1))) == .Ok(true) && (try queue(mut h, c, .Int(2))) == .Ok(true)
+    close_cell(mut h, c)
+    assert try_op(mut h, .Take(c)) == .Some(.Some(.Int(1))) && h.cells.contains(c)
+    assert try_op(mut h, .Take(c)) == .Some(.Some(.Int(2))) && !h.cells.contains(c)
+    assert try_op(mut h, .Take(c)) == .Some(.None) && (try queue(mut h, c, .Int(3))) == .Ok(false)
+    let late = add_timer(mut h, me, 9)
+    let soon = add_timer(mut h, me, 5)
+    let never = add_timer(mut h, me, std.i64.MAX)
+    h.clock = .Some(5_000_000)
+    close_ended(mut h)
+    assert !h.cells.contains(soon) && h.cells.contains(late) && h.cells.contains(never) && h.timers.len() == 2
+    drop_hub(move h)
+}
+
+test "a random start gives each channel its turn, also with other numbers between" {
+    let h = new_hub(1)
+    for step in 1u64..40u64 {
+        for n in 2u64..7u64 {
+            let found = [0u64 for _ in 0..n]
+            for _ in 0..n * 100 {
+                h.made += step
+                found[turn_of(mut h, n)] += 1
+            }
+            assert found.all({ x => x > 40 })
+        }
+    }
+    drop_hub(move h)
+}
+
+test "a failure goes away only with its own channel" {
+    let h = new_hub(1)
+    let me = new_frame(mut h, true)
+    let a = running(mut h, me, 2, false, [])
+    let b = running(mut h, me, 3, false, [])
+    end_task(mut h, a, .Err(bad("same")))
+    end_task(mut h, b, .Err(bad("same")))
+    assert take_failure(mut h, .Take(b - 1), false) is .Some(_) && h.frames.lookup(me) is .Some(f) && f.lost.len() == 1 && f.lost[0].from == .Some(a - 1)
+    assert take_failure(mut h, .Take(a - 1), false) is .Some(_) && h.frames.lookup(me) is .Some(g) && g.lost.is_empty() && h.cells.is_empty()
+    drop_hub(move h)
+}
+
+test "a function at its end does not wait for the tasks of others" {
+    let h = new_hub(1)
+    let _ = running(mut h, new_frame(mut h, true), 2, false, [])
+    let me = new_frame(mut h, true)
+    let c = add_cell(mut h, me, 0, .Waits, .None)
+    let _ = running(mut h, me, 3, true, [c])
+    let _ = add_wait(mut h, 1, [.Join(me)], .None, .None)
+    let taker = add_wait(mut h, 3, [.Take(c)], .None, .None)
+    assert h.answers.shift_remove(taker) is .Some(.Stopped)
+    // With a `mult` from outside, a value can still come.
+    h.mults.insert(1, Mult { taps: [Tap { id: c, topic: .Nil, closes: true }], open: [], held: .None, is_over: false, job: 2, has_work: true })
+    let again = add_wait(mut h, 3, [.Take(c)], .None, .None)
+    assert !h.answers.contains(again)
+    drop_hub(move h)
+}
+
+test "who puts a value for steps with work has work too" {
+    let h = new_hub(1)
+    let me = new_frame(mut h, true)
+    let c = add_cell(mut h, me, 1, .Waits, .None)
+    assert open_flow(mut h, c)
+    let steps = running(mut h, me, 2, true, [c])
+    assert steps_work(h, c) && h.cells.lookup(c) is .Some(cell) && cell.steps == .Some(steps)
+    let id = add_task(mut h, me, false, false, [c])
+    assert begin_task(mut h, id, 3) && has_work(h, me)
+    // But one that waits for what the steps make would hold its function for ever.
+    let ended = add_wait(mut h, 1, [.Join(me)], .None, .None)
+    let _ = add_wait(mut h, 2, [.Work(c)], .None, .None)
+    assert !h.answers.contains(ended)
+    let _ = add_wait(mut h, 3, [.Take(c)], .Some(9), .None)
+    assert h.answers.contains(ended) && !has_work(h, me)
+    drop_hub(move h)
+}
+
+test "a `mult` with a tap that has work holds its function, also before its first turn" {
+    let h = new_hub(1)
+    let me = new_frame(mut h, true)
+    let from = add_cell(mut h, me, 0, .Waits, .None)
+    let m = add_mult(mut h, me)
+    let giver = add_task(mut h, me, false, false, [m, from])
+    let c = add_cell(mut h, me, 1, .Waits, .None)
+    assert open_flow(mut h, c)
+    let _ = running(mut h, me, 3, true, [c])
+    let _ = add_wait(mut h, 3, [.Work(c)], .None, .None)
+    assert tap_cell(mut h, m, .Nil, c, true)
+    let ended = add_wait(mut h, 1, [.Join(me)], .None, .None)
+    assert begin_task(mut h, giver, 2) && has_work(h, me) && !h.answers.contains(ended)
+    drop_hub(move h)
+}
+
+test "the end of a function stops its own tasks and forgets its own channels" {
+    let h = new_hub(1)
+    let me = new_frame(mut h, true)
+    let c = add_cell(mut h, me, 0, .Waits, .None)
+    let _ = running(mut h, me, 2, false, [])
+    let _ = running(mut h, me, 9, false, [])
+    let inner = add_frame(mut h, 2, true)
+    let d = add_cell(mut h, inner, 0, .Waits, .None)
+    let _ = running(mut h, inner, 3, true, [d])
+    let ended = add_wait(mut h, 2, [.Join(inner)], .None, .None)
+    let taker = add_wait(mut h, 3, [.Take(d)], .None, .None)
+    assert h.answers.shift_remove(taker) is .Some(.Stopped) && !h.answers.contains(ended)
+    drop_frame(mut h, inner)
+    assert h.cells.contains(c) && !h.cells.contains(d)
+    drop_hub(move h)
+}
+
+test "the timers of a function that has ended go away" {
+    let h = new_hub(1)
+    for i in 0u64..500u64 {
+        let me = new_frame(mut h, false)
+        let _ = add_timer(mut h, me, if i % 2 == 0 { 9000 } else { 5000 })
+        drop_frame(mut h, me)
+    }
+    assert h.timers.len() < 80 && [h.timers[i].0 >= h.timers[i - 1].0 for i in 1..h.timers.len()].all({ x => x })
+    drop_hub(move h)
+}
+
+test "a function with a go keeps the threads for its first task" {
+    let h = new_hub(1)
+    let before = threads(h)
+    let _ = new_frame(mut h, false)
+    assert threads(h) == before
+    let me = new_frame(mut h, true)
+    assert threads(h) == before + 2 && has_thread(h, me, before)
+    let _ = running(mut h, me, 2, false, [])
+    assert threads(h) == before + 2 && !has_thread(h, me, before)
+    let waits = add_wait(mut h, 5, [.Room(me, before)], .None, .None)
+    drop_frame(mut h, me)
+    assert !h.answers.contains(waits) && h.tasks.len() == 2
+    drop_hub(move h)
+}
+
+test "a go gets the thread that another function keeps when all wait" {
+    let h = new_hub(1)
+    let me = new_frame(mut h, true)
+    let c = add_cell(mut h, me, 0, .Waits, .None)
+    let _ = running(mut h, me, 2, false, [])
+    let other = add_frame(mut h, 2, true)
+    let most = threads(h) - 1
+    let taker = add_wait(mut h, 2, [.Take(c)], .None, .None)
+    let waits = add_wait(mut h, 1, [.Room(me, most)], .None, .None)
+    assert h.answers.shift_remove(waits) is .Some(.Done(_, _)) && !h.answers.contains(taker)
+    assert has_thread(h, me, most) && !is_kept(h, other)
+    let _ = running(mut h, me, 3, false, [])
+    let _ = add_wait(mut h, 3, [.Take(c)], .None, .None)
+    let late = add_wait(mut h, 1, [.Room(me, most)], .None, .None)
+    assert h.answers.shift_remove(late) is .Some(.Failed(_))
+    drop_hub(move h)
+}
+
+// The threads can belong to slow tasks of other hubs, see also `test/channels.bloonk`.
+test "a go with no thread fails when all others wait for it" {
+    let h = new_hub(1)
+    let me = new_frame(mut h, true)
+    let id = add_task(mut h, me, true, false, [])
+    give_up(mut h)
+    assert h.tasks.contains(id)
+    let waits = add_wait(mut h, 1, [.Take(id - 1)], .None, .None)
+    give_up(mut h)
+    assert h.answers.shift_remove(waits) is .Some(.Failed(e)) && e.message.contains("no thread is free") && !begin_task(mut h, id, 7)
+    drop_hub(move h)
+}

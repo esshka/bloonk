@@ -32,6 +32,12 @@
 (defn grow [m n] (if (< n 1) m (grow (assoc m n (count m)) (dec n))))
 (defn owner [{:keys [name] :as all} t] (assoc all :label (str name t)))
 
+(deftest a-list-in-a-map-pattern
+  (let [r (ref '(:name "a"))]
+    (dosync (alter r owner "!"))
+    (is (= @r {:name "a" :label "a!"}))
+    (is (= (dosync (let [{:keys [name]} @r] name)) "a"))))
+
 (deftest functions-of-the-user
   (let [r (ref {:name "a" :items [1 2]}) t (ref 5)]
     (dosync (alter r grow 3) (alter r owner "!"))
@@ -56,6 +62,76 @@
     ; The next transaction does not wait for one that failed.
     (dosync (bump r))
     (is (= @r 13))))
+
+; The arguments come before the old value is read, and the ref is chosen one time.
+(defn add-item [m id item] (assoc m :items (assoc (:items m) id item)))
+(defn next-id [db :- Ref] (:next (alter db update :next inc)))
+(deftest arguments-that-change-the-ref
+  (let [db (ref {:next 0 :items {}}) a (ref {:n 0}) b (ref {:n 100}) turn (ref 0)]
+    (dosync (alter db add-item (next-id db) "a") (alter db add-item (next-id db) "b"))
+    (is (= @db {:next 2 :items {1 "a" 2 "b"}}))
+    (dosync (alter (if (even? (alter turn inc)) a b) add-item 1 7))
+    (is (= [@a @b @turn] [{:n 0} {:n 100 :items {1 7}} 1]))
+    (dosync
+      (is (= (get @a (do (alter a assoc :b 5) :b)) nil))
+      (is (= (contains? @a (do (alter a assoc :c 5) :c)) false))
+      (is (= (get-in @a (do (alter a assoc :d 5) [:d])) nil))
+      (is (= (get @a :e (do (alter a assoc :e 5) :none)) :none)))
+    (is (= @a {:n 0 :b 5 :c 5 :d 5 :e 5}))))
+
+; The refs of a function end with it, and the ones of the caller stay.
+(defn own-refs [r :- Ref x]
+  (let [t (ref x) u (ref [x])] (dosync (alter t inc) (alter u conj @t) (alter r + 1)) (count @u)))
+(defn own-refs-fail [r :- Ref x]
+  (let [t (ref x)] (dosync (alter t inc) (alter r + 1) (let [u (ref [1 2])] (alter u conj 1) (throw (ex-info "no" {}))))))
+(defn in-tasks [n]
+  {:needs [std.tasks.Tasks]}
+  (let [r (ref 0) other (ref {:a [1 2 3]})]
+    (pmap (fn [i] (do (own-refs r i) (try (own-refs-fail r i) (catch Exception _ nil)) (own-refs r i) nil)) (range n))
+    [@r @other]))
+(deftest refs-of-a-function
+  (let [r (ref 0) z (ref :z)]
+    (dosync (own-refs r 1) (try (own-refs-fail r 3) (catch Exception _ nil)) (own-refs r 3))
+    (is (= [@r @z] [3 :z]))
+    (is (= (in-tasks 200) [400 {:a [1 2 3]}]))))
+
+; An `alter` in the function of another one, and a transaction with many values.
+(defn with-other [m o :- Ref] (dotimes [i 3000] (alter o assoc (mod i 10) i)) (assoc m :n (count @o)))
+(deftest a-long-transaction
+  (let [r (ref {:big (vec (range 100))}) o (ref {})]
+    (dosync (alter r with-other o) (alter r assoc :k (count (:big @r))))
+    (is (= [(:n @r) (:k @r) (last (:big @r)) (get @o 9)] [10 100 99 2999]))
+    (is (= (try (dosync (dotimes [i 5000] (alter o assoc i i) (ref-set r [i])) (throw (ex-info "x" {}))) (catch Exception _ :no)) :no))
+    (is (= [(count @o) (get @o 9) (:n @r)] [10 2999 10]))))
+
+; A local can hide a ref, and a layer can have a `dosync` of its own.
+(defn hidden [r :- Ref s :- Ref] (let [r 1] (dosync (alter s + r)) @s))
+(defn hidden-go [r :- Ref s :- Ref] {:needs [std.tasks.Tasks]} (let [r 5 done (chan 1)] (go (>! done (dosync (alter s + r)))) (<! done)))
+(defservice Steps (step [b :- Ref]) (pay []) (start-tasks [b :- Ref]))
+(deflayer Own :- Steps {:needs [std.tasks.Tasks]}
+  (step [b] (let [t (ref 100)] (dosync (alter t inc) (alter b + @t))))
+  (pay [] nil)
+  (start-tasks [b] (pmap (fn [_] (dosync (alter b inc)) nil) (range 4)) nil))
+(defservice Waits (wait-for [r :- Ref]))
+(deflayer FromChan [c :- Chan] :- Waits (wait-for [r] (if (<! c) @r nil)))
+(deflayer Around [r :- Ref] :- Steps {:needs [Steps]} (pay [] (dosync (alter r inc))) ..)
+(deftest hidden-refs-and-layers
+  (let [r (ref 1) s (ref 2)]
+    (is (= [(hidden r s) (hidden-go r s)] [3 8]))
+    (provide [Own]
+      (is (= (Steps/step r) 102))
+      (Steps/start-tasks r)
+      (is (= @r 106))
+      ; A task would wait for the end of the `dosync`, and the `dosync` for the task.
+      (is (= (try (dosync (alter r inc) (Steps/start-tasks r)) (catch Exception e (ex-message e))) "a `dosync` cannot start tasks or wait for a channel, because a task can wait for the `dosync`: do this before or after it"))
+      (is (= @r 106)))
+    (let [c (chan 2)]
+      (>! c 1)
+      (>! c 2)
+      (provide [(FromChan c)]
+        (is (= (Waits/wait-for r) 106))
+        (is (= (try (dosync (alter r inc) (Waits/wait-for r)) (catch Exception e (ex-message e))) "a `dosync` cannot start tasks or wait for a channel, because a task can wait for the `dosync`: do this before or after it"))
+        (is (= [(<! c) @r] [2 106]))))))
 
 (defn with-go [n]
   {:needs [std.tasks.Tasks]}

@@ -7,10 +7,12 @@ priv fn needs_type(n: Node) -> bool {
     match n.expr {
         .Vector(_) | .Tasks { .. } => true,
         .Call { target, args } if is_option(target, "Some") => args.any { x => lacks_type(x) },
+        .Call { target, args } if target == OPENED => needs_type(args[0]),
         .Each { body, .. } | .Provide { body, .. } | .Let { body, .. } | .Loop { body, .. } | .Frame { body, .. } | .Sync(body) | .Store(body) => lacks_type(body),
         .Do(xs) => lacks_type(xs[xs.len() - 1]),
         // `pin` is enough for two numbers.
-        .If { yes, no, .. } | .IfSome { yes, no, .. } => needs_type(yes) || needs_type(no),
+        .If { yes, no, .. } => needs_type(yes) || needs_type(no),
+        .IfSome { yes, no, .. } => lacks_type(yes) || lacks_type(no),
         .Match { arms, .. } => arms.any { arm => lacks_type(arm.body) },
         .Try { body, catches } => lacks_type(body) || catches.any { c => lacks_type(c.body) },
         _ => is_empty_literal(n),

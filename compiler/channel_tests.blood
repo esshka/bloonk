@@ -66,3 +66,31 @@ test "a function that gives a transducer runs in the task of the channel" {
     assert channel_refusal("(defn f [] (let [c (chan (map inc))] 1))").contains("comes after the room of the channel")
     assert channel_refusal("(defn f [] (let [c (chan 9 (map inc))] 1))").contains("add `{:needs [std.tasks.Tasks]}`")
 }
+
+test "a put with no wait needs no task" {
+    let out = adapted_file(with_channels("(defn f [c :- Chan] (a/put! c 1))"))?
+    assert out.contains("bloonk.data.put_soon(c, ") && !out.contains("fork {")
+}
+
+test "only a ref from outside is work for somebody" {
+    let needs = "{:needs [std.tasks.Tasks]}"
+    assert adapted_file(with_channels("(defn f [r :- Ref] ${needs} (go (dosync (alter r inc))) 1)"))?.contains("start(bloonk_hub, bloonk_frame, false, true, [])")
+    assert adapted_file(with_channels("(defn f [r :- Ref] ${needs} (let [q r] (go (dosync (alter q inc))) 1))"))?.contains("start(bloonk_hub, bloonk_frame, false, true, [])")
+    assert adapted_file(with_channels("(defn f [] ${needs} (let [r (ref 0)] (go (dosync (alter r inc))) 1))"))?.contains("start(bloonk_hub, bloonk_frame, false, false, [])")
+}
+
+test "a catch around a wait lets the end of the task go on" {
+    let stop = "bloonk.data.Bad { is_stop: true, .. } => {"
+    assert adapted_file(with_channels("(defn f [c :- Chan] (try (<! c) (catch Exception e 1)))"))?.contains(stop)
+    assert adapted_file(with_channels("(defn g [c :- Chan] (<! c))\n(defn f [c :- Chan] (try (g c) (catch Exception _ 1)))"))?.contains(stop)
+    // Nobody knows here if the layer of a service waits.
+    assert adapted_file(with_channels("(defservice Slow (get-it [x]))\n(defn f [] {:needs [Slow]} (try (Slow/get-it 1) (catch Exception _ 1)))"))?.contains(stop)
+    assert !adapted_file(with_channels("(defn g [x] (+ x 1))\n(defn f [x] (try (g x) (catch Exception e 1)))"))?.contains(stop)
+}
+
+test "a pipeline and a pub make a function once" {
+    let user = "(defn made [n] (fn [x] n))\n(defn f [c :- Chan d :- Chan] {:needs [std.tasks.Tasks]}"
+    let pipe = adapted_file(with_channels("${user} (a/pipeline 2 d (comp (map (made 1)) (map inc)) c))"))?
+    assert pipe.split("made(").len() == 3 && (pipe.find("= made(") ?? 9999999) < (pipe.find("bloonk.data.put(") ?? 0)
+    assert adapted_file(with_channels("${user} (a/sub (a/pub c (made 1)) 1 d) 1)"))?.split("made(").len() == 3
+}

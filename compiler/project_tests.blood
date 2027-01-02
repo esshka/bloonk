@@ -1,0 +1,196 @@
+namespace bloonk
+
+/// The names of the files that `/m.bloonk` needs, or what is wrong.
+priv fn needed() -> str needs { std.sys.Fs } {
+    provide { std.sys.Stdio.Capture } {
+        try { std.text.join([s.shown.clone() for s in load_sources("/m.bloonk", std.sys.Fs.read_text("/m.bloonk")?)?], " ") } catch {
+            Shown {} => std.sys.Stdio.Capture.stderr_text() ?? "",
+            _ => "another failure",
+        }
+    }
+}
+
+test "each `ns` has one file" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/package.blood", "Package { name: \"p\" }")?
+        std.sys.write_text("/m.bloonk", "(ns p.m (:require [p.util :as u]))\n(defn main [] (u/g 1))")?
+        std.sys.write_text("/util.bloonk", "(ns p.util)")?
+        // A mistake in a file with a longer name does no harm.
+        std.sys.write_text("/a.bloonk", "(ns p.util-old) (p.util")?
+        assert needed() == "/util.bloonk /m.bloonk"
+        std.sys.write_text("/util-old.bloonk", "(ns p.util)")?
+        let said = needed()
+        assert said.contains("`p.util` is the `ns` of `/util.bloonk` too")
+        assert said.contains("/util-old.bloonk:1:1")
+        std.sys.Fs.remove("/util-old.bloonk")?
+        // A mistake in the right file counts, also when its name is on the next line.
+        std.sys.write_text("/util.bloonk", "(ns\n  p.util) (")?
+        assert needed().contains("/util.bloonk:2:")
+    }
+}
+
+test "another file with the same `ns`" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/package.blood", "Package { name: \"p\" }")?
+        std.sys.write_text("/m.bloonk", "(ns p.m)")?
+        std.sys.write_text("/a.bloonk", "; Was (ns p.m).\n(ns p.a)")?
+        std.sys.write_text("/b.bloonk", "(ns p.m) (")?
+        assert needed() == "/m.bloonk"
+        std.sys.write_text("/b.bloonk", "(ns p.m)")?
+        assert needed().contains("`p.m` is the `ns` of `b.bloonk` too: change or delete one of the two files")
+    }
+}
+
+test "the old Blood file of a source with another name has no code" {
+    provide { std.sys.MemFs } {
+        let code = ". Change that file, not this one.\nnamespace p.util\n\npub fn f() {}\n"
+        let files = [("/package.blood", "Package { name: \"p\" }"), ("/m.bloonk", "(ns p.m (:require [p.util :as u]))"), ("/new.bloonk", "(ns p.util)"), ("/new.blood", "// Made by Bloonk from new.bloonk${code}"), ("/old.blood", "// Made by Bloonk from old.bloonk${code}"), ("/other.blood", "// Made by Bloonk from other.bloonk${code.replace("util", "other")}"), ("/own.blood", "// Mine.${code}")]
+        for (path, text) in files { std.sys.write_text(path, text)? }
+        provide { std.sys.Stdio.Capture } { empty_moved(load_sources("/m.bloonk", "(ns p.m (:require [p.util :as u]))")?)? }
+        assert std.sys.Fs.read_text("/old.blood")? == "// Made by Bloonk from old.bloonk. Change that file, not this one.\nnamespace p.util\n"
+        for (path, text) in files { assert path == "/old.blood" || std.sys.Fs.read_text(path)? == text }
+    }
+}
+
+test "the Blood file of a source that is gone does not answer" {
+    let made = "// Made by Bloonk from util.bloonk. Change that file, not this one.\nnamespace p.util\n"
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/package.blood", "Package { name: \"p\" }")?
+        std.sys.write_text("/m.bloonk", "(ns p.m\n  (:require [p.util :as u]))")?
+        std.sys.write_text("/util.blood", made)?
+        let said = needed()
+        assert said.contains("there is no `.bloonk` file with `(ns p.util)`. Only `util.blood` is still here, which Bloonk made from one")
+        assert said.contains("/m.bloonk:2:14")
+        assert std.sys.Fs.read_text("/util.blood")? == made
+        // The user goes on with it as Blood code.
+        std.sys.write_text("/util.blood", "namespace p.util\n")?
+        assert needed() == "/m.bloonk"
+    }
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/package.blood", "Package { name: \"p\" }")?
+        std.sys.write_text("/m.bloonk", "(ns p.m (:require [p.util :as u]))")?
+        std.sys.write_text("/util.blood", made)?
+        std.sys.write_text("/util.bloonk", "(ns p.new)")?
+        assert needed().contains("Only `util.blood` is still here")
+    }
+    // The file has another name now.
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/package.blood", "Package { name: \"p\" }")?
+        std.sys.write_text("/m.bloonk", "(ns p.m (:require [p.util :as u]))")?
+        std.sys.write_text("/tools.bloonk", "(ns p.util)")?
+        std.sys.write_text("/util.blood", made)?
+        assert needed() == "/tools.bloonk /m.bloonk"
+    }
+}
+
+test "the library `bloonk` in a manifest is seen in each way to write it" {
+    for deps in ["Dep { name: \"bloonk\" }", "Dep {name:\"bloonk\"}", "Dep {\n  // The library.\n  name: \"bloonk\",\n}", "Dep { caps: [.Stdio], source: .Git { url: \"https://a.b/c\", tag: \"v1\" }, name: \"bloonk\" }", "Dep { name: \"é\" }, Dep { name: \"bloonk\" }"] {
+        assert has_library("Package { name: \"app\", deps: [${deps}] }")
+    }
+    for text in ["Package { name: \"bloonk\" }", "Package { name: \"a\" }\n// Dep { name: \"bloonk\" }", "Package { name: \"a\", about: \"Dep { name: \\\"bloonk\\\" }\" }", "Package { deps: [Dep { name: \"verify\", source: .Git { name: \"bloonk\" } }] }", "Dep { name: \"bloonk", "Dep { name: \"\\"] {
+        assert !has_library(text)
+    }
+}
+
+test "the commands keep each file that Bloonk did not make" {
+    for (command, name, own) in [("check", "/lib/Package", ""), ("macros", "/lib/hand", "namespace own"), ("macros", "/lib/data", "namespace own")] {
+        provide { std.os.Libc, std.sys.Env.Test, std.sys.MemFs, std.sys.Net.Live, std.sys.Poll.Test, std.sys.Process.Test, std.sys.Random.Live, std.sys.Signals.Test, std.sys.Stdio.Capture } {
+            std.sys.write_text("/package.blood", "Package { name: \"t\" }")?
+            std.sys.Fs.make_dir_all("/lib")?
+            std.sys.write_text("${name}.bloonk", if name == "/lib/data" { "(ns bloonk.data)\n(defn f [x] x)" } else { "(ns t.hand)\n(defn f [x] x)" })?
+            if !own.is_empty() { std.sys.write_text("${name}.blood", own)? }
+            std.sys.Env.Test.push_arg(command)
+            std.sys.Env.Test.push_arg("${name}.bloonk")
+            assert main() == 1
+            assert std.sys.Stdio.Capture.stderr_text()?.contains("was not made by Bloonk")
+            assert if own.is_empty() { !std.sys.Fs.exists("${name}.blood")? } else { std.sys.Fs.read_text("${name}.blood")? == own }
+        }
+    }
+}
+
+test "a file of the user with the name of the runtime does not stop the runtime" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/package.blood", "Package { name: \"t\" }")?
+        std.sys.Fs.make_dir_all("/runtime")?
+        std.sys.write_text("/runtime/data.blood", "/// Mine.\nnamespace t.runtime.data\n")?
+        write_runtime("/")?
+        assert std.sys.Fs.exists("/bloonk_data.blood")?
+        std.sys.Fs.remove("/bloonk_data.blood")?
+        std.sys.write_text("/runtime/data.blood", "/// The runtime.\nnamespace bloonk.data\n")?
+        write_runtime("/")?
+        assert !std.sys.Fs.exists("/bloonk_data.blood")?
+    }
+}
+
+test "a build takes the place of a program, but not of a text" {
+    provide { std.sys.MemFs } {
+        refuse_text("/out")?
+        for start in [[0xCFu8, 0xFA, 0xED, 0xFE, 1], [0x7Fu8, 0x45, 0x4C, 0x46, 1], [0u8, 0x61, 0x73, 0x6D, 1]] {
+            std.sys.Fs.write("/out", start.to_vec())?
+            refuse_text("/out")?
+        }
+        std.sys.write_text("/out", "")?
+        refuse_text("/out")?
+        std.sys.write_text("/out", "my notes")?
+        let kept: Option<()> = try refuse_text("/out")
+        assert kept is .None
+    }
+}
+
+test "a file behind a Blood file" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/package.blood", "Package { name: \"p\" }")?
+        std.sys.write_text("/m.bloonk", "(ns p.m (:require [p.bridge :as b]))")?
+        std.sys.write_text("/bridge.blood", "namespace p.bridge\npub fn f(n: i64) -> i64 { p.far.g(n) } // p.broken\n")?
+        std.sys.write_text("/far.blood", "namespace p.far\npub fn g(n: i64) -> i64 { p.the_books.paid(n) + p.m.x(n) }\n")?
+        std.sys.write_text("/alone.blood", "namespace p.alone\npub fn g(n: i64) -> i64 { p.broken.paid(n) }\n")?
+        std.sys.write_text("/books.bloonk", "; Was (ns p.old).\n(ns p.the-books (:require [p.deep :as d]))")?
+        std.sys.write_text("/deep.bloonk", "(ns p.deep)")?
+        std.sys.write_text("/broken.bloonk", "(ns p.broken) (")?
+        std.sys.write_text("/other.bloonk", "(ns p.the)")?
+        assert needed() == "/deep.bloonk /books.bloonk /m.bloonk"
+        // A change there is a change of the Blood code that calls it, and of no other one.
+        std.sys.write_text("/lone.bloonk", "(ns p.lone (:require [p.alone :as a])) (deftest t (is true))")?
+        std.sys.write_text("/test.bloonk", "(ns p.test (:require [p.m :as m])) (deftest t (is true))")?
+        let texts = ["(ns p.m (:require [p.bridge :as b] [p.alone :as a]))"].to_vec()
+        let old = blood_lines("/", texts)?.lines()
+        let keys = test_keys("/")?
+        std.sys.write_text("/deep.bloonk", "(ns p.deep) (def x 1)")?
+        let new = blood_lines("/", texts)?.lines()
+        assert old.len() == 2 && [l.split(" ")[0].clone() for l in old if !new.contains(l)] == ["p.bridge"]
+        let after = test_keys("/")?
+        assert after.lookup("/test.bloonk") != keys.lookup("/test.bloonk") && after.lookup("/lone.bloonk") == keys.lookup("/lone.bloonk")
+        std.sys.write_text("/books.bloonk", "(ns p.the-books) (")?
+        assert needed().contains("/books.bloonk:1:")
+    }
+}
+
+/// What the failure says, or an empty text.
+priv fn refused_path(result: Result<(), std.sys.IoError>) -> str { if result is .Err(e) { e.path.clone() } else { "" } }
+
+test "a link or a pipe in a package from somebody else" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let root = std.path.join(std.path.resolve(std.sys.temp_dir())?, "bloonk-links-${std.sys.Process.pid()}")
+        defer { let _ = try std.sys.Fs.remove_tree(root) }
+        for name in ["app", "user"] { std.sys.Fs.make_dir_all(std.path.join(root, name))? }
+        let app = std.path.join(root, "app")
+        for name in [".blood", ".blood/bloonk", ".blood/bloonk/lock"] {
+            let link = std.path.join(app, name)
+            std.sys.Fs.make_dir_all(std.path.parent(link) ?? "/")?
+            std.sys.Fs.symlink(std.path.join(root, "user"), link)?
+            assert refused_path(try { let _ = own_home(app)? }) == "${link} (a link to another folder)"
+            std.sys.Fs.remove(link)?
+        }
+        assert own_home(app)? == std.path.join(app, ".blood/bloonk") && std.sys.Fs.list(std.path.join(root, "user"))?.is_empty()
+        std.sys.write_text(std.path.join(app, "a.blood"), "namespace a\n")?
+        std.sys.Fs.symlink("a.blood", std.path.join(app, "b.blood"))?
+        std.sys.Fs.symlink("nowhere", std.path.join(app, "c.blood"))?
+        std.sys.Fs.symlink("/dev/zero", std.path.join(app, "data"))?
+        refuse_endless(app)?
+        std.sys.Fs.symlink("/dev/zero", std.path.join(app, "d.blood"))?
+        assert refused_path(try refuse_endless(app)).ends_with("/d.blood (a pipe or a device, and no normal file)")
+        let files: Vec<str> = []
+        list_files(app, ".blood", mut files)?
+        assert files == [std.path.join(app, "a.blood"), std.path.join(app, "b.blood")]
+    }
+}

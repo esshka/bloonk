@@ -87,6 +87,7 @@ priv fn gives_part(a: Adapter, p: Parts, n: Node) -> bool {
         .Field { base, key, .. } => !key.is_empty() && gives_part(a, p, base),
         .Call { target, args } => {
             if p.names.contains(target) { return true }
+            if target == OPENED { return gives_part(a, p, args[0]) }
             if quick_name(target, args) is .Some(_) && args[1].expr is .Vector(xs) { return gives_part(a, p, xs[0]) }
             if target == "bloonk.data.core_update_in" { return args.len() > 2 && gives_part(a, p, args[0]) }
             version_of(a, target, args.len()) is .Some(d) && parts_given(a, p, d, args).any({ x => x }) || outside_version(a, target, args.len()) is .Some(_) && gives_part(a, p, args[0])
@@ -155,6 +156,7 @@ priv fn to_part(mut a: Adapter, p: Parts, n: Node) -> Node {
         .Field { base, key, .. } => part_op(p, at, "get", [to_part(mut a, p, base), Node { at, expr: .Key(key.clone()) }]),
         .Call { target, args } => {
             if p.names.contains(target) { return part_op(p, at, "call", [name_node(at, target), Node { at, expr: .Vector([to_value(mut a, p, x) for x in args]) }]) }
+            if target == OPENED { return part_op(p, at, "opened", [to_part(mut a, p, args[0])]) }
             if quick_name(target, args) is .Some(name) && args[1].expr is .Vector(xs) { return run_part(mut a, p, at, name, xs) }
             if target == "bloonk.data.core_update_in" {
                 let more = Node { at, expr: .Vector([to_value(mut a, p, args[i]) for i in 3..args.len()]) }
@@ -353,6 +355,47 @@ priv fn add_version(mut a: Adapter, d: Defn, is_part: Vec<bool>) -> str {
     let body = to_part(mut a, inside, d.body)
     a.lifted.push(Lifted { held: [], item: Defn { name: name.clone(), doc: "", params: move params, returns: HELD, fails: move fails_, body, ..d.clone() } })
     name
+}
+
+/// `adapt` knows by this end of its name that a function is a version that takes its first value for good.
+priv const TAKES: str = "_bloonk_takes"
+
+/// The function for a call of `target`. In an `update`, a `reduce` or a function value, nobody needs the old value after the call. So a
+/// version of the function takes it, because a copy for each item would make a loop slow.
+priv fn taking(mut a: Adapter, target: str, args: Vec<Node>, live: Vec<str>) -> str {
+    if a.is_inside || a.noted is .Some(_) || a.ns == "bloonk.data" || args.is_empty() { return target.clone() }
+    let .Name(old) = args[0].expr else { return target.clone() }
+    let is_plain = find_local_type(a, old) is .Some(l) && !l.is_borrowed && is_val(l.ty)
+    if !is_plain || !(old.starts_with("bloonk_old") || old == "bloonk_item0" || old == "bloonk_a0") || live.contains(old) { return target.clone() }
+    for i in 1..args.len() { if free(args[i]).contains(old) { return target.clone() } }
+    for d in a.fns {
+        if d.name != target && "${a.ns}.${d.name}" != target { continue }
+        let can_take = d.types.is_empty() && d.pre.is_empty() && d.post.is_empty() && !d.params.is_empty() && d.params[0].ty == VAL && d.params[0].mode is .Borrow
+        if !can_take || !keeps(d.body, d.params[0].name) || d.params[0].name == REST_OUT || d.body.expr is .Frame { .. } | .Store(_) { break }
+        let name = "${d.name.replace("r#", "")}${TAKES}"
+        for f in a.own.clone() {
+            if f.path != "${a.ns}.${d.name}" || a.own.any({ x => x.path == "${a.ns}.${name}" }) { continue }
+            let modes = f.modes.clone()
+            modes[0] = .Take
+            a.own.push(Signature { path: "${a.ns}.${name}", modes: move modes, ..f.clone() })
+        }
+        let params = d.params.clone()
+        params[0] = Param { mode: .Take, ..params[0].clone() }
+        if !a.lifted.any({ l => l.item.name == name }) { a.lifted.push(Lifted { held: [], item: Defn { name: name.clone(), params: move params, ..d.clone() } }) }
+        return name
+    }
+    target.clone()
+}
+
+/// True when `n` can do more with `x` than look into it.
+priv fn keeps(n: Node, x: str) -> bool {
+    match n.expr {
+        .Name(y) => x == y,
+        .Field { .. } => false,
+        .Infix { op, .. } if op != "&&" && op != "||" => false,
+        .Core { name, .. } if name == "get" || name == "count" || name == "contains?" || name == "nil?" => false,
+        _ => inner_nodes(n).any({ y => keeps(y, x) }),
+    }
 }
 
 /// Another file can use a function in its `alter` or `swap!`. This file cannot know that, so it always has the versions

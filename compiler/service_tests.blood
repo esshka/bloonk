@@ -37,6 +37,10 @@ test "a service, and a layer with the types from it" {
     assert out.contains("pub layer One: C {\n    fn next(by: i64) -> i64 {\n        by\n    }\n}")
 }
 
+test "the text of a function in a service is a comment to its end" {
+    assert served("(defservice C (next \"a\\rfn x() {}\\r\\nb\" [by :- i64] :- i64))")?.contains("{\n    /// a\n    /// fn x() {}\n    /// b\n    fn next(by: i64) -> i64\n}")
+}
+
 test "the values of a layer" {
     let out = served("${COUNTER}(deflayer Many [start :- i64] :- C {:let [n (atom start) twice (* start 2)]} (next [by] (swap! n + by twice)))")?
     assert out.contains("pub layer Many(move start: i64): C\n    fails { Bad }\n{\n    let n: std.sync.Mutex<Store> = bloonk_let_0(start)?;\n    defer free_refs(move n)\n    let twice: i64 = bloonk_let_1(start, n);")
@@ -44,6 +48,16 @@ test "the values of a layer" {
     // The result of `swap!` is plain data, so this layer can fail, and with it each caller.
     assert out.contains("fn next(by: i64) -> i64 fails { Bad }\n}")
     assert out.contains("to<i64>(swap(n, core(\"+\"), [val(by), val(twice)])?)?")
+}
+
+test "a call for the end of a layer comes before a later value can fail" {
+    let start = "${COUNTER}(defn open [n :- i64] :- i64 n)\n(defn shut [n :- i64] :- unit nil)\n(defn bye [x] :- unit nil)\n"
+    let out = served("${start}(deflayer L [k :- i64] :- C {:let [a (open k) b (open a) c (open 1)] :defer [(shut k) (shut b) (shut a)]} (next [by] c))")?
+    let flat = std.text.join([l.trim() for l in out[out.find("pub layer L") ?? 0..].lines()], " ")
+    assert flat.contains("{ let a: i64 = bloonk_let_0(k); defer shut(k) defer shut(a) let b: i64 = bloonk_let_1(k, a); defer shut(b) let c: i64")
+    // A value that needs a conversion goes through a function of the file.
+    let lifted = served("${start}(deflayer L [k :- i64] :- C {:defer [(bye k)]} (next [by] by))")?
+    assert lifted.contains("defer bloonk_end_0(k)") && lifted.contains("bye(val(k))")
 }
 
 test "who gives a service does not need it" {
@@ -100,7 +114,7 @@ test "what is refused in provide, defer and atoms" {
     assert not_served("(defn f [] (loop [i 0] (provide [h/Both] (recur 1))))").contains("`recur` must be the last step")
     assert not_served("(defn f [] (defer 1))").contains("`defer` must be a step of a body")
     assert not_served("(defn f [] (defer) 1)").contains("`defer` takes one step")
-    assert not_served("(defn f [] (atom 1))").contains("only a layer can have an atom")
+    for x in ["1", "[1 2]", "{\"a\" 1}", "#{1}", "(mapv inc [1 2])", "xs"] { assert not_served("(defn f [xs :- (Map str i64)] (let [v (atom ${x})] @v))").contains(":39 only a layer can have an atom") }
     assert not_served("(defn f [x] @x)").contains("`deref` needs an atom")
     assert not_served("${COUNTER}(deflayer L :- C {:let [n (atom 1)]} (next [x] (let [f (fn [] @n)] x)))").contains("cannot use the atom `n`")
 }

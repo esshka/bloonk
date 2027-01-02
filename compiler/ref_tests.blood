@@ -18,6 +18,31 @@ test "a function that gets a ref needs no store" {
     assert adapted_file(in_file("(defn f [r :- Ref] (let [t (ref 1)] (dosync (alter r + @t))))"))?.contains("let bloonk_refs = r.db;")
 }
 
+test "the refs of a function end with it, also in the store of another one" {
+    let out = adapted_file(in_file("(defn f [r :- Ref] (let [t (ref 1)] (dosync (alter r + @t))))"))?
+    assert out.contains("refs_mark(bloonk_refs);") && out.contains("defer bloonk.data.drop_refs(bloonk_refs, ")
+    assert ref_refusal("(defn f [r :- Ref] :- Ref (ref 1))").contains("a function cannot give back a ref that it made")
+}
+
+test "a dosync finds a ref that no other local hides" {
+    assert adapted_file(in_file("(defn f [r :- Ref s :- Ref] (let [r 1] (dosync (alter s + r))))"))?.contains("sync_begin(s.db)")
+    assert ref_refusal("(defn f [r :- Ref] (let [r 1] (dosync r)))").contains("needs a ref that this function can see")
+}
+
+test "the values of an alter, and its ref, come before the old value" {
+    let out = adapted_file(in_file("(defn put [m x] (assoc m :a x)) (defn f [r :- Ref s :- Ref b] (dosync (alter (if b r s) put (:a (alter r put 1))) nil))"))?
+    let ref_at = out.find(": bloonk.data.Ref = if") ?? out.len()
+    let inner = out.find("bloonk_shared_1_put(r.db, bloonk_old, bloonk.data.Val.Int(1))") ?? 0
+    let outer = out.find("bloonk_shared_1_put(r.db, bloonk_old, bloonk_v") ?? 0
+    assert ref_at < inner && inner < outer
+}
+
+test "a key that changes the ref does not come before the read" {
+    let out = adapted_file(in_file("(defn f [r :- Ref] (dosync (get @r (do (alter r assoc :b 5) :b))))"))?
+    assert out.contains("read_ref(r)") && !out.contains("ref_get")
+    assert adapted_file(in_file("(defn f [r :- Ref x] (get @r (str x (count @r))))"))?.contains("ref_get(r, ")
+}
+
 test "a part of a ref is read without a copy of the whole" {
     let out = adapted_file(in_file("(defn f [r :- Ref] [(:a @r) (get @r 1 2) (count @r)])"))?
     assert !out.contains("read_ref") && out.split("ref_get(r, ").len() == 3 && out.contains("ref_count(r)")
@@ -98,5 +123,9 @@ test "what refs refuse" {
     assert ref_refusal("(defn f [] :- Ref (ref 1))").contains("a function cannot give back a ref that it made")
     assert ref_refusal("(defn f [] {:a (ref 1)})").contains("a ref is not plain data")
     assert ref_refusal("(defn f [r :- Ref] {:needs [std.tasks.Tasks]} (dosync (pmap inc [1 2])))").contains("cannot start tasks or sleep")
+    // In a service, only the program itself can see it.
+    assert adapted_file(in_file("(defn f [r :- Ref] {:needs [std.tasks.Tasks]} (pmap inc [1 2]))"))?.contains("no_sync(r.db)?")
+    assert refusal_of_file("(ns t.a (:require [clojure.core.async :refer [close!]]))\n(defn g [c :- Chan] (close! c)) (defn f [r :- Ref c :- Chan] (dosync (g c)))").contains("cannot use channels")
+    assert ref_refusal("(defservice N (add [b :- Ref])) (deflayer L [a :- Ref] :- N (add [b] nil))").contains("the layer `L` has a ref already")
     assert refusal_of_file("(ns t.a (:require [clojure.core.async :refer [<!]]))\n(defn f [r :- Ref c :- Chan] (dosync (<! c)))").contains("cannot use channels")
 }

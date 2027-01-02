@@ -17,8 +17,16 @@ priv const STAND: str = """
     (defn down [n acc] (if (= n 0) (nth acc 9) (recur (- n 1) (conj acc n))))
     (defn all-of [& xs] (reduce + 0 (map (fn [x] (* x 2)) xs)))
     (defn worker [x] {:needs [std.tasks.Tasks]} (let [c (chan)] (go (>! c (/ 10 x))) (<! c)))
+    (defn retry [n] (if (= n 3) (busy n) (try (busy n) (catch Exception _ (retry (inc n))))))
+    (defn busy [n] (throw (ex-info "busy" {})))
+    (defn again [n] (try (busy n) (catch Exception e (throw e))))
+    (defn adder [k] (fn [x] (+ k x)))
+    (defn work [n] (let [f (adder 1) a (price {:total 1 :count n})] [a (f 3)]))
+    (defn by-macro [n] (t/share 10 n))
     (defn two-workers [a b] {:needs [std.tasks.Tasks]} (let [c (chan) d (chan)] (go (>! c (/ 10 a))) (go (>! d (<! c))) [(<! d) (/ 10 b)]))
     """
+
+priv const WITH_REIFY: str = "(defprotocol P (area [x]) (scale [x n]))\n(defn mk [a b] (reify P (area [_] (/ a b))))\n(defn total [xs] (reduce + 0 (map area xs)))\n"
 
 priv const SMALL: str = """
     (ns shop.tools)
@@ -26,15 +34,17 @@ priv const SMALL: str = """
     (defn less [cents who]
       (quot cents (rate who)))
     (defn half [x] (quot x 2))
+    (defmacro share [a b] `(/ (twice ~a) ~b))
+    (defn twice [x] (* 2 x))
     """
 
 /// A change of the code: a text of `STAND` or `SMALL`, and what comes in its place.
 priv struct Change { from: str, to: str }
 
 /// The answers to all lines after the first one, which fails. Each line sees the changes before it.
-priv fn talk(first: str, rest: Vec<(Vec<Change>, str)>, values: str = "{}", later: str = "{}", heard: str = "") -> str {
-    let main = STAND.clone()
-    let tools = SMALL.clone()
+priv fn talk(first: str, rest: Vec<(Vec<Change>, str)>, values: str = "{}", later: str = "{}", heard: str = "", ns: str = "shop.tools", more: str = "") -> str {
+    let main = "${STAND.replace("shop.tools", ns)}${more}"
+    let tools = SMALL.replace("shop.tools", ns)
     let all: Vec<Asking> = []
     let out: Vec<str> = []
     try {
@@ -84,6 +94,11 @@ test "a question that cannot run" {
     assert ask_all(BO, ["(at price (nth [1] 4))"]) == "refused: failed: there is no place 4 in a collection of 1"
     assert ask_all(BO, ["(at price (std.sys.Fs/read_text \"a\"))"]).contains("needs more than plain data")
     assert ask_all(BO, ["(at)"]).contains("write this as `(at NAME CODE)`") && ask_all(BO, ["(at price (atom 1))"]).contains("code in a call that waits has none")
+}
+
+test "a question, and a value, with macros of Clojure" {
+    assert ask_all(BO, ["(at price (if-some [v item] (dotimes [i 1] i) 0))", "(at price (some-> item :total inc))", "(at price (when-some [v nil] v))"]) == "nil\n7\nnil"
+    assert ask_all("(do (dotimes [i 2] (str i)) (if-some [x (/ 1 0)] [x] 0))", ["(go-on 5)"]) == "[5]\nover"
 }
 
 test "a question in another file sees the names there" {
@@ -174,8 +189,9 @@ test "work outside gets its value from you" {
 test "a `recur` keeps its last values" { assert talk("(down 3 [])", [(change("(nth acc 9)", "acc"), "(go-on)")]) == "`down` starts again\n[3 2 1]\nover" }
 
 test "a `def`, and the forms after it" {
-    assert ask_all("(def x (price {:total 1 :count 0})) (+ x 1)", ["(go-on 4)"]) == "(def x (clojure.edn/read-string \"4\"))\n(+ x 1)\n\n\nover"
-    assert ask_all("(def x :- (Vec i64) [(/ 1 0)])", ["(go-on 4)"]) == "(def x :- (Vec i64) (clojure.edn/read-string \"[4]\"))\n\nover"
+    assert ask_all("(def x (price {:total 1 :count 0})) (+ x 1)", ["(go-on 4)"]) == "(def x (bloonk.data/read_saved \"4\"))\n(+ x 1)\n\n\nover"
+    assert ask_all("(def x :- (Vec i64) [(/ 1 0)])", ["(go-on 4)"]) == "(def x :- (Vec i64) (bloonk.data/read_saved \"[4]\"))\n\nover"
+    assert ask_all("(def x (price {:total 1 :count 0}))", ["(go-on (keyword \"a b\"))"]) == "(def x (bloonk.data/read_saved \"(bloonk-key \\\"a b\\\")\"))\n\nover"
     assert ask_all("(/ 1 0) (def y 2)", ["(go-on 4)"]) == "4\n(def y 2)\n\n\nover"
     assert ask_all("(def f [(fn [x] x) (/ 1 0)])", ["(go-on 4)"]).starts_with("refused: ")
 }
@@ -194,4 +210,50 @@ test "tasks" {
 test "the other tasks go on too" {
     assert ask_all("(two-workers 5 0)", ["(at two-workers a)", "(go-on 3)"]) == "5\n[2 3]\nover"
     assert talk("(two-workers 5 0)", [(change("(/ 10 b)", "(+ 10 b)"), "(go-on)")]) == "`two-workers` starts again\n[2 10]\nover"
+}
+
+test "a failure that looks like one that the code caught" {
+    assert ask_all("(retry 1)", ["(at busy n)", "(at retry n)"]) == "3\n3"
+    assert ask_all("(loop [i 0] (let [r (try (busy i) (catch Exception _ nil))] (if (= i 2) (let [e (ex-info \"busy\" {})] (throw e)) (recur (inc i)))))", ["(at repl i)"]) == "2"
+    // The same failure again has its first place.
+    assert ask_all("(again 5)", ["(at busy n)"]) == "5" && ask_all("(try (busy 6) (finally 1))", ["(at busy n)"]) == "6"
+}
+
+test "a function is equal to itself after a change of the code" {
+    let line = "(let [m {half :half distinct :distinct} f (fn [x] x) a (price {:total 1 :count 0}) b (busy 3)] [(m half) (m distinct) (= f f) (m t/half) a b])"
+    let said = talk(line, [(change("(/ (:total item) (:count item))", SAFE), "(go-on)"), (change("(throw (ex-info \"busy\" {}))", "n"), "(go-on)")])
+    assert said.ends_with("\n`busy` starts again\n[:half :distinct true :half 100 3]\nover")
+}
+
+test "a function that was over changed too" {
+    let two = [Change { from: "(/ (:total item) (:count item))", to: SAFE }, Change { from: "(+ k x)", to: "(* 1000 (+ k x))" }]
+    assert talk("(work 0)", [(two.to_vec(), "(go-on)")]) == "`work` starts again\n[100 4000]\nover"
+}
+
+test "a macro of another file" {
+    // The template has `shop.my_tools/twice` for the second one.
+    for ns in ["shop.tools", "shop.my-tools"] {
+        assert talk("(by-macro 0)", [(change("(/ (twice ~a) ~b)", "(+ (twice ~a) ~b)"), "(go-on)")], "{}", "{}", "", ns) == "`by-macro` starts again\n20\nover"
+    }
+    assert ask_all("(by-macro 0)", ["(at by-macro (t/share 6 2))"]) == "6"
+    // `up` needs the compiler. The macros of the other file work all the same.
+    let hard = read_source("", "/hard.bloonk", "(ns hard (:require [std.text :as t])) (defmacro up [s] (t/upper s))")?
+    let easy = read_source("", "/easy.bloonk", "(ns easy) (defmacro plus [a] `(+ ~a 1))")?
+    let main = read_source("", "/main.bloonk", "(ns main (:require [hard :as h] [easy :as e])) (defn f [x] [(h/up \"a\") (e/plus x)])")?
+    assert form_text(expand_here(main, [hard, easy])?[1]) == "(defn f [x] [(h/up \"a\") (+ x 1)])"
+}
+
+test "a value of the session that is no code" {
+    for v in ["#shop.main.Sq{:side 1}", "##Inf", "##NaN"] { assert talk("(price {:total 1 :count 0})", [([], "(go-on 5)")], "{}", "{\"s\" ${v}}") == "5\nover" }
+}
+
+test "a `reify` in the line itself" {
+    let safe = [Change { from: "(area [_] (/ a b))", to: "(area [_] a)" }, Change { from: "(map area xs)", to: "(map (fn [x] (try (area x) (catch Exception _ 0))) xs)" }]
+    assert talk("(total [(reify P (area [_] 1)) (mk 4 0)])", [(safe.to_vec(), "(go-on)")], "{}", "{}", "", "shop.tools", WITH_REIFY) == "the line starts again\n5\nover"
+}
+
+test "a value, and a question, in a line with a `reify`" {
+    assert talk("(let [z 0] (inc (area (reify P (area [_] (/ 5 z))))))", [([], "(go-on 7)")], "{}", "{}", "", "shop.tools", WITH_REIFY) == "8\nover"
+    let lines: Vec<(Vec<Change>, str)> = [([], l.clone()) for l in ["(go-on 1)", "(at repl (area r))", "(go-on 2)"]]
+    assert talk("(let [r (reify P (area [_] 3) (scale [_ n] (/ n 0)))] [(scale r 5) (scale r 6)])", lines, "{}", "{}", "", "shop.tools", WITH_REIFY).ends_with("\n3\n[1 2]\nover")
 }

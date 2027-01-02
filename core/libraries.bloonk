@@ -76,7 +76,7 @@
         a-is-few (<= (count a) (count b))
         few (if a-is-few a b)
         more (if a-is-few b a)]
-    (cond names (let [names (if a-is-few (set-map-invert' names) names)]
+    (cond more-names (let [names (if a-is-few (set-map-invert' names) names)]
                   (set-joined' few more (vals names) (fn [m] (set-rename-keys' (select-keys m (keys names)) names))))
           (or (empty? a) (empty? b)) #{}
           :else (let [ks (set-intersection' (set (keys (first a))) (set (keys (first b))))]
@@ -90,8 +90,16 @@
                (coll? form) (into (empty form) (map inner form))
                :else form)))
 
-(defn walk-postwalk' [f form] (walk-walk' (fn [x] (walk-postwalk' f x)) f form))
-(defn walk-prewalk' [f form] (walk-walk' (fn [x] (walk-prewalk' f x)) identity (f form)))
+; These are not `walk-walk'` with a function value: each level would need more stack, and EDN can have 500 levels.
+(defn walk-parts' [f is-before form]
+  (cond (seq? form) (apply list (map (fn [x] (walk-all' f is-before x)) form))
+        (record? form) (reduce (fn [out x] (conj out (walk-all' f is-before x))) form form)
+        (coll? form) (into (empty form) (map (fn [x] (walk-all' f is-before x)) form))
+        :else form))
+(defn walk-all' [f is-before form]
+  (if is-before (walk-parts' f is-before (f form)) (f (walk-parts' f is-before form))))
+(defn walk-postwalk' [f form] (walk-all' f false form))
+(defn walk-prewalk' [f form] (walk-all' f true form))
 
 (defn walk-keys' [f form]
   (walk-postwalk' (fn [x] (if (map? x) (into {} (map (fn [[k v]] [(f k) v]) x)) x)) form))
@@ -122,9 +130,11 @@
 
 ; What is only in `a`, only in `b` and in both at the key `k`: each one a map with this key, or `nil`.
 (defn data-diff-key' [a b k]
-  (let [x (get a k)
-        y (get b k)
-        [only-x only-y both] (data-diff' x y)
+  (let [x (get a k) y (get b k)] (data-key-parts' a b k x y (data-diff' x y))))
+
+; `parts` is the `diff` of `x` and `y`. This is not a part of the function above, because that one needs its stack for each level.
+(defn data-key-parts' [a b k x y parts]
+  (let [[only-x only-y both] parts
         in-a (contains? a k)
         in-b (contains? b k)
         same (and in-a in-b (or (some? both) (and (nil? x) (nil? y))))]
@@ -140,13 +150,16 @@
 (defn data-as-vector' [m]
   (if (empty? m) nil (mapv (fn [i] (get m i)) (range (inc (apply max (keys m)))))))
 
+(defn data-diff-sets' [a b]
+  [(data-no-empty' (set-difference' a b)) (data-no-empty' (set-difference' b a)) (data-no-empty' (set-intersection' a b))])
+
 (defn data-diff' [a b]
   (let [kind (data-kind-of' a)]
     (cond (= a b) [nil nil a]
           (or (= kind :atom) (not= kind (data-kind-of' b))) [a b nil]
-          (= kind :set) [(data-no-empty' (set-difference' a b)) (data-no-empty' (set-difference' b a)) (data-no-empty' (set-intersection' a b))]
-          ; A list, as in Clojure. All others are vectors.
-          (= kind :map) (apply list (data-diff-keys' a b (distinct (concat (keys a) (keys b)))))
+          (= kind :set) (data-diff-sets' a b)
+          ; A list, as in Clojure. All others are vectors. The union of two lists gives the keys in the order of Clojure.
+          (= kind :map) (apply list (data-diff-keys' a b (distinct (set-union' (apply list (keys a)) (apply list (keys b))))))
           :else (mapv data-as-vector' (data-diff-keys' (vec a) (vec b) (range (max (count a) (count b))))))))
 
 ; `clojure.edn`

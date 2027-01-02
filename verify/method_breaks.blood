@@ -8,6 +8,21 @@ fn method_breaks() -> Vec<Break> { [
         broken: r#"{ return name.clone() }"#,
     },
     Break {
+        what: "the values of a `prefer-method` have full names in their own file", file: "compiler/multi.blood", check: .Laws("compiler/open_tests.blood"),
+        right: r#"if p.home == head.path { p.clone() }"#,
+        broken: r#"if p.home.is_empty() { p.clone() }"#,
+    },
+    Break {
+        what: "a `prefer-method` is no work for a sandbox", file: "compiler/guest.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"+ n * preferred / 4"#,
+        broken: r#"+ n * preferred / 4000"#,
+    },
+    Break {
+        what: "a `:reload` takes each method of the session away", file: "compiler/repl.blood", check: .Laws("compiler/repl_tests.blood"),
+        right: r#"== head.path && !multis.contains(type_key(xs[1], head)) }"#,
+        broken: r#"== head.path }"#,
+    },
+    Break {
         what: "the first file with a method for a value wins", file: "compiler/multi.blood", check: .Laws("compiler/open_tests.blood"),
         right: r#"if places.lookup(m.key) is .Some(i) { all[i] = new }"#,
         broken: r#"if places.lookup(m.key) is .Some(_) { () }"#,
@@ -33,10 +48,12 @@ fn method_breaks() -> Vec<Break> { [
     },
     Break {
         what: "a story takes the methods of other files before the ones of the session", file: "compiler/why.blood", check: .Laws("compiler/why_tests.blood"),
-        right: r#"    for i in 1..files.len() { add_methods(mut w, files[i])? }
-    add_methods(mut w, files[0])?
+        right: r#"    add_methods(mut w, files[0])?
+    for i in 0..files.len() {
 "#,
-        broken: r#"    for f in files { add_methods(mut w, f)? }
+        broken: r#"    add_methods(mut w, files[0])?
+    for i in 1..files.len() { add_methods(mut w, files[i])? }
+    for i in 0..files.len() {
 "#,
     },
     Break {
@@ -61,14 +78,15 @@ fn method_breaks() -> Vec<Break> { [
         broken: r#"if !wins(t, said, methods[i], methods[best]) && wins(t, said, methods[best], methods[i]) { best = i }"#,
     },
     Break {
-        what: "a worse method for a vector comes first", file: "compiler/hierarchy.blood", check: .Methods(1),
+        what: "a worse method for a vector comes first", file: "compiler/hierarchy.blood", check: .Laws("compiler/sandbox_tests.blood"),
         right: r#"if is_better && !is_worse { worse[i].push(j); waits[j] += 1 }"#,
         broken: r#"if is_better && !is_worse { worse[j].push(i); waits[i] += 1 }"#,
     },
     Break {
         what: "two methods that fit are no failure", file: "runtime/function.blood", check: .Methods(4),
-        right: r#"if fits(v, values[j], above) { fail"#,
-        broken: r#"if false && fits(v, values[j], above) { fail"#,
+        right: r#"        fail many_methods(name, v, "#,
+        broken: r#"        if false { fail bad("") }
+        let _ = many_methods(name, v, "#,
     },
     Break {
         what: "nobody sees that two methods can meet", file: "compiler/hierarchy.blood", check: .Methods(4),
@@ -86,7 +104,7 @@ fn method_breaks() -> Vec<Break> { [
         broken: r#"if !is_default"#,
     },
     Break {
-        what: "the tags in a vector have nothing above them", file: "runtime/function.blood", check: .Laws("runtime/data_tests.blood"),
+        what: "the tags in a vector have nothing above them", file: "runtime/function.blood", check: .Laws("compiler/sandbox_tests.blood"),
         right: r#"for x in xs { note_above(x, parents, mut above) }"#,
         broken: r#"for _ in xs { () }"#,
     },
@@ -107,8 +125,8 @@ fn method_breaks() -> Vec<Break> { [
     },
     Break {
         what: "a sandbox starts code with any number of facts", file: "compiler/guest.blood", check: .Laws("compiler/sandbox_tests.blood"),
-        right: r#"for n in sizes.values() { work += n * n }"#,
-        broken: r#"for _ in sizes.values() { work += 1 }"#,
+        right: r#"{ work += (facts.len() + n) * (facts.len() + n + n * preferred / 4) }"#,
+        broken: r#"{ work += n * preferred / 4 }"#,
     },
     Break {
         what: "two methods for functions of other files get one name", file: "compiler/multi.blood", check: .Laws("compiler/open_tests.blood"),
@@ -207,5 +225,45 @@ fn method_breaks() -> Vec<Break> { [
         right: r#".Record(r) | .Reified(r) => mix(r.view().name.hash(), entries_hash(r.view().fields)),"#,
         broken: r#".Record(r) => mix(r.view().name.hash(), entries_hash(r.view().fields)),
             .Reified(r) => r.view().name.hash(),"#,
+    },
+    Break {
+        what: "a map takes two values of a `reify` for the same key", file: "runtime/dict.blood", check: .Laws("runtime/dict_tests.blood"),
+        right: r#"(.Record(x), .Record(y)) | (.Reified(x), .Reified(y)) => {"#,
+        broken: r#"(.Record(x), .Record(y)) => {"#,
+    },
+    Break {
+        what: "an earlier line of a session must fit the protocols of now", file: "compiler/open.blood", check: .Laws("compiler/play_tests.blood"),
+        right: r#"if f.at.line > above { fitting(t, f) }"#,
+        broken: r#"if f.at.line > above && t.is_whole && !t.is_whole { fitting(t, f) }"#,
+    },
+    Break {
+        what: "a preference is stronger than the place of a tag", file: "compiler/hierarchy.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"if said.is_empty() || is_a(t, b.value, a.value) { return false }"#,
+        broken: r#"if said.is_empty() { return false }"#,
+    },
+    Break {
+        what: "a story calls a function of the session in the code of another file", file: "compiler/lower.blood", check: .Laws("compiler/why_tests.blood"),
+        right: r#".Far => false }"#,
+        broken: r#".Far => true }"#,
+    },
+    Break {
+        what: "a sent method hides the one of the saved file", file: "compiler/repl.blood", check: .Dev,
+        right: r#"if !keys.any({ k => methods.contains(k) }) { new.push"#,
+        broken: r#"if keys.len() < 1000 { new.push"#,
+    },
+    Break {
+        what: "a line in another file does not see the values of the session", file: "compiler/lower.blood", check: .Laws("compiler/why_tests.blood"),
+        right: r#".Line => !is_core(name) && core_path(name) is .None"#,
+        broken: r#".Line => false"#,
+    },
+    Break {
+        what: "an earlier line with no method left hides another one", file: "compiler/record.blood", check: .Laws("compiler/record_tests.blood"),
+        right: r#" && (end == i + 1 || !methods.is_empty()) {"#,
+        broken: r#" {"#,
+    },
+    Break {
+        what: "a lazy answer goes into a sandbox as it is", file: "compiler/guest.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#".Ok(v) => try bloonk.data.without_lazy(v.clone())"#,
+        broken: r#".Ok(v) => .Ok(v.clone())"#,
     },
 ] }

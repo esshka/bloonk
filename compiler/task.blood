@@ -23,6 +23,9 @@ priv struct Made {
     lets: Vec<Binding>
 }
 
+/// About 3 years in milliseconds. Blood cannot count much more.
+priv const LONGEST_WAIT: str = "100000000000"
+
 /// The function that starts `task` for each item of a list, and waits for all of them.
 pub struct Split {
     pub at: Pos
@@ -57,14 +60,19 @@ priv fn concurrent(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
             let source = node(mut s, items[2], false)?
             let kept = s.locals.len()
             let f = items[1]
-            // `(fn [x] ((partial + 1) x))` for `(partial + 1)`
-            let inline = if is_inline(f) { f.clone() } else {
-                let x = part_name(mut s, f.at)
-                list(f.at, [sym(f.at, "fn"), Form { at: f.at, kind: .Vector([x.clone()]) }, list(f.at, [f.clone(), x])])
-            }
             let traffic = std.mem.replace(mut s.traffic, .None)
             let makes_refs = std.mem.replace(mut s.makes_refs, false)
+            // `(fn [x] (let [f (partial + 1)] (f x)))` for `(partial + 1)`. No user name starts with a blank.
+            let made: Vec<Binding> = []
+            let inline = f.clone()
+            if !is_inline(f) {
+                made.push(binding(f.at, TASK_F, if f.kind is .Map(_) | .Vector(_) { .Some(VAL) } else { .None }, node(mut s, f, false)?))
+                s.locals.push(Bound { name: " f", out: TASK_F })
+                let x = part_name(mut s, f.at)
+                inline = list(f.at, [sym(f.at, "fn"), Form { at: f.at, kind: .Vector([x.clone()]) }, list(f.at, [sym(f.at, " f"), x])])
+            }
             let (names, body) = inline_fn(mut s, inline, 1, head)?
+            if !made.is_empty() { body = Node { at: f.at, expr: .Let { bindings: move made, body: move body } } }
             let arm = framed(s, body)
             s.traffic = traffic
             s.makes_refs = makes_refs
@@ -78,6 +86,33 @@ priv fn concurrent(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option
     s.in_test = was_test
     s.target = target
     .Some(move out)
+}
+
+priv const TASK_F: str = "bloonk_task_f"
+
+/// `n`, which makes the function of a `pmap`, with names for the values in it that can go into a task. So their code runs once,
+/// and not for each item. A value that can be a function stays, because it cannot go there.
+priv fn made_once(mut a: Adapter, n: Node, mut once: Vec<Binding>) -> Node {
+    let expr: Expr = match n.expr {
+        .Call { target, args } => .Call { target: target.clone(), args: values_once(mut a, args, mut once) },
+        .Core { name, args } => .Core { name: name.clone(), args: values_once(mut a, args, mut once) },
+        .Vector(xs) => .Vector(values_once(mut a, xs, mut once)),
+        _ => return n.clone(),
+    }
+    Node { at: n.at, expr: move expr }
+}
+
+priv fn values_once(mut a: Adapter, xs: Vec<Node>, mut once: Vec<Binding>) -> Vec<Node> {
+    let out: Vec<Node> = []
+    for x in xs {
+        let ty: Option<str> = if x.expr is .Call { .. } | .Core { .. } | .Infix { .. } | .If { .. } | .Do(_) | .Let { .. } { complete(type_of(mut a, x)) } else { .None }
+        if ty is .Some(t) && t != UNIT && !holds_val(a, t, 0) {
+            let name = fresh(mut a, "v")
+            once.push(binding(x.at, name, .Some(t.clone()), x))
+            out.push(name_node(x.at, name))
+        } else { out.push(made_once(mut a, x, mut once)) }
+    }
+    out
 }
 
 /// True for code that always ends with a `throw`.
@@ -113,6 +148,18 @@ priv fn holds_val(a: Adapter, ty: str, depth: u64) -> bool {
     match def.shape {
         .Struct(fs) => fs.any { f => holds_val(a, f.ty, depth + 1) },
         .Enum(vs) => vs.any { v => v.fields.any { f => holds_val(a, f.ty, depth + 1) } },
+        .Rule { .. } => false,
+    }
+}
+
+/// True for a type that can hold a ref.
+priv fn holds_ref(a: Adapter, ty: str, depth: u64) -> bool {
+    if ty.contains(REF) { return true }
+    if depth > a.types.len() { return false }
+    let .Some(def) = find_type(a, ty) else { return type_args(ty).any({ x => holds_ref(a, x, depth) }) }
+    match def.shape {
+        .Struct(fs) => fs.any { f => holds_ref(a, f.ty, depth + 1) },
+        .Enum(vs) => vs.any { v => v.fields.any { f => holds_ref(a, f.ty, depth + 1) } },
         .Rule { .. } => false,
     }
 }
@@ -274,7 +321,7 @@ priv fn own_tasks(mut a: Adapter, at: Pos, word: str, item: str, from: Vec<Node>
     if word == "with-timeout" {
         params.push(Param { at, name: "bloonk_ms", ty: "i64", mode: .Borrow })
         args.push(own_slot(mut a, from[0], .Some("i64"), .Read, used))
-        limit.push(call(at, "std.time.millis", [name_node(at, "bloonk_ms")]))
+        limit.push(call(at, "std.time.millis", [call(at, "std.num.clamp", [name_node(at, "bloonk_ms"), Node { at, expr: .Int("0") }, Node { at, expr: .Int(LONGEST_WAIT) }])]))
         failures.push("std.tasks.Timeout")
         a.fails = join_names(a.fails, failures)
     }
@@ -298,6 +345,14 @@ priv fn own_tasks(mut a: Adapter, at: Pos, word: str, item: str, from: Vec<Node>
 }
 
 priv fn own_pmap(mut a: Adapter, at: Pos, item: str, source: Node, body: Node, ty: Option<str>, end: Want, live: Vec<str>) -> Expr {
+    if body.expr is .Let { bindings: made, body: inner } && made[0].name == TASK_F {
+        let once: Vec<Binding> = []
+        let f = made_once(mut a, made[0].init, mut once)
+        if !once.is_empty() {
+            let arm = Node { at: body.at, expr: .Let { bindings: [Binding { init: f, ..made[0].clone() }], body: inner.clone() } }
+            return own_let(mut a, once, Node { at, expr: .Tasks { word: "pmap", item: item.clone(), from: [source.clone()], arms: [move arm] } }, ty, end, live)
+        }
+    }
     let kept = a.locals.len()
     let item_ty = complete(item_type(mut a, source))
     if item_ty is .None { fault(mut a, source.at, "Bloonk does not know the type of this list: bind it with `let [xs :- (Vec the-type) ..]`") }

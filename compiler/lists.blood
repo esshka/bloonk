@@ -197,6 +197,7 @@ priv fn taken_apart(mut s: Scope, at: Pos, all: Form, params: Vec<Form>, xs: Vec
 
 /// `(bloonk.data/pull all 0)` takes the next argument out, so that it needs no copy.
 priv fn pulled(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Expr fails { Error } {
+    if items.len() != 3 { fail problem(at, "`${head}` is only for the compiler") }
     let all = node(mut s, items[1], false)?
     let .Name(name) = all.expr else { fail problem(at, "`${head}` is only for the compiler") }
     if head == "bloonk.data/pull" { .Call { target: "bloonk.data.next_item", args: [Node { at, expr: .Mut(name.clone()) }] } } else { .Call { target: "bloonk.data.left_items", args: [all] } }
@@ -215,7 +216,18 @@ priv fn goes_back(f: Form) -> bool {
     }
 }
 
+/// `(or a b (recur))` as `(let [p (or a b)] (if p p (recur)))`, because the last step of an operator cannot jump.
+priv fn last_apart(mut s: Scope, at: Pos, items: Vec<Form>) -> Form {
+    let n = items.len() - 1
+    if n == 1 { return items[1].clone() }
+    let p = part_name(mut s, at)
+    let first = if n == 2 { items[1].clone() } else { list(at, [items[i].clone() for i in 0..n]) }
+    let choice = [sym(at, "if"), p.clone()].to_vec()
+    choice.append_move(if is_sym(items[0], "or") { [p.clone(), items[n].clone()] } else { [items[n].clone(), p.clone()] })
+    list(at, [sym(at, "let"), Form { at, kind: .Vector([p, first]) }, list(at, choice)])
+}
+
 /// `open_params` and `open_bindings` need a scope only to count names.
 priv fn part_scope() -> Scope {
-    Scope { top: [], aliases: [], locals: [], target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: [], values: [], parts: 0, muts: 0, traffic: .None, makes_refs: false, in_sync: false, lists: [] }
+    Scope { top: [], aliases: [], locals: [], target: .None, in_loop: false, recurs_to_fn: false, in_test: false, macros: [], values: [], parts: 0, muts: 0, traffic: .None, makes_refs: false, in_sync: false, lists: [], deep: 0, left: .None, roots: [] }
 }

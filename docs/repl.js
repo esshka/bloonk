@@ -1,5 +1,5 @@
 // The live REPL. `play.js` answers a line, in a worker, so that a slow line never stops the page.
-const LONGEST = 5000
+const LONGEST = 5000, LOADING = 30000
 
 const log = document.getElementById("log")
 const ask = document.getElementById("ask")
@@ -10,7 +10,13 @@ let session = "", values = ""
 let worker
 let waits = Promise.resolve()
 
-const start = () => worker ??= new Worker(new URL("play.js", import.meta.url), { type: "module" })
+// A worker that did not load goes away, also when no line waits for it. Then the next line makes a new one.
+function start() {
+  if (worker) return worker
+  const own = worker = new Worker(new URL("play.js", import.meta.url), { type: "module" })
+  own.onerror = () => { if (worker === own) worker = undefined }
+  return own
+}
 
 function show(text, kind) {
   const part = document.createElement("span")
@@ -26,7 +32,7 @@ const answer = (asked) => new Promise((done) => {
   const own = start()
   const end = (said) => {
     clearTimeout(limit)
-    own.onmessage = own.onerror = null
+    own.onmessage = null
     done(said)
   }
   const give_up = (crash) => {
@@ -35,9 +41,12 @@ const answer = (asked) => new Promise((done) => {
     end({ crash })
   }
   // The first line also loads the program, so the time starts with its first word.
-  let limit
+  let limit = setTimeout(() => give_up("the program did not load"), LOADING)
   own.onmessage = ({ data }) => {
-    if (data.ready) limit = setTimeout(() => give_up(`this line needs more than ${LONGEST / 1000} seconds`), LONGEST)
+    if (data.ready) {
+      clearTimeout(limit)
+      limit = setTimeout(() => give_up(`this line needs more than ${LONGEST / 1000} seconds`), LONGEST)
+    }
     // Each browser has its own size of stack, and its own words for the end of it.
     else if (data.crash) give_up(/call stack|recursion/.test(data.crash) ? "the calls go too deep for this browser: use `loop`" : data.crash)
     else end(data)
@@ -77,7 +86,9 @@ let stuck
 // Puts in what all names have in common, and shows the names when that is nothing new.
 async function complete() {
   const part = word(), text = line.value, end = line.selectionStart
-  const [same, ...names] = await answer({ part, session })
+  const said = await answer({ part, session })
+  if (said.crash) return
+  const [same, ...names] = said
   if (line.value !== text || line.selectionStart !== end) return
   if (names.length && same !== part) line.setRangeText(same, end - part.length, end, "end")
   else if (names.length > 1) show(`${names.join("  ")}\n`)

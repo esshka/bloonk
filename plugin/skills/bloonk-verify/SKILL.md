@@ -78,7 +78,6 @@ a number cannot be divided by zero
 | `non_exhaustive_match` | add the case that it names. Do not add `_`, because then the next new case stays hidden |
 | `contract_violation_static` | the value can never be right for the `deftype` |
 | `unreachable_catch_arm` | alone: nothing in this `try` can fail like this, so remove the `catch`. Next to another message: correct the other one first |
-| `no impl of std.Iter for std.Map` | write `(seq m)` in place of the map in the `for`, `doseq` or `map` |
 | `linear_not_consumed` | close the value on each way out, or give it back |
 | `argument_arity_mismatch` | the function has other parameters now: correct the callers that the message shows |
 | `a function value cannot use the outside world` | call the function by its name, or do the outside work in a `doseq` |

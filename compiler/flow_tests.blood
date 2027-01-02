@@ -14,6 +14,12 @@ test "steps in the call can use the outside world" {
     assert refused("(defn show [x] {:needs [a.B] :fails [c.D]} x)\n(defn f [xs] {:needs [a.B] :fails [c.D]} (let [xf (map show)] (into [] xf xs)))").contains("a function value cannot use the outside world yet")
 }
 
+test "a level of `transduce` in `transduce` does not double the code" {
+    let code: Vec<str> = ["1"]
+    for i in 0..8u64 { code.push("(transduce (map inc) (fn ([] 1) ([a] a) ([a b] ${code[i]})) [1])") }
+    assert body_of(code[8])?.len() < 16 * body_of(code[1])?.len()
+}
+
 test "a transducer that is a value goes to the runtime" {
     assert body_of("(into [] x [1])")?.contains("run(\"into\", [")
     assert body_of("(into [] (comp (map inc) x) [1])")?.contains("run(\"into\", [")
@@ -87,4 +93,13 @@ test "a reduced is not a part of a ref" {
     let user = "(defn f [r :- Ref xs] (dosync (alter r (fn [m] (reduce step m xs)))))"
     assert dynamic("(defn step [m x] (assoc m x 1))\n${user}")?.contains("= bloonk_shared_1_step(")
     assert !dynamic("(defn step [m x] (if x (reduced m) (assoc m x 1)))\n${user}")?.contains("= bloonk_shared_1_step(")
+}
+
+test "a function that gives a part of its value can give a reduced" {
+    for body in ["(get a x)", "(x a 1)", "(:k a)", "(identity x)", "(nth x 0 a)", "(let [{:keys [r]} x] r)", "(some x [a])"] {
+        assert dynamic("(defn f [start xs] (reduce (fn [a x] ${body}) start xs))")?.contains("is_reduced")
+    }
+    for body in ["(assoc a x 1)", "(merge a x)", "(update a x inc)", "(str a x)", "(assoc-in a [x] 1)", "(max a x)"] {
+        assert !dynamic("(defn f [start xs] (reduce (fn [a x] ${body}) start xs))")?.contains("is_reduced")
+    }
 }

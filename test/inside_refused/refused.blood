@@ -84,3 +84,28 @@ pub fn field(x: i64) -> i64 { field_code(x) }
 /// (if x 1 (if x 2 (if x 3 (if x 4 (if x 5 (if x 6 (if x 7 (if x 8 (if x 9 (if x 10 (if x 11 (if x 12 (if x 13 (if x 14 (if x 15 (if x 16 17))))))))))))))))
 @derive(bloonk.Code)
 pub fn deep(x: bool) -> i64 { deep_code(x) }
+
+pub struct Plain { pub code: i64 }
+@derive(Show)
+pub struct Late { pub by: i64 }
+fn risky(x: i64) -> i64 fails { Plain } { if x > 0 { x } else { fail Plain { code: x } } }
+fn slow(x: i64) -> i64 fails { Late } { if x > 0 { x } else { fail Late { by: x } } }
+
+@deriver(bloonk.derive_code, uses: [inside.refused.risky, inside.refused.slow], outputs: ["fn {T}_code", "fn {T}_parts"])
+pub trait Code {}
+
+// wants: no impl of `std.Show` for `inside.refused.Plain`
+/// (try (str (? (risky x))) (catch Exception e (ex-message e)))
+@derive(Code)
+pub fn no_show(x: i64) -> str { no_show_code(x) }
+
+// wants: Bloonk does not know how a call in this `try` can fail
+/// (try (? (slow x)) (catch Late {:keys [by]} by))
+@derive(Code)
+pub fn no_name(x: i64) -> i64 { no_name_code(x) }
+
+// wants: a `defn` in the text of a Blood function cannot have `:pre`
+/// (defn twice "Doc." [n] {:pre [(pos? n)]} (* 2 n))
+/// (twice x)
+@derive(bloonk.Code)
+pub fn contract(x: i64) -> i64 fails { bloonk.data.Bad } { contract_code(x)? }

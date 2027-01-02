@@ -110,7 +110,7 @@ priv fn run_steps(round: u64, hash_bits: u64, steps: u64) {
 test "law: refs do what normal data does" { for round in 0..60u64 { run_steps(round, std.u64.MAX, 60) } }
 test "law: refs do what normal data does, also with equal hashes" { for round in 100..140u64 { run_steps(round, 3, 60) } }
 
-test "equal values have equal hashes, as a list and as a vector too" {
+test "equal values have equal hashes, as a list and as a vector too, and the ones of the plain values" {
     for round in 0..3000u64 {
         let random = std.tape.fresh(round)
         let h = new_heap()
@@ -119,7 +119,7 @@ test "equal values have equal hashes, as a list and as a vector too" {
         let b = put_in(mut h, y)?
         assert is_same(h, a, b) == (x == y)
         if x == y { assert held_hash(h, a) == held_hash(h, b) }
-        assert take_out(h, a) == x
+        assert take_out(h, a) == x && held_hash(h, a) == std.Hash.hash(x)
     }
 }
 
@@ -166,4 +166,18 @@ test "many transactions and many reads need little memory" {
     }
     let nodes = db.with { s => heap_size(s.heap) }
     assert nodes < 6000
+}
+
+test "a table made at once is the same as one made step by step" {
+    for bits in [std.u64.MAX, 3u64] {
+        for n in 0..60i64 {
+            let h = with_hash_bits(bits)
+            let xs: Vec<Val> = [Val.Int(i * i) for i in 0..n]
+            let steps: Held = .Set(no_entries())
+            for x in xs { steps = held_conj(mut h, steps, put_in(mut h, x)?)? }
+            let .Set(a) = put_in(mut h, set_from(xs.clone()))? else { fail bad("no set") }
+            let .Set(b) = steps else { fail bad("no set") }
+            assert [take_out(h, x) for x in entries(h, a, 1)] == [take_out(h, x) for x in entries(h, b, 1)]
+        }
+    }
 }

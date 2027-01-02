@@ -208,11 +208,12 @@ priv fn layer_op(mut s: Scope, f: Form) -> Defn fails { Error } {
     }
 }
 
-priv fn own_defer(mut a: Adapter, word: str, step: Node, live: Vec<str>) -> Expr {
+/// `rest` is the last step of the same body.
+priv fn own_defer(mut a: Adapter, word: str, step: Node, rest: Node, live: Vec<str>) -> Expr {
     let before = std.mem.replace(mut a.fails, [])
     let new = own(mut a, step, .Drop, live)
-    // An `errdefer` runs when a failure is on its way already, and the first failure is the one that counts.
-    let is_safe = word == "errdefer" && !a.fails.is_empty()
+    // Here a failure is on its way already, and the first failure is the one that counts.
+    let is_safe = (word == "errdefer" || always_fails(rest)) && !a.fails.is_empty()
     a.fails = if is_safe { move before } else { join_names(before, a.fails) }
     .Defer { word: word.clone(), step: move new, is_safe }
 }
@@ -373,6 +374,8 @@ priv fn adapt_service(a: Adapter, v: Service) -> Service {
 priv fn adapt_layer(mut a: Adapter, l: Layer) -> Layer {
     let given: Vec<Param> = [Param { mode: .Borrow, ..p.clone() } for p in l.params]
     for p in given { push_local(mut a, p.name, true, .Some(p.ty.clone())) }
+    a.store = store_of(a.locals)
+    check_failures(mut a, l.at, l.fails)
     let lets: Vec<Binding> = []
     for b in l.lets {
         let before = std.mem.replace(mut a.fails, [])
@@ -380,7 +383,7 @@ priv fn adapt_layer(mut a: Adapter, l: Layer) -> Layer {
         let is_atom = b.init.expr is .Core { name, .. } && name == "atom"
         let found = if is_atom { Option.Some(ATOM) } else { complete(local_type(mut a, b)) }
         let init: Node = if is_atom && b.init.expr is .Core { args, .. } { call(b.at, "bloonk.data.atom", args.clone()) } else { b.init.clone() }
-        if found is .None { fault(mut a, b.at, "Bloonk does not know the type here: write it, `[${b.name} :- the-type value]`") }
+        if found is .None { fault(mut a, b.at, "Bloonk does not know the type here: write it, `[${field_of(b.name)} :- the-type value]`") }
         let ty = found ?? VAL
         let body = own_slot(mut a, init, .Some(ty.clone()), .Keep, [])
         let name = "bloonk_let_${a.made}"
@@ -398,11 +401,8 @@ priv fn adapt_layer(mut a: Adapter, l: Layer) -> Layer {
     }
     let kept = a.locals.len()
     for p in given { push_local(mut a, p.name, false, .Some(p.ty.clone())) }
-    let ends = [own(mut a, x, .Drop, []) for x in l.ends]
+    let ends = [own_layer_end(mut a, given, x) for x in l.ends]
     a.locals.truncate(kept)
-    for x in ends {
-        if !is_plain_call(x) { fault(mut a, x.at, "the `:defer` of a layer takes only calls with names, such as `(close file)`") }
-    }
     let stated = join_names(l.fails, [x.clone() for x in a.fails if x == BAD])
     let own_fails = std.mem.replace(mut a.fails, [])
     a.in_layer = true
@@ -415,6 +415,25 @@ priv fn adapt_layer(mut a: Adapter, l: Layer) -> Layer {
         fault(mut a, l.at, "this layer must say what it uses: add `{${std.text.join(rows, " ")}}` after the service")
     }
     Layer { lets: move lets, ends: move ends, ops: move ops, fails: move stated, ..l.clone() }
+}
+
+/// One call for the end of a layer. When a value in it needs a conversion, the call goes into a function of the file.
+priv fn own_layer_end(mut a: Adapter, given: Vec<Param>, x: Node) -> Node {
+    let before = std.mem.replace(mut a.fails, [])
+    let outer_needs = std.mem.replace(mut a.needs, [])
+    let out = own(mut a, x, .Drop, [])
+    if !is_plain_call(x) { fault(mut a, x.at, "the `:defer` of a layer takes only calls with names, such as `(close file)`") } else if !is_plain_call(out) {
+        let name = fresh(mut a, "end")
+        let used = free(x)
+        let params = [p.clone() for p in given if used.contains(p.name)]
+        a.done.push(.Fn(Defn {
+            at: x.at, name: name.clone(), doc: "", types: [], params: params.clone(), returns: UNIT, needs: a.needs.clone(), fails: a.fails.clone(), pre: [], post: [], body: move out,
+        }))
+        out = start(x.at, name, [name_node(x.at, p.name) for p in params], a.fails)
+    }
+    a.fails = join_names(before, a.fails)
+    a.needs = join_names(outer_needs, a.needs)
+    out
 }
 
 priv fn is_plain_call(n: Node) -> bool {
@@ -438,19 +457,26 @@ priv fn adapt_op(mut a: Adapter, l: Layer, o: Defn) -> Defn {
         return o.clone()
     }
     let is_own = is_own_function(a, f)
+    let has_ref = l.params.any({ p => bare(p.ty) == REF })
+    let layer_store = a.store.clone()
     let params: Vec<Param> = []
     for i in 0..o.params.len() {
         let ty = if is_own { f.types[i].clone() } else { absolute(mut a, f.types[i], f.path, []) }
         let mode = f.modes[i]
         a.locals.push(Local { name: o.params[i].name.clone(), is_borrowed: !(mode is .Take), can_change: !(mode is .Borrow), ty: .Some(ty.clone()) })
+        if has_ref && bare(ty) == REF { fault(mut a, o.params[i].at, "the layer `${l.name}` has a ref already, so its functions cannot take one: the two can come from different places, and then a `dosync` cannot put back both. Give both refs to the layer, or both to `${o.name}`") }
         params.push(Param { ty: move ty, mode, ..o.params[i].clone() })
     }
+    a.store = store_of(a.locals)
     let returns = if is_own { f.returns.clone() } else { absolute(mut a, f.returns, f.path, []) }
     a.fails = []
+    let allowed = [row_name(mut a, x, f) for x in f.fails]
+    a.keeps_stop = !is_own && !allowed.contains(BAD)
     let is_unit = returns == UNIT
     let body = own_slot(mut a, o.body, if is_unit { .None } else { .Some(returns.clone()) }, if is_unit { .Drop } else { .Keep }, [])
     a.locals.truncate(kept)
-    let allowed = [row_name(mut a, x, f) for x in f.fails]
+    a.store = layer_store
+    a.keeps_stop = false
     let missing = [x.clone() for x in a.fails if !allowed.contains(x) && !(is_own && x == BAD)]
     if !missing.is_empty() {
         let row = std.text.join(join_names(if is_own { without_all(allowed, [BAD]) } else { allowed }, missing), " ")
@@ -492,11 +518,9 @@ priv fn emit_service(mut w: Writer, v: Service) {
 priv fn emit_op(mut w: Writer, o: Defn) {
     start_line(mut w)
     enter(mut w, o.at)
-    if !o.doc.is_empty() {
-        for l in o.doc.lines() {
-            put(mut w, "/// ${l.trim()}")
-            start_line(mut w)
-        }
+    for l in doc_lines(o.doc) {
+        put(mut w, "/// ${l.trim()}")
+        start_line(mut w)
     }
     put(mut w, "fn ${o.name}(")
     emit_params(mut w, o.params)
@@ -504,6 +528,14 @@ priv fn emit_op(mut w: Writer, o: Defn) {
     if o.returns != UNIT { put(mut w, " -> ${o.returns}") }
     if !o.fails.is_empty() { put(mut w, " fails { ${std.text.join(o.fails, ", ")} }") }
     leave(mut w)
+}
+
+/// The number of values before `x`. A call that uses none of them can be for the first one, so it does not come before it.
+priv fn end_place(lets: Vec<Binding>, x: Node) -> u64 {
+    let used = free(x)
+    let place = std.num.min(1, lets.len())
+    for i in 0..lets.len() { if used.contains(lets[i].name) { place = i + 1 } }
+    place
 }
 
 priv fn emit_layer(mut w: Writer, l: Layer) {
@@ -523,14 +555,19 @@ priv fn emit_layer(mut w: Writer, l: Layer) {
     if l.needs.len() + l.fails.len() > 0 { line(mut w) } else { put(mut w, " ") }
     put(mut w, "{")
     w.indent += 1
-    for b in l.lets {
-        emit_bindings(mut w, [b.clone()])
-        if b.ty == Option.Some(ATOM) { clause(mut w, "defer bloonk.data.free_refs(move ${b.name})") }
-    }
-    for x in l.ends {
-        start_line(mut w)
-        put(mut w, "defer ")
-        emit_expr(mut w, x)
+    // A later value can fail, so each call for the end comes after the last value that it uses.
+    for i in 0..l.lets.len() + 1 {
+        if i > 0 {
+            let b = l.lets[i - 1]
+            emit_bindings(mut w, [b.clone()])
+            if b.ty == Option.Some(ATOM) { clause(mut w, "defer bloonk.data.free_refs(move ${b.name})") }
+        }
+        for x in l.ends {
+            if end_place(l.lets, x) != i { continue }
+            start_line(mut w)
+            put(mut w, "defer ")
+            emit_expr(mut w, x)
+        }
     }
     for i in 0..l.ops.len() {
         let o = l.ops[i]

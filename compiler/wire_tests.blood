@@ -24,6 +24,9 @@ test "a message in bencode" {
 test "what is no message is refused at once" {
     for s in ["POST / HTTP/1.1\r\n", "\n", "4:text", "i1e", "d1:ae", "di1ei2ee", "d1:ai1x", "-1:a", "d99999999999999", "d3:a"] { assert is_no_message(s) == (s != "d3:a") }
     assert is_no_message(std.text.repeat("l", 100))
+    // Nobody waits for more bytes than this.
+    assert is_no_message("d4:code${MOST_BYTES + 1}:") && !is_no_message("d4:code${MOST_BYTES}:")
+    assert is_no_message("d1:al${MOST_BYTES}:${std.text.repeat("a", MOST_BYTES)}")
 }
 
 priv fn random_ben(mut random: std.Tape, depth: u64) -> Ben {
@@ -70,7 +73,7 @@ test "law: the output of a program, its values and its end stay apart, in any pi
         let all = std.bytes.Bytes.new()
         for _ in 0..random.pick(8) {
             let text = "${random.utf8(4)}${["", "\u{1}", "\u{1}m", "é", "\n"][random.pick(5)]}"
-            match random.pick(4) {
+            match random.pick(5) {
                 0 => {
                     all.push_str(text)
                     if !text.is_empty() { sent.push(.Out(move text)) }
@@ -82,6 +85,10 @@ test "law: the output of a program, its values and its end stay apart, in any pi
                 2 => {
                     all.push_str(marked(MARK, "d", "1"))
                     sent.push(.Done(false))
+                },
+                3 => {
+                    all.push_str(marked(MARK, "s", ""))
+                    sent.push(.Started)
                 },
                 _ => {
                     all.push_str(marked(MARK, "r", "42"))

@@ -31,14 +31,23 @@ priv fn new_index(root: str, blood_path: str) -> Index { Index { roots: [root.cl
 
 priv fn file_stamp(path: str) -> u64 needs { std.sys.Fs } {
     let .Some(s) = (try std.sys.Fs.stat(path)).ok() else { return 0 }
-    std.hash.xxh64(std.bytes.of_str("${s.len} ${s.modified.ns}"), 1)
+    std.hash.xxh64(std.bytes.of_str("${s.len} ${s.modified.ns} ${s.changed.ns} ${s.inode}"), 1)
+}
+
+/// All files of a package, as `list_files` finds them. A folder that nobody can read takes away only its own files.
+priv fn find_files(folder: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    for e in (try std.sys.Fs.list(folder)).ok() ?? [] {
+        let path = std.path.join(folder, e.name)
+        if e.name.starts_with(".") { continue }
+        if !(e.kind is .Dir) { out.push(move path) } else if !((try std.sys.Fs.exists(std.path.join(path, "package.blood"))).ok() ?? true) { find_files(path, mut out) }
+    }
 }
 
 /// Reads the files again that are not as they were, and wants the namespaces of Blood that they need.
 // ponytail: one `stat` for each file at each question, 12 ms for 1000 files. For more, look only some times a second.
 priv fn refresh(mut x: Index) needs { std.sys.Fs } {
     let all: Vec<str> = []
-    for root in x.roots { if root.ends_with(".bloonk") { all.push(root.clone()) } else { let _: Option<()> = try { list_files(root, "", mut all)? } } }
+    for root in x.roots { if root.ends_with(".bloonk") { all.push(root.clone()) } else { find_files(root, mut all) } }
     let files: std.Set<str> = std.Set.new()
     for path in all { if path.ends_with(".bloonk") { let _ = files.insert(path.clone()) } }
     for path in std.Map.keys(x.stamps) {
@@ -58,7 +67,9 @@ priv fn refresh(mut x: Index) needs { std.sys.Fs } {
         let key = if sent is .Some(t) { std.hash.xxh64(std.bytes.of_str(t), disk) } else { disk }
         if x.stamps.lookup(path) == .Some(key) { continue }
         let text: str = if sent is .Some(t) { t.clone() } else { (try std.sys.Fs.read_text(path)).ok() ?? "" }
-        let new = names_in(path, text, x.names.files.lookup(path))
+        let old = x.names.files.lookup(path)
+        let new = names_in(path, text, old)
+        if old is .Some(o) && x.names.lines.lookup(path) is .Some(kept) { x.names.lines.insert(path.clone(), without_changed(kept, o, new)) }
         needed.append_move(new.uses.clone())
         x.names.files.insert(path.clone(), new)
         x.stamps.insert(path.clone(), key)
@@ -77,11 +88,13 @@ priv fn refresh(mut x: Index) needs { std.sys.Fs } {
 
 /// Asks Blood for all namespaces that somebody wants, one after another. The files are read at the start, so nobody waits for the
 /// names behind an alias. The lock is open while Blood works, and `bell` rings when there is more.
-priv fn ask_early(index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>) needs { std.sys.Fs, std.sys.Process } {
+priv fn ask_early(index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     index.with { mut x => refresh(mut x) }
     let blood_path = index.with { x => x.blood_path.clone() }
     let _: Option<()> = try {
         loop {
+            // The server can end now, and not only when nothing is wanted.
+            std.tasks.sleep(std.time.millis(0))?
             let next: Option<str> = index.with { mut x => (try x.wanted.remove(0)).ok() }
             if next is .Some(space) {
                 // It can come twice, when a question wants it while Blood works on it.
@@ -89,6 +102,7 @@ priv fn ask_early(index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>) need
                 let names: Option<Vec<Named>> = .None
                 for root in index.with({ x => x.roots.clone() }) {
                     if names is .Some(all) && !all.is_empty() { break }
+                    std.tasks.sleep(std.time.millis(0))?
                     let told: Option<Vec<Named>> = try blood_names(blood_path, root, space, LATER)
                     if told is .Some(_) { names = told }
                 }
@@ -122,8 +136,10 @@ priv fn answer_op(index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>, op: 
 }
 
 /// What ran well in the REPL of the file `path`: a line, or a new text of the file.
-priv fn note_run(index: std.sync.Mutex<Index>, path: str, code: str, is_file: bool) {
+priv fn note_run(index: std.sync.Mutex<Index>, path: str, code: str, is_file: bool) needs { std.sys.Fs } {
     index.with { mut x => {
+        // A change of the file from before this line must not hide it.
+        refresh(mut x)
         let kept = x.names.lines.lookup(path) ?? []
         x.names.lines.insert(path.clone(), if is_file { without_names(kept, code) } else { with_line(kept, code) })
     } }

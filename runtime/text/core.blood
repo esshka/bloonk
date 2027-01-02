@@ -42,10 +42,10 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
         },
         "distinct" if n == 1 => .Vector(items(set_from(items(args[0])?))?),
         "frequencies" if n == 1 => {
-            let out: Map<Val, Val> = Map.new()
+            let out: Dict<Val> = Dict.new()
             for x in items(args[0])? {
                 let before = if out.get_cloned(x) is .Some(.Int(k)) { k } else { 0 }
-                out.insert(x.clone(), .Int(before + 1))
+                let _ = out.insert(x.clone(), .Int(before + 1))
             }
             .Map(move out)
         },
@@ -64,15 +64,17 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
         "grouped'" if n == 2 => {
             let ks = items(args[0])?
             let xs = items(args[1])?
-            let out: Map<Val, Vec<Val>> = Map.new()
-            for i in 0..std.num.min(ks.len(), xs.len()) { out.push_entry(ks[i].clone(), xs[i].clone()) }
-            val(out)
+            let out: Dict<Vec<Val>> = Dict.new()
+            for i in 0..std.num.min(ks.len(), xs.len()) {
+                if place_of(out, ks[i]) is .Some(at) { out.values[at].push(xs[i].clone()) } else { let _ = out.insert(ks[i].clone(), [xs[i].clone()]) }
+            }
+            table_with(out)
         },
         "zipmap" if n == 2 => {
             let ks = items(args[0])?
             let xs = items(args[1])?
-            let out: Map<Val, Val> = Map.new()
-            for i in 0..std.num.min(ks.len(), xs.len()) { out.insert(ks[i].clone(), xs[i].clone()) }
+            let out: Dict<Val> = Dict.new()
+            for i in 0..std.num.min(ks.len(), xs.len()) { let _ = out.insert(ks[i].clone(), xs[i].clone()) }
             .Map(move out)
         },
         "flatten" if n == 1 => {
@@ -93,23 +95,28 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
             }
             at
         },
-        "assoc-in" if n == 3 => assoc_in(args[0], items(args[1])?, 0, args[2])?,
+        "assoc-in" if n == 3 => {
+            let out = args[0].to_owned()
+            assoc_in(mut out, args[1], args[2].to_owned())?
+            out
+        },
         "merge" => merge(args)?,
         "select-keys" if n == 2 => {
-            let out: Map<Val, Val> = Map.new()
-            for k in items(args[1])? { if find(args[0], k) is .Some(x) { out.insert(k.clone(), x.clone()) } }
+            let out: Dict<Val> = Dict.new()
+            for k in items(args[1])? { if entry_of(args[0], k) is .Some(e) { let _ = out.insert(e.0.clone(), e.1.clone()) } }
             .Map(move out)
         },
         "find" if n == 2 => {
             if !(args[0] is .Nil | .Map(_) | .Record(_) | .Vector(_)) { fail wrong("a map", args[0]) }
-            if find(args[0], args[1]) is .Some(x) { .Vector([args[1].to_owned(), x.clone()]) } else { .Nil }
+            if entry_of(args[0], args[1]) is .Some(e) { .Vector([e.0.clone(), e.1.clone()]) } else { .Nil }
         },
         "key" | "val" if n == 1 => if args[0] is .Vector(pair) && pair.len() == 2 { pair[if name == "key" { 0u64 } else { 1u64 }].clone() } else { fail wrong("an entry of a map", args[0]) },
         "max" | "min" if n == 1 => args[0].to_owned(),
         "max" | "min" if n > 1 => {
             let out = args[0].to_owned()
             if !is_number(out) { fail wrong("a number", out) }
-            for i in 1..n { if (if name == "max" { at_least(args[i], out)? } else { at_most(args[i], out)? }) { out = args[i].to_owned() } }
+            // As in Clojure, one NaN makes the result NaN. Without this, the result would depend on the order.
+            for i in 1..n { if !is_nan(out) && (is_nan(args[i]) || if name == "max" { at_least(args[i], out)? } else { at_most(args[i], out)? }) { out = args[i].to_owned() } }
             out
         },
         "abs" if n == 1 => if less(args[0], .Int(0))? { neg(args[0])? } else if args[0] is .Float(x) { .Float(std.f64.abs(x)) } else { args[0].to_owned() },
@@ -175,7 +182,7 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
             .Vector([xs[i.to_u64()].clone() for i in from..to])
         },
         "replace" if n == 2 => .Vector([find(args[0], x) ?? x.clone() for x in items(args[1])?]),
-        "seq" if n == 1 => rest_from(items(args[0])?, 0),
+        "seq" if n == 1 => after(args[0], 0)?,
         "not-empty" if n == 1 => if count(args[0])? == 0 { .Nil } else { args[0].to_owned() },
         "empty" if n == 1 => match args[0] { .List(_) | .Lazy(_) => .List([]), .Vector(_) => .Vector([]), .Map(_) => table([]), .Set(_) => set_from([]), _ => .Nil },
         "ffirst" if n == 1 => item(item(args[0], 0)?, 0)?,
@@ -187,7 +194,12 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
         },
         "parse-double" if n == 1 => {
             let .Text(s) = args[0] else { fail wrong("a string", args[0]) }
-            if (try std.num.parse_f64(string_trim(s))).ok() is .Some(x) { .Float(x) } else { .Nil }
+            let text = string_trim(s)
+            let word = if text.starts_with("-") || text.starts_with("+") { text[1..].clone() } else { text.clone() }
+            // Blood reads `inf` and `nan` too, in each form.
+            let is_word = chars_of(word).any({ c => c != 'e' && c != 'E' && c >= 'A' })
+            if is_word && word != "NaN" && word != "Infinity" { return .Nil }
+            if (try std.num.parse_f64(text)).ok() is .Some(x) { .Float(x) } else { .Nil }
         },
         "bit-and" | "bit-or" | "bit-xor" if n > 1 => {
             let out = whole(args[0], std.i64.MIN, std.i64.MAX)?
@@ -224,7 +236,15 @@ pub fn run_more(name: str, args: [view Val]) -> Val fails { Bad } {
 
 priv fn is_number(v: Val) -> bool { v is .Int(_) | .Float(_) }
 
+priv fn is_nan(v: Val) -> bool { v is .Float(x) && x.is_nan() }
+
 priv fn amount(v: Val) -> u64 fails { Bad } { whole(v, 1, std.i64.MAX)?.to_u64() }
+
+priv fn table_with(entries: Dict<Vec<Val>>) -> Val {
+    let out: Dict<Val> = Dict.new()
+    for (k, xs) in entries.entries() { let _ = out.insert(k.clone(), .Vector(xs.clone())) }
+    .Map(move out)
+}
 
 /// Items `from..to` as a vector. A place outside of `v` is no mistake.
 priv fn slice(v: Val, from: i64, to: i64) -> Val fails { Bad } {
@@ -250,19 +270,39 @@ priv fn range(args: [view Val]) -> Val fails { Bad } {
     while if goes_up { less(at, end)? } else { more(at, end)? } {
         out.push(at.clone())
         // The next number can be too big, and then this one was the last.
-        at = match try add(at, by) { .Ok(x) => x.clone(), .Err(_) => break }
+        let next = match try add(at, by) { .Ok(x) => x.clone(), .Err(_) => break }
+        if next == at { fail bad("`range` with a step that is too small next to `${at}` never ends") }
+        at = move next
     }
     .Vector(move out)
 }
 
 priv fn into(to: Val, xs: Vec<Val>) -> Val fails { Bad } {
     let out = to.clone()
-    for x in xs { conj(mut out, x.clone())? }
+    conj_all(mut out, lent(xs))?
     out
 }
 
+/// `(conj to x y ..)`. A list gets its new items in front, and moves only once for all of them.
+priv fn conj_all(mut to: Val, xs: [view Val]) fails { Bad } {
+    let n = xs.len()
+    if n == 0 || !(to is .Nil | .List(_) | .Lazy(_)) {
+        for x in xs { conj(mut to, x.to_owned())? }
+        return
+    }
+    let front = [xs[n - 1 - i].to_owned() for i in 0..n]
+    match move to {
+        .List(old) => {
+            front.append_move(move old)
+            to = .List(move front)
+        },
+        .Lazy(l) => { to = put_before(move front, .Lazy(move l)) },
+        _ => { to = .List(move front) },
+    }
+}
+
 /// `(into to from)` in place.
-pub fn pour(mut to: Val, from: Val) fails { Bad } { for x in items(from)? { conj(mut to, x.clone())? } }
+pub fn pour(mut to: Val, from: Val) fails { Bad } { conj_all(mut to, lent(items(from)?))? }
 
 priv fn nth(args: [view Val]) -> Val fails { Bad } {
     let i = whole(args[1], std.i64.MIN, std.i64.MAX)?
@@ -313,25 +353,37 @@ priv fn flatten(v: Val, mut out: Vec<Val>) fails { Bad } {
     match v { .List(_) | .Vector(_) | .Lazy(_) => { for x in items(v)? { flatten(x, mut out)? } }, _ => out.push(v.clone()) }
 }
 
-priv fn assoc_in(m: Val, ks: Vec<Val>, at: u64, x: Val) -> Val fails { Bad } {
+/// `(assoc-in m ks x)` in place.
+pub fn assoc_in(mut m: Val, ks: Val, move x: Val) fails { Bad } { change_at(mut m, items(ks)?, 0, { move _ => .Ok(x.clone()) })? }
+
+/// `(update-in m ks f & more)` in place.
+pub fn update_in(mut m: Val, ks: Val, f: Val, more: Val) fails { Bad } {
+    let others = items(more)?
+    change_at(mut m, items(ks)?, 0, { move old =>
+        let args: Vec<Val> = [move old]
+        args.append_cloned(others)
+        try call(f, move args)
+    })?
+}
+
+priv fn change_at(mut m: Val, ks: Vec<Val>, at: u64, change: (move Val) -> Result<Val, Bad>) fails { Bad } {
     let k = ks.get_cloned(at) ?? .Nil
-    let out = m.clone()
-    assoc(mut out, k.clone(), if at + 1 >= ks.len() { x.clone() } else { assoc_in(get(m, k), ks, at + 1, x)? })?
-    out
+    let old = taken(mut m, k)
+    if at + 1 >= ks.len() { old = change(move old)? } else { change_at(mut old, ks, at + 1, change)? }
+    assoc(mut m, move k, move old)?
 }
 
 priv fn merge(args: [view Val]) -> Val fails { Bad } {
-    let out: Val = .Nil
-    for m in args {
-        if m is .Nil { continue }
-        if out is .Nil { out = m.to_owned() } else { conj(mut out, m.to_owned())? }
-    }
+    let all = [m for m in args if !(m is .Nil)]
+    if all.is_empty() { return .Nil }
+    let out = all[0].to_owned()
+    conj_all(mut out, all[1..])?
     out
 }
 
 /// A whole number from one with a point: the part before the point.
 priv fn to_whole(x: f64) -> i64 fails { Bad } {
-    if !(x > -9223372036854775809.0 && x < 9223372036854775808.0) { fail bad(TOO_BIG) }
+    if !(x >= -9223372036854775808.0 && x < 9223372036854775808.0) { fail bad(TOO_BIG) }
     x.to_i64()
 }
 
@@ -358,24 +410,38 @@ priv fn sorted(xs: Vec<Val>) -> Vec<Val> fails { Bad } {
 }
 
 /// Less than 0, 0, or more than 0, with the numbers of Java. Values of different kinds have no order.
-pub fn compared(a: Val, b: Val) -> i64 fails { Bad } {
+pub fn compared(a: Val, b: Val, depth: u64 = 0) -> i64 fails { Bad } {
+    if depth > MOST_LEVELS { fail bad(TOO_DEEP) }
     match (a, b) {
         (.Nil, .Nil) => 0,
         (.Nil, _) => -1,
         (_, .Nil) => 1,
         (.Int(_) | .Float(_), .Int(_) | .Float(_)) => if less(a, b)? { -1 } else if more(a, b)? { 1 } else { 0 },
-        (.Text(x), .Text(y)) | (.Key(x), .Key(y)) | (.Sym(x), .Sym(y)) => compared_text(x, y),
+        (.Text(x), .Text(y)) => compared_text(x, y),
+        (.Key(x), .Key(y)) | (.Sym(x), .Sym(y)) => {
+            let (from, name) = name_parts(x)
+            let (other_from, other_name) = name_parts(y)
+            if from.is_empty() != other_from.is_empty() { return if from.is_empty() { -1 } else { 1 } }
+            let c = compared_text(from, other_from)
+            if c == 0 { compared_text(name, other_name) } else { c }
+        },
         (.Bool(x), .Bool(y)) => if x == y { 0 } else if x { 1 } else { -1 },
         (.Vector(xs), .Vector(ys)) => {
             if xs.len() != ys.len() { return if xs.len() < ys.len() { -1 } else { 1 } }
             for i in 0..xs.len() {
-                let c = compared(xs[i], ys[i])?
+                let c = compared(xs[i], ys[i], depth + 1)?
                 if c != 0 { return c }
             }
             0
         },
         _ => fail bad("`${edn(a)}` and `${edn(b)}` have no order"),
     }
+}
+
+/// The namespace and the name of a keyword or a symbol: `("a", "b")` for `a/b`. The symbol `/` has no namespace.
+priv fn name_parts(x: str) -> (str, str) {
+    let at = x.find("/") ?? return ("", x.clone())
+    if x.len() == 1 { ("", x.clone()) } else { (x[..at].clone(), x[at + 1..].clone()) }
 }
 
 /// The difference of the first two letters that are not the same, or of the lengths.

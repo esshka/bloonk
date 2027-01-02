@@ -122,7 +122,7 @@ pub struct Arm {
     pub body: Node
 }
 
-/// `name` stands for `field` of `path`; `field` is empty for a value that is there by position.
+/// `name` stands for `field` of `path`; `field` is a number such as `0` for a value that is there by position.
 @derive(Eq)
 pub struct PatternName {
     pub name: str
@@ -163,12 +163,15 @@ pub struct Field {
     pub at: Pos
     pub name: str
     pub ty: str
+    /// The name that the user wrote, when it has a `_`. As data it is the key.
+    pub key: str = ""
 }
 
 pub struct Variant {
     pub at: Pos
     pub name: str
     pub fields: Vec<Field>
+    pub key: str = ""
 }
 
 pub enum Shape {
@@ -318,9 +321,8 @@ priv fn literal_type(n: Node) -> Option<str> {
         .Infix { op, args } => {
             if !is_number_operator(op) { return .None }
             let first = literal_type(args[0])
-            for a in args {
-                if literal_type(a) != first { return .None }
-            }
+            if first is .None { return .None }
+            for i in 1..args.len() { if literal_type(args[i]) != first { return .None } }
             first
         },
         .Prefix { op, arg } => if op == "-" { literal_type(arg) } else { .None },

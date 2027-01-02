@@ -217,7 +217,7 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | No text can break the REPL of the website | [thousands of broken lines](test/page_lines.mjs) | tested |
 | Each channel of a `mult` or a `pub` gets each value, and a slow one stops the others only when it must | [a model](verify/mult.bloonk) with three channels, in Bloonk itself | **proved**, for all states of the model |
 | A `>!` into a channel with a transducer goes on when the steps are done, and nobody waits for nothing | [a model](verify/chan-flow.bloonk) with three tasks, in Bloonk itself | **proved**, for all states of the model |
-| No task sees half of a transaction | [a model](verify/refs.bloonk) with two transactions that can fail at each step, in Bloonk itself | **proved**, for all states of the model |
+| No read sees a value from a transaction that is not finished | [a model](verify/refs.bloonk) with two transactions that can fail at each step, in Bloonk itself | **proved**, for all states of the model |
 | Transactions and atoms do the same as in Clojure | [random transactions and atoms](test/refs.clj) run in both | tested |
 | A REPL session gives the same answers as in Clojure, also after a crash | [random sessions](test/repl.clj) run in both | tested |
 | The REPL of the website gives the same answers as Clojure | [random sessions](test/repl.clj) and [expressions](test/random.clj) run in both | tested |
@@ -226,7 +226,7 @@ Blood checks each program that Bloonk makes: a mistake in Bloonk cannot break th
 | The skills for agents say what is true | [each example in them](test/skills.mjs) runs | tested |
 | An editor gets the same answers as from the nREPL server of Clojure | [the same messages](test/nrepl.clj) go to both | tested |
 | Each name of Clojure in Bloonk has a text with the right parameters, and each example with an answer is true | [the names in the compiler and all calls](test/docs.clj). These examples run in Clojure, in a program and on the website | tested |
-| A program means the same in Bloonk and in Clojure | more than 1,400 [fixed forms](test/forms.clj), and random [expressions](test/random.clj), [whole programs](test/programs.clj), [programs of more than one file](test/files.clj) and [facts with methods](test/methods.clj) run in both | tested |
+| A program means the same in Bloonk and in Clojure | more than 1,600 [fixed forms](test/forms.clj), and random [expressions](test/random.clj), [whole programs](test/programs.clj), [programs of more than one file](test/files.clj) and [facts with methods](test/methods.clj) run in both | tested |
 | The compiler never crashes, and never makes text with open brackets | [thousands of broken programs](compiler/laws_tests.blood) | tested |
 | Plain data, numbers, atoms and copies follow their laws | [random values](runtime/laws_tests.blood) against simple versions | tested |
 | These checks can find mistakes | [more than a hundred breaks on purpose](verify/mutants.blood), and all are found | tested |

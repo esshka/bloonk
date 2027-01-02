@@ -36,7 +36,7 @@
                                           (plain (map second (re-seq #"(?m)^\(defmacro (\S+)" (slurp "core/macros.bloonk"))))
                                           (strings "compiler/names.blood" "fn is_form" "_ =>")
                                           ;; A function of the user can take the place of these forms, so they are not in the list above.
-                                          (remove #{"go" "chan"} (strings "compiler/inside.blood" "fn refuse_files_only" "=>\n            fail")) (strings "compiler/inside.blood" "const FACT_CALLS" "]\n"))))
+                                          (remove #{"" "go" "chan"} (strings "compiler/inside.blood" "fn refuse_files_only" "=>\n            fail")) (strings "compiler/inside.blood" "const FACT_CALLS" "]\n"))))
    'clojure.core.async (set (map symbol (strings "compiler/channel.blood" "const ASYNC_NAMES" "]\n")))}))
 (doseq [[ns names] known
         :let [have (set (map :name (filter #(or (= ns (:ns %)) (and (= ns 'clojure.core) (#{'bloonk.core 'clojure.test} (:ns %)))) docs)))]

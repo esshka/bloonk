@@ -1,6 +1,7 @@
 (ns machine.main
   (:require [clojure.core.async :as a :refer [chan go go-loop thread >! <! close! timeout alts!]]
-            [machine.parts :as p :refer [send-all Shape]]))
+            [machine.parts :as p :refer [send-all Shape]]
+            [machine.edges :as edges]))
 
 ; Each kind of code around a wait. `test/all.sh` runs it as a normal program and in WebAssembly, and both must say the same.
 
@@ -42,6 +43,13 @@
   (defer (println "closed" (<! c)))
   (println "open" (<! c))
   :end)
+
+; The failure of a `finally` counts more than the one before it, and the failure of a `defer` does not.
+(defn failing-ends [c :- Chan]
+  [(try (try (let [x (<! c)] (throw (ex-info (str "body " x) {}))) (finally (let [x (<! c)] (throw (ex-info (str "finally " x) {})))))
+     (catch Exception e (ex-message e)))
+   (try (do (defer (let [x (<! c)] (throw (ex-info (str "defer " x) {})))) (let [x (<! c)] (throw (ex-info (str "body " x) {}))))
+     (catch Exception e (ex-message e)))])
 
 (defn picks [c :- Chan]
   (case (<! c)
@@ -91,6 +99,16 @@
       (close! c)
       got)))
 
+(defn holds [n] {:needs [std.tasks.Tasks]} (let [add (fn [x] (+ x n))] (<! (go (add 1)))))
+; The failure of a `go` that runs only at the end of its function is not lost.
+(defn fails-late [] {:needs [std.tasks.Tasks]} (go (throw (ex-info "at the end" {}))) :end)
+; No `catch` holds a task that nobody waits for any more.
+(defn stops [] {:needs [std.tasks.Tasks]}
+  (let [d (chan)]
+    (go (loop [] (try (<! d) (catch Exception e nil)) (recur)))
+    (>! d 1)
+    :end))
+
 (defn pairs [n] (comp (map-indexed vector) (partition-all n)))
 
 (defn main []
@@ -104,6 +122,8 @@
     (doseq [x [5 :bad 0]] (>! c x) (println (guarded c) (<! c)))
     (send-all c [1 2])
     (println (closing c))
+    (send-all c [1 2 3 4])
+    (println (failing-ends c))
     (send-all c [1 :a 3 :b :c "text" 9 :d])
     (println (picks c) (picks c) (picks c) (picks c))
     (send-all c [1 false nil 7 5 false])
@@ -115,6 +135,11 @@
     (let [p (a/pub c :k) x (a/sub p 1 (chan)) y (a/sub p 2 (chan))]
       (send-all c [{:k 1 :n 1} {:k 3} {:k 2 :n 2} {:k 1 :n 3}])
       (println (<! y) (<! x) (<! x)))
+    ; The `pub` takes all that comes into `c`, so the others need a new channel.
+    (others (chan 20))))
+
+(defn others [c :- Chan] {:needs [std.tasks.Tasks std.sys.Stdio] :fails [std.sys.IoError]}
+  (do
     (println (try (<! (go (throws 9))) (catch Exception e (str "from a go: " (ex-message e)))))
     (println (try (let [d (chan)] (<! d)) (catch Exception e (ex-message e))))
     (println (p/through [1 2 3] 2))
@@ -149,6 +174,11 @@
     (let [d (chan 1 (mapcat (fn [x] [(<! c) x])))]
       (send-all c [:from-c])
       (println (>! d 7) (<! d) (<! d) (a/poll! d)))
+    (edges/all-edges)
+    ; A `go` cannot hold a function, and a lazy sequence goes into it as a list.
+    (println (try (holds 10) (catch Exception e (subs (ex-message e) 0 35))) (<! (let [xs (take-while (fn [x] (< x 4)) (range))] (go (count xs)))))
+    (println (try (fails-late) (catch Exception e (ex-message e))))
+    (println (stops) (let [d (chan)] [(a/put! d 1) (a/put! d 2) (close! d) (a/put! d 3) (<! d) (<! d) (<! d)]))
     (go (Thread/sleep 5) (println "the last word"))
     (send-all c [:x])
     (println (item-of (numbered 4) c))

@@ -4,10 +4,12 @@ namespace bloonk
 
 /// Longer code could need too much time before its first step.
 priv const LONGEST: u64 = 100_000
-
-
-/// For the letters in all calls of macros: this needs about a second.
+/// The same for the letters in all calls of macros and in what they make.
 priv const MOST_MACROS: u64 = 1_000_000
+/// For `pay`.
+priv const MOST_WORK: u64 = 1_000_000
+/// Each method, and each protocol of a type, counts too.
+priv const MOST_DEFINITIONS: u64 = 2000
 
 /// Each `defmulti` looks at all facts of `derive`, and at each two of its methods. This needs about two seconds.
 priv const MOST_FACTS: u64 = 16_000_000
@@ -21,8 +23,17 @@ pub fn run_guest(text: str, steps: i64, effects: Vec<(str, u64)>, answer: (str, 
     }
     let out = ""
     with_no_reify(try bloonk.data.play(g.ready, g.values, { name, count, args =>
-        if args.any({ x => bloonk.data.has_reified(x) }) { .Err(bloonk.data.bad(NO_REIFY)) } else { with_no_reify(answer(name, count, args)) }
+        if args.any({ x => bloonk.data.has_reified(x) }) { .Err(bloonk.data.bad(NO_REIFY)) } else {
+            // Its lists come first: the code of a lazy sequence can make a `reify`.
+            with_no_reify(match checked_answer(effects, name, count) ?? answer(name, count, args) { .Ok(v) => try bloonk.data.without_lazy(v.clone()), .Err(e) => .Err(e.clone()) })
+        }
     }, bloonk.data.code_value(g.ready, n, []), [], mut out, .Some(std.num.max(steps, 1).to_u64())))?
+}
+
+/// The failure for a wrong number of values. With a `handle` for the same name somewhere, `check_performs` did not look at it.
+priv fn checked_answer(effects: Vec<(str, u64)>, name: str, count: u64) -> Option<Result<bloonk.data.Val, bloonk.data.Bad>> {
+    for e in effects { if e.0 == name && e.1 != count { return .Some(.Err(bloonk.data.bad("`:${name}` needs ${e.1} values, and not ${count}"))) } }
+    .None
 }
 
 /// Its methods are only in its own program, and another program can have a type with the same name.
@@ -37,13 +48,15 @@ priv fn with_no_reify(r: Result<bloonk.data.Val, bloonk.data.Bad>) -> Result<blo
 priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 fails { Error } {
     let start = Pos { line: 1, col: 1 }
     if text.len() > LONGEST { fail problem(start, "this code is too long for a sandbox: it can have ${LONGEST} characters") }
+    let digest = std.hash.blake3(std.bytes.of_str(text))
+    g.mark = "${bloonk.data.HELD_CODE}-${std.text.fmt_hex_u64(std.bytes.load_u64_le(digest, 0), 16)}${std.text.fmt_hex_u64(std.bytes.load_u64_le(digest, 8), 16)}"
     let mine = read(text)?
     let is_own_ns = !mine.is_empty() && head_name(mine[0]) == "ns"
     let ns = if is_own_ns { mine[0].clone() } else { list(start, [sym(start, "ns"), sym(start, "user")]) }
     let from: u64 = if is_own_ns { 1 } else { 0 }
     if !is_own_ns { for f in mine { refuse_own_keys(f, "this code has no `(ns ..)`")? } }
     let group = [mine[i].clone() for i in from..mine.len()]
-    for f in mine { check_guest(f)? }
+    for f in mine { check_guest(f, false)? }
     let head = read_head([with_requires(ns, group)?])?
     if head.needed.contains(ASYNC) { fail problem(ns.at, NO_CHANNELS) }
     g.aliases = head.aliases.clone()
@@ -52,18 +65,26 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
         refuse(f, true, g.aliases, "cannot be used in a sandbox")?
     }
     let all = with_effects(expand_all(with_new([ns.clone()], group, "user")?, [], Map.new(), .Some(MOST_MACROS))?.forms, ["perform", "handle", "println", PRINTLN])?
+    for f in all { if place_as_value(f, "println") is .Some(at) { fail problem(at, "in a sandbox, `println` can only be the first word of a call") } }
     check_facts(all)?
     let top: Vec<Form> = []
     let body = [sym(start, "do")].to_vec()
     let own = top_names(all)
-    for f in all { if is_definition_in(own, f) || head_name(f) == "ns" { top.push(f.clone()) } else if !(f.kind is .Nil && f.at == ns.at) { body.push(f.clone()) } }
+    // The first `nil` at this place is the one from `with_new`.
+    let is_old = false
+    for f in all {
+        if is_definition_in(own, f) || head_name(f) == "ns" { top.push(f.clone()) } else if !is_old && f.kind is .Nil && f.at == ns.at { is_old = true } else { body.push(f.clone()) }
+    }
+    check_count(top, body)?
     let steps = list(start, body)
     let opened = open_alone(both(top, [steps.clone()]))?
+    // Each `satisfies?` becomes a text with all types of its protocol.
+    if texts(opened).len() > MOST_MACROS { fail problem(start, TOO_MUCH) }
     steps = opened.pop() ?? steps
     top = opened
     check_effects(both(top, [steps.clone()]), effects)?
     let checked = both(top, [line_function(start, [steps.clone()])])
-    check_defined(checked)?
+    check_defined(checked, .Some(MOST_WORK))?
     load_functions(mut g, top)?
     load_core(mut g, checked)?
     let scope = part_scope()
@@ -71,17 +92,43 @@ priv fn guest_code(mut g: Program, text: str, effects: Vec<(str, u64)>) -> u64 f
     g.codes.push(PageCode { name: "sandbox", own: "", params: [], has_rest: false, body: move ready, is_core: false, is_inner: false })
     let n = g.codes.len() - 1
     make_ready(mut g)?
-    for c in g.ready { for s in c.steps { if s is .Traffic(_, _) { fail problem(start, NO_CHANNELS) } } }
+    for c in g.ready { for s in c.steps { if s is .Traffic(_, _) | .Plain("println", _) { fail problem(start, NO_CHANNELS) } } }
+    n
+}
+
+priv fn check_count(top: Vec<Form>, body: Vec<Form>) fails { Error } {
+    let count: u64 = 0
+    for f in both(top, body) { count += reify_parts(f) }
+    for f in top {
+        // The parts before the methods. `check_facts` counts the facts.
+        let from: u64 = match head_name(f) { "ns" | "derive" | "underive" => continue, "defrecord" => 3, "defprotocol" | "extend-type" | "extend-protocol" => 2, _ => 0 }
+        count += 1
+        if from > 0 && f.kind is .List(xs) && xs.len() > from { count += xs.len() - from }
+        if count > MOST_DEFINITIONS { fail problem(f.at, "this code has more than ${MOST_DEFINITIONS} definitions, which is too many for a sandbox") }
+    }
+}
+
+/// Each `reify` becomes a type with methods.
+priv fn reify_parts(f: Form) -> u64 {
+    let .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) = f.kind else { return 0 }
+    let n = if head_name(f) == "reify" { xs.len() } else { 0 }
+    for x in xs { n += reify_parts(x) }
     n
 }
 
 priv const NO_CHANNELS: str = "a sandbox has no channels, and no `Thread/sleep`"
 
-/// Names for the compiler could do what nobody has checked. The reader makes the ones that are fine.
-priv fn check_guest(f: Form) fails { Error } {
+/// What the reader itself writes, for `` ` `` and `#""`.
+priv const FROM_READER: [str; 6] = ["bloonk-quote", "bloonk.data/list_of", "bloonk.data/vector_of", "bloonk.data/map_of", "bloonk.data/set_of", "bloonk.data/pattern_of"]
+
+/// Names for the compiler could do what nobody has checked.
+priv fn check_guest(f: Form, is_data: bool) fails { Error } {
     match f.kind {
-        .Sym(name) => if name.starts_with("bloonk") && name != "bloonk-quote" && !name.starts_with("bloonk.data/") { fail problem(f.at, "names that start with `bloonk` are kept for the compiler") },
-        .List(items) | .Vector(items) | .Map(items) | .Set(items) => { for x in items { check_guest(x)? } },
+        .Sym(name) => {
+            if name.starts_with("bloonk") && !FROM_READER.any({ x => x == name }) { fail problem(f.at, "names that start with `bloonk` are kept for the compiler") }
+            if !is_data && (name == "Thread/sleep" || name.starts_with("${ASYNC}/")) { fail problem(f.at, NO_CHANNELS) }
+        },
+        .List(items) | .Vector(items) | .Map(items) | .Set(items) => { for x in items { check_guest(x, is_data || is_quoted(f))? } },
         _ => (),
     }
 }
@@ -91,9 +138,14 @@ priv fn check_facts(forms: Vec<Form>) fails { Error } {
     for f in forms { note_facts(f, mut facts) }
     if facts.is_empty() { return }
     let sizes: Map<str, u64> = Map.new()
-    for f in forms { if f.kind is .List(xs) && xs.len() > 1 && (head_name(f) == "defmulti" || head_name(f) == "defmethod") { sizes.insert(form_text(xs[1]), (sizes.lookup(form_text(xs[1])) ?? facts.len()) + 1) } }
+    let preferred: u64 = 0
+    for f in forms {
+        if head_name(f) == "prefer-method" { preferred += 1 }
+        if f.kind is .List(xs) && xs.len() > 1 && (head_name(f) == "defmulti" || head_name(f) == "defmethod") { sizes.insert(form_text(xs[1]), (sizes.lookup(form_text(xs[1])) ?? 0) + 1) }
+    }
     let work = facts.len() * facts.len()
-    for n in sizes.values() { work += n * n }
+    // Each two of its methods can look at each `prefer-method`, which is less work than a fact.
+    for n in sizes.values() { work += (facts.len() + n) * (facts.len() + n + n * preferred / 4) }
     if work > MOST_FACTS { fail problem(facts[0], "this code has too many `derive` for a sandbox, or too many methods next to them") }
 }
 

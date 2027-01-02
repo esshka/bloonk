@@ -42,6 +42,11 @@
     (is (thrown? Exception (typed "1" 1 [])))
     (is (= (twice "\"(perform :who)\"") "Ann"))))
 
+; Data that is too deep for the code must not stop it.
+(defn deep [n :- i64] :- Val (loop [x :- Val [] i 0] (if (= i n) x (recur [x] (inc i)))))
+(deftest deep-failures
+  (is (= (sandbox "(try (perform :fail) (catch Exception e (loop [i 0] (if (= i 20000) [i (ex-message e)] (recur (inc i))))))" {:steps 1000000} (:fail [] (throw (ex-info "no" {:d (deep 300)})))) [20000 "no"])))
+
 (deftest others
   (is (= (plain "(+ 1 2)") 3))
   (is (thrown? Exception (plain "(loop [] (recur))")))
@@ -51,6 +56,19 @@
 
 (deftest libraries-and-methods
   (is (= (plain "(require '[clojure.set :as set]) (defprotocol P (f [x])) (defmulti m identity) (defmethod m (set/union #{1} #{2}) [_] :set) [(m #{2 1}) (f (let [r 4] (reify P (f [_] (set/union #{r} #{1})))))]") [:set #{4 1}])))
+
+; A lazy sequence in an answer becomes a list.
+(deftest lazy-answers
+  (let [ask (fn [code] (try (sandbox code {:steps 1000} (:rows [] (take-while (fn [x] (< x 3)) (range))) (:no-end [] (iterate inc 1))) (catch Exception e (ex-message e))))]
+    (is (= (ask "(map (fn [x] (+ x 1)) (perform :rows))") [1 2 3]))
+    (is (str/includes? (ask "(first (perform :no-end))") "this sequence has no end"))))
+
+; A function of the program can be a key there, also when it holds a lazy sequence whose items fail.
+(defn holds-bad [n] (partial nth (map (fn [x] (+ x "a")) (take-while (fn [x] (< x n)) (range)))))
+(deftest functions-with-lazy-sequences
+  (let [ask (fn [code] (sandbox code {:steps 10000} (:f [n] (holds-bad n))))]
+    (is (= (ask "(let [f (perform :f 5)] [(get {f 1} f) (get {1 2} f) (count #{f}) (count (distinct [f f (perform :f 6)]))])") [1 nil 1 2])))
+  (is (= (count (set [(holds-bad 5) (holds-bad 5) (holds-bad 6)])) 2)))
 
 ; A sandbox can be in a layer and in a task.
 (defservice Agents (ask [code :- str]))

@@ -28,6 +28,11 @@ test "questions about types" {
     let other = read("(ns t.a (:require [o.b :as b :refer [Rect]]))\n(defn f [x] [(instance? b/Circle x) (instance? Rect x)])")?
     let shown = std.text.join([form_text(f) for f in open_alone(other)?], "\n")
     assert shown.contains("(bloonk.data/has_type x \"o.b.Circle\")") && shown.contains("(bloonk.data/has_type x \"o.b.Rect\")")
+    let made = read("(ns t.a (:require [o.b :as b :refer [Rect]]))\n(defn f [] [(b/Rect. 1) (Rect. 2) (Exception. 3)])")?
+    let w = new_world(true)
+    add_names(mut w, read("(ns o.b) (defrecord Rect [x])")?)?
+    add_names(mut w, made)?
+    assert form_text(open_in(w, made)?[1]) == "(defn f [] [(o.b/->Rect 1) (o.b/->Rect 2) (Exception. 3)])"
     // Quoted code is data.
     assert form_text(open_alone(read("(ns t.a) (defn f [] '(instance? A 1))")?)?[1]) == "(defn f [] (quote (instance? A 1)))"
 }
@@ -55,10 +60,31 @@ test "what records and protocols refuse" {
     assert refused("(defrecord A x)").contains("write this as `(defrecord Name [field ..]")
     assert refused("(defprotocol P (f []))").contains("needs a first value")
     assert refused("(defn f [] (defrecord A []))").contains("can only be at the top level")
+    assert refused("${SHAPE}(defrecord A [n] Shape (scale [_ m] {:pre [(> m n)]} m))").contains("`:pre` and `:post` of a method see only its parameters, and not `n`: check it in the body")
+    // This `n` is a local of the contract.
+    assert !refused("${SHAPE}(defrecord A [n] Shape (scale [_ m] {:pre [(let [n 1] (> m n))]} m))").contains("see only its parameters")
+    assert !refused("${SHAPE}(defrecord A [n] Shape (scale [_ m] {:pre [(match m 0 false n (> n 0))]} m))").contains("see only its parameters")
+    for code in ["[n] Shape (scale [_ n :- i64] {:pre [(> n 1)]} n)", "[max] Shape (scale [_ n :- i64] {:pre [(> (max n 1) 1)]} n)"] { assert !refused("${SHAPE}(defrecord A ${code})").contains("check it in the body") }
     assert refused("(defn f [x] (map instance? x))").contains("takes the name of a type and a value")
 }
 
 test "in a session, extensions stay and a new record takes the place of the old one" {
     let forms = read("(defrecord A [x]) (extend-type A P (f [_] 1)) (extend-type A Q (g [_] 1)) (defrecord A [y])")?
     assert std.text.join([form_text(f) for f in latest(forms)], " ") == "(extend-type A P (f [_] 1)) (extend-type A Q (g [_] 1)) (defrecord A [y])"
+}
+
+test "`recur` in a method of a record" {
+    assert dynamic("(defprotocol P (g [this x y])) (defrecord A [n] P (g [_ x _] (if x n (recur n 1))))")?.contains("loop (x = x.clone(), bloonk_arg2 = bloonk_arg2.clone())")
+    assert refused("(defprotocol P (g [this x])) (defrecord A [n] P (g [this x] (recur this x)))").contains("`recur` needs 1 values here, not 2")
+}
+
+test "an earlier line of a session keeps only the methods that its protocol still has" {
+    let text = "(ns t.a) (defprotocol P (f [x] [x y]) (big [x]))\n(extend-type String P (f ([_] 1) ([_ a b] 2)) (size [_] 3) Gone (g [_] 4)) (extend-type Old P (f [_] 5)) (bloonk-reified line/reify-1 [] P (f [_] 6) (size [_] 7)) (extend-protocol Gone Long (g [_] 8))"
+    assert std.text.join([form_text(f) for f in open_alone(read(text)?, 1)? if head_name(f) == "defn" && !form_text(f).contains("throw")], " ") == "(defn f-for-String [_] 1) (defn f-for-line-reify-1 [_] 6)"
+    // With no method left, a group must not hide another one that fits.
+    let gone = open_alone(read("(ns t.a) (defprotocol P (big [x])) (extend-type Object P (big [_] 1))\n(defrecord R [a]) (extend-type R P (size [_] 3))")?, 1)?
+    let big = [form_text(f) for f in gone if form_text(f).starts_with("(defn big [")]
+    assert big.len() == 1 && !big[0].contains("t.a.R")
+    // A new line has to be right.
+    assert (try open_alone(read(text)?, 2)) is .Err(Error { message, .. }) && message.contains("there is no `(defprotocol Gone ..)`")
 }

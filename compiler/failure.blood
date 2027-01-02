@@ -13,7 +13,12 @@ pub struct Catch {
     /// The fields in `{:keys [..]}`, in place of a name.
     pub keys: Vec<str>
     pub body: Node
+    /// True for the end of a line of a REPL: it shows also the failure that ends a task.
+    pub is_last: bool = false
 }
+
+/// The `word` of a `Defer` from a `finally`. As in Clojure, a failure of its own counts more than the one before it.
+priv const FINALLY: str = "finally"
 
 /// `(try body .. (catch Type name ..) .. (finally ..))`
 priv fn analyze_try(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Error } {
@@ -27,7 +32,7 @@ priv fn analyze_try(mut s: Scope, at: Pos, items: Vec<Form>) -> Expr fails { Err
         let word = head_name(items[i])
         if !steps.is_empty() || !(word == "catch" || word == "finally") { fail problem(items[i].at, "after the body of `try`, there can be each `catch`, and then one `finally`") }
         if word == "finally" {
-            steps.push(Node { at: items[i].at, expr: .Defer { word: "defer", step: sequence(mut s, items[i].at, parts, 1, false)?, is_safe: false } })
+            steps.push(Node { at: items[i].at, expr: .Defer { word: FINALLY, step: sequence(mut s, items[i].at, parts, 1, false)?, is_safe: false } })
             continue
         }
         if catches.any({ c => c.path.is_empty() }) { fail problem(items[i].at, "nothing can follow `(catch Exception ..)`: it takes each failure") }
@@ -85,7 +90,7 @@ priv fn failure_name(mut a: Adapter, path: str) -> (str, str) {
 
 /// The fields of a type, also when it comes from another file.
 priv fn definition(mut a: Adapter, name: str) -> Option<TypeDef> {
-    if name == BAD { return read_definition(name, "pub struct Bad { message: str, data: Kept }") }
+    if name == BAD { return read_definition(name, "pub struct Bad { message: str, data: Kept, is_stop: bool }") }
     if find_type(a, name) is .Some(def) { return .Some(def.clone()) }
     let key = "${DEFINITION}${name}"
     if a.known.get_view(key) is .Some(text) { return read_definition(name, text) }
@@ -115,14 +120,14 @@ pub fn read_definition(path: str, text: str) -> Option<TypeDef> {
     for l in code[..at].lines() {
         if l.trim().starts_with("@derive(") { derive = split_top(l.trim()["@derive(".len()..closing(l.trim(), "@derive".len())]) }
     }
-    let parts = split_top(code[open + 1..closing(code, open)])
+    let parts = [without_mark(p) for p in split_top(code[open + 1..closing(code, open)])]
     let shape: Shape = if is_struct { .Struct([definition_field(p) for p in parts]) } else {
         let variants: Vec<Variant> = []
         for p in parts {
             let i: u64 = 0
             while i < p.len() && is_word(p.byte(i)) { i += 1 }
             let rest = p[i..].trim()
-            let inside: Vec<str> = if rest.is_empty() || rest.starts_with("=") { [] } else { split_top(rest[1..closing(rest, 0)]) }
+            let inside: Vec<str> = if rest.is_empty() || rest.starts_with("=") { [] } else { [without_mark(f) for f in split_top(rest[1..closing(rest, 0)])] }
             // A variant such as `Two(i64)` has values with no names.
             let fields = [if rest.starts_with("(") { Field { at: here, name: "", ty: f.clone() } } else { definition_field(f) } for f in inside]
             variants.push(Variant { at: here, name: p[..i].clone(), fields: move fields })
@@ -132,6 +137,15 @@ pub fn read_definition(path: str, text: str) -> Option<TypeDef> {
     .Some(TypeDef { at: here, name: path.clone(), doc: "", types: [], derive: move derive, is_linear: code[..at].contains("linear "), shape: move shape })
 }
 
+/// `name: type` for `@std.Json(rename: "a") name: type`.
+priv fn without_mark(text: str) -> str {
+    let part = text.trim()
+    if !part.starts_with("@") { return part }
+    let blank = part.find(" ") ?? return part
+    let open = part.find("(") ?? part.len()
+    without_mark(part[if open < blank { closing(part, open) + 1 } else { blank }..].clone())
+}
+
 /// `pub name: type = default`
 priv fn definition_field(text: str) -> Field {
     let colon = text.find(":") ?? text.len()
@@ -139,9 +153,16 @@ priv fn definition_field(text: str) -> Field {
     Field { at: Pos { line: 1, col: 1 }, name: words[words.len() - 1].clone(), ty: parameter_type(text) }
 }
 
+/// Blood cannot fail with a type that has a rule.
+priv fn check_failures(mut a: Adapter, at: Pos, names: Vec<str>) {
+    for x in names { if find_type(a, x) is .Some(def) && def.shape is .Rule { .. } { fault(mut a, at, "`${x}` cannot be a failure, because it is a type with a rule: use a struct or an enum") } }
+}
+
 /// `(throw x)`
 priv fn own_fail(mut a: Adapter, at: Pos, x: Node, live: Vec<str>) -> Expr {
-    match type_of(mut a, x) {
+    let ty = type_of(mut a, x)
+    if ty is .Some(t) { check_failures(mut a, at, [t.clone()]) }
+    match ty {
         .Some(ty) if ty != VAL && (find_type(a, ty) is .Some(_) || ty.contains(".")) => {
             let (name, _) = failure_name(mut a, bare(ty))
             a.fails = join_names(a.fails, [move name])
@@ -165,7 +186,7 @@ priv struct Shaped {
 /// The kinds of failure in `name`, or only its `variant`, but not the ones in `seen`.
 priv fn shapes(mut a: Adapter, at: Pos, name: str, variant: str, seen: Vec<str>) -> Vec<Shaped> {
     let .Some(def) = definition(mut a, name) else {
-        fault(mut a, at, "Bloonk does not know the fields of `${name}`")
+        fault(mut a, at, if name == SOME_FAILURE { UNKNOWN_FAILURE } else { "Bloonk does not know the fields of `${name}`" })
         return []
     }
     match def.shape {
@@ -213,7 +234,8 @@ priv fn as_info(mut a: Adapter, name: str, whole: Node) -> Node {
 
 /// `whole` as text, or only its type when it cannot show itself.
 priv fn failure_text(mut a: Adapter, name: str, whole: Node) -> Node {
-    let can_show = name.starts_with("std.") || definition(mut a, name) is .Some(def) && def.derive.any({ d => last_part(d) == "Show" })
+    // A build of Blood does not say if a type has `Show`, so there the type must have it.
+    let can_show = a.is_inside || name.starts_with("std.") || definition(mut a, name) is .Some(def) && def.derive.any({ d => last_part(d) == "Show" })
     Node { at: whole.at, expr: if can_show { .Join([whole.clone()]) } else { .Text(name.clone()) } }
 }
 
@@ -222,7 +244,13 @@ priv fn own_try(mut a: Adapter, body: Node, catches: Vec<Catch>, ty: Option<str>
     // The body can stop at each step, so a value that a `catch` uses must still be there.
     let later = live.clone()
     for c in catches { later = join_names(later, free_catch(c)) }
+    let is_guarded = a.is_guarded
+    for c in catches { if c.path.is_empty() || failure_name(mut a, c.path).0 == BAD { a.is_guarded = true } }
+    let was_named = std.mem.replace(mut a.in_named_try, a.is_inside && catches.all({ c => c.path.is_empty() }) && catches.any({ c => uses_name(c) }))
+    let tested = std.mem.replace(mut a.tested, [])
     let new_body = own_slot(mut a, body, ty, end, later)
+    a.is_guarded = is_guarded
+    a.in_named_try = was_named
     let found: Vec<str> = []
     for f in std.mem.replace(mut a.fails, []) {
         let (name, _) = failure_name(mut a, f)
@@ -233,6 +261,11 @@ priv fn own_try(mut a: Adapter, body: Node, catches: Vec<Catch>, ty: Option<str>
     let arms: Vec<Arm> = []
     // One arm can have the name of a whole failure, and it must be the last one, where `_` cannot follow.
     let last: Vec<Arm> = []
+    // The failure that ends a task is not for the code of the user, or a loop with a `catch` would never end.
+    if found.contains(BAD) && catches.any({ c => (c.path.is_empty() || c.path == BAD) && !c.is_last }) && !a.keeps_stop && can_stop(mut a, body, mut []) {
+        arms.push(Arm { at: body.at, pattern: "${BAD} { is_stop: true, .. }", val_pattern: "", names: [], body: Node { at: body.at, expr: .Fail(call(body.at, "bloonk.data.task_stop", [])) } })
+        a.fails = [BAD]
+    }
     let can_name = found.len() == 1 || !catches.any({ c => c.path.is_empty() && !uses_name(c) })
     for c in catches {
         let is_all = c.path.is_empty()
@@ -245,7 +278,7 @@ priv fn own_try(mut a: Adapter, body: Node, catches: Vec<Catch>, ty: Option<str>
         let (only, variant) = if is_all { ("", "") } else { failure_name(mut a, c.path) }
         if !is_all && !left.contains(only) {
             // Work with plain data can fail, also when it does not here.
-            if only != BAD { fault(mut a, c.at, if found.contains(only) { "an earlier `catch` takes `${only}` already" } else { "nothing in this `try` can fail with `${only}`" }) }
+            if only != BAD && !a.tested.contains(only) { fault(mut a, c.at, if found.contains(only) { "an earlier `catch` takes `${only}` already" } else if found.contains(SOME_FAILURE) { UNKNOWN_FAILURE } else { "nothing in this `try` can fail with `${only}`" }) }
             continue
         }
         let names: Vec<str> = if is_all { left.clone() } else { [only.clone()] }
@@ -267,7 +300,7 @@ priv fn own_try(mut a: Adapter, body: Node, catches: Vec<Catch>, ty: Option<str>
             } else if !c.keys.is_empty() {
                 if parts.len() != 1 { fault(mut a, c.at, "`${name}` has more than one variant: name one of them, such as `(catch ${c.path}/Variant {:keys [..]} ..)`") }
                 let path = if variant.is_empty() { name.clone() } else { "${name}.${variant}" }
-                arms.push(own_arm(mut a, c, "${path} { ${std.text.join(c.keys, ", ")}, .. }", .None, ty, end, live))
+                arms.push(own_arm(mut a, c, "${path} { ${key_fields(c.keys)}, .. }", .None, ty, end, live))
             } else {
                 arms.push(own_arm(mut a, c, std.text.join([p.any.clone() for p in parts], " | "), .None, ty, end, live))
             }
@@ -275,6 +308,7 @@ priv fn own_try(mut a: Adapter, body: Node, catches: Vec<Catch>, ty: Option<str>
         // After one variant, others of the same enum can still be there.
         if is_all { left = [] } else if variant.is_empty() || shapes(mut a, c.at, only, "", seen).is_empty() { left = without_all(left, [only]) }
     }
+    a.tested = join_names(tested, a.tested)
     a.fails = join_names(before, join_names(left, a.fails))
     if arms.len() + last.len() == 0 { return .Do([move new_body]) }
     if !last.is_empty() {
@@ -287,6 +321,53 @@ priv fn own_try(mut a: Adapter, body: Node, catches: Vec<Catch>, ty: Option<str>
     let passes_on = last.is_empty() && !left.is_empty()
     arms.append_move(move last)
     .Handled { body: move new_body, arms: move arms, passes_on }
+}
+
+/// `body`, and then `step` in each case.
+priv fn own_finally(mut a: Adapter, at: Pos, step: Node, body: Node, ty: Option<str>, end: Want, live: Vec<str>) -> Expr {
+    let before = std.mem.replace(mut a.fails, [])
+    let after = own(mut a, step, .Drop, live)
+    let step_fails = std.mem.replace(mut a.fails, [])
+    let new_body = own_slot(mut a, body, ty, end, join_names(live, free(step)))
+    let can_both = !step_fails.is_empty() && !a.fails.is_empty()
+    a.fails = join_names(before, join_names(step_fails, a.fails))
+    if !can_both { return .Do([Node { at, expr: .Defer { word: "defer", step: move after, is_safe: false } }, new_body]) }
+    // In a `defer`, the first failure would win. So the step stands two times: after a failure, and after a value.
+    let e = fresh(mut a, "e")
+    let failed = Arm { at, pattern: e.clone(), val_pattern: "", names: [], body: Node { at, expr: .Do([own(mut a, step, .Drop, live), Node { at, expr: .Fail(name_node(at, e)) }]) } }
+    let guarded = Node { at, expr: .Handled { body: move new_body, arms: [move failed], passes_on: false } }
+    if always_fails(body) { return .Do([move guarded]) }
+    if end is .Drop { return .Do([move guarded, move after, Node { at, expr: .Unit }]) }
+    let out = fresh(mut a, "v")
+    let out_type: Option<str> = if complete(ty) is .Some(t) { .Some(bare(t)) } else { complete(type_of(mut a, body)) }
+    with_local(at, out, out_type, guarded, [move after, name_node(at, out)]).expr
+}
+
+/// True when `n` never ends with a value.
+priv fn always_fails(n: Node) -> bool {
+    match n.expr {
+        .Fail(_) => true,
+        .Do(xs) => always_fails(xs[xs.len() - 1]),
+        .Let { body, .. } | .Loop { body, .. } | .Provide { body, .. } | .Frame { body, .. } | .Sync(body) | .Store(body) => always_fails(body),
+        .If { yes, no, .. } | .IfSome { yes, no, .. } => always_fails(yes) && always_fails(no),
+        .Match { arms, .. } => arms.all({ m => always_fails(m.body) }),
+        .Try { body, catches } => always_fails(body) && catches.all({ c => always_fails(c.body) }),
+        _ => false,
+    }
+}
+
+/// `(is x)` in a `try`. Each of `failures`, the ones of `x`, is a failure of the test, and the `try` around it must not take it.
+priv fn guarded_test(mut a: Adapter, at: Pos, x: Node, failures: Vec<str>, live: Vec<str>) -> Expr {
+    let text = Node { at, expr: .Join([Node { at, expr: .Text("this `is` got no value: ") }, Node { at, expr: .Field { base: name_node(at, "bloonk_e"), name: "message", key: "message" } }]) }
+    let any = Catch { at, path: "", name: "bloonk_e", keys: [], body: call(at, "std.r#test.fail_msg", [text]) }
+    let was_in = std.mem.replace(mut a.in_try, false)
+    let needs = a.needs.clone()
+    let out = own_try(mut a, Node { at, expr: .Assert(x.clone()) }, [any], .None, .Drop, live)
+    a.in_try = was_in
+    for f in failures { a.tested = join_names(a.tested, [failure_name(mut a, f).0]) }
+    // Each test can fail.
+    a.needs = join_names(needs, without_all(a.needs, ["std.test.Asserts"]))
+    out
 }
 
 priv fn uses_name(c: Catch) -> bool { c.name != "_" && free(c.body).contains(c.name) }
@@ -310,7 +391,7 @@ priv fn push_catch(mut a: Adapter, c: Catch) {
     let (name, variant) = failure_name(mut a, c.path)
     push_local(mut a, c.name, false, .Some(name.clone()))
     for k in c.keys {
-        let field = known_field(mut a, name, variant, k)
+        let field = known_field(mut a, name, variant, field_of(k))
         push_local(mut a, k, false, move field)
     }
 }

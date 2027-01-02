@@ -37,6 +37,14 @@ own_folder() {
     echo "$folder"
 }
 
+# prints WANT COMMAND...: the command prints WANT and ends well.
+prints() {
+    want=$1
+    shift
+    got=$("$@") || { echo "exit $?: $got"; return 1; }
+    [ "$got" = "$want" ] || { echo "want: $want"; echo "got: $got"; return 1; }
+}
+
 # example NAME [WANT [ARGS...]]: its tests pass, and `run` prints WANT.
 example() {
     folder=$(own_folder "examples/$1.bloonk")
@@ -45,8 +53,7 @@ example() {
     file="$folder/$1.bloonk"
     want=$2
     shift 2
-    got=$(./bloonk run "$file" "$@")
-    [ "$got" = "$want" ] || { echo "want: $want"; echo "got: $got"; return 1; }
+    prints "$want" ./bloonk run "$file" "$@"
 }
 
 # refused FILE: Blood refuses the file, at the place and with the words of its first line.
@@ -107,9 +114,9 @@ core_stays() {
 # A changed macro runs in its new form, and not from the program that was built before.
 changed_macro() {
     folder=$(own_folder examples/macros.bloonk)
-    [ "$(./bloonk run "$folder/macros.bloonk")" = 'a macro made this' ] || return 1
+    prints 'a macro made this' ./bloonk run "$folder/macros.bloonk" || return 1
     sed 's/nil (do ~@body)/nil "changed"/' examples/macros.bloonk >"$folder/macros.bloonk"
-    [ "$(./bloonk run "$folder/macros.bloonk")" = 'changed' ]
+    prints changed ./bloonk run "$folder/macros.bloonk"
 }
 
 # A project from somebody else brings no program that Bloonk runs, and no link to a folder that the REPL empties.
@@ -127,8 +134,8 @@ strange_project() {
 two_files() {
     folder=$(mktemp -d "$logs/XXXXXX")
     cp -R test/two_files/. "$folder/"
-    ./bloonk test "$folder/main.bloonk" && [ "$(./bloonk run "$folder/main.bloonk" -- Ann Bo)" = 'Ann!
-Bo!' ] || return 1
+    ./bloonk test "$folder/main.bloonk" && prints 'Ann!
+Bo!' ./bloonk run "$folder/main.bloonk" -- Ann Bo || return 1
     # A mistake in the other file shows the line there.
     sed 's/(\* 2 n)/(when)/' test/two_files/lib/my-macros.bloonk >"$folder/lib/my-macros.bloonk"
     if got=$(./bloonk check "$folder/main.bloonk" 2>&1); then echo "this was accepted"; return 1; fi
@@ -225,6 +232,9 @@ gone_file() {
     ./bloonk check "$folder/main.bloonk" || return 1
     mv "$folder/tools.bloonk" "$folder/new.bloonk"
     [ "$(./bloonk run "$folder/main.bloonk")" = 4 ] || return 1
+    echo '(ns m.my-tools) (defn thrice [x] (* 3 x))' >"$folder/new.bloonk"
+    if got=$(./bloonk check "$folder/main.bloonk" 2>&1); then echo "the old code answers"; return 1; fi
+    case $got in *'unbound_name: m.my_tools.twice'*) ;; *) echo "$got"; return 1 ;; esac
     rm "$folder/new.bloonk"
     if got=$(./bloonk check "$folder/main.bloonk" 2>&1); then echo "this was accepted"; return 1; fi
     case $got in *'there is no `.bloonk` file with `(ns m.my-tools)`'*'main.bloonk:1:23'*) ;; *) echo "$got"; return 1 ;; esac
@@ -257,7 +267,7 @@ blood_files() {
         folder=$(mktemp -d "$logs/XXXXXX")
         cp -R test/blood_files/. "$folder/"
         case $command in
-            run) [ "$(./bloonk run "$folder/cart.bloonk")" = 'total: 360' ] || return 1 ;;
+            run) prints 'total: 360' ./bloonk run "$folder/cart.bloonk" || return 1 ;;
             test) ./bloonk test "$folder/cart.bloonk" || return 1 ;;
             repl) [ "$(echo '(report [10])' | ./bloonk repl "$folder/cart.bloonk")" = '"total: 12"' ] || return 1 ;;
         esac
@@ -273,8 +283,8 @@ at_once() {
     ./bloonk run "$folder/a.bloonk" >/dev/null 2>&1 &
     victim=$!
     for i in 1 2; do
-        ./bloonk run "$folder/a.bloonk" >"$folder/a$i" 2>/dev/null &
-        ./bloonk run "$folder/b.bloonk" >"$folder/b$i" 2>/dev/null &
+        { ./bloonk run "$folder/a.bloonk" 2>/dev/null || echo "exit $?"; } >"$folder/a$i" &
+        { ./bloonk run "$folder/b.bloonk" 2>/dev/null || echo "exit $?"; } >"$folder/b$i" &
     done
     sleep 0.4
     kill -9 $victim 2>/dev/null || true
@@ -307,7 +317,7 @@ inside_folder() {
 inside() {
     inside_folder inside
     cd "$folder"
-    blood test app && blood check && [ "$(blood run inside.shop.main)" = '2 4
+    blood test app && blood check && prints '2 4
 3 9
 end 4
 end -4
@@ -316,7 +326,12 @@ end -4
 | :name | :count |
 |-------+--------|
 |   tea |      2 |
-{:rows 1, :size 3.0}' ]
+{:rows 1, :size 3.0}
+5
+6
+early
+end 2
+[10, 12]' blood run inside.shop.main
 }
 
 # Each `wants:` line of the file is in what Blood says about it.
@@ -342,7 +357,7 @@ inside_and_files() {
     echo "Package { name: \"inside\", deps: [Dep { name: \"bloonk\", source: .Git { url: \"file://$folder/git\", tag: \"v1\" }, caps: [.Stdio] }] }" | sed 's/, deps/\n deps/' >package.blood
     blood pkg lock
     echo '(ns inside.cart (:require [inside.shop :refer [halves]])) (defn main [] (println (reduce + (halves [8 40])) {:a 1}))' >cart.bloonk
-    [ "$("$bloonk" run cart.bloonk)" = '12 {:a 1}' ] && [ "$(echo '(count (halves [1 2]))' | "$bloonk" repl cart.bloonk)" = 2 ] && [ ! -e bloonk_data.blood ] || return 1
+    prints '12 {:a 1}' "$bloonk" run cart.bloonk && [ "$(echo '(count (halves [1 2]))' | "$bloonk" repl cart.bloonk)" = 2 ] && [ ! -e bloonk_data.blood ] || return 1
     # The two commands above compile only what they need, and not the functions that print.
     blood check
 }
@@ -381,9 +396,23 @@ sandbox() {
 attacks() {
     folder=$(own_folder test/attacks.bloonk)
     ./bloonk build "$folder/attacks.bloonk" -o "$folder/attacks" || return 1
-    got=$("$folder/attacks" 2>&1)
-    [ "$got" = '213 functions: {:ok 208, the code needs more memory than it can have 5}
-213 functions with no end' ] || { echo "$got"; return 1; }
+    prints '213 functions: {:ok 208, the code needs more memory than it can have 5}
+213 functions with no end' sh -c '"$0" 2>&1' "$folder/attacks"
+}
+
+# What `finally`, `defer` and the end of a layer do.
+effects() {
+    folder=$(own_folder test/effects.bloonk)
+    ./bloonk test "$folder/effects.bloonk"
+}
+
+# A model that proves nothing does not pass.
+weak_models() {
+    folder=$(own_folder test/weak_models.bloonk)
+    if got=$(./bloonk test "$folder/weak_models.bloonk" 2>&1); then echo "the weak models passed"; return 1; fi
+    for want in 'blocked: no step leaves the start' 'same: no step leaves the start' 'cut: when `guard` is false, there are more than 4 states' 'passed=4 failed=3'; do
+        case $got in *"$want"*) ;; *) echo "want: $want"; echo "$got"; return 1 ;; esac
+    done
 }
 
 # Transactions mean the same as in Clojure.
@@ -397,6 +426,18 @@ refs() {
 # The program behind the REPL of the web page is the one that `docs/build.sh` makes from this code.
 page_program() { docs/build.sh "$logs/play.wasm" && cmp "$logs/play.wasm" docs/play.wasm; }
 
+# A small WebAssembly program has no code for the kinds of data that it does not use.
+small_wasm() {
+    folder=$(mktemp -d "$logs/XXXXXX")
+    echo 'Package { name: "m" }' >"$folder/package.blood"
+    for data in '[1 2]' '{:a 1}'; do
+        echo "(ns m.main) (defn same [x] x) (defn main [] (println (same $data)))" >"$folder/main.bloonk"
+        ./bloonk build "$folder/main.bloonk" --target wasm -o "$folder/main.wasm" && prints "$data" node test/wasm.mjs "$folder/main.wasm" || return 1
+        size=$(wc -c <"$folder/main.wasm")
+        [ "$size" -lt 65000 ] || { echo "$data needs $size bytes"; return 1; }
+    done
+}
+
 # Programs give the same output as WebAssembly, and what cannot work there is refused.
 as_wasm() {
     folder=$(mktemp -d "$logs/XXXXXX")
@@ -404,8 +445,8 @@ as_wasm() {
     for name in daily failures services channels agent libraries tasks lines; do cp "examples/$name.bloonk" "$folder/"; done
     for name in daily failures services channels agent libraries; do
         ./bloonk build "$folder/$name.bloonk" --target wasm -o "$folder/$name.wasm" || return 1
-        got=$(node test/wasm.mjs "$folder/$name.wasm" </dev/null 2>&1)
-        [ "$got" = "$(./bloonk run "$folder/$name.bloonk" 2>/dev/null </dev/null)" ] || { echo "$name: $got"; return 1; }
+        got=$(node test/wasm.mjs "$folder/$name.wasm" </dev/null 2>&1; echo "exit $?")
+        [ "$got" = "$(./bloonk run "$folder/$name.bloonk" 2>/dev/null </dev/null; echo "exit $?")" ] || { echo "$name: $got"; return 1; }
     done
     if got=$(./bloonk build "$folder/tasks.bloonk" --target wasm 2>&1); then echo "race was accepted"; return 1; fi
     case $got in *'`race` needs more than one thread'*'tasks.bloonk:38:12'*) ;; *) echo "$got"; return 1 ;; esac
@@ -419,9 +460,8 @@ one_thread() {
     cp test/machine/*.bloonk "$folder/"
     echo 'Package { name: "machine" }' >"$folder/package.blood"
     want=$(./bloonk run "$folder/main.bloonk") && ./bloonk build "$folder/main.bloonk" --target wasm -o "$folder/main.wasm" || return 1
-    got=$(node test/wasm.mjs "$folder/main.wasm" </dev/null 2>&1)
     case $want in *'the last word') ;; *) echo "$want"; return 1 ;; esac
-    [ "$got" = "$want" ] || { echo "want: $want"; echo "got: $got"; return 1; }
+    prints "$want" sh -c 'node test/wasm.mjs "$0" 2>&1' "$folder/main.wasm" </dev/null
 }
 
 # The REPL of the web page means the same as real Clojure too.
@@ -437,12 +477,16 @@ random_programs() { clojure -M test/programs.clj ./bloonk "$1" 12; }
 # What the random programs found once stays right.
 found() {
     folder=$(own_folder test/found.bloonk)
-    ./bloonk test "$folder/found.bloonk" && [ "$(./bloonk run "$folder/found.bloonk")" = '1
+    ./bloonk test "$folder/found.bloonk" && prints '1
 2
 {:items [2]}
 3
 0
-true' ]
+true
+1
+:no
+y
+x nil nil' ./bloonk run "$folder/found.bloonk"
 }
 
 # `main` shows what is wrong with the data.
@@ -453,7 +497,7 @@ bad_data() {
 }
 
 job embedded embedded
-job unit-tests blood test
+job unit-tests blood test --timeout=300
 job build blood build bloonk.main -o bloonk
 # The tests in these files have no Blood calls, so real Clojure must agree.
 for name in sum numbers collections edn functions macros daily failures tasks text orders refs methods records lazy transducers libraries; do
@@ -526,12 +570,14 @@ job bad-data bad_data
 job at-once at_once
 job model-of-the-lock core_model at-once commands-at-once 2
 job model-of-the-editors core_model stop-line stop-line 1
-job model-of-the-channels core_model channels channels 6
+job model-of-the-channels core_model channels channels 7
 job model-of-the-refs core_model refs refs 3
 job model-of-mult core_model mult mult 7
 job model-of-the-steps core_model chan-flow chan-flow 8
 job found found
 job refs-too refs
+job effects effects
+job weak-models weak_models
 job refs example refs ':done
 not enough money
 {:ann 70, :bob 80}'
@@ -544,12 +590,16 @@ job editor editor
 job dev test/dev.sh ./bloonk
 job tab test/tab.sh ./bloonk
 job docs clojure -Sdeps "$core_async" -M test/docs.clj ./bloonk
+job files test/files.sh ./bloonk
+job ends test/ends.sh ./bloonk
 job skills node test/skills.mjs ./bloonk
 job repl repl_session
+job page-js node test/page.mjs
 job page-program page_program
 job forms clojure -M test/random.clj ./bloonk test/forms.clj
 job page-forms clojure -M test/random.clj test/play.mjs test/forms.clj
 job as-wasm as_wasm
+job small-wasm small_wasm
 job inside inside
 job inside-refused inside_refused
 job inside-and-files inside_and_files

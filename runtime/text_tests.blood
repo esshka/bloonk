@@ -1,0 +1,68 @@
+namespace bloonk.data
+
+priv fn formatted(args: Vec<Val>) -> str { match try format(lent(args)) { .Ok(v) => "${v}", .Err(e) => "failed: ${e.message}" } }
+
+test "a sign that `format` does not know is a failure" {
+    for text in ["%é", "%-é", "%2$$é", "%0é", "%5é", "%.2😀"] { assert formatted([.Text(text.clone()), .Int(1), .Int(2)]).starts_with("failed: `format` ") }
+    assert formatted([.Text("%S"), .Text("ß")]) == "SS"
+}
+
+test "a long pattern and a long text need no deep stack" {
+    let n: u64 = 200_000
+    let long = std.text.repeat("a", n)
+    assert string_replace(long, .Text(long.clone()), "b")? == "b"
+    assert string_replace("ab", pattern_of(std.text.repeat("^", n)), "x")? == "xab"
+    assert string_replace("b", pattern_of(std.text.repeat("a?", n)), "x")? == "xbx"
+}
+
+/// `s` with an `X` for each match.
+priv fn once(by: str, s: str) -> str fails { Bad } { string_replace(s, pattern_of(by), "X")? }
+
+test "a pattern takes as much as Java does" {
+    assert once("a*ab", "aaab")? == "X" && once("a+?b?", "aaab")? == "XXX" && once("a?a?aa", "aa")? == "X"
+    assert once(".*?c|a", "abcab")? == "XXb" && once("a??b", "ab")? == "X" && once("[ab]+a$$", "abab")? == "abab" && once("[ab]+b$$", "abab")? == "X"
+    for end in ["\n", "\r", "\r\n", "\u{85}", "\u{2028}", "\u{2029}"] { assert string_replace("a${end}", pattern_of("$$"), "X")? == "aX${end}X" }
+    assert string_replace("a\u{2028}\n", pattern_of("$$"), "X")? == "a\u{2028}X\nX"
+}
+
+test "a place after the end is the end" {
+    assert string_index_of("abc", "", .List([.Int(10)]))? == .Int(3)
+    assert string_index_of("abc", "c", .List([.Int(10)]))? == .Nil
+    assert string_index_of("abc", "", .List([.Int(-1)]))? == .Int(0)
+}
+
+test "the last letter of a Greek word" {
+    assert string_lower_case("ΟΔΟΣ ΑΣ. ΣΑΣ-ΑΣ1") == "οδος ας. σασ-ας1" && string_lower_case("ΟΣ'Α ΟΣ' Σ") == "οσ'α ος' σ"
+    assert string_lower_case("Α_Σ Α1_Σ ΑΣ'1 Α1.1Σ Α1-1Σ") == "α_ς α1_σ ας'1 α1.1ς α1-1σ"
+    assert string_capitalize("ΟΔΟΣ") == "Οδος" && string_capitalize("ΟΣ") == "Οσ"
+}
+
+test "a list gets many items at once" {
+    let xs = [Val.Int(i) for i in 0..5i64]
+    let back = Val.List([Val.Int(4 - i) for i in 0..5i64])
+    for to in [Val.Nil, .List([])] {
+        assert into(to, xs)? == back
+        assert call(core("conj"), both_lists([to.clone()], xs))? == back
+    }
+    assert into(.Nil, [])? == .Nil && into(.List([.Int(9)]), [.Int(1), .Int(2)])? == .List([.Int(2), .Int(1), .Int(9)])
+    assert run("merge", lent([.Nil, .List([]), .Int(1), .Nil, .Int(2)]))? == .List([.Int(2), .Int(1)])
+    assert run("merge", lent([.Nil, .Nil]))? == .Nil
+    // With one move for each item, this needs minutes.
+    assert count(into(.Nil, [Val.Int(i) for i in 0..300_000i64])?)? == 300_000
+}
+
+priv fn both_lists(a: Vec<Val>, b: Vec<Val>) -> Vec<Val> {
+    let out = a.clone()
+    for x in b { out.push(x.clone()) }
+    out
+}
+
+test "a `range` that stands still is a failure" {
+    let ends: Vec<(f64, f64)> = [
+        (9007199254740992.0, 9007199254740994.0), (9007199254740994.0, 9007199254740998.0), (1.0e17, 2.0e17),
+    ]
+    for (from, to) in ends {
+        assert (try run("range", lent([.Float(from), .Float(to), .Int(1)]))) is .Err(e) && e.message.ends_with("never ends")
+    }
+    assert count(run("range", lent([.Float(0.0), .Float(1.0), .Float(0.25)]))?)? == 4
+}

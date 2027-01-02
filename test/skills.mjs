@@ -77,8 +77,9 @@ async function commands(code, options) {
   const lines = code.includes("<<") ? [code] : code.trim().split("\n")
   for (const line of lines) {
     const [, command, want] = line.match(/^([\s\S]*?)(?:\s+# (.*))?$/)
-    const { said } = await run("sh", ["-c", command], options)
-    if (want ? !said.includes(want) : /rejected|failed|bloonk:/.test(said)) wrong(line, said)
+    const { code: exit, said } = await run("sh", ["-c", command], options)
+    // An example that must fail says so after its `#`.
+    if (want ? !said.includes(want) : exit !== 0 || /rejected|failed|bloonk:/.test(said)) wrong(line, said)
   }
 }
 
@@ -110,7 +111,6 @@ const refused = String.raw`(defn- f [x] x)
 (reify Object)
 (proxy [Object] [])
 (run! println [1])
-(for [[k v] {"a" 1}] k)
 (/ 7 2)`.split("\n")
 
 const works = [
@@ -119,7 +119,7 @@ const works = [
   ['(let [a #{1 2} b #{2 3}] [(into a b) (set (filter a b)) (set (remove b a))])', "[#{1 2 3} #{2} #{1}]"], ["(clojure.set/union #{1} #{2})", "#{1 2}"], ["(doseq [x [1]] (clojure.pprint/pprint x))", "1"], ['(count (std.sys.Fs/read_text "main.bloonk"))', ""],
   ['(count (std.sys.Random/bytes 2))', "2"], ['(> (std.sys.Clock/now) 0)', "true"], ["[(quot 7 2) (/ 7.0 2)]", "[3 3.5]"], ["(conj (map inc [1 2]) 9)", "[2 3 9]"],
   ['(println (pr-str "a"))', '"a"'],
-  ['(for [[k v] (seq {"a" 1 "b" 9}) :when (< v 5)] k)', '["a"]'], ['(for [[k v] {:a 1}] k)', "[:a]"], ['[(parse-long "7") (parse-long "x")]', "[7 nil]"], ["[#{3 1 2} (sort #{3 1 2})]", "[#{3 1 2} [1 2 3]]"],
+  ['(for [[k v] (seq {"a" 1 "b" 9}) :when (< v 5)] k)', '["a"]'], ['(for [[k v] {:a 1}] k)', "[:a]"], ['(for [[k v] {"a" 1}] k)', '["a"]'], ['[(parse-long "7") (parse-long "x")]', "[7 nil]"], ["[#{3 1 2} (sort #{3 1 2})]", "[#{3 1 2} [1 2 3]]"],
   ['(map (fn [s] (and (not= s "") (= "" (str/replace s #"^[a-z]+$" "")))) ["ab" "a1" ""])', "[true false false]"],
 ]
 

@@ -59,7 +59,7 @@ priv fn nothing_told() -> Told { Told { g: new_program([]), owners: Map.new(), p
 /// A file or the session, with the names that its code can use.
 priv struct Known {
     aliases: Vec<Alias>
-    /// The key in `Program.functions` for each function: `price` in the session, and `app:tools:price` in another file.
+    /// The key in `Program.functions` for each function: `app:tools:price` for `app.tools.price`, see `known_path`, and `price` in the session itself.
     keys: Map<str, str>
     /// The structs that are plain data too.
     structs: Vec<str>
@@ -101,7 +101,7 @@ priv fn reason(mut a: Asking, first: Told, failed: str, most: u64) -> (str, str)
     a.stop = .None
     let whole = replay(first, [a.clone()], most)?
     let .Some(.Err(e)) = whole.result else { return ("", "") }
-    if bloonk.data.is_too_long(e) || e.message != bloonk.data.OUTSIDE && !shown_failure(e).starts_with(failed) { return ("", "") }
+    if bloonk.data.is_too_long(e) || !e.is_outside && !shown_failure(e).starts_with(failed) { return ("", "") }
     a.stop = .Some(whole.failed_step - 1)
     let ran = replay(first, [a.clone()], most)?
     let levels = own_levels(ran.told, ran.stopped)
@@ -110,9 +110,8 @@ priv fn reason(mut a: Asking, first: Told, failed: str, most: u64) -> (str, str)
 
 /// The story, after the message with `has_message`. `end` says what follows from a call that the machine cannot do.
 priv fn told_failure(ran: Ran, e: bloonk.data.Bad, has_message: bool, end: str) -> str {
-    let is_outside = e.message == bloonk.data.OUTSIDE
-    let told = story(ran.told, ran.stopped, if is_outside { end } else { "" })
-    if has_message && !is_outside { "${shown_failure(e)}\n${told}".trim_end().clone() } else { told }
+    let told = story(ran.told, ran.stopped, if e.is_outside { end } else { "" })
+    if has_message && !e.is_outside { "${shown_failure(e)}\n${told}".trim_end().clone() } else { told }
 }
 
 /// As `show_failure` in `runtime/repl/session.blood.in`.
@@ -137,19 +136,22 @@ priv fn told_code(before: Told, a: Asking, home: u64, group: Vec<Form>, params: 
     let files: Vec<Vec<Form>> = []
     let line: Vec<Form> = []
     let w = new_world(true)
+    let sources: Vec<Source> = []
+    for o in a.others { sources.push(read_source(o.shown, o.shown, o.text)?) }
     for i in 0..texts.len() {
         let all = read(texts[i].1)?
         let from = if i == 0 { mine } else { 0 }
         let old = [all[k].clone() for k in from..all.len()]
         let new: Vec<Form> = if i == home { group.clone() } else { [] }
         let forms = with_new(old, new, read_head(old)?.name)?
-        let (top, _, steps, _) = split_steps(expand_here(forms)?)
+        let (top, _, steps, _) = split_steps(expand_here(source_of(forms)?, sources)?)
         files.push(lifted_types(both(latest(top), [joined_list(top[0].at, [sym(top[0].at, "do")], steps)]))?)
         add_names(mut w, files[i])?
         pages.push(Page { shown: texts[i].0.clone(), below: if i == 0 { a.below.clone() } else { [] }, text: texts[i].1.clone(), head: read_head(forms)?, forms: move all })
     }
     // The session is the first text, but it loads after the others, so its methods win.
     for i in 1..files.len() { add_methods(mut w, files[i])? }
+    if !a.below.is_empty() { files[0] = fitting_lines(w, files[0], a.below[a.below.len() - 1].above)? }
     add_methods(mut w, files[0])?
     for i in 0..files.len() {
         let opened = open_in(w, files[i])?
@@ -162,7 +164,7 @@ priv fn told_code(before: Told, a: Asking, home: u64, group: Vec<Form>, params: 
         files[i] = move opened
     }
     let values: Map<str, bloonk.data.Val> = Map.new()
-    if (try bloonk.data.read_edn(a.values)).ok() is .Some(.Map(all)) { for (k, v) in all.entries() { if k is .Text(name) { values.insert(name.clone(), v.clone()) } } }
+    if (try bloonk.data.read_saved(a.values)).ok() is .Some(.Map(all)) { for (k, v) in all.entries() { if k is .Text(name) { values.insert(name.clone(), v.clone()) } } }
     told_program(before, pages, files, home, list(files[home][0].at, line), params, values)?
 }
 
@@ -177,10 +179,8 @@ priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home
             let .Sym(name) = xs[1].kind else { continue }
             let is_struct = head_name(f) == "defstruct" && derives_data(xs[xs.len() - 1])
             if !is_struct && head_name(f) != "defn" { continue }
-            let path = if i == 0 { name.clone() } else { "${pages[i].head.name}.${name}" }
-            // Another file can call it by its full name, and a name from `:as` or `:refer` is in Blood's spelling or a part of it.
-            let ways = [path.clone(), "${pages[i].head.name}.${name}", "${pages[i].head.path}.${name}", "${pages[i].head.path}.${munge(name, f.at)?}"]
-            if is_struct { structs.append_move(ways.to_vec()) } else { for way in ways { keys.insert(way.clone(), path.replace(".", ":")) } }
+            let path = "${pages[i].head.name}.${name}"
+            if is_struct { structs.push(bloonk.data.clojure_name(path)) } else { keys.insert(bloonk.data.clojure_name(path), path.replace(".", ":")) }
         }
     }
     // The first round finds the functions that need more than plain data, and then each of them only says so.
@@ -189,7 +189,6 @@ priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home
         let g = before.g.clone()
         g.aliases = pages[0].head.aliases.clone()
         g.functions = Map.new()
-        g.core = Map.new()
         g.values = values.clone()
         let owners = before.owners.clone()
         let spans: Map<str, Span> = Map.new()
@@ -199,7 +198,7 @@ priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home
             let known = known_names(files[i], pages[i].head, i == 0, keys, structs)
             for f in files[i] {
                 let .List(xs) = f.kind else { continue }
-                if head_name(f) != "defn" { continue }
+                if head_name(f) != "defn" || xs.len() < 2 { continue }
                 let .Sym(name) = xs[1].kind else { continue }
                 let key = known.keys.lookup(name) ?? name.clone()
                 let from = g.codes.len()
@@ -208,7 +207,8 @@ priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home
                     let args = sym(f.at, REST)
                     g.codes.push(PageCode { name: key.clone(), own: "", params: [REST], has_rest: true, body: outside_call(f.at, key, [args]), is_core: false, is_inner: false })
                 }
-                g.functions.insert(key.clone(), n ?? g.codes.len() - 1)
+                // Another file calls the ones of the session by their full names.
+                for k in [key, "${pages[i].head.name}.${name}".replace(".", ":")] { g.functions.insert(k.clone(), n ?? g.codes.len() - 1) }
                 let owner = Owner { name: if i == 0 { name.clone() } else { "${pages[i].head.name}/${name}" }, path: "${pages[i].head.name}.${name}", page: before.pages.len() + i }
                 spans.insert(owner.path.clone(), Span { own: g.codes.len() - 1, codes: [], text: form_text(without_places(f)) })
                 for k in from..g.codes.len() { owners.insert(k, owner.clone()) }
@@ -229,10 +229,10 @@ priv fn told_program(before: Told, pages: Vec<Page>, files: Vec<Vec<Form>>, home
         let start = g.codes.len() - 1
         for k in from..g.codes.len() { owners.insert(k, Owner { name: "", path: "", page: before.pages.len() + home }) }
         load_core(mut g, used)?
-        for i in g.ready.len()..g.codes.len() { g.ready.push(header(g.codes[i])) }
+        for i in g.ready.len()..g.codes.len() { g.ready.push(header(g.codes[i], g.mark)) }
         let i: u64 = 0
         while i < g.codes.len() {
-            if !g.codes[i].is_inner && g.ready[i].steps.is_empty() && (try make_code(mut g, i, [], false)) is .Err(e) {
+            if !g.codes[i].is_inner && g.ready[i].steps.is_empty() && (try make_code(mut g, i, [], false, if i == start && home > 0 { .Line } else { .Session })) is .Err(e) {
                 if i == start || closed.contains(g.codes[i].name) { fail e.clone() }
                 more.push(g.codes[i].name.clone())
             }
@@ -291,14 +291,17 @@ priv fn note_changes(before: Map<str, Span>, mut t: Told) {
         }
     }
     for i in 0..t.g.ready.len() { if t.g.ready[i].newer is .Some(n) && t.g.ready[n].newer is .Some(newest) { t.g.ready[i].newer = .Some(newest) } }
+    bloonk.data.keep_numbers(mut t.g.ready, t.moved)
 }
 
 priv fn known_names(forms: Vec<Form>, head: Head, is_session: bool, keys: Map<str, str>, structs: Vec<str>) -> Known {
     let out = Known { aliases: head.aliases.clone(), keys: keys.clone(), structs: structs.clone() }
-    if is_session { return out }
+    // The machine has only the aliases of the session.
+    for a in head.aliases { if !is_session && a.is_name && a.out.starts_with(STRING_HOME) { out.keys.insert(a.name.clone(), value_name(a.out)) } }
     for name in top_names(forms) {
-        if keys.lookup("${head.name}.${name}") is .Some(key) { out.keys.insert(name.clone(), key.clone()) }
-        if structs.contains("${head.name}.${name}") { out.structs.push(name.clone()) }
+        let path = bloonk.data.clojure_name("${head.name}.${name}")
+        if keys.lookup(path) is .Some(key) { out.keys.insert(name.clone(), if is_session { name.clone() } else { key.clone() }) }
+        if structs.contains(path) { out.structs.push(name.clone()) }
     }
     out
 }
@@ -363,6 +366,12 @@ priv fn plain_list(xs: Vec<Form>, name: str, known: Known) -> Vec<Form> fails { 
 priv fn note_locals(f: Form, mut out: Vec<str>) {
     if is_quoted(f) { return }
     let .List(xs) | .Vector(xs) | .Map(xs) | .Set(xs) = f.kind else { return }
+    note_own_locals(f, xs, mut out)
+    for x in xs { note_locals(x, mut out) }
+}
+
+/// The same for `f` alone, which has the parts `xs`.
+priv fn note_own_locals(f: Form, xs: Vec<Form>, mut out: Vec<str>) {
     match head_name(f) {
         "let" | "loop" | "if-let" | "when-let" | "if-some" | "when-some" | "for" | "doseq" | "dotimes" => if xs.len() > 1 && xs[1].kind is .Vector(all) { note_pairs(all, mut out) },
         name if name == "go-loop" || name.ends_with("/go-loop") => if xs.len() > 1 && xs[1].kind is .Vector(all) { note_pairs(all, mut out) },
@@ -388,7 +397,6 @@ priv fn note_locals(f: Form, mut out: Vec<str>) {
         "match" => { for i in 1..xs.len() / 2 { note_names(xs[i * 2], mut out) } },
         _ => (),
     }
-    for x in xs { note_locals(x, mut out) }
 }
 
 /// The names in `[a 1 b :- i64 2 :let [c 3]]`.
@@ -421,7 +429,10 @@ priv fn plain_code(f: Form, k: Known) -> Form fails { Error } {
     if is_quoted(f) { return f.clone() }
     match f.kind {
         .Sym(name) if name == "Option/None" || name == "std.Option/None" => Form { at: f.at, kind: .Nil },
-        .Sym(name) => sym(f.at, k.keys.lookup(name) ?? k.keys.lookup(referred(k.aliases, name) ?? unalias(k.aliases, name)) ?? library_word(k.aliases, name) ?? name.clone()),
+        .Sym(name) => {
+            let path = unalias(k.aliases, name)
+            sym(f.at, k.keys.lookup(name) ?? k.keys.lookup(known_path(k, name)) ?? library_word(k.aliases, name) ?? if name.contains("/") && path.starts_with(STRING_HOME) { value_name(path) } else { name.clone() })
+        },
         .Vector(xs) => Form { at: f.at, kind: .Vector([plain_code(x, k)? for x in without_types(xs)]) },
         .Map(xs) => Form { at: f.at, kind: .Map([plain_code(x, k)? for x in xs]) },
         .Set(xs) => Form { at: f.at, kind: .Set([plain_code(x, k)? for x in xs]) },
@@ -429,7 +440,7 @@ priv fn plain_code(f: Form, k: Known) -> Form fails { Error } {
             let head = head_name(f)
             if head == "?" && xs.len() == 2 { return plain_code(xs[1], k)? }
             // A struct is a map here.
-            if xs.len() == 2 && (k.structs.contains(head) || k.structs.contains(unalias(k.aliases, head))) { return plain_code(xs[1], k)? }
+            if xs.len() == 2 && (k.structs.contains(head) || k.structs.contains(known_path(k, head))) { return plain_code(xs[1], k)? }
             if xs.len() == 2 && head.len() > 2 && head.starts_with(".-") { return list(f.at, [Form { at: xs[0].at, kind: .Key(head[2..].clone()) }, plain_code(xs[1], k)?]) }
             // An option is its value, or `nil`.
             if xs.len() == 2 && (head == "Option/Some" || head == "std.Option/Some") { return plain_code(xs[1], k)? }
@@ -447,6 +458,9 @@ priv fn plain_code(f: Form, k: Known) -> Form fails { Error } {
     }
 }
 
+/// The full path as Clojure spells it: a short name stands for one with `_`, and the `ns` can have a `-`.
+priv fn known_path(k: Known, name: str) -> str { bloonk.data.clojure_name(referred(k.aliases, name) ?? unalias(k.aliases, name)) }
+
 /// The machine knows only patterns that are plain data.
 priv fn check_pattern(p: Form) fails { Error } {
     if is_quoted(p) { return }
@@ -461,7 +475,7 @@ priv fn check_pattern(p: Form) fails { Error } {
 priv fn is_far(name: str, k: Known) -> bool {
     if name.len() < 2 || !(name.contains("/") || name.contains(".")) || name.ends_with(".") { return false }
     let path = unalias(k.aliases, name)
-    !k.keys.contains(path) && !name.starts_with("bloonk.data/") && !path.starts_with(STRING_HOME) && library_word(k.aliases, name) is .None && kind_name(name) is .None && async_name(k.aliases, name) is .None && !is_task_word(name)
+    !k.keys.contains(known_path(k, name)) && !name.starts_with("bloonk.data/") && !name.starts_with(CLOJURE) && !path.starts_with(STRING_HOME) && library_word(k.aliases, name) is .None && kind_name(name) is .None && async_name(k.aliases, name) is .None && !is_task_word(name)
 }
 
 /// `app.tools/price` for the key `app:tools:price`. The runtime has names such as `map-later'` for parts of `map`.

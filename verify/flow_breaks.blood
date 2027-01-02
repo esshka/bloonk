@@ -14,17 +14,16 @@ fn flow_breaks() -> Vec<Break> { [
     },
     Break {
         what: "nobody looks if all tasks wait", file: "runtime/channel.blood", check: .Laws("runtime/channel_tests.blood"),
-        right: r#"begin_rest(mut h, c), _ => () } }
-    settle(mut h)"#,
-        broken: r#"begin_rest(mut h, c), _ => () } }"#,
+        right: r#"settle(mut h, if ops[0] is .Join(own) { own } else { frame })"#,
+        broken: r#"let _ = frame"#,
     },
     Break {
-        what: "a sliding buffer drops the last value", file: "runtime/channel.blood", check: .Channels(12),
+        what: "a sliding buffer drops the last value", file: "runtime/channel.blood", check: .Channels(1),
         right: r#"let _ = try c.items.remove(0)"#,
         broken: r#"let _ = try c.items.pop()"#,
     },
     Break {
-        what: "pipeline mixes the values", file: "runtime/channel.blood", check: .Channels(3),
+        what: "pipeline mixes the values", file: "runtime/channel.blood", check: .Channels(4),
         right: r#"        let _ = put(beside(to, i), x, place)?
         i = (i + 1) % n"#,
         broken: r#"        let _ = put(beside(to, n - 1 - i), x, place)?
@@ -181,8 +180,13 @@ fn flow_breaks() -> Vec<Break> { [
     },
     Break {
         what: "a failure at the end of a channel gets lost", file: "runtime/chan_flow.blood", check: .Laws("runtime/chan_flow_tests.blood"),
-        right: r#"if !is_told && h.frames"#,
-        broken: r#"if is_told && h.frames"#,
+        right: r#"if !is_told && !is_old"#,
+        broken: r#"if is_told && !is_old"#,
+    },
+    Break {
+        what: "a function does not wait for a `mult` before its first turn", file: "runtime/chan_tasks.blood", check: .Laws("runtime/chan_tasks_tests.blood"),
+        right: r#"is .Some(m) && m.task == 0 {"#,
+        broken: r#"is .Some(m) && m.task == 1 {"#,
     },
     Break {
         what: "a transducer in a channel forgets all after each value", file: "compiler/flow.blood", check: .Channels(1),

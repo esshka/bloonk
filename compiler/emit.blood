@@ -127,10 +127,7 @@ priv fn emit_item(mut w: Writer, item: Item) {
             w.indent += 1
             if needs.len() > 0 { clause(mut w, "needs { ${std.text.join(needs, ", ")} }") }
             if failures.len() > 0 { clause(mut w, "fails { ${std.text.join(failures, ", ")} }") }
-            for p in pre {
-                clause(mut w, "requires ")
-                in_parens(mut w, p)
-            }
+            emit_requires(mut w, pre)
             for p in post {
                 clause(mut w, "ensures { ${RESULT} => ")
                 in_parens(mut w, p)
@@ -145,6 +142,13 @@ priv fn emit_item(mut w: Writer, item: Item) {
             block(mut w, body, if returns == UNIT { .Drop } else { .Value })
             leave(mut w)
         },
+    }
+}
+
+priv fn emit_requires(mut w: Writer, pre: Vec<Node>) {
+    for p in pre {
+        clause(mut w, "requires ")
+        in_parens(mut w, p)
     }
 }
 
@@ -168,6 +172,7 @@ priv fn emit_main(mut w: Writer, d: Defn) {
     w.indent += 1
     clause(mut w, "needs { ${std.text.join(needs, ", ")} }")
     if rest.len() > 0 { clause(mut w, "fails { ${std.text.join(rest, ", ")} }") }
+    emit_requires(mut w, d.pre)
     w.indent -= 1
     line(mut w)
     let steps: Vec<Node> = if d.body.expr is .Do(xs) { xs.clone() } else { [d.body.clone()] }
@@ -195,9 +200,12 @@ priv fn explained(mut w: Writer, body: Node, end: End, failures: Vec<str>, then:
     put(mut w, "}")
 }
 
+/// A `\r` alone ends a comment in Blood too.
+priv fn doc_lines(doc: str) -> Vec<str> { doc.replace("\r\n", "\n").replace("\r", "\n").lines() }
+
 priv fn emit_doc(mut w: Writer, doc: str) {
     if doc.is_empty() { return }
-    for l in doc.lines() {
+    for l in doc_lines(doc) {
         put(mut w, "/// ${l.trim()}")
         line(mut w)
     }
@@ -358,7 +366,7 @@ priv fn emit_bindings(mut w: Writer, bindings: Vec<Binding>) {
             put(mut w, "let ${b.name}")
             if b.ty is .Some(ty) { put(mut w, ": ${ty}") }
         } else {
-            put(mut w, "let ${type_head(b.ty ?? "")} { ${std.text.join(b.keys, ", ")}, .. }")
+            put(mut w, "let ${type_head(b.ty ?? "")} { ${key_fields(b.keys)}, .. }")
         }
         put(mut w, " = ")
         emit_expr(mut w, b.init)

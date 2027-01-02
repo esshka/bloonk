@@ -37,7 +37,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
         let raw = Load.start(std.ffi.CStr.from_str("${work}/start${std.os.DLL_SUFFIX}")?)
         if raw == 0 { return 3 }
         std.sys.Fs.write_atomic("${work}/bloonk_raw.blood", "namespace bloonk_session\npub const RAW: u64 = ${raw}\n")?
-        let about = std.sys.Fs.read_text("${work}/about")?.split("\n")
+        let about = std.sys.Fs.read_text("${work}/about")?.split("\0")
         let r = Repl { bloonk: args[0].clone(), work: work.clone(), root: about[0].clone(), count: 0, seen: 0 }
         let mark = about[5].clone()
         if !mark.is_empty() { Load.detach() }
@@ -78,6 +78,7 @@ priv fn serve(mut r: Repl, mark: str) needs { std.sys.Host, Load } fails { std.s
         let words = head.split(" ")
         let bytes: Vec<u8> = Vec.filled(std.num.parse_u64(words[1]) ?? 0, 0)
         if Load.text(mut bytes) != 0 { return }
+        tell(mark, "s", "")?
         let input = "${std.bytes.Bytes.from_vec(bytes).to_str()?}\n"
         let place = head[words[0].len() + words[1].len() + 2..].clone()
         let end: End = if words[0] == "load" {
@@ -102,18 +103,19 @@ priv fn next_line(prompt: str) -> Option<str> needs { Load } fails { std.Malform
 }
 
 /// Changes when a file with code in the package changes. The files that Bloonk makes do not count: a test makes them again.
-priv fn stamp(folder: str, start: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+/// What nobody can read has no code for this line.
+priv fn stamp(folder: str, start: u64) -> u64 needs { std.sys.Fs } {
     let out = start
-    let all = std.sys.Fs.list(folder)?
+    let all = (try std.sys.Fs.list(folder)).ok() ?? return out
     for e in all {
         let path = "${folder}/${e.name}"
         let source = e.name.replace(".blood", ".bloonk")
         if e.name.starts_with(".") || source != e.name && all.any({ x => x.name == source }) || e.name == "bloonk_data.blood" { continue }
         if e.kind is .Dir {
-            out = stamp(path, out)?
+            out = stamp(path, out)
         } else if e.name.ends_with(".bloonk") || e.name.ends_with(".blood") {
-            let s = std.sys.Fs.stat(path)?
-            out = std.hash.xxh64(std.bytes.of_str("${path} ${s.len} ${s.modified.ns}"), out)
+            let s = (try std.sys.Fs.stat(path)).ok() ?? continue
+            out = std.hash.xxh64(std.bytes.of_str("${path} ${s.len} ${s.modified.ns} ${s.changed.ns} ${s.inode}"), out)
         }
     }
     out
@@ -122,7 +124,7 @@ priv fn stamp(folder: str, start: u64) -> u64 needs { std.sys.Fs } fails { std.s
 /// Runs `input`, with no compiler if it can. `place` is the file of the text for a message, or `repl`.
 priv fn run(mut r: Repl, input: str, verb: str, place: str) -> End needs { std.sys.Host, Load } fails { std.sys.IoError, std.Malformed } {
     // After a change in the package, the functions of the table are old.
-    if stamp(r.root, 0)? != r.seen { Load.forget() }
+    if stamp(r.root, 0) != r.seen { Load.forget() }
     note(r, input, 0, place)?
     match Load.run(std.bytes.of_str(input)) {
         0 => .Well,
@@ -158,6 +160,9 @@ priv fn compile(mut r: Repl, input: str, verb: str, place: str) -> End needs { s
     loop (part: u64 = 0) {
         r.count += 1
         let library = "${r.work}/line${std.sys.Process.pid()}-${r.count}${std.os.DLL_SUFFIX}"
+        // A file that changes while the compiler runs must count as new after it.
+        let before = stamp(r.root, 0)
+        if before != r.seen { Load.forget() }
         let needs_table = Load.has_table() == 0
         let c = std.sys.command(r.bloonk)
         c.args = ["repl", "--${verb}", r.work.clone(), "${part}", library.clone(), if needs_table { "table" } else { "" }, place.clone()]
@@ -175,8 +180,7 @@ priv fn compile(mut r: Repl, input: str, verb: str, place: str) -> End needs { s
                 std.sys.Fs.write_atomic("${r.work}/input", input)?
             },
             10 | 13 | 20 | 23 => {
-                // The code itself can change a file.
-                r.seen = stamp(r.root, 0)?
+                r.seen = before
                 let has_table: i32 = if code >= 20 { 1 } else { 0 }
                 note(r, input, part, place)?
                 is_ok = provide { std.mem.Arena } {

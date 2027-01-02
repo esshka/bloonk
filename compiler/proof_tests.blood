@@ -80,6 +80,36 @@ test "the types of a model must derive what verify needs" {
     assert whole_refusal(source) == "2:1 `D` is part of the state of a model, so it needs `{:derive [Eq Hash Show]}`"
 }
 
+test "a state where = hides a difference is refused" {
+    let rest = "(actions Go/G) (step [s :- S, a :- Go] Option/None) (never \"a\" [s] false))"
+    let start = "(defenum Go G {:derive [Show]})\n(defstruct In [x :- TYPE] {:derive [Eq Hash Show]})\n(defstruct S [d :- (Vec In)] {:derive [Eq Hash Show]})\n(defmodel m [x] (start (S {:d []})) ${rest}"
+    assert whole_refusal(start.replace("TYPE", "f64")).contains("the state of a model cannot have the type `f64`")
+    assert whole_refusal(start.replace("TYPE", "(Option bloonk.data.Val)")).contains("cannot have plain data")
+    assert whole(start.replace("TYPE", "i64"))?.contains("impl verify.Model")
+}
+
+test "a model that never moves, and a twin that is too big, do not pass" {
+    let out = whole(LOCK)?
+    assert out.contains("if edges == 0 || states == 1 { std.r#test.fail_msg(\"count-up: no step leaves the start")
+    assert out.contains("there are more than 9 states")
+}
+
+test "one test in each rule" {
+    assert whole_refusal(model("[x] (start 0) (actions A/Up) (step [n :- i64, a :- A] Option/None) (never \"a\" [n] true false)")).contains("a `never` has one test")
+    assert whole_refusal("(defproperty x [n :- i64] (= n 1) true)").contains("a property has one test")
+    assert whole_refusal("(defproperty x [n :- i64] {:trials 5} (= n 1) true)").contains("a property has one test")
+}
+
+test "the numbers of an :in fit the type" {
+    assert whole_refusal("(defproperty x [n :- i64 :in [9 0]] true)").contains("with the lower number first")
+    assert whole_refusal("(defproperty x [n :- u8 :in [0 256]] true)").contains("the number `256` of `:in` does not fit the type `u8`")
+    assert whole_refusal("(defproperty x [n :- (Vec i8) :in [-129 0]] true)").contains("the number `-129`")
+    assert whole_refusal("(defproperty x [n :- u32 :in [-1 0]] true)").contains("the number `-1`")
+    assert whole("(defproperty x [a :- u64 :in [0 18446744073709551615], b :- i8 :in [-128 127]] true)")?.contains("int_span(-128, 127)")
+    assert whole("(defproperty x [a :- u64 :in [0x10 0xffffffffffffffff], b :- i8 :in [-0x80 0x7F]] true)")?.contains("int_span(-128, 127)")
+    assert whole_refusal("(defproperty x [n :- u8 :in [0 0x100]] true)").contains("the number `256`")
+}
+
 test "what a property refuses" {
     assert whole_refusal("(defproperty x [p :-] true)").contains("expected a type after")
     assert whole_refusal("(defproperty x [p :- i64 :in [1]] true)").contains("write the range as")

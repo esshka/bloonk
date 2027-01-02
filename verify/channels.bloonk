@@ -3,6 +3,8 @@
 ; The hub of `runtime/channel.blood`: a function (task 0) with two `go` (1 and 2), and one channel that all of them use.
 ; Each task can put, take, close and end in every order, so the model has every program of this size.
 ; Task 1 has work for somebody outside, such as printing. Task 2 has none, so the end of the function can stop it.
+; Number 3 is the value of a `put!`: it waits as the others do, but nobody waits with it. With `ticks`, a task of another function
+; always goes on, such as one with a timer. It has no way to this channel, so a `mult` from outside is not in the model.
 ; The questions: can a function hang on its own channel? And does it cut off work?
 
 (defenum At
@@ -25,13 +27,17 @@
    closed :- bool
    ; The function is at its end, and all work is done.
    over :- bool
-   too-early :- bool]
+   too-early :- bool
+   ticks :- bool]
   {:derive [Eq Hash Show]})
 
 (defenum Action
+  ; Before that, another function can start to tick.
+  Tick
   (Make [room :- i64])
   (Take [n :- i64])
   (Put [n :- i64])
+  PutSoon
   (Close [n :- i64])
   (End [n :- i64])
   Rest
@@ -43,7 +49,7 @@
   (assoc s :tasks (try (assoc (:tasks s) n at) (catch std.NotFound _ (:tasks s)))))
 
 (defn any-at [s :- State at :- At] :- bool
-  (or (= (at-of s 0) at) (= (at-of s 1) at) (= (at-of s 2) at)))
+  (or (= (at-of s 0) at) (= (at-of s 1) at) (= (at-of s 2) at) (= (at-of s 3) at)))
 
 (defn without [waits :- (Vec i64) n :- i64] :- (Vec i64) (filter (fn [x] (not= x n)) waits))
 
@@ -52,10 +58,10 @@
   (reduce (fn [found n] (if (and (= found -1) (= (at-of s n) at)) n found)) -1 (:waits s)))
 
 (defn answer [s :- State n :- i64 at :- At] :- State
-  (if (= n -1) s (go-to (assoc s :waits (without (:waits s) n)) n at)))
+  (if (= n -1) s (go-to (assoc s :waits (without (:waits s) n)) n (if (= n 3) At/Ended at))))
 
 (defn wait [s :- State n :- i64 at :- At] :- State
-  (if (:over s) (go-to s n At/Stopped) (go-to (assoc s :waits (conj (:waits s) n)) n at)))
+  (if (and (:over s) (not= n 3)) (go-to s n At/Stopped) (go-to (assoc s :waits (conj (:waits s) n)) n at)))
 
 (defn tasks-ended [s :- State] :- bool
   (and (= (at-of s 1) At/Ended) (= (at-of s 2) At/Ended)))
@@ -66,15 +72,16 @@
 (defn stop-one [s :- State n :- i64] :- State
   (if (or (= (at-of s n) At/Takes) (= (at-of s n) At/Puts)) (answer s n At/Stopped) s))
 
-; When nobody can go on, the tasks stop. A function that waits in a step gets a failure, and can go on after a `catch`.
-(defn settle [s :- State settles :- bool asks-all :- bool] :- State
+; When the function is at its end and none of its tasks can go on, they stop. A function that waits in a step gets a failure when
+; nobody at all can go on, and can go on after a `catch`.
+(defn settle [s :- State settles :- bool asks-all :- bool minds-own :- bool] :- State
   (let [others (or (can-go-on s 1) (can-go-on s 2))
         nobody (and (not (can-go-on s 0)) (not others))]
     (cond (not settles) s
           (= (at-of s 0) At/Ended) s
           (and asks-all (not nobody)) s
-          (= (at-of s 0) At/Joins) (assoc (stop-one (stop-one s 1) 2) :too-early (or (:too-early s) others))
-          (not nobody) s
+          (and (= (at-of s 0) At/Joins) (or minds-own (not (:ticks s)))) (assoc (stop-one (stop-one s 1) 2) :too-early (or (:too-early s) others))
+          (or (not nobody) (:ticks s)) s
           :else (answer (stop-one (stop-one s 1) 2) 0 At/Runs))))
 
 (defn take-step [s :- State n :- i64 wakes :- bool] :- State
@@ -110,26 +117,28 @@
         :else (go-to s 0 At/Ended)))
 
 ; `wakes`: a step answers the task on the other side. `settles`: the hub looks if all tasks wait. `asks-all`: it stops
-; tasks only then. `minds-room`: a put waits when the channel is full. `joins`: a function waits for its tasks.
+; tasks only then. `minds-own`: at the end of a function, only its own tasks count. `minds-room`: a put waits when the channel is full. `joins`: a function waits for its tasks.
 ; `spares-work`: it stops no task with work.
-(defmodel channels [wakes settles asks-all minds-room joins spares-work]
-  (start (State {:tasks [At/Runs At/Runs At/Runs] :waits [] :room -1 :items 0 :closed false :over false :too-early false}))
-  (actions (Action/Make 0) (Action/Make 1) (Action/Make 2)
+(defmodel channels [wakes settles asks-all minds-own minds-room joins spares-work]
+  (start (State {:tasks [At/Runs At/Runs At/Runs At/Ended] :waits [] :room -1 :items 0 :closed false :over false :too-early false :ticks false}))
+  (actions Action/Tick (Action/Make 0) (Action/Make 1) (Action/Make 2)
            (Action/Take 0) (Action/Take 1) (Action/Take 2)
-           (Action/Put 0) (Action/Put 1) (Action/Put 2)
+           (Action/Put 0) (Action/Put 1) (Action/Put 2) Action/PutSoon
            (Action/Close 0) (Action/Close 1) (Action/Close 2)
            (Action/End 0) (Action/End 1) (Action/End 2)
            Action/Rest)
   (step [s :- State a :- Action]
     (match a
+      Action/Tick (if (and (= (:room s) -1) (not (:ticks s))) (Option/Some (assoc s :ticks true)) Option/None)
       (Action/Make r) (if (= (:room s) -1) (Option/Some (assoc s :room r)) Option/None)
-      (Action/Take n) (if (and (not= (:room s) -1) (= (at-of s n) At/Runs)) (Option/Some (settle (take-step s n wakes) settles asks-all)) Option/None)
-      (Action/Put n) (if (and (not= (:room s) -1) (= (at-of s n) At/Runs)) (Option/Some (settle (put-step s n wakes minds-room) settles asks-all)) Option/None)
+      (Action/Take n) (if (and (not= (:room s) -1) (= (at-of s n) At/Runs)) (Option/Some (settle (take-step s n wakes) settles asks-all minds-own)) Option/None)
+      (Action/Put n) (if (and (not= (:room s) -1) (= (at-of s n) At/Runs)) (Option/Some (settle (put-step s n wakes minds-room) settles asks-all minds-own)) Option/None)
+      Action/PutSoon (if (and (not= (:room s) -1) (any-at s At/Runs) (= (at-of s 3) At/Ended)) (Option/Some (put-step s 3 wakes minds-room)) Option/None)
       (Action/Close n) (if (and (not= (:room s) -1) (= (at-of s n) At/Runs)) (Option/Some (close-step s)) Option/None)
-      (Action/End n) (if (and (not= (:room s) -1) (can-go-on s n)) (Option/Some (settle (end-step s n joins spares-work) settles asks-all)) Option/None)
-      Action/Rest (if (= (at-of s 0) At/Ended) (Option/Some s) Option/None)))
+      (Action/End n) (if (and (not= (:room s) -1) (can-go-on s n)) (Option/Some (settle (end-step s n joins spares-work) settles asks-all minds-own)) Option/None)
+      Action/Rest (if (or (:ticks s) (= (at-of s 0) At/Ended)) (Option/Some s) Option/None)))
   (never "a function hangs" [s]
-    (and (not= (at-of s 0) At/Ended) (not (can-go-on s 0)) (not (can-go-on s 1)) (not (can-go-on s 2))))
+    (and (or (= (at-of s 0) At/Joins) (and (not= (at-of s 0) At/Ended) (not (:ticks s)))) (not (can-go-on s 0)) (not (can-go-on s 1)) (not (can-go-on s 2))))
   (never "a task waits for a value that is there" [s]
     (and (any-at s At/Takes) (or (> (:items s) 0) (:closed s) (any-at s At/Puts))))
   (never "a task waits to put, and there is room" [s]

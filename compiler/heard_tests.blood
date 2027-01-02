@@ -79,7 +79,7 @@ test "each question to a service has its own answer, also after a new start" {
     assert said.ends_with("\n[3 6]\n`tally` starts again\n3")
     // The layer is another one now, so its old answers can be wrong.
     let new_layer = at_desk("(tally 3 0)", heard, [(("(sum-of (swap! n + x) 0)", "(sum-of (swap! n - x) 0)"), "(go-on)")])
-    assert new_layer.ends_with("refused: nothing that the program needs has changed, so it fails again: change the code, or write `(go-on VALUE)` with a value for the call that fails")
+    assert new_layer.contains("`tally` starts again\n  (Hits/add 3) needs more than plain data, and the program waits there")
     let both_new = at_desk("(tally 3 0)", heard, [(("(+ a b) by", "(+ a b) 3"), "(at tally 1)"), (("(swap! n + x) 0)", "(swap! n - x) 0)"), "(go-on)")])
     assert both_new.contains("`tally` starts again\n  (Hits/add 3) needs more than plain data, and the program waits there")
 }
@@ -91,6 +91,11 @@ test "a function that the machine cannot run gives its whole answer" {
     // It uses `rate`, so its old answer can be wrong.
     let new_rate = at_desk("(share \"a.txt\" 0)", heard, [(("(/ n by)", "(/ n 2)"), "(at share n)"), (("[] 2)", "[] 4)"), "(go-on)")])
     assert new_rate.contains("  (lines-in \"a.txt\") needs more than plain data, and the program waits there")
+    // The call that has this old answer starts again, also when only `rate` changed, or when the call that failed changed too.
+    let only_rate = at_desk("(share \"a.txt\" 0)", heard, [(("[] 2)", "[] 4)"), "(go-on)")])
+    assert only_rate.contains("`share` starts again\n  (lines-in \"a.txt\") needs more than plain data, and the program waits there")
+    let both_new = at_desk("(let [n (lines-in \"a.txt\")] [n (sum-of 1 nil)])", heard, [(("(+ a b))", "(if b (+ a b) a))"), "(at sum-of a)"), (("[] 2)", "[] 4)"), "(go-on)")])
+    assert both_new.contains("the line starts again\n  (lines-in \"a.txt\") needs more than plain data, and the program waits there")
 }
 
 test "the call outside that failed is the failure" {
@@ -108,6 +113,12 @@ test "the call outside that failed is the failure" {
     assert at_desk("(share \"a.txt\" 1)", closed, []) == "failed: a.txt: no such file {:n 1}\n  (lines-in path) is (lines-in \"a.txt\")\n  at share, main.bloonk:16\n      path = \"a.txt\"\n      by = 1\n  at repl:1"
     // A `catch` gets the same message.
     assert at_desk("(safe \"a.txt\" 0)", heard, []).contains("(/ (count text) by) is (/ 19 0)")
+}
+
+test "an answer with a name that EDN cannot have" {
+    let heard = "[1 :ask 1 \"desk.main.Hits.add\" [(bloonk-key \"a b\")]]\n[2 :got 1 (bloonk-key \"a b\")]\n"
+    let said = at_desk("(first-or [(Hits/add (keyword \"a b\"))] 0)", heard, [])
+    assert said.contains("(/ y by) is (/ :a b 0)")
 }
 
 test "a `provide` and an option" {
@@ -136,7 +147,7 @@ test "the lines of two tasks" {
     assert [k.name.clone() for k in known] == ["f", "g", "h.i-j"]
     assert known[0].value is .Ok(.Text(x)) && x == "a"
     assert known[1].value is .Err(e) && e.message == "no"
-    assert known[2].value is .Err(e) && e.message == bloonk.data.OUTSIDE
+    assert known[2].value is .Err(e) && e.is_outside
 }
 
 /// The Blood code of `(defn f ..)` that writes down its questions.
@@ -192,7 +203,24 @@ test "a new fact changes all that asks for tags" {
 }
 
 test "which old answers can be wrong" {
-    // Blood files changed: their functions can give other answers, but not the ones of `std`.
-    assert is_old_answer("shop.prices.lookup", [], false, ["size"]) && !is_old_answer("shop.main.size", [], false, ["size"]) && !is_old_answer("std.sys.Fs.read-text", [], false, [])
-    assert !is_old_answer("shop.prices.lookup", [], true, []) && is_old_answer("shop.main.Hits.add", ["Hits"], true, []) && !is_old_answer(PROVIDE, [], false, [])
+    // Blood files changed: their functions can give other answers, but not the ones of a longer or a shorter namespace.
+    for name in ["shop.prices.lookup", "shop.prices.Store.get"] { assert is_old_answer(name, [], ["shop.prices"]) && !is_old_answer(name, [], ["shop", "shop.price"]) }
+    assert !is_old_answer("shop.main.lookup", [], ["shop.prices"]) && !is_old_answer("std.sys.Fs.read-text", ["Fs"], ["std.sys"])
+    assert is_old_answer("shop.main.Hits.add", ["Hits"], []) && !is_old_answer("shop.main.Hits.add", [], []) && !is_old_answer(PROVIDE, [], ["shop"])
+}
+
+test "an answer that needs a method, a record or Blood code" {
+    let main = "(ns a.main (:require [a.util :as u] [std.text :as text]))\n(defprotocol Shape (area [this]))\n(defrecord Sq [side] Shape (area [this] (:side this)))\n(extend-type String Shape (area [s] (count s)))\n(defn total [xs] (pmap area xs))\n(defn made [n] (->Sq n))\n(defn price [n] (u/twice n))\n(defn trim [s] (text/trim s))\n(defn cost [n] (inc (price n)))"
+    let old = at_line("(go-on)", main)
+    let changed = changed_names(old, at_line("(go-on)", main.replace("(count s)", "1"))) ?? []
+    assert changed.contains("total") && !changed.contains("made") && !changed.contains("price")
+    let record = changed_names(old, at_line("(go-on)", main.replace("[side]", "[side n]"))) ?? []
+    assert record.contains("total") && record.contains("made") && !record.contains("price")
+    // The `ns` can be the start of the one of a Blood file, and another Blood file does not count.
+    for ns in ["a.main", "a"] {
+        let at = main.replace("(ns a.main", "(ns ${ns}")
+        let was = Asking { blood: "a.util 1\na.more 1", ..at_line("(go-on)", at) }
+        assert (changed_names(was, Asking { blood: "a.util 2\na.more 1", ..at_line("(go-on)", at) }) ?? []) == ["price", "cost"]
+        assert (changed_names(was, Asking { blood: "a.util 1\na.more 2", ..at_line("(go-on)", at) }) ?? ["?"]).is_empty()
+    }
 }

@@ -8,15 +8,17 @@ namespace bloonk
 priv struct Walk {
     maker: Maker
     types: Vec<Option<str>>
+    /// The `defer` steps since the start of the loop, which a `recur` must do.
+    open: Vec<Open>
 }
 
-/// True for a function that runs in the machine.
-priv fn is_for_machine(f: Signature) -> bool { f.needs.any({ n => n == TASKS || n.ends_with(".Tasks") }) || f.types.any({ t => last_part(bare(t)) == "Chan" }) }
+/// `step` is `.None` for an `errdefer`. It sees only the first `locals` and `names`.
+priv struct Open { step: Option<Node>, locals: u64, names: u64 }
 
 /// The work of `target` in the machine. `.None` for a function that needs no channel.
 priv fn traffic_of(target: str) -> Option<bloonk.data.Traffic> {
     .Some(match target {
-        "bloonk.data.take" => .Take, "bloonk.data.put" => .Put, "bloonk.data.close" => .Close, "bloonk.data.offer" => .Offer, "bloonk.data.poll" => .Poll,
+        "bloonk.data.take" => .Take, "bloonk.data.put" => .Put, "bloonk.data.close" => .Close, "bloonk.data.offer" => .Offer, "bloonk.data.put_soon" => .PutSoon, "bloonk.data.help" => .Help, "bloonk.data.poll" => .Poll,
         "bloonk.data.sleep" => .Sleep, "bloonk.data.timer" => .Timer, "bloonk.data.chan" | "bloonk.data.chan_that" => .Chan(.Waits), "bloonk.data.chans" => .Chans,
         "bloonk.data.beside" => .Beside, "bloonk.data.alts" => .Any, "bloonk.data.new_mult" => .NewMult, "bloonk.data.add_tap" => .AddTap,
         "bloonk.data.drop_tap" => .DropTap, "bloonk.data.turn" => .Turn, "bloonk.data.hold" => .Hold,
@@ -59,9 +61,9 @@ priv fn has_mut(n: Node, names: Vec<str>) -> bool { n.expr is .Mut(x) && names.c
 
 /// The function `d` as code for the machine.
 priv fn machine_code(mut a: Adapter, d: Defn) {
-    let w = Walk { maker: new_maker(false), types: [] }
+    let w = Walk { maker: new_maker(false), types: [], open: [] }
     for p in d.params {
-        if p.mode is .Change { fault(mut a, p.at, "in WebAssembly, a function that waits cannot change its parameter `${p.name}`: give the new value back") }
+        if p.mode is .Change { fault(mut a, p.at, "in WebAssembly, a function that waits cannot change its parameter `${field_of(p.name)}`: give the new value back") }
         w.maker.targets.push(new_place(mut w.maker, p.name))
         w.types.push(.Some(p.ty.clone()))
     }
@@ -75,8 +77,8 @@ priv fn machine_code(mut a: Adapter, d: Defn) {
     add_machine_code(mut a, "${a.ns}.${d.name}", d.params.len(), w.maker)
 }
 
-priv fn add_machine_code(mut a: Adapter, name: str, takes: u64, m: Maker) {
-    a.codes.push(code_text([], bloonk.data.Code { name: name.clone(), takes, has_rest: false, knows_itself: false, places: m.most, is_part: false, steps: m.steps.clone() }))
+priv fn add_machine_code(mut a: Adapter, name: str, takes: u64, m: Maker, chans: Option<Vec<u64>> = .None) {
+    a.codes.push(code_text([], bloonk.data.Code { name: name.clone(), takes, has_rest: false, knows_itself: false, places: m.most, is_part: false, chans: chans.clone(), steps: m.steps.clone() }))
 }
 
 priv fn add_step(mut w: Walk, move s: bloonk.data.Step) { put_step(mut w.maker, move s) }
@@ -126,18 +128,22 @@ priv fn walk(mut a: Adapter, mut w: Walk, n: Node, slot: Option<str>, wants: boo
         .Loop { bindings, body } => walk_loop(mut a, mut w, bindings, body, slot, wants),
         .Recur(xs) => {
             for i in 0..xs.len() { walk(mut a, mut w, xs[i], w.types.get_cloned(i) ?? .None, true) }
+            end_defers(mut a, mut w)
             for i in 0..xs.len() { add_step(mut w, .Put(w.maker.targets[xs.len() - 1 - i])) }
             add_step(mut w, .Jump(w.maker.start))
         },
         .Match { value, arms } => walk_match(mut a, mut w, at, value, arms, slot, wants),
         .Each { item, source, keep, body, .. } => walk_each(mut a, mut w, item, source, keep, body),
-        .Fold { acc, item, source, body, .. } => walk_fold(mut a, mut w, acc, item, source, body, wants),
+        .Fold { acc, item, source, body, .. } => walk_fold(mut a, mut w, acc, item, source, body),
         .Try { body, catches } => walk_try(mut a, mut w, body, catches, slot, wants),
         .Go(body) => walk_go(mut a, mut w, at, body, wants),
-        .Call { target, args } => walk_call(mut a, mut w, n, target, args, slot),
+        .Call { target, args } => {
+            walk_call(mut a, mut w, n, target, args, slot)
+            if slot is .Some(ty) && bare(ty) != VAL && bare(ty) != CHAN && is_wait(mut a, target) && is_val(type_of(mut a, n)) { check_top(mut a, mut w, at, ty) }
+        },
         .Provide { .. } => fault(mut a, at, "in WebAssembly, no code in a `provide` can wait: put the `provide` around the part that needs it, without a channel in it"),
         .Tasks { word, .. } => fault(mut a, at, "in WebAssembly, the steps of a `${word}` cannot wait: use `go` for them"),
-        .Sync(_) | .Store(_) => fault(mut a, at, "in WebAssembly, refs do not work together with channels yet"),
+        .Sync(_) | .Store(_) => fault(mut a, at, "in WebAssembly, a function that waits, or that calls one with tasks, cannot use a ref: put the ref in a function of its own"),
         _ => walk(mut a, mut w, hoisted(mut a, n), slot, wants),
     }
 }
@@ -147,25 +153,40 @@ priv fn walk_do(mut a: Adapter, mut w: Walk, xs: Vec<Node>, from: u64, slot: Opt
     for i in from..xs.len() {
         let is_last = i + 1 == xs.len()
         if xs[i].expr is .Defer { word, step: end, .. } {
+            let is_always = word != "errdefer"
             let guard = leap(mut w.maker, .Guard(0))
+            w.open.push(Open { step: if is_always { .Some(end.clone()) } else { .None }, locals: a.locals.len(), names: w.maker.names.len() })
             walk_do(mut a, mut w, xs, i + 1, slot, wants)
+            let _ = try w.open.pop()
             add_step(mut w, .EndGuard)
-            if word == "defer" {
-                walk(mut a, mut w, end, .None, false)
-                add_step(mut w, .Drop)
-            }
-            let over = leap(mut w.maker, .Jump(0))
+            // As in `make_try`, both ways use the same steps.
+            let over = if is_always { 0 } else { leap(mut w.maker, .Jump(0)) }
+            if is_always { push_value(mut w.maker, .Nil) }
             land(mut w.maker, guard)
             let failure = new_place(mut w.maker, "")
             add_step(mut w, .Put(failure))
-            // The first failure counts for an `errdefer`.
-            let inner = if word == "errdefer" { leap(mut w.maker, .Guard(0)) } else { 0 }
+            // Only the failure of a `finally` counts more than the first one.
+            let inner = if word == FINALLY { 0 } else { leap(mut w.maker, .Guard(0)) }
             walk(mut a, mut w, end, .None, false)
-            if word == "errdefer" {
-                add_step(mut w, .EndGuard)
-                land(mut w.maker, inner)
-            }
             add_step(mut w, .Drop)
+            if word != FINALLY {
+                add_step(mut w, .EndGuard)
+                push_value(mut w.maker, .Nil)
+                land(mut w.maker, inner)
+                let second = new_place(mut w.maker, "")
+                add_step(mut w, .Put(second))
+                if is_always {
+                    add_step(mut w, .Get(failure))
+                    let has_first = leap(mut w.maker, .JumpIf(0))
+                    add_step(mut w, .Get(second))
+                    land(mut w.maker, has_first)
+                    add_step(mut w, .Put(failure))
+                }
+            }
+            if is_always {
+                add_step(mut w, .Get(failure))
+                over = leap(mut w.maker, .JumpUnless(0))
+            }
             add_step(mut w, .Get(failure))
             add_step(mut w, .Fail)
             land(mut w.maker, over)
@@ -174,6 +195,25 @@ priv fn walk_do(mut a: Adapter, mut w: Walk, xs: Vec<Node>, from: u64, slot: Opt
         walk(mut a, mut w, xs[i], if is_last { slot.clone() } else { .None }, is_last && wants)
         if !is_last { add_step(mut w, .Drop) }
     }
+}
+
+/// The ends of all steps around a `recur`. The new values are on the stack, but the names have the old ones.
+priv fn end_defers(mut a: Adapter, mut w: Walk) {
+    let open = std.mem.replace(mut w.open, [])
+    for i in 0..open.len() {
+        let one = open[open.len() - 1 - i]
+        add_step(mut w, .EndGuard)
+        let .Some(step) = one.step else { continue }
+        let locals = a.locals.clone()
+        let names = w.maker.names.clone()
+        a.locals.truncate(one.locals)
+        w.maker.names.truncate(one.names)
+        walk(mut a, mut w, step, .None, false)
+        add_step(mut w, .Drop)
+        a.locals = move locals
+        w.maker.names = move names
+    }
+    w.open = move open
 }
 
 priv fn walk_loop(mut a: Adapter, mut w: Walk, bindings: Vec<Binding>, body: Node, slot: Option<str>, wants: bool) {
@@ -191,11 +231,13 @@ priv fn walk_loop(mut a: Adapter, mut w: Walk, bindings: Vec<Binding>, body: Nod
     let start = w.maker.start
     let outer = std.mem.replace(mut w.maker.targets, move targets)
     let outer_types = std.mem.replace(mut w.types, types.clone())
+    let open = std.mem.replace(mut w.open, [])
     w.maker.start = w.maker.steps.len()
     walk(mut a, mut w, body, slot, wants)
     w.maker.start = start
     w.maker.targets = move outer
     w.types = move outer_types
+    w.open = move open
     a.locals.truncate(kept)
     w.maker.names.truncate(names)
     w.maker.next = next
@@ -298,7 +340,7 @@ priv fn walk_each(mut a: Adapter, mut w: Walk, item: str, source: Node, keep: No
     w.maker.next = next
 }
 
-priv fn walk_fold(mut a: Adapter, mut w: Walk, acc: Binding, item: str, source: Node, body: Node, wants: bool) {
+priv fn walk_fold(mut a: Adapter, mut w: Walk, acc: Binding, item: str, source: Node, body: Node) {
     let kept = a.locals.len()
     let names = w.maker.names.len()
     let next = w.maker.next
@@ -309,7 +351,8 @@ priv fn walk_fold(mut a: Adapter, mut w: Walk, acc: Binding, item: str, source: 
     let (i, start, end) = begin_items(mut a, mut w, item, source)
     push_local(mut a, acc.name, false, ty.clone())
     w.maker.names.push((acc.name.clone(), sum))
-    walk(mut a, mut w, body, ty, wants)
+    // The next round needs the value.
+    walk(mut a, mut w, body, ty, true)
     add_step(mut w, .Put(sum))
     end_items(mut w, i, start, end)
     add_step(mut w, .Get(sum))
@@ -326,6 +369,7 @@ priv fn walk_try(mut a: Adapter, mut w: Walk, body: Node, catches: Vec<Catch>, s
     add_step(mut w, .EndGuard)
     let over = leap(mut w.maker, .Jump(0))
     land(mut w.maker, guard)
+    add_step(mut w, .PassStop)
     let kept = a.locals.len()
     let names = w.maker.names.len()
     let next = w.maker.next
@@ -340,12 +384,15 @@ priv fn walk_try(mut a: Adapter, mut w: Walk, body: Node, catches: Vec<Catch>, s
 
 /// The code of a `go` is a function that holds the values around it.
 priv fn walk_go(mut a: Adapter, mut w: Walk, at: Pos, body: Node, wants: bool) {
-    let inner = Walk { maker: new_maker(false), types: [] }
+    let inner = Walk { maker: new_maker(false), types: [], open: [] }
     let from: Vec<u64> = []
+    // The data of a user can look like a channel of the program.
+    let chans: Vec<u64> = []
     for x in free(body) {
-        if find_local_type(a, x) is .None { continue }
+        let .Some(l) = find_local_type(a, x) else { continue }
         if place_of_name(w.maker, x) is .Some(place) {
             let _ = new_place(mut inner.maker, x)
+            if l.ty is .Some(t) && bare(t) == CHAN { chans.push(from.len()) }
             from.push(place)
         }
     }
@@ -355,7 +402,7 @@ priv fn walk_go(mut a: Adapter, mut w: Walk, at: Pos, body: Node, wants: bool) {
         push_value(mut inner.maker, .Nil)
     }
     let name = "${a.ns}/go:${at.line}:${at.col}:${a.codes.len()}"
-    add_machine_code(mut a, name, 0, inner.maker)
+    add_machine_code(mut a, name, 0, inner.maker, .Some(chans))
     add_step(mut w, .TrafficNamed(name, from, wants, "line ${at.line}"))
 }
 
@@ -372,7 +419,7 @@ priv fn walk_call(mut a: Adapter, mut w: Walk, n: Node, target: str, args: Vec<N
         // Some start with the hub and the frame, and `take` and `put` end with the place.
         let from: u64 = match target { "bloonk.data.chan" | "bloonk.data.timer" | "bloonk.data.chans" | "bloonk.data.new_mult" => 2, "bloonk.data.chan_that" => 3, _ => 0 }
         let to = if target == "bloonk.data.take" || target == "bloonk.data.put" || target == "bloonk.data.turn" || target == "bloonk.data.work" { args.len() - 1 } else { args.len() }
-        for i in from..to { walk(mut a, mut w, args[i], if i == 1 && ["put", "offer", "add_tap", "drop_tap", "hold", "work"].any({ x => target == "bloonk.data.${x}" }) || i == 2 && target == "bloonk.data.hold" { .Some(VAL) } else if from > 0 || target == "bloonk.data.sleep" { .Some("i64") } else { .None }, true) }
+        for i in from..to { walk(mut a, mut w, args[i], if i == 1 && ["put", "put_soon", "offer", "add_tap", "drop_tap", "hold", "work"].any({ x => target == "bloonk.data.${x}" }) || i == 2 && target == "bloonk.data.hold" { .Some(VAL) } else if from > 0 || target == "bloonk.data.sleep" { .Some("i64") } else { .None }, true) }
         return add_step(mut w, .Traffic(if from > 1 && what is .Chan(_) { .Chan(full) } else { what.clone() }, place))
     }
     if find_function(mut a, target, a.ns) is .Some(f) && is_for_machine(f) {
@@ -383,6 +430,19 @@ priv fn walk_call(mut a: Adapter, mut w: Walk, n: Node, target: str, args: Vec<N
         return add_step(mut w, .Call(all.len()))
     }
     walk(mut a, mut w, hoisted(mut a, n), slot, true)
+}
+
+/// The plain data on the stack as a value of type `ty`, which can fail.
+priv fn check_top(mut a: Adapter, mut w: Walk, at: Pos, ty: str) {
+    let name = fresh(mut a, "v")
+    let kept = a.locals.len()
+    let next = w.maker.next
+    push_local(mut a, name, false, .Some(VAL))
+    add_step(mut w, .Put(new_place(mut w.maker, name)))
+    walk_leaf(mut a, mut w, name_node(at, name), .Some(ty.clone()))
+    a.locals.truncate(kept)
+    let _ = try w.maker.names.pop()
+    w.maker.next = next
 }
 
 priv fn absolute_type(mut a: Adapter, f: Signature, i: u64) -> str { bare(if is_own_function(a, f) { f.types[i].clone() } else { absolute(mut a, f.types[i], f.path, f.generics) }) }
@@ -403,6 +463,19 @@ priv fn walk_alts(mut a: Adapter, mut w: Walk, args: Vec<Node>, place: str) {
 
 /// `(f (g) (<! c))` as `(let [a (g) b (<! c)] (f a b))`.
 priv fn hoisted(mut a: Adapter, n: Node) -> Node {
+    // `quot` and `/` are two operators, and a failure cannot be a local. So the names go into the inner part.
+    let inner: Option<Node> = match n.expr {
+        .Infix { args, .. } if args[0].expr is .Infix { op, .. } && op == "/" => .Some(args[0].clone()),
+        .Fail(x) => { let is_made = x.expr is .Build { .. } || x.expr is .Call { target, .. } && !is_wait(mut a, target); if is_made { .Some(x.clone()) } else { .None } },
+        _ => .None,
+    }
+    if inner is .Some(x) && hoisted_parts(mut a, x).expr is .Let { bindings, body } {
+        return Node { at: n.at, expr: .Let { bindings: bindings.clone(), body: Node { at: n.at, expr: if n.expr is .Infix { op, args } { .Infix { op: op.clone(), args: [body.clone(), args[1].clone()] } } else { .Fail(body.clone()) } } } }
+    }
+    hoisted_parts(mut a, n)
+}
+
+priv fn hoisted_parts(mut a: Adapter, n: Node) -> Node {
     let xs = inner_nodes(n)
     let last: u64 = 0
     for i in 0..xs.len() { if waits(mut a, xs[i]) { last = i } }
@@ -547,7 +620,8 @@ priv fn machine_main(mut a: Adapter, d: Defn, others: Vec<str>) -> Defn {
     }
     check_main(mut a, d.at, "`main`")
     let run = "bloonk.data.play_main([${std.text.join(codes, ", ")}, ${traffic_codes()}], ${quoted("${a.ns}.main")}, { bloonk_home, bloonk_n, bloonk_args => match bloonk_home { ${std.text.join(arms, ", ")}, _ => .Err(bloonk.data.bad(\"there is no such file\")) } })?"
-    Defn { needs: a.needs.clone(), fails: [BAD.clone()], body: Node { at: d.at, expr: .Code(run) }, ..d.clone() }
+    let body = with_threads(mut a, Node { at: d.at, expr: .Code(run) })
+    Defn { needs: a.needs.clone(), fails: [BAD.clone()], body: move body, ..d.clone() }
 }
 
 /// The two functions that a file with code for the machine gives to the program: the codes, and the calls of the leaves.
@@ -573,62 +647,4 @@ priv fn code_items(at: Pos, move codes: str, move needs: Vec<str>, move run: str
             returns: VAL, needs: move needs, fails: [BAD.clone()], pre: [], post: [], body: Node { at, expr: .Code(move run) },
         }),
     ]
-}
-
-/// `all` has the codes whose numbers are in the steps.
-priv fn code_text(all: Vec<bloonk.data.Code>, c: bloonk.data.Code) -> str {
-    let out = ["    bloonk.data.Code { name: ${quoted(c.name)}, takes: ${c.takes}, has_rest: ${c.has_rest}, knows_itself: ${c.knows_itself}, places: ${c.places}, is_part: ${c.is_part}, steps: ["].to_vec()
-    for s in c.steps { out.push("        ${step_text(all, s)},") }
-    out.push("    ] },")
-    std.text.join(out, "\n")
-}
-
-priv fn numbers_text(xs: Vec<u64>) -> str { "[${std.text.join(["${x}" for x in xs], ", ")}]" }
-
-priv fn step_text(codes: Vec<bloonk.data.Code>, s: bloonk.data.Step) -> str {
-    match s {
-        .Push(v) => if bloonk.data.code_name(codes, v) is .Some(name) { ".Named(${quoted(name)})" } else { ".Push(${value_text(v)})" },
-        .Value(name) => ".Value(${quoted(name)})",
-        .Get(i) => ".Get(${i})", .Put(i) => ".Put(${i})", .Pull(i, n) => ".Pull(${i}, ${n})", .HasCount(i, n, or_more) => ".HasCount(${i}, ${n}, ${or_more})", .Drop => ".Drop",
-        .Make(group, n) => ".Make(${match group { .Vector => ".Vector", .Map => ".Map", .Set => ".Set" }}, ${n})",
-        .Close(n, from) => ".Close(${n}, ${numbers_text(from)})",
-        .Jump(to) => ".Jump(${to})", .JumpUnless(to) => ".JumpUnless(${to})", .JumpIf(to) => ".JumpIf(${to})", .JumpIfNot(to) => ".JumpIfNot(${to})",
-        .Call(n) => ".Call(${n})",
-        .Plain(name, n) => ".Plain(${quoted(name)}, ${n})",
-        .Guard(to) => ".Guard(${to})", .EndGuard => ".EndGuard", .Fail => ".Fail",
-        .Leaf(module, n, from, has_work) => ".Leaf(${quoted(module)}, ${n}, ${numbers_text(from)}, ${has_work})",
-        .Named(name) => ".Named(${quoted(name)})",
-        .TrafficNamed(name, from, wants, place) => ".TrafficNamed(${quoted(name)}, ${numbers_text(from)}, ${wants}, ${quoted(place)})",
-        .Handle => ".Handle", .Perform(op, n) => ".Perform(${quoted(op)}, ${n})",
-        .Traffic(what, place) => ".Traffic(${match what {
-            .Chan(full) => ".Chan(${match full { .Waits => ".Waits", .DropsOld => ".DropsOld", .DropsNew => ".DropsNew" }})",
-            .Timer => ".Timer", .Close => ".Close", .Take => ".Take", .Put => ".Put", .Offer => ".Offer", .Poll => ".Poll", .Sleep => ".Sleep", .Any => ".Any", .Chans => ".Chans", .Beside => ".Beside",
-            .NewMult => ".NewMult", .AddTap => ".AddTap", .DropTap => ".DropTap", .Turn => ".Turn", .Hold => ".Hold",
-            .AddFlow => ".AddFlow", .Work => ".Work", .BreakFlow => ".BreakFlow",
-            .Alts(puts, has_other) => ".Alts([${std.text.join(["${p}" for p in puts], ", ")}], ${has_other})",
-            .Go(n, from, wants) => ".Go(${n}, ${numbers_text(from)}, ${wants})",
-        }}, ${quoted(place)})",
-    }
-}
-
-/// A value that code has as a literal.
-priv fn value_text(v: bloonk.data.Val) -> str {
-    match v {
-        .Nil => "${VAL}.Nil", .Bool(b) => "${VAL}.Bool(${b})", .Int(i) => "${VAL}.Int(${i})", .Float(x) => "${VAL}.Float(${x}f64)",
-        .Text(s) => "${VAL}.Text(${quoted(s)})", .Key(s) => "${VAL}.Key(${quoted(s)})", .Sym(s) => "${VAL}.Sym(${quoted(s)})",
-        .Vector(xs) => "${VAL}.Vector([${std.text.join([value_text(x) for x in xs], ", ")}])",
-        .Fn(f) => "bloonk.data.core(${quoted(f.name)})",
-        _ => "bloonk.data.read_edn(${quoted(bloonk.data.edn(v))}) ?? ${VAL}.Nil",
-    }
-}
-
-/// The functions of `TRAFFIC` in `lower.blood`, for a program that uses channels.
-priv fn traffic_codes() -> str {
-    let g = new_program([Alias { name: "a", out: ASYNC, is_name: false }])
-    let made = try {
-        load_core(mut g, read("(ns user)")?)?
-        make_ready(mut g)?
-    }
-    let _ = made
-    "[\n${std.text.join([code_text(g.ready, c) for c in g.ready], "\n")}\n]"
 }

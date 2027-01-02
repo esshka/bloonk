@@ -1,0 +1,60 @@
+/// The steps of `steps.blood` as Blood text.
+namespace bloonk
+
+/// `all` has the codes whose numbers are in the steps.
+priv fn code_text(all: Vec<bloonk.data.Code>, c: bloonk.data.Code) -> str {
+    let out = ["    bloonk.data.Code { name: ${quoted(c.name)}, takes: ${c.takes}, has_rest: ${c.has_rest}, knows_itself: ${c.knows_itself}, places: ${c.places}, is_part: ${c.is_part}, ${if c.chans is .Some(xs) { "chans: .Some(${numbers_text(xs)}), " } else { "" }}steps: ["].to_vec()
+    for s in c.steps { out.push("        ${step_text(all, s)},") }
+    out.push("    ] },")
+    std.text.join(out, "\n")
+}
+
+priv fn numbers_text(xs: Vec<u64>) -> str { "[${std.text.join(["${x}" for x in xs], ", ")}]" }
+
+priv fn step_text(codes: Vec<bloonk.data.Code>, s: bloonk.data.Step) -> str {
+    match s {
+        .Push(v) => if bloonk.data.code_name(codes, v) is .Some(name) { ".Named(${quoted(name)})" } else { ".Push(${value_text(v)})" },
+        .Value(name) => ".Value(${quoted(name)})",
+        .Get(i) => ".Get(${i})", .Put(i) => ".Put(${i})", .Pull(i, n) => ".Pull(${i}, ${n})", .HasCount(i, n, or_more) => ".HasCount(${i}, ${n}, ${or_more})", .Drop => ".Drop",
+        .Make(group, n) => ".Make(${match group { .Vector => ".Vector", .Map => ".Map", .Set => ".Set" }}, ${n})",
+        .Close(n, from) => ".Close(${n}, ${numbers_text(from)})",
+        .Jump(to) => ".Jump(${to})", .JumpUnless(to) => ".JumpUnless(${to})", .JumpIf(to) => ".JumpIf(${to})", .JumpIfNot(to) => ".JumpIfNot(${to})",
+        .Call(n) => ".Call(${n})",
+        .Plain(name, n) => ".Plain(${quoted(name)}, ${n})",
+        .Guard(to) => ".Guard(${to})", .EndGuard => ".EndGuard", .PassStop => ".PassStop", .Fail => ".Fail",
+        .Leaf(module, n, from, has_work) => ".Leaf(${quoted(module)}, ${n}, ${numbers_text(from)}, ${has_work})",
+        .Named(name) => ".Named(${quoted(name)})",
+        .TrafficNamed(name, from, wants, place) => ".TrafficNamed(${quoted(name)}, ${numbers_text(from)}, ${wants}, ${quoted(place)})",
+        .Handle => ".Handle", .Perform(op, n) => ".Perform(${quoted(op)}, ${n})",
+        .Traffic(what, place) => ".Traffic(${match what {
+            .Chan(full) => ".Chan(${match full { .Waits => ".Waits", .DropsOld => ".DropsOld", .DropsNew => ".DropsNew" }})",
+            .Timer => ".Timer", .Close => ".Close", .Take => ".Take", .Put => ".Put", .PutSoon => ".PutSoon", .Offer => ".Offer", .Poll => ".Poll", .Sleep => ".Sleep", .Any => ".Any", .Chans => ".Chans", .Beside => ".Beside",
+            .NewMult => ".NewMult", .AddTap => ".AddTap", .DropTap => ".DropTap", .Turn => ".Turn", .Hold => ".Hold", .Help => ".Help",
+            .AddFlow => ".AddFlow", .Work => ".Work", .BreakFlow => ".BreakFlow",
+            .Alts(puts, has_other) => ".Alts([${std.text.join(["${p}" for p in puts], ", ")}], ${has_other})",
+            .Go(n, from, wants) => ".Go(${n}, ${numbers_text(from)}, ${wants})",
+        }}, ${quoted(place)})",
+    }
+}
+
+/// A value that code has as a literal.
+priv fn value_text(v: bloonk.data.Val) -> str {
+    match v {
+        .Nil => "${VAL}.Nil", .Bool(b) => "${VAL}.Bool(${b})", .Int(i) => "${VAL}.Int(${i})", .Float(x) => "${VAL}.Float(${x}f64)",
+        .Text(s) => "${VAL}.Text(${quoted(s)})", .Key(s) => "${VAL}.Key(${quoted(s)})", .Sym(s) => "${VAL}.Sym(${quoted(s)})",
+        .Vector(xs) => "${VAL}.Vector([${std.text.join([value_text(x) for x in xs], ", ")}])",
+        .Fn(f) => "bloonk.data.core(${quoted(f.name)})",
+        _ => "bloonk.data.read_edn(${quoted(bloonk.data.edn(v))}) ?? ${VAL}.Nil",
+    }
+}
+
+/// The functions of `TRAFFIC` in `lower.blood`, for a program that uses channels.
+priv fn traffic_codes() -> str {
+    let g = new_program([Alias { name: "a", out: ASYNC, is_name: false }])
+    let made = try {
+        load_core(mut g, read("(ns user)")?)?
+        make_ready(mut g)?
+    }
+    let _ = made
+    "[\n${std.text.join([code_text(g.ready, c) for c in g.ready], "\n")}\n]"
+}

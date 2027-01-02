@@ -23,9 +23,9 @@ priv fn page(shown: str, text: str) -> Page fails { Error } {
     Page { shown: shown.clone(), below: [], text: text.clone(), head: read_head(forms)?, forms: move forms }
 }
 
-priv fn looked(line: str) -> str {
+priv fn looked(line: str, tools: str = "shop.tools") -> str {
     try {
-        let pages = [page("main.bloonk", LOOKED)?, page("lib/tools.bloonk", "(ns shop.tools (:require [shop.main :as m]))\n(defn half [x] (quot (m/price x) 2))\n(defservice Notes (save [k :- str v]))\n(def-x)")?].to_vec()
+        let pages = [page("main.bloonk", LOOKED.replace("shop.tools", tools))?, page("lib/tools.bloonk", "(ns ${tools} (:require [shop.main :as m]))\n(defn half [x] (quot (m/price x) 2))\n(defservice Notes (save [k :- str v]))\n(def-x)")?].to_vec()
         let group = read(line)?
         let blood: Map<str, Vec<Named>> = Map.new()
         blood.insert("std.sys.Fs", service_names("std.sys.Fs", "pub service std.sys.Fs {\n    /// All of a file.\n    fn read_text(path: str) -> str fails { std.sys.IoError };\n}"))
@@ -38,6 +38,7 @@ test "the source of a function" {
     assert looked("(source price)") == "; main.bloonk:4\n(defn price \"What one costs.\" [item]\n  (/ (:total item)\n     (:count item))) ; not zero"
     assert looked("(source t/half)") == "; lib/tools.bloonk:2\n(defn half [x] (quot (m/price x) 2))"
     assert looked("(source 'half)") == looked("(source shop.tools/half)")
+    for name in ["half", "t/half", "shop.my-tools/half"] { assert looked("(source ${name})", "shop.my-tools") == looked("(source half)") }
 }
 
 test "what a function takes" {
@@ -158,4 +159,70 @@ test "methods in other files" {
     assert told_about(pages, "source", "s/area") == "; shapes.bloonk:2\n(defmulti area :shape)" && told_about(pages, "source", "label") == "; shapes.bloonk:3\n(defprotocol Named (label [x]) (size [x n]))"
     assert told_about(pages, "doc", "s/size") == "a.shapes/size\n([x n])\n  shapes.bloonk:3" && told_about(pages, "doc", "s/area") == "a.shapes/area\n  shapes.bloonk:2"
     assert told_about(pages, "apropos", "area") == "(a.shapes/area)"
+}
+
+test "a local hides a function only where it is" {
+    let text = """
+        (ns a.b)
+        (defn f [x] x)
+        (defn a [] (+ (f 1) (let [f 2] f)))
+        (defn b [] [(let [x (f 2) f x y (f 9)] (f y)) (f 3)])
+        (defn c [f] (f 9))
+        (defn d ([f] (f 9)) ([x y] (f 4)))
+        (defn e [x] (if-let [f x] (f 9) (f 5)))
+        (defn g [x] (match x (Option/Some f) (f 9) _ (f 6)))
+        (defn h [] (try (f 7) (catch Exception f (f 9))))
+        (defn i [xs] (loop [f :- i64 (f 8)] (f 9)))
+        (defn j [m] (let [{:keys [c] :or {c (f 10)}} m] (f 11)))
+        (defn k [{:keys [f] :or {f 1}}] (f 9))
+        (defn l [xs] (for [x (f 12) f xs] (f 9)))
+        (defn m [x] (when-let [f x] (f 9)) (if-some [f x] (f 9) (f 13)))
+        """
+    let said = try { look(Pos { line: 1, col: 1 }, "callers", "f", [page("a.bloonk", text)?], Map.new())? } catch { Error { message, .. } => message }
+    assert std.text.join([line.split("  ")[2].clone() for line in said.lines()], " ") == "(f 1) (f 2) (f 3) (f 4) (f 5) (f 6) (f 7) (f 8) (f 10) (f 11) (f 12) (f 13)"
+}
+
+test "the value after `:or` sees only the names before its own one" {
+    let text = """
+        (ns a.b)
+        (defn f [x] x)
+        (defn a [] (let [{:keys [f] :or {f (f 1)}} {}] (f 9)))
+        (defn b [{:keys [f g] :or {g (f 9)}}] [f g])
+        (defn c ([{:keys [g f] :or {g (f 2) f 1}}] g) ([f {:keys [g] :or {g (f 9)}}] g))
+        (defn d [x] (for [[y {f :f :or {f (f 3)}}] x] (f 9)))
+        """
+    let said = try { look(Pos { line: 1, col: 1 }, "callers", "f", [page("a.bloonk", text)?], Map.new())? } catch { Error { message, .. } => message }
+    assert std.text.join([line.split("  ")[2].clone() for line in said.lines()], " ") == "(f 1) (f 2) (f 3)"
+}
+
+test "the source of a function that ends with a text of many lines" {
+    let text = "(ns a.b)\n(defn f [] \"a\n;b\n\n;c\")\n\n; not this\n(def x 1)\n"
+    let said = try { look(Pos { line: 1, col: 1 }, "source", "f", [page("a.bloonk", text)?], Map.new())? } catch { Error { message, .. } => message }
+    assert said == "; a.bloonk:2\n(defn f [] \"a\n;b\n\n;c\")"
+}
+
+test "a local in a field, a `:let`, a clause or an `as->`" {
+    let text = """
+        (ns a.b)
+        (defn f [x] x)
+        (defprotocol P (p [this n]))
+        (defrecord Item [f] P (p [this n] (+ f n (f 1))))
+        (defn a [xs] (for [x xs :let [f (f 2)] y (f 9)] (f 9)))
+        (defn b [x] (as-> (f 3) f (f 9)))
+        (defn c [x] (-> x (as-> f (f 9)) (f 4)))
+        (defservice Shop (buy [f :- i64] :- i64) (sell [n :- i64] :- i64))
+        (deflayer Real [n :- i64] :- Shop {:let [k (f 5)]} (buy [f] (f 9)) (sell [n] (f 6)))
+        (defn d [] (letfn [(g [f] (f 9)) (h ([f] (f 9)) ([a b] (f 7)))] (g (f 8))))
+        (defn e [x] (sandbox x {:steps (f 10)} (:ask [f] (f 9))))
+        (defstruct Box [f :- i64] {:derive [Eq]})
+        (defn g [] [(fn f [x] (f 9)) (fn f ([x] (f 9))) (fn [x] (f 11))])
+        """
+    let said = try { look(Pos { line: 1, col: 1 }, "callers", "f", [page("a.bloonk", text)?], Map.new())? } catch { Error { message, .. } => message }
+    assert std.text.join([line.split("  ")[2].clone() for line in said.lines()], " ") == "(f 2) (f 3) (f 4) (f 5) (f 6) (f 7) (f 8) (f 10) (f 11)"
+}
+
+test "a Blood file can call a function too" {
+    let blood = Page { shown: "side.blood", below: [], text: "namespace a.side\npub fn plus(n: i64) -> i64 { a.b.my_f(n) + 1 }\nfn other() { a.b.my_fs(1) }\n", forms: [], head: blank_head("") }
+    let said = try { look(Pos { line: 1, col: 1 }, "callers", "my-f", [page("a.bloonk", "(ns a.b) (defn my-f [x] x)")?, blood], Map.new())? } catch { Error { message, .. } => message }
+    assert said == "side.blood:2  pub fn plus(n: i64) -> i64 { a.b.my_f(n) + 1 }"
 }

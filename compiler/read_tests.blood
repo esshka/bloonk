@@ -21,8 +21,8 @@ priv fn draw_form(mut t: std.Tape, depth: u64) -> Form {
         6 => .Key(draw_name(mut t)),
         7 => .List(draw_forms(mut t, depth, t.pick(4))),
         8 => .Vector(draw_forms(mut t, depth, t.pick(4))),
-        9 => .Set(draw_forms(mut t, depth, t.pick(4))),
-        _ => .Map(draw_forms(mut t, depth, t.pick(3) * 2)),
+        9 => .Set(once(draw_forms(mut t, depth, t.pick(4)), 1)),
+        _ => .Map(once(draw_forms(mut t, depth, t.pick(3) * 2), 2)),
     }
     Form { at: Pos { line: 1, col: 1 }, kind: move kind }
 }
@@ -30,6 +30,16 @@ priv fn draw_form(mut t: std.Tape, depth: u64) -> Form {
 priv fn draw_forms(mut t: std.Tape, depth: u64, n: u64) -> Vec<Form> {
     let out: Vec<Form> = []
     for _ in 0..n { out.push(draw_form(mut t, depth + 1)) }
+    out
+}
+
+/// Without the entries of `size` forms whose key was there before.
+priv fn once(xs: Vec<Form>, size: u64) -> Vec<Form> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<Form> = []
+    for i in 0..xs.len() / size {
+        if seen.insert(print(xs[i * size])) { for j in 0..size { out.push(xs[i * size + j].clone()) } }
+    }
     out
 }
 
@@ -108,4 +118,15 @@ test "input that is too deep is an error, not a crash" {
     let dropped = ""
     for _ in 0..100_000 { dropped.push("#_") }
     assert (try read(dropped)) is .Err(_)
+}
+
+test "the same key twice is an error, as in Clojure" {
+    assert (try read("{:a 1\n :a 2}")) is .Err(e) && e.message == "this map has the same key twice" && e.at == Pos { line: 2, col: 2 }
+    assert (try read("#{1 2 1}")) is .Err(_) && (try read("{x 1 x 2}")) is .Err(_)
+    assert (try read("{:a :b :b :a \"a\" 1 a 2}")) is .Ok(_) && (try read("`{~a 1 ~b 2}")) is .Ok(_)
+    for text in ["{[1] 1 [1] 2}", "#{[1 x] [1 x]}", "#{{:a 1} {:a 1}}", "{'a 1 'a 2}", "#{['(a b)] ['(a b)]}"] { assert (try read(text)) is .Err(e) && e.message.contains("twice") }
+    for text in ["#{{:a 1 :b 2} {:b 2 :a 1}}", "#{#{1 2} #{2 1}}", "#{1.0 1.00}", "#{0 -0}", "#{[] ()}", "{[x 1.0] 1 [x 1.00] 2}", "{[1] 1 '(1) 2}", "{[1 '(2)] 1 [1 [2]] 2}"] { assert (try read(text)) is .Err(e) && e.message.contains("twice") }
+    for text in ["#{1 1.0}", "#{[1] '(1)}", "{'[a] 1 [a] 2}", "{{x 1} 1 '{x 1} 2}", "#{nil ()}"] { assert (try read(text)) is .Ok(_) }
+    // Two calls can give two values, and two patterns are never equal.
+    for text in ["#{(f) (f)}", "#{[(f)] [(f)]}", "#{#\"a\" #\"a\"}", "#{#(f %) #(f %)}", "{[1] 1 [2] 2 'a 3 a 4}"] { assert (try read(text)) is .Ok(_) }
 }

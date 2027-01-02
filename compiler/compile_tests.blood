@@ -93,7 +93,7 @@ test "refusals name the place" {
     assert refusal("(defn f [] :- i64 {:nope [a]} 1)") == "2:20 the options here are `:pre`, `:post`, `:needs`, `:fails` and `:types`"
     assert refusal("(defn f [] :- i64 (is true))") == "2:19 `is` can only be in a `deftest`"
     assert refusal("(defn f [] :- i64 (rem 1 2 3))") == "2:19 `rem` cannot take 3 values here"
-    assert refusal("(defn f [] :- i64 (cond true 1 false))") == "2:20 the last test of `cond` has no value after it"
+    assert refusal("(defn f [] :- i64 (cond true 1 false))") == "2:19 the last test of `cond` has no value after it"
     assert refusal("(defn f [xs] (map when xs))") == "2:19 `when` is a macro, not a value"
     assert refusal("(defn f [when :- i64] :- i64 1)") == "2:10 `when` is a built-in form: use a different name"
     assert refusal("(defn f [] :- i64 01)") == "2:19 `01` is not a number that Bloonk can read"
@@ -132,7 +132,7 @@ test "Blood's messages move to the source file" {
 }
 
 test "the command keeps a Blood file that it did not make" {
-    provide { std.os.Libc, std.sys.Env.Test, std.sys.MemFs, std.sys.Net.Live, std.sys.Process.Test, std.sys.Random.Live, std.sys.Signals.Test, std.sys.Stdio.Capture } {
+    provide { std.os.Libc, std.sys.Env.Test, std.sys.MemFs, std.sys.Net.Live, std.sys.Poll.Test, std.sys.Process.Test, std.sys.Random.Live, std.sys.Signals.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.push_arg("check")
         std.sys.Env.Test.push_arg("/a.bloonk")
         assert main() == 1
@@ -148,6 +148,27 @@ test "the command keeps a Blood file that it did not make" {
         assert main() == 1
         assert std.sys.Fs.read_text("/a.blood")? == "namespace own"
     }
+}
+
+test "a failed command leaves the Blood files as they were" {
+    let source = "(ns t.a)\n(defn save [n :- i64] :- unit (println n))"
+    let m = analyze(read(source)?)?
+    // This code must never run, also when somebody kills the command.
+    assert emit(outline(m), "a").text.contains("assert false")
+    provide { std.sys.MemFs } {
+        let sources = [read_source("a.bloonk", "/a.bloonk", source)?, read_source("b.bloonk", "/b.bloonk", "(ns t.b)")?].to_vec()
+        std.sys.write_text("/a.blood", "good")?
+        let old = kept_files([made_path(s) for s in sources])?
+        std.sys.write_text("/a.blood", "signatures")?
+        std.sys.write_text("/b.blood", "signatures")?
+        put_back(old)?
+        assert std.sys.Fs.read_text("/a.blood")? == "good" && !std.sys.Fs.exists("/b.blood")?
+    }
+}
+
+test "what Blood says about a package that it cannot load" {
+    assert package_refusal("{\"ok\":false,\"error\":\"workspace_refused\",\"message\":\"package.lock: run it\"}") == Option.Some("package.lock: run it")
+    assert package_refusal("{\"ok\":false,\"diagnostics\":[\"[load] rejected\"]}") is .None && package_refusal("{\"ok\":true,\"items\":[]}") is .None && package_refusal("") is .None
 }
 
 test "short names stand for full paths, in calls and in types" {
@@ -167,4 +188,39 @@ test "a wrong ns form is refused" {
     assert !is_refused("(ns t.a (:require [b :as x :refer [c d]]))")
     assert is_refused("(ns t.a (:require [b :as x] [c :as x]))")
     assert !is_refused("(ns t.a (:require [b] [c :as x]))")
+}
+
+test "two messages of Blood say what to do" {
+    assert with_way_out("[load] rejected syntax_error: nesting exceeds maximum resolve depth (m.bloonk) at m.bloonk:2:6916\n").contains("resolve depth: too many forms are inside of each other. In a `cond`")
+    assert with_way_out("[load] rejected duplicate_definition: `bloonk.data.add` is declared in a.blood and b.blood\n").contains("deps: [Dep { name: \"bloonk\" }]")
+    assert with_way_out("[load] rejected unbound_name: f (repl) at an earlier line:1:13\n").contains("send it again in a new form")
+    assert with_way_out("[load] rejected duplicate_definition: `a.b`\n") == "[load] rejected duplicate_definition: `a.b`\n"
+}
+
+test "a name twice in a `loop`" {
+    // Blood wants different names there, and `recur` still gives a value to each.
+    let out = compiled("(ns t.a)\n(defn f [] :- i64 (loop [a 1 a (+ a 1)] a))")?.text
+    assert out.contains("loop (a = a, bloonk_part1 = bloonk_part1)")
+    assert refusal("(defn f [] :- i64 (loop [_ 1 x 2] (if (> x 5) x (recur 0 (+ x 1)))))") == "no error"
+    assert refusal("(defn f [x] (bloonk.data/pull))").contains("is only for the compiler")
+}
+
+test "a `recur` gives a value to a parameter `_`" {
+    let out = made("(defn g [n :- i64 _] :- i64 (if (> n 0) (recur (- n 1) 2) n))")?
+    assert out.contains("pub fn g(n: i64, bloonk_part1: bloonk.data.Val) -> i64") && out.contains("loop (n: i64 = n, bloonk_part1: bloonk.data.Val = bloonk_part1)")
+    assert made("(defn g [_ n :- i64] :- i64 n)")?.contains("pub fn g(_: bloonk.data.Val, n: i64)")
+    assert adapted("(defn g [] (fn [n _] (recur n 1)))")?.contains("bloonk_part1")
+}
+
+test "a local does not hide the files that the code calls" {
+    let out = compiled("(ns user.a (:require [user.db :as db :refer [find]] [test.b :as b]))\n(defn f [user] (find user) (db/find user))\n(defn g [user] user)\n(defn h [p :- db/P] (let [{:keys [user test]} p] (find user) (b/f test)))")?.text
+    assert out.contains("user.db.find(_LOCAL_user);") && out.contains("user.db.find(_LOCAL_user)\n") && out.contains("pub fn g(user:")
+    assert out.contains("user: _LOCAL_user, r#test: _LOCAL_test") && out.contains("r#test.b.f(_LOCAL_test)")
+    assert refusal("(defn f [user] (user/name 1))").contains("`user` is a local name here, so `user/name` is not clear")
+}
+
+test "a function with the name `self`" {
+    assert made("(defn self [x] x)\n(defn f [] (self 1))")?.contains("t.a.r#self(1)")
+    assert compiled("(ns t.a (:require [t.b :as self]))\n(defn self [] 2)\n(defn f [] (self/up 1))")?.text.contains("t.b.up(1)")
+    assert made("(defn self [x] x)\n(defn f [self] self)")?.contains("pub fn f(r#self: bloonk.data.Val)")
 }

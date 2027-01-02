@@ -1,0 +1,76 @@
+(ns test.effects)
+
+; The end of a `try`, of a body and of a layer, when more than one step fails.
+
+(defstruct Low [e :- i64])
+(defenum Load Gone (Late [by :- i64]) {:derive [Show]})
+
+(defn boom [m] (throw (ex-info m {})))
+(defn low [n :- i64] :- i64 {:fails [Low]} (if (> n 8) (throw (Low {:e n})) n))
+(defn load [n :- i64] :- i64 {:fails [Load]} (if (> n 3) (throw (Load/Late {:by n})) n))
+
+; A `finally` that can fail keeps the type of each other failure.
+(defn typed [n :- i64] :- i64
+  {:needs [std.sys.Stdio] :fails [Low Load std.sys.IoError]}
+  (try (+ (low n) (load n)) (finally (println "typed" n))))
+(defn kind-of [n :- i64]
+  {:needs [std.sys.Stdio]}
+  (try (typed n) (catch Low {:keys [e]} [:low e]) (catch Load e (str e)) (catch Exception e (ex-message e))))
+
+(defn small [b :- bool] :- u8 (try (if b 7 (throw (ex-info "x" {}))) (finally (if b nil (boom "y")))))
+(defn nothing [x] :- unit (try (if x (boom "u") nil) (finally (if x (boom "v") nil))))
+(defn text [s :- str] :- str (try (if (= s "") (boom "e") s) (finally (if (= s "z") (boom s) nil))))
+(defn kept [] (let [s (str "a" "b")] (try (text s) (finally (text s)))))
+(defn looped [n]
+  (loop [i 0 out []]
+    (if (< i n)
+      (let [x (try (if (= i 2) (boom "two") i) (catch Exception _ :bad) (finally (if (= i 9) (boom "nine") nil)))]
+        (recur (inc i) (conj out x)))
+      out)))
+
+(deftest failures-in-finally
+  (provide [std.sys.Stdio.Null]
+    (is (= [(kind-of 1) (kind-of 4) (kind-of 9)] [2 "Load.Late { by: 4 }" [:low 9]]))
+    ; The inner body never ends with a value.
+    (is (= (try (try (boom "in") (finally (println "f"))) (catch Exception e (ex-message e))) "in"))
+    (is (= (try (try (throw (ex-info "in" {})) (finally (println "f"))) (catch Exception e (ex-message e))) "in"))
+    (is (= (try (do (defer (println "d")) (throw (ex-info "in" {}))) (catch Exception e (ex-message e))) "in")))
+  (is (= (small true) 7))
+  (is (= (try (small false) (catch Exception e (ex-message e))) "y"))
+  (is (= (try (nothing true) (catch Exception e (ex-message e))) "v"))
+  (is (= [(kept) (looped 5)] ["ab" [0 1 :bad 3 4]]))
+  (is (= (try (looped 10) (catch Exception e (ex-message e))) "nine")))
+
+; The first failure counts more than the one of a `defer`.
+(deftest failures-in-defer
+  (is (= (try (do (defer (boom "d")) (boom "b")) (catch Exception e (ex-message e))) "b"))
+  (is (= (try (do (defer (boom "d")) 1) (catch Exception e (ex-message e))) "d")))
+
+(defservice Lines (note [x]) (lines []))
+(deflayer InMemory :- Lines
+  {:let [all (atom [])]}
+  (note [x] (swap! all conj x) nil)
+  (lines [] @all))
+
+(defn open [n :- str] :- str {:needs [Lines]} (if (= n "no") (boom "not open") (do (Lines/note (str "open " n)) n)))
+(defn close [n] :- unit {:needs [Lines]} (try (Lines/note (str "close " n)) (catch Exception _ nil)))
+(defn config [ok :- bool] :- str (if ok "c" (boom "no config")))
+
+(defservice Names (all-names []))
+(deflayer Two [first :- str second :- str ok :- bool] :- Names
+  {:needs [Lines]
+   :let [a (open first) b (open second) c (config ok)]
+   :defer [(close b) (close a)]}
+  (all-names [] (str a b c)))
+(deflayer ByName [name :- str] :- Names {:needs [Lines] :let [a (open name)] :defer [(close name)]} (all-names [] a))
+
+(defn names-or-failure [first :- str second :- str ok :- bool]
+  {:needs [Lines]}
+  (try (provide [(Two first second ok)] (Names/all-names)) (catch Exception e (ex-message e))))
+
+; What is open is closed, also when a later value of the layer fails. What did not open is not closed.
+(deftest the-end-of-a-layer
+  (provide [InMemory]
+    (is (= [(names-or-failure "a" "b" true) (names-or-failure "d" "e" false) (names-or-failure "f" "no" true)] ["abc" "no config" "not open"]))
+    (is (= (try (provide [(ByName "no")] (Names/all-names)) (catch Exception e (ex-message e))) "not open"))
+    (is (= (Lines/lines) ["open a" "open b" "close b" "close a" "open d" "open e" "close e" "close d" "open f" "close f"]))))

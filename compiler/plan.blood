@@ -150,13 +150,13 @@ priv fn plan_let(mut a: Adapter, mut w: Planner, bindings: Vec<Binding>, from: u
     let whole = "bloonk_keys${w.made}"
     w.made += 1
     let kinds: Vec<str> = []
-    for k in b.keys { kinds.push(known_or(field_type(a, ty, k), b.at)?) }
+    for k in b.keys { kinds.push(known_or(field_type(a, ty, field_of(k)), b.at)?) }
     for i in 0..b.keys.len() { push_local(mut a, b.keys[i], false, .Some(kinds[i].clone())) }
     let out = plan_let(mut a, mut w, bindings, from + 1, body, end)?
     for i in 0..b.keys.len() {
         let k = b.keys.len() - 1 - i
         let base = local(mut w, whole)
-        let part = std.meta.field_expr(mut w.b, base, b.keys[k].replace("r#", ""))
+        let part = std.meta.field_expr(mut w.b, base, field_of(b.keys[k]).replace("r#", ""))
         let copy = copy_plan(mut w, part)
         let t = type_plan(mut w, b.at, kinds[k])?
         out = push(mut w, .Let { ty: t, value: copy, name: b.keys[k].clone(), body: out })
@@ -172,7 +172,7 @@ priv fn plan_arms(mut a: Adapter, mut w: Planner, arms: Vec<Arm>, whole: Option<
         let r = PatternText { text: arm.pattern.clone(), i: 0, names: [], at: arm.at }
         let pat = plan_pattern(mut w, mut r, "", "")?
         for n in r.names {
-            let ty = pattern_type(a, whole, n) ?? if n.path == BAD && n.field == "message" { "str" } else { "?" }
+            let ty = pattern_type(mut a, whole, n) ?? if n.path == BAD && n.field == "message" { "str" } else { "?" }
             push_local(mut a, n.name, true, complete(.Some(move ty)))
         }
         let body = plan_end(mut a, mut w, arm.body, end)?

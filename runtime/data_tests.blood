@@ -6,6 +6,12 @@ enum Shape { Empty, Circle { r: i64 }, Rect { w: i64, tall_side: Option<i64> } }
 @derive(std.Eq, std.Show, std.Draw, Data)
 struct User { first_name: str, age: i64, is_ok_QMARK_: bool, shapes: Vec<Shape>, notes: Map<str, i64> }
 
+@derive(std.Eq, Data)
+struct Row { @bloonk.data.Data(key: "user_id") user_id: i64, first_name: str }
+
+@derive(std.Eq, Data)
+enum Place { @bloonk.data.Data(key: "Not_Here") Not_Here, Here { @bloonk.data.Data(key: "a_b") a_b: i64 } }
+
 priv fn refusal(text: str) -> str {
     try { "read: ${edn(read_edn(text)?)}" } catch { Bad { message, .. } => message }
 }
@@ -24,6 +30,18 @@ test "a random struct goes to data and back" (seed: u64, mut random: std.Tape) {
 test "a struct has Clojure names" {
     let user = User { first_name: "Ann", age: 4, is_ok_QMARK_: true, shapes: [.Empty, .Rect { w: 1, tall_side: .None }], notes: Map.new() }
     assert edn(val(user)) == "{:first-name \"Ann\", :age 4, :is-ok? true, :shapes [:Empty [:Rect {:w 1, :tall-side nil}]], :notes {}}"
+}
+
+test "a key can have the name that the user wrote" {
+    let row = Row { user_id: 7, first_name: "Ann" }
+    assert edn(val(row)) == "{:user_id 7, :first-name \"Ann\"}" && to<Row>(val(row))? == row
+    assert edn(val(Place.Not_Here)) == ":Not_Here" && edn(val(Place.Here { a_b: 1 })) == "[:Here {:a_b 1}]"
+    assert to<Place>(read_edn("[:Here {:a_b 1}]")?)? == Place.Here { a_b: 1 } && to<Place>(.Key("Not_Here"))? == Place.Not_Here
+}
+
+test "a variant with no fields takes no other value" {
+    assert to<Shape>(read_edn("[:Empty {}]")?)? == Shape.Empty && to<Shape>(.Key("Empty"))? == Shape.Empty
+    assert (try to<Shape>(read_edn("[:Empty 5]")?)) is .Err(e) && e.message == "wanted one of `:Empty`, `:Circle`, `:Rect`, found `[:Empty 5]`"
 }
 
 test "wrong data says where" {
@@ -47,6 +65,49 @@ test "EDN that is not right" {
     assert refusal("#inst \"2026\"") == "EDN line 1, column 1: `#inst` is not supported"
     assert refusal("(((") == "EDN line 1, column 3: this bracket is never closed"
     assert refusal("[".repeat(600)) == "EDN line 1, column 501: the data is nested too deep"
+}
+
+test "EDN with other blanks and line ends" {
+    assert refusal("[1\u{c}2\u{1f}3]") == "read: [1 2 3]" && refusal("[1\u{2028}2]\u{3000}") == "read: [1 2]" && refusal("\u{2028}1") == "read: 1"
+    assert refusal(";a\r1") == "read: 1" && refusal(";a\r1\n2") == "read: 1"
+    // This one holds two words together.
+    assert refusal("a\u{a0}b") == "read: a\u{a0}b"
+}
+
+/// `v` in `n` vectors.
+priv fn nested(n: u64, move v: Val) -> Val {
+    let out = v
+    for _ in 0..n { out = .Vector([move out]) }
+    out
+}
+
+test "deep data has a text, and its other work fails with a message" {
+    let inner = read_edn("[{:a #{1} :b (2 [])} \"x\" #a.B{:c 1 :d [2]} {}]")?
+    let brackets = std.text.repeat("[", 3000)
+    assert edn(nested(3000, inner.clone())) == "${brackets}${edn(inner)}${std.text.repeat("]", 3000)}"
+    assert print(nested(3000, inner.clone())) == "${brackets}${print(inner)}${std.text.repeat("]", 3000)}"
+    for r in [try compared(nested(3000, .Nil), nested(3000, .Nil)), (try keep(nested(3000, .Nil))).map { move _ => 0i64 }] {
+        assert r is .Err(e) && e.message == "the data is nested too deep"
+    }
+    let h = new_heap()
+    assert (try put_in(mut h, nested(3000, .Nil))) is .Err(_)
+    assert not_kept("a", nested(3000, .Nil)).message == "the data is nested too deep" && not_kept("a", .Vector([core("+")])).message.contains("a function inside a value")
+}
+
+test "each level of nested sets and keys is hashed one time" {
+    let big = std.text.repeat("1 ", 100000)
+    let sets = read_edn("${std.text.repeat("#{0 1 2 3 4 5 6 7 8 ", 490)}[${big}]${std.text.repeat("}", 490)}")?
+    let maps = read_edn("${std.text.repeat("{", 490)}[${big}]${std.text.repeat(" 1}", 490)}")?
+    assert count(sets)? == 10 && count(maps)? == 1
+}
+
+test "random whole numbers are often small" {
+    let zeros: u64 = 0
+    for round in 0..2000 {
+        let random = std.tape.fresh(round)
+        if random.draw<Val>() == .Int(0) { zeros += 1 }
+    }
+    assert zeros > 2
 }
 
 test "equal data has one hash" {
@@ -80,10 +141,16 @@ test "the number of the method for a value" {
     let below = read_edn("{:circle #{:shape} :sq #{:shape}}")?
     let cases: Vec<(str, i64)> = [("[:sq 1]", 0), ("[:circle 1]", 1), ("[:circle 2]", -1), ("(:circle 1)", -1), ("(:shape 1)", 1), (":circle", 2), ("nil", 3)]
     for (v, want) in cases {
-        assert method_number("m", read_edn(v)?, all, read_edn(r#"["" "" "3" ""]"#)?, below)? == Val.Int(want)
+        assert method_number("m", read_edn(v)?, all, read_edn(r#"["" "" "3" ""]"#)?, below, .Nil)? == Val.Int(want)
     }
-    let failed = (try method_number("m", read_edn(":sq")?, read_edn("[:shape :sq]")?, read_edn(r#"["1" ""]"#)?, below)).err()
-    assert failed is .Some(e) && e.message == "`m` has two methods for `:sq`: `:shape` and `:sq`. Say which one is better with `prefer-method`"
+    // What the compiler did not know: `:sq` is below `:shape`, and `:red` is better than `:shape`.
+    let values = read_edn("[:shape :sq :red]")?
+    let tags = read_edn("{:sq #{:shape} :tiny #{:sq} :ball #{:shape :red} :both #{:sq :red}}")?
+    let rivals = read_edn(r#"["1 2" "2" ""]"#)?
+    let found: Vec<(str, i64)> = [(":sq", 1), (":tiny", 1), (":ball", 2)]
+    for (v, want) in found { assert method_number("m", read_edn(v)?, values, rivals, tags, read_edn("[[:red :shape]]")?)? == Val.Int(want) }
+    let failed = (try method_number("m", read_edn(":both")?, values, rivals, tags, .Vector([]))).err()
+    assert failed is .Some(e) && e.message == "`m` has two methods for `:both`: `:sq` and `:red`. Say which one is better with `prefer-method`"
 }
 
 test "sets" {
@@ -115,8 +182,17 @@ test "the signs of the reader in `pprint`" {
     assert pprint_text(read_edn("(var [${long} b])")?) == "#'[${long} b]" && pprint_text(read_edn("(var [${long} bc])")?) == "#'[${long}\n   bc]"
 }
 
+test "a `#` ends a number, but not a symbol" {
+    assert edn(read_edn("[1#{2} -1.5#_2 3 a# +#]")?) == "[1 #{2} -1.5 3 a# +#]"
+}
+
 test "a text with no value, and an option" {
     assert read_edn_with(read_edn("{:eof 7}")?, " ; no value")? == .Int(7) && read_edn_with(.Nil, "[1]")? == read_edn("[1]")? && read_edn_with(read_edn("{:eof nil}")?, "")? == .Nil
+    // The text of a `reify` that the program shows must not give a value with its methods.
+    for text in ["#a.b/reify-1{:x 1}", "[{:k #{#a.b/reify-1{}}}]"] {
+        assert (try read_edn(text)) is .Err(e) && e.message.contains("text cannot make the value of a `reify`") && (try read_edn_with(.Nil, text)) is .Err(_)
+        assert edn(read_saved(text)?) == text
+    }
     assert (try read_edn_with(.Nil, "")) is .Err(e) && e.message.contains("there is no `:eof`")
     assert (try read_edn_with(read_edn("{:readers {}}")?, "1")) is .Err(e) && e.message == "`read-string` knows only the option `:eof`, and not `:readers`"
 }
@@ -162,4 +238,43 @@ test "an atom keeps its old value after a failure" {
     assert (try swap(a, core("vector?"), [Val.Nil])) is .Err(_)
     assert (try reset(a, .Vector([core("+")]))) is .Err(_)
     assert read_ref(atom_ref(a)) == Val.Int(6)
+}
+
+test "a deep value with a lazy sequence at each level has a text" {
+    let v: Val = .Nil
+    for _ in 0..5000 { v = .Lazy(Lazy { ready: [move v], code: Function { name: "f", takes: 0, has_rest: false, code: { move _, move _ => .Ok(Val.Nil) }, held: [.Sym(HELD_CODE)] }, is_endless: true }) }
+    assert edn(v) == "${std.text.repeat("(", 5000)}nil${std.text.repeat(" ...)", 5000)}"
+}
+
+test "a value goes to the file of a REPL and back, also with an odd name" {
+    let odd: Vec<Val> = [.Key("a b"), .Key(""), .Key("a}"), .Key(":a"), .Sym("a b"), .Sym(""), .Sym("nil"), .Sym("5"), .Sym("#_"), .Sym(";"), .Sym("bloonk-key"), .Key("bloonk-sym"), .Sym("a\nb")]
+    for x in odd {
+        for v in [x.clone(), .Vector([x.clone(), .Int(1)]), .List([.Sym("bloonk-key"), .Text("a")]), table([x.clone(), set_from([x.clone()])]), .List([x.clone(), .Text("t")])] {
+            let text = saved_text(keep(v)?)
+            assert read_saved(text)? == v && !text.contains("\n")
+        }
+    }
+    assert saved_text(keep(read_edn("{:a/b [x 1.5 \"t\"]}")?)?) == "{:a/b [x 1.5 \"t\"]}"
+    assert edn(read_saved(saved_text(.Float(std.f64.NAN)))?) == "##NaN"
+}
+
+test "data that is too deep for the file of a REPL" {
+    let v: Val = .Int(1)
+    for _ in 0..499 { v = .Vector([v]) }
+    let k = keep(v)?
+    assert can_save(k) && read_saved(saved_text(.Map([.Text("a"), k.clone()])))? == table([.Text("a"), v.clone()])
+    let deeper: Kept = .Vector([k.clone()])
+    assert !can_save(deeper) && (try read_saved(saved_text(.Map([.Text("a"), deeper.clone()])))) is .Err(_)
+}
+
+test "a law of the file of a REPL" (seed: u64, mut random: std.Tape) {
+    let v = random.draw<Val>()
+    assert read_saved(saved_text(keep(v)?))? == v
+}
+
+test "a place in a vector with a type" {
+    let xs: Vec<i64> = [1, 2]
+    put_item(mut xs, 2, 3)?
+    put_item(mut xs, 0, 7)?
+    assert xs == [7, 2, 3] && (try put_item(mut xs, 4, 0)) is .Err(_) && xs.len() == 3
 }

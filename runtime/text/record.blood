@@ -3,7 +3,7 @@ namespace bloonk
 
 pub const RUNTIME_RECORD: str = r###"
 
-pub struct Record { pub name: str, pub fields: Map<Val, Val> }
+pub struct Record { pub name: str, pub fields: Dict<Val> }
 
 /// `m` as a record of the type `name`, such as `demo.core.Circle`.
 pub fn record_from(name: str, m: Val) -> Val fails { Bad } {
@@ -28,12 +28,18 @@ pub fn held_in(v: Val, k: Val) -> Val fails { Bad } {
     found ?? fail bad("this value is from a `reify` that has changed: make it again")
 }
 
+/// All locals that the value of a `reify` holds, as a map, or `nil` for all else.
+pub fn all_held(v: Val) -> Val { if v is .Reified(r) { .Map(r.view().fields.clone()) } else { .Nil } }
+
+/// The value of the same `reify` with the locals in `m`.
+pub fn holding(v: Val, m: Val) -> Val { if v is .Reified(r) { record_of_table(r.view().name, m) } else { v.clone() } }
+
 /// True when a value of a `reify` is somewhere in `v`.
 pub fn has_reified(v: Val) -> bool {
     match v {
         .Reified(_) => true,
         .List(xs) | .Vector(xs) => xs.any({ x => has_reified(x) }),
-        .Set(xs) => xs.items_view().any({ x => has_reified(x) }),
+        .Set(xs) => xs.keys_view().any({ x => has_reified(x) }),
         .Map(m) => m.keys_view().any({ x => has_reified(x) }) || m.values_view().any({ x => has_reified(x) }),
         .Record(r) => r.view().fields.values_view().any({ x => has_reified(x) }),
         .Fn(f) => f.held.any({ x => has_reified(x) }),

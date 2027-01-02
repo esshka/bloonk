@@ -125,8 +125,8 @@ fn find(b: Break, blood: str, copy: str) -> str needs { std.sys.Fs, std.sys.Proc
 fn breaks() -> Vec<Break> { [
     Break {
         what: "mod keeps the sign of the first number", file: "runtime/data.blood", check: .Laws("runtime/laws_tests.blood"),
-        right: r#".Int(std.i64.rem_floor(x, y))"#,
-        broken: r#".Int(x % y)"#,
+        right: r#"else { std.i64.rem_floor(x, y) })"#,
+        broken: r#"else { x % y })"#,
     },
     Break {
         what: "a sum that is too big turns around", file: "runtime/data.blood", check: .Laws("runtime/laws_tests.blood"),
@@ -141,8 +141,8 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "the hash of a map depends on the order", file: "runtime/data.blood", check: .Laws("runtime/laws_tests.blood"),
-        right: r#"h = std.u64.wrapping_add(h, mix(std.Hash.hash(ks[i]), std.Hash.hash(xs[i])))"#,
-        broken: r#"h = mix(h, mix(std.Hash.hash(ks[i]), std.Hash.hash(xs[i])))"#,
+        right: r#"h = std.u64.wrapping_add(h, mix(entries.hashes[i], std.Hash.hash(entries.values[i])))"#,
+        broken: r#"h = mix(h, mix(entries.hashes[i], std.Hash.hash(entries.values[i])))"#,
     },
     Break {
         what: "a keyword becomes text on its way to a task", file: "runtime/atom.blood", check: .Laws("runtime/laws_tests.blood"),
@@ -186,7 +186,7 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "an empty list in a template", file: "compiler/quote.blood", check: .Laws("compiler/laws_tests.blood"),
-        right: r#"    if items.is_empty() { return }
+        right: r#"    if items.len() < 2 { return }
 "#,
         broken: r#""#,
     },
@@ -206,7 +206,7 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "assoc makes the new values before the old struct", file: "compiler/adapt.blood", check: .Programs(4),
-        right: r#"if base.is_empty() || base[0].expr is .Name(_) || fields.all({ f => is_still(f.value) }) {"#,
+        right: r#"if base.is_empty() || base[0].expr is .Name(_) || fields.all({ f => is_fixed_value(f.value) }) {"#,
         broken: r#"if fields.len() > 0 || is_still(n) {"#,
     },
     Break {
@@ -228,7 +228,7 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "a REPL forgets the values after a crash", file: "runtime/repl/session.blood.in", check: .Session(1),
-        right: r#"    std.sys.Fs.write_atomic(SAVED, bloonk.data.edn(bloonk.data.table(all)))?
+        right: r#"    std.sys.Fs.write_atomic(SAVED, bloonk.data.saved_text(.Map(all)))?
 "#,
         broken: r#""#,
     },
@@ -283,13 +283,13 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "a function of Clojure on the page calls one of the user", file: "compiler/lower.blood", check: .Laws("compiler/play_tests.blood"),
-        right: r#"    if !m.is_core && g.functions.lookup(name) is"#,
+        right: r#"    if sees(m, name) && g.functions.lookup(name) is"#,
         broken: r#"    if g.functions.lookup(name) is"#,
     },
     Break {
         what: ":or counts also when the key is there", file: "compiler/pattern.blood", check: .Laws("compiler/play_tests.blood"),
-        right: r#"let get = [sym(at, "get"), from.clone(), key.clone()].to_vec()"#,
-        broken: r#"let get = [sym(at, "get"), from.clone(), if others.is_empty() { key.clone() } else { Form { at, kind: .Nil } }].to_vec()"#,
+        right: r#"let get = [sym(at, "${CLOJURE}get"), from.clone(), key.clone()].to_vec()"#,
+        broken: r#"let get = [sym(at, "${CLOJURE}get"), from.clone(), if others.is_empty() { key.clone() } else { Form { at, kind: .Nil } }].to_vec()"#,
     },
     Break {
         what: "a loop on the page mixes its values", file: "compiler/lower.blood", check: .Laws("compiler/play_tests.blood"),
@@ -323,13 +323,13 @@ fn breaks() -> Vec<Break> { [
         broken: r#"for i in 1..roots.len() { roots[i] = moved_value"#,
     },
     Break {
-        what: "a map with equal hashes loses a key", file: "runtime/table.blood", check: .Laws("runtime/held_tests.blood"),
-        right: r#"while shift < HASH_END"#,
-        broken: r#"while shift < 60"#,
+        what: "a map with equal hashes loses a key", file: "runtime/table.blood", check: .Laws("runtime/dict_tests.blood"),
+        right: r#"first_twin(h, h.inner[i][half])) < 0 {"#,
+        broken: r#"first_twin(h, h.inner[i][half])) <= 0 {"#,
     },
     Break {
         what: "a failure does not put back a ref", file: "runtime/refs.blood", check: .Laws("runtime/refs_tests.blood"),
-        right: r#"        s.refs = s.old.clone()
+        right: r#"        for i in 0..s.refs.len() { s.refs[i] = s.old.get_cloned(i) ?? Held.Nil }
 "#,
         broken: "",
     },
@@ -388,8 +388,8 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "a test does not run after a change in a file that it needs", file: "compiler/tester.blood", check: .Laws("compiler/tester_tests.blood"),
-        right: r#"if !todo.contains(name) { todo.push(name.clone()) }"#,
-        broken: r#"if todo.contains(name) { todo.push(name.clone()) }"#,
+        right: r#"in x.head.needed { if !todo"#,
+        broken: r#"in x.head.needed { if todo"#,
     },
     Break {
         what: "the story of another failure", file: "compiler/why.blood", check: .Laws("compiler/why_tests.blood"),
@@ -398,8 +398,8 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "a call that waits goes on with old code", file: "compiler/stop.blood", check: .Laws("compiler/stop_tests.blood"),
-        right: r#"t.old.contains(n) { from = .Some(i) } }"#,
-        broken: r#"t.old.contains(n) && from is .None { from = .Some(i) } }"#,
+        right: r#"!= PERFORM) { from = .Some(i) } }"#,
+        broken: r#"!= PERFORM) && from is .None { from = .Some(i) } }"#,
     },
     Break {
         what: "a program that waits calls the old function", file: "runtime/machine.blood", check: .Laws("compiler/stop_tests.blood"),
@@ -419,8 +419,8 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "a program that waits gets an answer of old code", file: "compiler/heard.blood", check: .Laws("compiler/heard_tests.blood"),
-        right: r#"    changed.contains(last) || changed.contains(owner) ||"#,
-        broken: r#"    changed.contains(owner) ||"#,
+        right: r#"    changed.contains(parts[parts.len() - 1]) || "#,
+        broken: r#"    "#,
     },
     Break {
         what: "a question inside of the work for another one counts too", file: "compiler/heard.blood", check: .Laws("compiler/heard_tests.blood"),
@@ -509,8 +509,10 @@ fn breaks() -> Vec<Break> { [
     },
     Break {
         what: "`distinct` on a lazy sequence keeps each `nil`", file: "core/functions.blood", check: .Forms,
-        right: r#"bloonk.data.val(bloonk.data.contains(seen, x)?)"#,
-        broken: r#"bloonk.data.call(seen, [x.clone()])?"#,
+        right: r#"if bloonk.data.contains(seen, x)? {
+                continue("#,
+        broken: r#"if bloonk.data.is_true(bloonk.data.call(seen, [x.clone()])?) {
+                continue("#,
     },
     Break {
         what: "a name in a step of a transducer is the one from around it", file: "compiler/analyze.blood", check: .Laws("compiler/flow_tests.blood"),
@@ -531,5 +533,27 @@ fn breaks() -> Vec<Break> { [
         what: "a `reduce` in a machine does not end at a `reduced`", file: "runtime/machine.blood", check: .Laws("compiler/play_tests.blood"),
         right: r#"is_reduced(t.stack[t.stack.len() - 1]) && i > 0"#,
         broken: r#"is_reduced(t.stack[t.stack.len() - 1]) && i > 9"#,
+    },
+    Break {
+        what: "the steps of a transducer do not count for the depth of the code in them", file: "compiler/flow.blood", check: .Laws("compiler/sandbox_tests.blood"),
+        right: r#"    s.deep += STEP_DEEP
+"#,
+        broken: r#"    s.deep += if i > 300 { 500 } else { 0 }
+"#,
+    },
+    Break {
+        what: "a macro of another file runs in place of a local", file: "compiler/expand.blood", check: .Laws("compiler/macro_tests.blood"),
+        right: r#"{ x.hidden.push(name.clone()) }"#,
+        broken: r#"{ () }"#,
+    },
+    Break {
+        what: "a comparison makes the items of a lazy sequence in a function", file: "runtime/dict.blood", check: .Laws("runtime/lazy_tests.blood"),
+        right: r#"order_items(x.held, y.held, false)"#,
+        broken: r#"order_items(x.held, y.held, true)"#,
+    },
+    Break {
+        what: "a `catch` for what an `is` keeps is a mistake", file: "compiler/failure.blood", check: .Laws("compiler/failure_tests.blood"),
+        right: r#"if only != BAD && !a.tested.contains(only) {"#,
+        broken: r#"if only != BAD {"#,
     },
 ] }

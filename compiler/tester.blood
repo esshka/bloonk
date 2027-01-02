@@ -110,35 +110,52 @@ priv fn own_files(root: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } fails 
 
 /// Each file with tests, and a number that changes with its code and with all code that it needs. A file with a mistake is not there.
 priv fn test_keys(root: str) -> Map<str, u64> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
-    let (files, blood) = own_files(root)?
-    let start: u64 = 1
-    for path in blood { start = std.hash.xxh64(std.bytes.of_str(std.sys.Fs.read_text(path)?), start) }
-    let all: Vec<Source> = []
-    for path in files {
-        let text = std.sys.Fs.read_text(path)?
-        let _: Option<()> = try { all.push(read_source(path, path, text)?) }
-    }
-    keys_of(all, start)
+    let (files, _) = own_files(root)?
+    let all = sources_in(files)?
+    keys_of(all, blood_hash(root)?, all_behind(blood_codes(root)?, files, all))
 }
 
-priv fn keys_of(all: Vec<Source>, start: u64) -> Map<str, u64> {
+/// Changes with the code in Blood that people wrote.
+priv fn blood_hash(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: u64 = 1
+    for path in own_files(root)?.1 { out = std.hash.xxh64(std.sys.Fs.read(path)?, out) }
+    out
+}
+
+priv fn sources_in(files: Vec<str>) -> Vec<Source> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let all: Vec<Source> = []
+    for path in files {
+        let text = (try std.sys.Fs.read_text(path)).ok() ?? continue
+        let _: Option<()> = try { all.push(read_source(path, path, text)?) }
+    }
+    all
+}
+
+/// `calls` has the `.bloonk` files behind each Blood file, see `all_behind`.
+priv fn keys_of(all: Vec<Source>, start: u64, calls: Map<str, Vec<str>>) -> Map<str, u64> {
     let out: Map<str, u64> = Map.new()
     for s in all {
         if !s.forms.any({ f => is_test(f) }) { continue }
-        let key = start
-        let todo = [s.head.name.clone()].to_vec()
-        let i: u64 = 0
-        while i < todo.len() {
-            for x in all {
-                if x.head.name != todo[i] { continue }
-                key = std.hash.xxh64(std.bytes.of_str(x.text), key)
-                for name in x.head.needed { if !todo.contains(name) { todo.push(name.clone()) } }
-            }
-            i += 1
-        }
-        out.insert(s.shown.clone(), key)
+        out.insert(s.shown.clone(), hash_of(all, [s.head.name.clone()], start, calls))
     }
     out
+}
+
+/// Changes with the files `names`, and with all that they need.
+priv fn hash_of(all: Vec<Source>, names: Vec<str>, start: u64, calls: Map<str, Vec<str>>) -> u64 {
+    let key = start
+    let todo = names.clone()
+    let i: u64 = 0
+    while i < todo.len() {
+        for x in all {
+            if x.head.name != todo[i] { continue }
+            key = std.hash.xxh64(std.bytes.of_str(x.text), key)
+            for name in x.head.needed { if !todo.contains(name) { todo.push(name.clone()) } }
+        }
+        for name in calls.lookup(todo[i]) ?? [] { if !todo.contains(name) { todo.push(name.clone()) } }
+        i += 1
+    }
+    key
 }
 
 /// Runs `bloonk test`. `.None` when `stops` says so before the end.

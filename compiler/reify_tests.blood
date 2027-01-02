@@ -101,3 +101,10 @@ test "a short name of a library is no local" {
     let forms = lifted_types(read("(ns t.a (:require [clojure.set :as set])) (defprotocol P (f [x])) (defn mk [x] (try x (catch Exception set (reify P (f [_] (set/union x))))))")?)?
     assert form_text(forms[2]) == "(bloonk-reified mk/reify-1 [x] P (f [_] (set/union x)))"
 }
+
+test "a held enum has its type from a `match`" {
+    assert lifted_code("(defn mk [b] (let [c (Shape/Circle 4)] (reify P (f [_] (match c Shape/Empty 0 (Shape/Circle r) b)))))")?.starts_with("(bloonk-reified mk/reify-1 [b c :- Shape] P ")
+    assert lifted_code("(defn mk [c] (reify P (f [_] (match c (t/Shape.Circle r) r :else 0))))")?.contains("[c :- t/Shape]")
+    // `Val` is no enum of the user, and a local of the method is not held.
+    assert lifted_code("(defn mk [c] (reify P (f [_] (match c (Val/Int r) r :else 0)) (g [_ c] (match c Shape/Empty 1))))")?.contains("[c] P")
+}

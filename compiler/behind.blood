@@ -1,0 +1,100 @@
+/// The `.bloonk` files that Blood files call. No `:require` has their names, so the text of the Blood files says it.
+namespace bloonk
+
+/// The code of each Blood file that people wrote.
+priv fn blood_codes(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for path in own_files(root)?.1 { out.push(without_notes((try std.sys.Fs.read_text(path)).ok() ?? continue)) }
+    out
+}
+
+/// The `ns` names of the ones among `files` that `codes` call.
+priv fn called_by(codes: Vec<str>, files: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if codes.is_empty() { return out }
+    for file in files {
+        let name = first_ns((try std.sys.Fs.read_text(file)).ok() ?? continue)
+        let space = (try path(name, Pos { line: 1, col: 1 })).ok() ?? continue
+        if !out.contains(name) && codes.any({ c => has_space(c, space) }) { out.push(name) }
+    }
+    out
+}
+
+/// The ones among `all` with the namespace `space`, and the ones that these call.
+priv fn code_behind(all: Vec<str>, space: str) -> Vec<str> {
+    let homes = [spaces_in(code) for code in all]
+    let out: Vec<str> = []
+    let spaces = [space.clone()].to_vec()
+    let i: u64 = 0
+    while i < spaces.len() {
+        for k in 0..all.len() {
+            if !homes[k].contains(spaces[i]) || out.contains(all[k]) { continue }
+            out.push(all[k].clone())
+            for home in homes { for s in home { if !spaces.contains(s) && has_space(all[k], s) { spaces.push(s.clone()) } } }
+        }
+        i += 1
+    }
+    out
+}
+
+/// The `ns` names of the ones among `files` that the Blood file `name` calls, also through other Blood files.
+priv fn behind(codes: Vec<str>, files: Vec<str>, name: str) -> Vec<str> needs { std.sys.Fs } {
+    let space = (try path(name, Pos { line: 1, col: 1 })).ok() ?? return []
+    called_by(code_behind(codes, space), files)
+}
+
+/// The same for each Blood file in a `:require` of `all`.
+priv fn all_behind(codes: Vec<str>, files: Vec<str>, all: Vec<Source>) -> Map<str, Vec<str>> needs { std.sys.Fs } {
+    let out: Map<str, Vec<str>> = Map.new()
+    if codes.is_empty() { return out }
+    for s in all { for name in s.head.needed { if !is_outside(name) && !out.contains(name) && !all.any({ x => x.head.name == name }) { out.insert(name.clone(), behind(codes, files, name)) } } }
+    out
+}
+
+/// A line for each namespace of a Blood file that `texts` name. It changes with this code, and with all code that it calls.
+priv fn blood_lines(root: str, texts: Vec<str>) -> str needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let codes = blood_codes(root)?
+    let files = own_files(root)?.0
+    let out: Vec<str> = []
+    for code in codes {
+        for space in spaces_in(code) {
+            let name = bloonk.data.clojure_name(space)
+            if out.any({ l => l.starts_with("${name} ") }) || !texts.any({ t => has_space(t, space) || has_space(t, name) }) { continue }
+            let near = code_behind(codes, space)
+            let key: u64 = 1
+            for c in near { key = std.hash.xxh64(std.bytes.of_str(c), key) }
+            let called = called_by(near, files)
+            if !called.is_empty() {
+                let all = sources_in(files)?
+                key = hash_of(all, called, key, all_behind(codes, files, all))
+            }
+            out.push("${name} ${key}")
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// Each `namespace` of a Blood file.
+priv fn spaces_in(code: str) -> Vec<str> { [line["namespace ".len()..].trim().clone() for line in code.lines() if line.starts_with("namespace ")] }
+
+/// True when `code` has the full path `space`, or one that starts with it.
+priv fn has_space(code: str, space: str) -> bool {
+    let from: u64 = 0
+    while (try code.find_from(space, from)).ok() is .Some(at) {
+        from = at + space.len()
+        if (at == 0 || !is_path_byte(code.byte(at - 1))) && (from == code.len() || code.byte(from) == '.' || !is_path_byte(code.byte(from))) { return true }
+    }
+    false
+}
+
+priv fn is_path_byte(b: u8) -> bool { b == '.' || b == '_' || b == '#' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+/// The name after the first `(ns`, also in a file with a mistake.
+priv fn first_ns(file: str) -> str {
+    let text = std.text.join([l.clone() for l in file.lines() if !l.trim().starts_with(";")], "\n")
+    let from = (text.find("(ns") ?? return "") + "(ns".len()
+    while from < text.len() && is_blank(text.byte(from)) { from += 1 }
+    let end = from
+    while end < text.len() && !ends_token(text.byte(end)) { end += 1 }
+    text[from..end].clone()
+}

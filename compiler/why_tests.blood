@@ -36,10 +36,10 @@ priv const TOOLS: str = """
     """
 
 /// The story of the last part of `line`.
-priv fn reason_of(line: str, failed: str = "", values: str = "{}") -> str {
+priv fn reason_of(line: str, failed: str = "", values: str = "{}", tools: str = "shop.tools") -> str {
     try {
         let a = Asking {
-            input: "${line}\n", session: SHOP, part: line_parts(read(line)?).len() - 1, values: values.clone(), others: [Paper { shown: "lib/tools.bloonk", text: TOOLS }], place: "repl",
+            input: "${line}\n", session: SHOP.replace("shop.tools", tools), part: line_parts(read(line)?).len() - 1, values: values.clone(), others: [Paper { shown: "lib/tools.bloonk", text: TOOLS.replace("shop.tools", tools) }], place: "repl",
             below: [Below { shown: "main.bloonk", above: (line.split("\n").len()).to_u32() }], stop: .None,
         }
         why(mut a, failed, 20_000)?.0
@@ -91,6 +91,7 @@ test "a function of another file" {
     let said = reason_of("(half {:euros 3 :by 0})")
     assert said.contains("(quot (cents x) (:by x)) is (quot 300 0)")
     assert said.contains("at shop.tools/half, lib/tools.bloonk:4\n      x = {:euros 3, :by 0}")
+    for line in ["(half {:euros 3 :by 0})", "(t/half {:euros 3 :by 0})", "(shop.my-tools/half {:euros 3 :by 0})"] { assert reason_of(line, "", "{}", "shop.my-tools") == said.replace("shop.tools", "shop.my-tools") }
     // A parameter hides the function with the same name.
     assert reason_of("(t/first-of [1 2])").contains("(nth cents 3) is (nth [1 2] 3)")
 }
@@ -168,4 +169,34 @@ test "a method in another file, and names with a `-`" {
     // A method of the session, which the other file calls. It wins over the one in `squares.bloonk`.
     assert told[1].contains("(/ 1 (:w x)) is (/ 1 0)\n  at my-app-my-shapes-area-of-for-line, main.bloonk:3\n")
     assert told[2].contains("(+ 1 w) is (+ 1 :a)\n  at my-app.squares/my-app-my-shapes-label-for-Sq, squares.bloonk:5\n")
+}
+
+test "code from a macro of Clojure is no work outside" {
+    assert reason_of("(let [n (some-> [{:name \"a\"}] first :name count)] (report [{:total n :count 0}]))").contains("is (/ 1 0)\n  at price, main.bloonk:3\n")
+    assert reason_of("(dotimes [i 2] (/ 1 (- 1 i)))").contains("(/ 1 (- 1 i)) is (/ 1 0)")
+    assert reason_of("(first (lazy-cat [(/ 1 0)] [2]))").contains("(/ 1 0)")
+    for line in ["(case :c :a 1)", "(condp = :c :a 1)"] { assert reason_of(line).contains("fits this value {}") && !reason_of(line).contains("plain data") }
+    // The user can write it too.
+    assert reason_of("(clojure.core/quot 1 0)").contains("(clojure.core/quot 1 0) is (quot 1 0)")
+}
+
+test "a file sees its own names, and not the ones of the session" {
+    let lib = "(ns app.lib (:require [clojure.string :as str :refer [join]]))\n(defn calc [xs] [(second xs) (/ 1 (first xs))])\n(defn named [s n] (let [all (join \"-\" s) big (str/upper-case all)] (/ 1 n)))\n(defn back [xs n] (let [all (reverse xs) k (last all)] (/ 1 n)))\n(defmulti area :k)"
+    let main = "(ns app.main (:require [app.lib :as l] [clojure.string :refer [reverse]]))\n(defn second [xs] :mine)\n(defn join [& xs] :mine) (defn own-fn [x] [:own x])\n(defn own [x] (let [second (second x)] (/ 1 (:n x))))\n(defmethod l/area :x [x] (/ 1 (:n x)))"
+    let told: Vec<str> = []
+    for line in ["(l/calc [0 5])", "(l/named [\"a\" \"b\"] 0)", "(l/back [1 2] 0)", "(own {:n 0})", "(l/area {:k :x :n 0})"] {
+        let a = Asking { input: "${line}\n", session: main.clone(), part: 0, values: "{\"last\" 5 \"ans\" 7}", others: [Paper { shown: "lib.bloonk", text: lib.clone() }], place: "repl", below: [Below { shown: "main.bloonk", above: 1 }], stop: .None }
+        let (story, _) = why(mut a, "", 20_000)?
+        told.push(move story)
+        if line.starts_with("(l/calc") {
+            let all: Vec<Asking> = [move a]
+            let ask = Asking { input: "(go-on 9)\n", stop: .None, ..all[0].clone() }
+            // The line itself is from the session, and sees what the other file has no name for.
+            for code in ["(at l/calc [(second xs) (own-fn 3) ans])", "(go-on 9)"] { told.push(reply_waiting(mut all, Asking { input: "${code}\n", ..ask.clone() }, read(code)?[0], 20_000)?.value.clone()) }
+        }
+    }
+    assert told[0].contains("(/ 1 (first xs)) is (/ 1 0)") && told[1] == "[5 [:own 3] 7]" && told[2] == "[5 9]"
+    assert told[3].contains("all = \"a-b\"\n      big = \"A-B\"\n") && told[4].contains("all = (2 1)\n      k = 1\n") && told[5].contains("second = :mine")
+    // This method is in the session, and its function is not.
+    assert told[6].contains("(/ 1 (:n x)) is (/ 1 0)\n  at app-lib-area-for-x, main.bloonk:5")
 }

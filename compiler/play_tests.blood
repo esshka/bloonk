@@ -20,6 +20,15 @@ test "functions and values stay, and a new function takes the place of the old o
         == "#'user/years\n#'user/older\n[42 8]\n#'user/older\n[141 107]\n"
 }
 
+test "a name with a blank does not end the session" {
+    assert on_page(["(def n 5)", "(def k (keyword \"a b\"))", "[n k (= k (keyword \"a b\"))]"]) == "#'user/n\n#'user/k\n[5 :a b true]\n"
+}
+
+test "data that is too deep does not end the session" {
+    let said = on_page(["(def n 5)", "(defn deep [n] (reduce (fn [a _] [a]) [] (range n)))", "(def d (deep 600))", "(def d (deep 498))", "[n (count d)]"])
+    assert said == "#'user/n\n#'user/deep\nfailed: ${bloonk.data.CANNOT_SAVE}\n#'user/d\n[5 1]\n"
+}
+
 test "patterns on the page" {
     assert on_page(["(defn f [{:keys [a b]} & [c]] [a b c]) (f {:a 1 :b 2} 3) (f {} )"]) == "#'user/f\n[1 2 3]\n[nil nil nil]\n"
     assert on_page(["(let [[a & more] [1 2 3] {:keys [x]} {:x 5} [_ [y]] [1 [2]]] [a more x y])"]) == "[1 (2 3) 5 2]\n"
@@ -57,6 +66,7 @@ test "channels on the page" {
     // A function waits for its tasks. Nobody can see the last one, so it is stopped.
     assert with_channels_on_page(["(defn f [] {:needs [std.tasks.Tasks]} (go (<! (timeout 5)) (println \"late\")) (go (<! (timeout 60000))) :end)", "(f)"]) == "#'user/f\nlate\n:end\n"
     assert with_channels_on_page(["(defn give [c :- Chan xs] (doseq [x xs] (>! c x)) (close! c))", "(let [c (chan) out (chan 9)] (go (give c [1 2 3])) (a/pipeline 2 out (map inc) c) (<! (a/into [] out)))"]) == "#'user/give\n[2 3 4]\n"
+    assert with_channels_on_page(["(let [c (chan 1)] [(first (alts! [[c (take-while (fn [x] (< x 3)) (range))]])) (<! c)])"]).ends_with("[true (0 1 2)]\n")
     assert with_channels_on_page(["(let [c (chan)] (first (alts! [c (timeout 60000)])))", "(<! (go (throw (ex-info \"no\" {:a 1}))))", "(<! (chan))"])
         == "nil\nfailed: no {:a 1}\nfailed: all tasks wait for each other, so the one at line 1 waits for ever. A `go` ends with its function\n"
     // The code around a wait goes on where it was.
@@ -84,6 +94,28 @@ test "loops on the page" {
     assert on_page(["(case 3 1 :a (2 3) :b :c)", "(case 9 1 :a)"]) == ":b\nfailed: no case fits this value {}\n"
 }
 
+test "each value of the page comes back as it was" {
+    let start = ["(def x 1)", "(def ws (map (fn [s] [(keyword s) (symbol s)]) [\"a b\" \"Bo,(x)\" \"\" \"1\" \"ok\"]))", "(def m {(keyword \"a b\") #{(symbol \"a)\")}})", "(def n (/ 0.0 0.0))"]
+    let out = on_page(both(start.to_vec(), ["[x (count ws) (= ws (map (fn [s] [(keyword s) (symbol s)]) [\"a b\" \"Bo,(x)\" \"\" \"1\" \"ok\"])) (get m (keyword \"a b\")) (= n n)]"].to_vec()))
+    assert out.ends_with("[1 5 true #{a)} false]\n")
+    assert on_page(["(def l '((bloonk-word true \"x\") (bloonk-word) (bloonk-word bloonk-word 1)))", "l"]).ends_with("((bloonk-word true \"x\") (bloonk-word) (bloonk-word bloonk-word 1))\n")
+    // A value that cannot come back is refused, and all others stay.
+    for depth in 498..501 {
+        let near = on_page(["(def x 1)", "(def d (loop [a (keyword \"a b\") i 0] (if (= i ${depth}) a (recur [a] (inc i)))))", "x"])
+        assert near.ends_with("\n1\n")
+    }
+    let deep = on_page(["(def x 1)", "(def d (loop [a [] i 0] (if (= i 501) a (recur [a] (inc i)))))", "x"])
+    assert deep.contains(bloonk.data.CANNOT_SAVE) && deep.ends_with("\n1\n")
+    assert answer_line(Asked { session: "", values: "{\"x\" ", line: "1" }).out.contains("load it again")
+}
+
+test "a line that makes too much data changes nothing" {
+    let asked = Asked { session: "(ns user)\n(def x 1)", values: "{\"x\" 1}", line: "(def s (vec (range 100)))" }
+    assert in_limit(asked, answer_line(asked), 1000).is_ok
+    let said = in_limit(asked, answer_line(asked), 200)
+    assert !said.is_ok && said.out.contains("more data than the page can keep") && said.session == asked.session && said.values == asked.values
+}
+
 test "a mistake shows its place" {
     assert on_page(["(defn f [n]\n  (nope n))"]) == "[bloonk] `nope` is not defined\n  --> repl:2:4\n   |\n2 |   (nope n))\n"
     // An earlier line can lose a function that it needs.
@@ -100,6 +132,8 @@ test "what needs the compiler says so" {
     for line in ["(defn f [n :- i64] n)", "(std.text/trim \" a \")", "(defstruct A [b :- i64])", "(pmap inc [1])", "(.push xs 1)", "(defn main [] 1)", "(defn f [x] {:needs [a]} x)", "(ns b)", "(atom 1)", "(ref 1)", "(dosync 1)", "(try 1 (catch Low e 2))"] {
         assert on_page([line.clone()]).contains("needs the compiler")
     }
+    assert on_page(["(clojure.core/let [a 1] a)"]).contains("only a function can have its full name here: write `let`") && on_page(["(clojure.core/bloonk.data/holding 1 2)"]).contains("needs the compiler")
+    assert on_page(["(clojure.core/println (clojure.core/map clojure.core/inc [1]))"]) == "[2]\nnil\n"
     // Quoted code is only data, and a map at the end is the value.
     assert on_page(["'(a :- b/c)", "(defn f [x] {:needs x}) (f 1)"]) == "(a :- b/c)\n#'user/f\n{:needs 1}\n"
 }
@@ -169,6 +203,11 @@ test "records on the page" {
         == "#'user/Shape\n#'user/Circle\n#'user/c\n[12 #user.Circle{:r 2} true]\nnil\n[12 2]\n#'user/Circle\n2\n"
 }
 
+test "a protocol on the page can lose a method" {
+    let start = ["(defprotocol P (f [x]) (g [x]))", "(def w (reify P (f [_] 1) (g [_] 2)))", "(extend-type String P (f [_] 3) (g [_] 4))", "(defprotocol P (f [x]))"]
+    assert on_page(both(start.to_vec(), ["[(f w) (f \"a\")]".clone()])).ends_with("#'user/P\n[1 3]\n")
+}
+
 test "a reify on the page" {
     let start = ["(defprotocol Shape (area [this]))", "(defn mk [r] (reify Shape (area [_] (* r r))))", "(def a (mk 3))", "(def b (let [k 5] (reify Shape (area [_] k))))", "(defmacro shape [v] `(reify Shape (area [_#] ~v)))", "(def c (shape (+ 40 2)))"]
     let made = "#'user/Shape\n#'user/mk\n#'user/a\n#'user/b\n#'user/shape\n#'user/c\n"
@@ -200,4 +239,19 @@ test "what a name does, on the page" {
     assert on_page(["(defn half \"Half.\" [n] (quot n 2))", "(doc half)", "(apropos \"sort-\")"]) == "#'user/half\nuser/half\n([n])\n  Half.\n  an earlier line:2\nnil\n(clojure.core/sort-by)\n"
     assert on_page(["(doc when)", "(clojure.repl/dir clojure.edn)"]).ends_with(":b\nnil\nread-string\nnil\n") && on_page(["(doc nope)"]).contains("`(apropos \"nope\")` looks for it")
     assert on_page(["(defn doc [x] x)", "(clojure.repl/doc inc)", "(doc 1)"]).ends_with("(inc 4) => 5\nnil\n1\n")
+}
+
+test "each part of a long line has its own limit" {
+    let g = new_program([])
+    let code = read("(defn f [x] [x 1])")?
+    load_functions(mut g, code)?
+    make_ready(mut g)?
+    let once = g.made
+    load_functions(mut g, code)?
+    make_ready(mut g)?
+    assert once > 0 && g.made == once
+}
+
+test "a definition with nothing in it is a mistake, and the page goes on" {
+    for word in ["defn", "defmulti", "defmethod", "defrecord", "defprotocol"] { assert on_page(["(${word})", "(+ 1 2)"]).ends_with("\n3\n") }
 }

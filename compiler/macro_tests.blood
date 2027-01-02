@@ -10,6 +10,10 @@ test "the signs for quoted code" {
     assert as_text("`[~@xs]")? == "(bloonk.data/vector_of [xs])"
     assert as_text("`{:k ~v}")? == "(bloonk.data/map_of [[:k v]])"
     assert as_text("`(let [x# 1] x#)")?.contains("(bloonk-quote x__1_1__auto__)")
+    // The file is a part of the name, and `%1` from `#( )` is such a name too.
+    assert as_text("(ns my.lib-a)\n`(let [x# 1] x#)")?.contains("(bloonk-quote x__my_lib_a_2_1__auto__)")
+    assert as_text("(ns\n  lib)\n`(let [x# 1] x#)")?.contains("(bloonk-quote x__lib_3_1__auto__)")
+    assert as_text("`(map #(+ % ~x) y)")?.contains("(bloonk-quote p1__1_1__auto__)")
     assert as_text("`:k `1 `~a")? == ":k 1 a"
 }
 
@@ -19,7 +23,34 @@ test "templates that are refused" {
     assert reading("`(fn [a# b] b)").starts_with("1:10 a name that a macro makes must end with `#`")
     assert reading("`(fn [a# :- i64 & more#] 1)").starts_with("(")
     assert reading("`(let [~@pairs] 1)").starts_with("(")
+    for text in [
+        "`(for [x ~xs] x)", "`(doseq [~x ~xs :let [y 1]] y)", "`(dotimes [i 3] i)", "`(if-let [x ~a] x)", "`(when-some [x ~a] x)", "`(a/go-loop [x 1] x)", "`(as-> ~a x x)",
+        "`(fn ([x] x) ([y# z] z))", "`(letfn [(f# [x] x)] 1)", "`(letfn [(f [x#] x#)] 1)", "`(try 1 (catch Exception e e))",
+        "`(let [[x] ~a] x)", "`(let [{x :a} ~a] x)", "`(let [{:keys [x]} ~a] x)", "`(let [[a# {b# :b :as x}] ~a] 1)", "`(for [[x & y] ~a] 1)", "`(fn [[x]] 1)", "`(fn [& {:keys [x]}] 1)",
+        "`(defn ~a [(move x)] 1)", "`(fn x [] ~a)", "`(defmethod m 1 [x] ~a)", "`(reify P (g [x] ~a))", "`(extend-type Q P (g [_] 1) (g [_ x] ~a))", "`(extend-protocol P Q (g [x] ~a))", "`(defrecord Z [] P (g [x] ~a))",
+        "`(deflayer L :- S (op [x] ~a))", "`(sandbox ~b {} (:ask [x] ~a))", "`(match ~b 2 0 x ~a)", "`(match ~b [_ (Option/Some x)] ~a)",
+    ] { assert reading(text).contains("a name that a macro makes must end with `#`") }
+    assert reading("`(for [x# ~xs :when x# :let [y# x#]] (try y# (catch Exception _ 1)))").starts_with("(")
+    assert reading("`(let [[x# & y#] ~a {z# :z :or {z# 1} :as all#} ~b {:keys [~'c]} ~d {~@e ~f} 1] 1)").starts_with("(")
+    assert reading("`(let [{:keys [x]} ~a] 1)").contains("such as `{x# :x}` for this key")
+    assert reading("`(let [{:keys [x#]} ~a] 1)").contains("such as `{x# :x}` for this key")
+    assert reading("`(fn [[x# :- i64 & y#] z#] 1)").starts_with("(")
+    for text in [
+        "`(fn ~name [x#] 1)", "`(defmethod m [a] [x#] ~a)", "`(reify P (g [_] ~a) ~@more)", "`(defrecord Z [z])", "`(defrecord Z [~'z] P (g [x#] z))", "`(extend-type Q P ~(f 1))",
+        "`(defrecord Z [~'w :- i64 h# :- i64] P (g [x#] ~a))", "`(sandbox (all [one two]) {} (:ask [x#] ~a))", "`(handle (all [one two]) (:ask [x# k#] ~a))",
+        "`(match ~b Shape/Dot 0 (Shape/Box {:w w#}) 1 'x 2 ~c 3 _ ~a)", "`(match ~b 1 2 ~@more x 1)",
+    ] { assert reading(text).starts_with("(") }
+    assert reading("`(defrecord Z [z] P (g [x#] ~a))") == "1:16 the field `z` could hide a name of the user in the methods here. If the user must see it, write `~'z`"
+    assert reading("`(defrecord Z [~'w :- i64 z] P (g [x#] ~a))").contains("the field `z`") && reading("`(handle ~b (:ask [x k#] ~a))").contains("such as `x#`")
     assert reading("'") == "1:1 this sign has no form after it"
+}
+
+test "the core macros use the functions of Clojure, and not the ones of the user" {
+    assert form_text(expand(read("(some-> x f)")?[0])?).contains("(clojure.core/nil? ")
+    let out = dynamic("(defn f [x] [(clojure.core/conj x 1) (map clojure.core/inc x) clojure.core/conj])\n(defn conj [a b] a)\n(defn inc [a] a)")?
+    let mine = out[..out.find("pub fn conj") ?? 0]
+    assert mine.contains("conj(mut bloonk_v") && mine.contains("add(bloonk_item0") && mine.contains("core(\"conj\")")
+    assert body_of("(let [get 1 {:keys [a] :or {a get}} x] a)")?.contains("get_or(")
 }
 
 test "the outer macro runs first, and waits for its answer" {
@@ -36,6 +67,21 @@ test "the outer macro runs first, and waits for its answer" {
 test "a top-level do is all of its forms" {
     let out = expand_all(read("(do (a) (do (b) (c)))")?, [], Map.new())?
     assert [form_text(f) for f in out.forms] == ["(a)", "(b)", "(c)"]
+}
+
+test "the program of a macro goes away after its folder" {
+    provide { std.sys.MemFs } {
+        for (name, folder) in [("macros-1", "/gone"), ("macros-2", "/here"), ("run-3", "/gone")] {
+            std.sys.Fs.make_dir_all("/cache/${name}")?
+            std.sys.write_text("/cache/${name}/folder", folder)?
+        }
+        std.sys.Fs.make_dir_all("/cache/macros-4")?
+        std.sys.Fs.make_dir_all("/here")?
+        remove_unused("/cache")
+        let left = [e.name.clone() for e in std.sys.Fs.list("/cache")?]
+        left.sort()
+        assert left == ["macros-2", "macros-4", "run-3"]
+    }
 }
 
 test "parts of a call keep their places" {
@@ -73,4 +119,34 @@ test "a macro from another file has a name for each way to call it" {
     assert [k.key.clone() for k in keys_for(user, other)?] == ["my.lib_a/m", "my.lib-a/m", "l/m", "m"]
     let text = form_text(with_namespace(forms[2], other.head, top_names(forms)))
     assert text.contains("(bloonk-quote my.lib_a/help) x (quote help) (bloonk-quote z.y/f) (bloonk-quote other)")
+}
+
+/// How many calls of the macro `unless` from another file are in `code`, or the message.
+priv fn calls_of_unless(code: str) -> str fails { Error } {
+    try { "${expand_all(read("(ns t.a (:require [t.b :refer [unless]]))\n${code}")?, ["unless"], Map.new())?.asks.len()}" } catch { Error { at, message } => "${at.col}: ${message}" }
+}
+
+test "a local can have the name of a macro from another file, but nobody can call it" {
+    for (code, calls) in [
+        ("(defn f [unless] (+ unless 1))", "0"), ("(defn f [x] (let [unless (unless x)] unless) (unless 2))", "2"), ("(defrecord R [unless])", "0"),
+        ("(defn f [{:keys [unless]}] (str unless)) (defn g [] (unless 1))", "1"), ("(defn f ([unless] unless) ([a b] (unless a b)))", "1"),
+        ("(defstruct P [unless :- i64]) (defn f [x] '(let [unless 1] (unless 2)) (unless (:unless x) 1))", "1"),
+        ("(defn f [x] (match x [unless 1] unless 2 (unless 3)) (-> x unless unless) (unless unless (unless 1)))", "5"),
+    ] { assert calls_of_unless(code)? == calls }
+    for code in [
+        "(defn f [unless] @(unless 1))", "(defn f [{:keys [unless]}] @(unless 1))", "(let [unless 1 x @(unless 2)] 3)", "(let [unless inc] @(-> 1 unless))",
+        "(match x (Some unless) @(unless 1))", "(for [x xs :let [unless x] y xs] @(unless 1))", "(try 1 (catch Exception unless @(unless 1)))", "(defrecord R [unless] P (f [_] @(unless 1)))",
+    ] {
+        let at = code.find("@") ?? 0
+        let said = calls_of_unless(code.replace("@", ""))?
+        assert said.contains("`unless` is a macro of another file, and a local here: use a different name for the local")
+        assert said.starts_with("${at + 1}: ") || code.contains("->") || code.contains("for")
+    }
+}
+
+test "the locals in the text of a Blood function" {
+    for code in ["(for [x xs :let [parents f]] 1)", "(doseq [x xs :let [[a parents] x]] 1)", "(letfn [(f [parents] 1)] 2)", "(letfn [(parents [x] 1)] 2)", "(match x parents 1)", "(as-> x parents 1)", "(let [f (fn ([a] 1) ([a parents] 2))] 1)"] {
+        assert bound_in(read(code)?[0]).contains("parents")
+    }
+    for code in ["(for [x (parents 1) :let [y (parents 2)]] parents)", "(let [x '(let [parents 1] 2)] 1)"] { assert !bound_in(read(code)?[0]).contains("parents") }
 }

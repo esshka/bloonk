@@ -148,8 +148,10 @@ test "`pprint` in a sandbox" {
 
 test "libraries in a sandbox" {
     assert in_sandbox("(require '[clojure.set :as s]) (reduce s/union [#{1} #{2}])") == "#{1 2}"
+    // As in Clojure, a map of names that is `nil` is not the same as none.
+    assert in_sandbox("(require '[clojure.set :as s]) (s/join #{{:a 1}} #{{:a 1 :z 2} {:a 2 :z 3}} nil)") == "#{{:a 1, :z 2} {:a 2, :z 3}}"
     assert in_sandbox("(set/union 1 2)").contains("`set/union` needs `(require '[clojure.set :as set])`")
     // It prints only when the program lets it.
-    assert in_sandbox("(let [println 1] (clojure.pprint/pprint println))").contains("does not allow `:println`")
+    assert in_sandbox("(let [x 1] (clojure.pprint/pprint x))").contains("does not allow `:println`")
     assert in_sandbox("(clojure.edn/read-string (apply str (repeat 30000 \"1 \")))", 20_000).contains("more steps than it can have")
 }

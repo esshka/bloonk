@@ -14,10 +14,16 @@ pub struct Code {
     /// Code in a `map` or a loop of another function: its channels and tasks belong to that one.
     pub is_part: bool
     pub steps: Vec<Step>
-    /// Code of Bloonk itself. A function of the user can have the same name.
-    pub is_core: bool = false
     /// The number of the code that came in place of this one while the program waited, see `trace.blood`.
     pub newer: Option<u64> = .None
+    /// The number that values have for this code, when it is the same as before a change.
+    pub was: Option<u64> = .None
+    /// Code of Bloonk itself. A function of the user can have the same name.
+    pub is_core: bool = false
+    /// See `mark_of`.
+    pub mark: str = HELD_CODE
+    /// For a `go`: which of the values that it holds are channels. With `.None`, each value that looks like one counts.
+    pub chans: Option<Vec<u64>> = .None
 }
 
 @derive(Copy)
@@ -49,6 +55,8 @@ pub enum Step {
     /// After a failure, the code goes on there with the failure on the stack.
     Guard(u64),
     EndGuard,
+    /// At the start of a `catch`: it does not take the failure that stops the task.
+    PassStop,
     /// Fails with the failure on the stack.
     Fail,
     /// Work with channels, and its place in the file.
@@ -71,6 +79,7 @@ pub enum Traffic {
     Close,
     Take,
     Put,
+    PutSoon,
     Offer,
     Poll,
     Sleep,
@@ -89,6 +98,7 @@ pub enum Traffic {
     DropTap,
     Turn,
     Hold,
+    Help,
     /// The parts of `chan_flow.blood`.
     AddFlow,
     Work,
@@ -152,6 +162,8 @@ pub linear struct Machine {
     /// The last failure and its step, see `trace.blood`.
     priv failure: Option<Bad>
     priv failed_at: u64
+    /// For each code, if a call of it began.
+    priv ran: Vec<bool>
     /// What the program got from outside before, and how many of the first ones the steps have already.
     priv answers: Vec<Known>
     priv taken: Vec<bool>
@@ -159,11 +171,16 @@ pub linear struct Machine {
 }
 
 priv fn new_machine(codes: Vec<Code>, stop_at: u64 = std.u64.MAX) -> Machine {
-    Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), is_loud: [], out: "", steps: 0, stop_at, failure: .None, failed_at: 0, answers: [], taken: [], taken_first: 0 }
+    Machine { hub: new_hub(1), threads: [], prints: who_prints(codes), is_loud: [], out: "", steps: 0, stop_at, failure: .None, failed_at: 0, ran: [false for _ in codes], answers: [], taken: [], taken_first: 0 }
 }
 
 /// The failure in the data of a `catch`.
-pub fn failure_in(v: Val) -> Bad { ex_info(get(v, .Key("message")), get(v, .Key("data"))) }
+pub fn failure_in(v: Val) -> Bad { if is_stop_value(v) { task_stop() } else { ex_info(get(v, .Key("message")), get(v, .Key("data"))) } }
+
+/// The key for a failure that no `catch` takes. Code can make each keyword, also one with a blank, but not this function.
+priv fn stop_key() -> Val { function("stops the task", 0, false, { move _held, move _args => .Ok(.Nil) }, []) }
+
+priv fn is_stop_value(v: Val) -> bool { is_true(get(v, stop_key())) }
 
 /// Runs the program whose `main` is the code with the name `main`.
 pub fn play_main(files: Vec<Vec<Code>>, main: str, leaf: (str, u64, Vec<Val>) -> Result<Val, Bad>) fails { Bad } {
@@ -255,7 +272,7 @@ priv fn is_ready(mut h: Hub, mut t: Thread) -> bool {
             let other: Vec<Val> = if is_now { [t.stack.pop() ?? .Nil] } else { [] }
             if (try ask(mut h, mut t, ops, next[0], false, other)) is .Err(e) { t.calls[t.calls.len() - 1].ends.push(.Err(e.clone())) }
         } else { take_answer(mut h, mut t, waits, i, x) },
-        .Stopped | .Nothing => { t.calls[t.calls.len() - 1].ends.push(.Err(bad(STOPPED))) },
+        .Stopped | .Nothing => { t.calls[t.calls.len() - 1].ends.push(.Err(task_stop())) },
         .Failed(e) => { t.calls[t.calls.len() - 1].ends.push(.Err(reason(e, t.place))) },
     }
     t.waits is .No
@@ -287,8 +304,10 @@ priv fn run_some(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<V
             if (try t.calls[k].ends.pop()) is .Ok(.Err(e)) { failed = .Some(e.clone()) }
         } else if (try step(codes, values, leaf, mut m, mut t)) is .Err(e) { failed = .Some(e.clone()) }
         for i in 0..t.calls.len() {
-            if t.calls[t.calls.len() - 1 - i].born > 0 { break }
-            t.calls[t.calls.len() - 1 - i].born = m.steps
+            let n = t.calls.len() - 1 - i
+            if t.calls[n].born > 0 { break }
+            t.calls[n].born = m.steps
+            if t.calls[n].kind is .Code { m.ran[t.calls[n].code] = true }
         }
         // No `catch` of the code can stop the end of its steps.
         if t.left is .Some(0) { return .Some(.Err(bad(t.why))) }
@@ -308,11 +327,15 @@ priv fn give(mut t: Thread, move v: Val) fails { Bad } {
 
 /// A function of the runtime.
 priv fn give_call(mut t: Thread, name: str, f: Val, move args: Vec<Val>) fails { Bad } {
-    if t.left is .Some(_) {
+    if t.left is .Some(left) {
         if made_by(name, args)? > MOST_DATA { stop(mut t, NO_ROOM)? }
-        pay(mut t, cost_of(name, args)?)?
+        pay(mut t, cost_of(name, args, left)?)?
+        if split_size(name, args)? > MOST_DATA { stop(mut t, NO_ROOM)? }
     }
-    give(mut t, call(f, move args)?)?
+    let v = call(f, move args)?
+    // A function from the program around a sandbox can give a lazy sequence too. One from `core` gives it only as the whole value.
+    let is_from_core = f is .Fn(it) && it.held.len() == 1 && it.held[0] is .Text(own) && own == it.name
+    give(mut t, if t.left is .Some(_) && (v is .Lazy(_) || !is_from_core) { without_lazy(move v)? } else { move v })?
 }
 
 /// After a failure: the nearest guard, or false when there is none. A function with channels ends before the failure goes on.
@@ -322,7 +345,9 @@ priv fn go_to_guard(mut t: Thread, e: Bad) -> bool {
         if t.calls[k].kind is .Code && (try t.calls[k].guards.pop()) is .Ok((to, height)) {
             t.calls[k].at = to
             t.stack.truncate(height)
-            t.stack.push(failure_value(e))
+            let v = failure_value(e)
+            // Data from outside of a sandbox can be deeper than its code can have.
+            t.stack.push(if t.left is .Some(_) && (try weight(v)) is .Err(_) { failure_value(bad(e.message)) } else { move v })
             return true
         }
         if t.calls[k].frame != 0 {
@@ -338,7 +363,11 @@ priv fn go_to_guard(mut t: Thread, e: Bad) -> bool {
 }
 
 /// A failure is data in a machine, because each name has plain data.
-pub fn failure_value(e: Bad) -> Val { table([.Key("message"), .Text(e.message.clone()), .Key("data"), kept(e.data)]) }
+pub fn failure_value(e: Bad) -> Val {
+    let out: Vec<Val> = [.Key("message"), .Text(e.message.clone()), .Key("data"), kept(e.data)]
+    if e.is_stop { for x in [stop_key(), Val.Bool(true)] { out.push(x.clone()) } }
+    table(out)
+}
 
 priv fn no_call(kind: Kind) -> Call { Call { code: 0, kind, at: 0, places: [], guards: [], frame: 0, f: .Nil, items: [], out: [], ends: [], born: 0 } }
 
@@ -346,12 +375,14 @@ priv fn no_call(kind: Kind) -> Call { Call { code: 0, kind, at: 0, places: [], g
 priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>) fails { Bad } {
     if t.calls.len() >= DEEPEST { fail bad("the calls go too deep: use `loop`") }
     if t.left is .Some(_) { pay(mut t, 1 + weights(args, 0)?)? }
-    let .Fn(it) = f else { return give_call(mut t, "", f, move args)? }
-    if it.name == REST_CODE && args.len() == 1 {
-        if t.left is .Some(_) { pay(mut t, weights(it.held, 0)?)? }
-        return go_on(codes, mut t, it.held, args[0])?
+    let .Fn(it) = f else {
+        if f is .Map(_) | .Set(_) && prepare(codes, mut t, CALLED, f, args) { return }
+        return give_call(mut t, "", f, move args)?
     }
-    if code_of(it) is .Some(known) && known < codes.len() {
+    // The call gets a copy of all that the function holds.
+    if t.left is .Some(_) { pay(mut t, weights(it.held, 0)?)? }
+    if it.name == REST_CODE && args.len() == 1 { return go_on(codes, mut t, it.held, args[0])? }
+    if code_of(codes, it) is .Some(known) {
         let n = codes[known].newer ?? known
         if args.len() < codes[n].takes || args.len() > codes[n].takes && !codes[n].has_rest { fail wrong_count(it.name, args.len()) }
         pay(mut t, codes[n].places)?
@@ -367,9 +398,10 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
         while c.places.len() < codes[n].places { c.places.push(.Nil) }
         return t.calls.push(move c)
     }
+    if is_code(it) { fail bad(NOT_HERE) }
     let n = args.len()
-    if !it.held.is_empty() && it.held[0] is .Fn(_) {
-        // What `partial` and `comp` made.
+    // What `partial` and `comp` made. These two themselves hold only their name.
+    if !it.held.is_empty() && !(it.held.len() == 1 && it.held[0] is .Text(_)) {
         if it.name == "partial" {
             let all = [it.held[i].clone() for i in 1..it.held.len()]
             all.append_move(move args)
@@ -384,7 +416,7 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
     }
     let other = lazy_name(it.name, lent(args))
     if !other.is_empty() {
-        let code = find_core(codes, other)
+        let code = helper_code(codes, other)
         // A compiled program has these functions as code of Blood.
         return if code is .Fn(_) { begin_call(codes, mut t, code, move args)? } else { give_call(mut t, it.name, f, move args)? }
     }
@@ -395,15 +427,22 @@ priv fn begin_call(codes: Vec<Code>, mut t: Thread, f: Val, move args: Vec<Val>)
             walk(mut t, .Reduce, args[0], items(args[2])?)
             t.stack.push(args.swap_remove(1) ?? .Nil)
         },
+        // The first item can be a sequence of this machine.
+        "ffirst" if n == 1 => {
+            let c = no_call(.Comp)
+            c.items = [core("first")]
+            t.calls.push(move c)
+            begin_call(codes, mut t, core("first"), move args)?
+        },
         "apply" if n > 1 => {
             let all = [args[i].clone() for i in 1..n - 1]
             for x in items(args[n - 1])? { all.push(x.clone()) }
             begin_call(codes, mut t, args[0], move all)?
         },
         // These are code in `core/functions.bloonk`.
-        "map" if n > 2 => begin_call(codes, mut t, find_core(codes, "map-many'"), [args[0].clone(), .List([args[i].clone() for i in 1..n])])?,
-        "reduce" if n == 2 => begin_call(codes, mut t, find_core(codes, "reduce-first'"), move args)?,
-        "sort" if n == 2 => begin_call(codes, mut t, find_core(codes, "sort-with'"), move args)?,
+        "map" if n > 2 => begin_call(codes, mut t, helper_code(codes, "map-many'"), [args[0].clone(), .List([args[i].clone() for i in 1..n])])?,
+        "reduce" if n == 2 => begin_call(codes, mut t, helper_code(codes, "reduce-first'"), move args)?,
+        "sort" if n == 2 => begin_call(codes, mut t, helper_code(codes, "sort-with'"), move args)?,
         _ => give_call(mut t, it.name, f, move args)?,
     }
 }
@@ -455,10 +494,16 @@ priv fn step_walk(codes: Vec<Code>, mut t: Thread, k: u64) fails { Bad } {
         return
     }
     let x = t.calls[k].items[i].clone()
-    let f = t.calls[k].f.clone()
     t.calls[k].at = i + 1
     let args = if is_reduce { [t.stack.pop() ?? .Nil, x].to_vec() } else { [x].to_vec() }
-    begin_call(codes, mut t, f, move args)?
+    // The function can hold much, so it is lent and not copied.
+    let c = t.calls.pop() ?? no_call(.Map)
+    let f = move c.f
+    c.f = .Nil
+    t.calls.push(move c)
+    let begun = try begin_call(codes, mut t, f, move args)
+    t.calls[k].f = move f
+    begun?
 }
 
 /// The end of a function with channels, in the same order as `leave` and `check`.
@@ -479,7 +524,7 @@ priv fn step_end(mut m: Machine, mut t: Thread, k: u64) fails { Bad } {
             let failure = m.hub.frames.shift_remove(frame)
             let c = t.calls.pop() ?? no_call(.End)
             if c.ends[0] is .Err(e) { fail e.clone() }
-            if failure is .Some(f) && f.failure is .Some(e) { fail e.clone() }
+            if failure is .Some(f) && !f.lost.is_empty() { fail f.lost[0].why.clone() }
             if c.ends[0] is .Ok(v) { t.stack.push(v.clone()) }
         },
     }
@@ -497,7 +542,7 @@ priv fn ask(mut h: Hub, mut t: Thread, ops: Vec<Op>, waits: Waits, is_end: bool,
         return
     }
     // A task that was stopped ends at its next wait, but its own functions still wait for their tasks.
-    if t.is_stopped && !is_end { fail bad(STOPPED) }
+    if t.is_stopped && !is_end { fail task_stop() }
     if begun is .Later(c) {
         for x in other { t.stack.push(x.clone()) }
         t.waits = .Again(ops.clone(), [waits.clone()], !other.is_empty())
@@ -532,6 +577,8 @@ priv fn step_code(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<
         .Drop => { let _ = try t.stack.pop() },
         .Make(group, count) => {
             let xs = pop_many(mut t, count)
+            let name: str = match group { .Vector => "", .Map => "hash-map", .Set => "hash-set" }
+            if !name.is_empty() && prepare(codes, mut t, name, core(name), xs) { return }
             give(mut t, match group { .Vector => .Vector(xs.clone()), .Map => table(xs), .Set => set_from(xs) })?
         },
         .Close(code, from) => { let v = code_value(codes, code, [t.calls[k].places[i].clone() for i in from]); give(mut t, move v)? },
@@ -550,10 +597,11 @@ priv fn step_code(codes: Vec<Code>, values: Map<str, Val>, leaf: (str, u64, Vec<
         },
         .Guard(to) => { let height = t.stack.len(); t.calls[k].guards.push((to, height)) },
         .EndGuard => { let _ = try t.calls[k].guards.pop() },
+        .PassStop => if is_stop_value(t.stack[t.stack.len() - 1]) { fail task_stop() },
         .Fail => {
             let e = t.stack.pop() ?? .Nil
             if !(get(e, .Key("message")) is .Text(_)) { fail bad("`throw` takes one failure, such as `(ex-info \"what is wrong\" {})`") }
-            fail ex_info(get(e, .Key("message")), get(e, .Key("data")))
+            fail failure_in(e)
         },
         .Traffic(what, place) => {
             t.place = place.clone()
@@ -583,11 +631,14 @@ priv fn pop_many(mut t: Thread, n: u64) -> Vec<Val> {
 priv fn step_plain(codes: Vec<Code>, mut m: Machine, mut t: Thread, name: str, move args: Vec<Val>) fails { Bad } {
     if name == "is_quiet" {
         if m.is_loud.is_empty() { m.is_loud = who_acts(codes) }
-        return t.stack.push(.Bool(args.all({ x => is_quiet_value(m.is_loud, x) })))
+        return t.stack.push(.Bool(args.all({ x => is_quiet_value(codes, m.is_loud, x) })))
     }
     if name != "println" {
         pay_plain(mut t, name, args)?
-        return give(mut t, call_plain(name, move args)?)?
+        let v = call_plain(name, move args)?
+        // A new failure can look like one from before, such as in a loop that tries again.
+        if name == "ex-info" && m.failure is .Some(old) && failure_value(old) == v { m.failure = .None }
+        return give(mut t, move v)?
     }
     m.out.push("${std.text.join([print(v) for v in args], " ")}\n")
     t.stack.push(.Nil)

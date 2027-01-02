@@ -41,7 +41,7 @@
 (def helpers
   '[;; Bloonk knows the type of a plain `2` and refuses `(get 2 :k)`.
     (defn any [x] x)
-    ;; Clojure makes a map from a list before it opens `{:keys [k]}`, and Bloonk does not.
+    ;; For `{:keys [k]}`, a list with a key and no value is a failure in Clojure, and it stays a list in Bloonk.
     (defn as-map [x] (if (map? x) x {:k x}))
     (defn put-all [m ks x] (reduce (fn [z k] (assoc z k x)) m ks))
     (defn deeper [m n] (if (< n 1) m (deeper (assoc m :n n) (dec n))))

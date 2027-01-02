@@ -93,7 +93,6 @@ Bloonk refuses these. Write the other form at once:
 | `(prn x)`, `(printf "%d" n)` | `(println (pr-str x))`, `(println (format "%d" n))` |
 | a global `(def stock (atom {}))`, `(atom 0)` in a function | give the value to a function, and get the new value back: `loop`, `reduce`. If state must live longer: an atom in the `:let` of a layer, and for tasks a `ref` |
 | `(run! println xs)`, `(map println xs)` | `(doseq [x xs] (println x))` |
-| `(for [[k v] m] ..)`, `doseq` or `map` over a map with a type, such as `{"a" 1}` | `(seq m)` in place of `m`. `{:a 1}` and all plain data need no `seq` |
 | `with-redefs`, `binding` | a service, and another layer in the test |
 | `volatile!` in a transducer of your own | the steps that are there: `(distinct)`, `(take n)`, `(partition-all n)`, `(map-indexed f)`, in a `comp` |
 | `(let [xf (map f)] (chan 10 xf))`, `(chan 10 xf on-failure)` | `(chan 10 (map f))`, or a function that gives the steps: `(chan 10 (steps))`. For failures, a `try` in `f` |
@@ -120,7 +119,7 @@ These run, but they do something else than in Clojure, so they are worse:
 - A lazy sequence does not keep its items: a second walk calculates them again. Keep slow work with `(vec (take n xs))`.
 - In a place with a type, `if`, `and` and `or` take only `true` and `false`. On plain data, only `nil` and `false` are false.
 - `(get xs 0)` on a typed vector or map gives an `Option`. `(get xs 0 default)` gives the value.
-- A **typed** whole number that gets too big **stops the program**, and nothing can catch it. In plain data it is a failure that you can catch.
+- A **typed** whole number that gets too big, or that is divided by zero outside of a `try`, **stops the program**, and nothing can catch it. In plain data it is a failure that you can catch.
 - A set and a map keep the order in which their items came. Clojure has another order, so `sort` before you compare the output of a port.
 - `a-b` and `a_b` are the same name for Blood, so use only one of them.
 - A function that you store or pass, such as `(partial f 1)`, cannot print or use files. Call such a function by its name, in a `doseq` or a `map`.

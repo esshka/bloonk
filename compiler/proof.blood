@@ -142,6 +142,7 @@ priv fn analyze_model(s: Scope, at: Pos, parts: Vec<Form>) -> Vec<Item> fails { 
             "never" => {
                 let hint = "write this as `(never \"what must not happen\" [s] test)`"
                 if xs.len() < 4 { fail problem(f.at, hint) }
+                if xs.len() > 4 { fail problem(xs[4].at, "a `never` has one test: write `(or a b)`, or one `never` for each") }
                 let .Text(text) = xs[1].kind else { fail problem(f.at, hint) }
                 let .Vector(names) = xs[2].kind else { fail problem(f.at, hint) }
                 if names.len() != 1 { fail problem(f.at, hint) }
@@ -194,6 +195,7 @@ priv fn analyze_property(s: Scope, at: Pos, parts: Vec<Form>) -> Vec<Item> fails
         }
         i += 1
     }
+    if i + 1 != parts.len() { fail problem(parts[i + 1].at, "a property has one test: write `(and a b)`, or one property for each") }
     let params: Vec<PropertyParam> = []
     let plain: Vec<Form> = []
     let p: u64 = 0
@@ -215,9 +217,12 @@ priv fn analyze_property(s: Scope, at: Pos, parts: Vec<Form>) -> Vec<Item> fails
             if p + 1 >= xs.len() { fail problem(xs[p].at, hint) }
             let .Vector(ends) = xs[p + 1].kind else { fail problem(xs[p].at, hint) }
             if ends.len() != 2 { fail problem(xs[p].at, hint) }
-            let .Int(low) = ends[0].kind else { fail problem(xs[p].at, hint) }
-            let .Int(high) = ends[1].kind else { fail problem(xs[p].at, hint) }
-            range = .Some((low.clone(), high.clone()))
+            let .Int(first) = ends[0].kind else { fail problem(xs[p].at, hint) }
+            let .Int(last) = ends[1].kind else { fail problem(xs[p].at, hint) }
+            let low = decimal(first)
+            let high = decimal(last)
+            if ((try std.num.parse_i64(low)).ok() ?? std.i64.MAX) > ((try std.num.parse_i64(high)).ok() ?? std.i64.MAX) { fail problem(xs[p].at, hint) }
+            range = .Some((low, high))
             p += 2
         }
         params.push(PropertyParam { at: param_at, name: munge(param, param_at)?, ty: move ty, range: move range, make: "", base: "", is_shown: false })
@@ -231,6 +236,8 @@ priv fn adapt_model(mut a: Adapter, m: Model) -> Model {
     need_verify(mut a, m.at)
     let seen: Vec<str> = []
     need_derive(mut a, m.state, ["Eq", "Hash", "Show"], "the state of a model", mut seen)
+    seen = []
+    need_exact(mut a, m.at, m.state, mut seen)
     seen = []
     need_derive(mut a, m.action, ["Show"], "an action of a model", mut seen)
     m.clone()
@@ -283,6 +290,48 @@ priv fn need_derive(mut a: Adapter, ty: str, wanted: Vec<str>, user: str, mut se
     }
 }
 
+/// `verify` visits only one of two equal states. So a type is refused when code can see a difference that `=` does not see.
+priv fn need_exact(mut a: Adapter, at: Pos, ty: str, mut seen: Vec<str>) {
+    let head = type_head(ty)
+    if head == "f64" || head == "f32" { fault(mut a, at, "the state of a model cannot have the type `${head}`, because 0.0 and -0.0 are equal, and `verify` visits only one of two equal states: use whole numbers") }
+    if head == VAL { fault(mut a, at, "the state of a model cannot have plain data, because the list (1 2) and the vector [1 2] are equal, and `verify` visits only one of two equal states: use a `defstruct` with typed fields") }
+    // Bloonk must not ask for the parts of plain data: `need_derive` would then have another message for it.
+    if head == VAL { return }
+    for arg in type_args(ty) { need_exact(mut a, at, arg, mut seen) }
+    if seen.contains(head) || is_scalar(head) || !head.contains(".") && find_type(a, head) is .None { return }
+    seen.push(head.clone())
+    let .Some(def) = definition(mut a, head) else { return }
+    let types: Vec<str> = []
+    match def.shape {
+        .Struct(fields) => { for f in fields { types.push(f.ty.clone()) } },
+        .Enum(variants) => { for v in variants { for f in v.fields { types.push(f.ty.clone()) } } },
+        .Rule { base, .. } => types.push(base.clone()),
+    }
+    let is_here = find_type(a, head) is .Some(_)
+    for t in types {
+        let full = if is_here { t.clone() } else { absolute(mut a, t, head, []) }
+        need_exact(mut a, at, full, mut seen)
+    }
+}
+
+/// The smallest and the biggest number of a type.
+priv fn number_limits(ty: str) -> (i64, u64) {
+    match ty {
+        "i64" => (std.i64.MIN, std.i64.MAX.to_u64()), "i32" => (-2147483648, 2147483647), "i16" => (-32768, 32767), "i8" => (-128, 127),
+        "u64" => (0, std.u64.MAX), "u32" => (0, 4294967295), "u16" => (0, 65535), _ => (0, 255),
+    }
+}
+
+/// The numbers of an `:in` must fit the type.
+priv fn check_range(mut a: Adapter, at: Pos, ty: str, range: Option<(str, str)>) {
+    let .Some(r) = range else { return }
+    let (least, most) = number_limits(ty)
+    for x in [r.0.clone(), r.1.clone()] {
+        let fits = if x.starts_with("-") { (try std.num.parse_i64(x)).ok() is .Some(n) && n >= least } else { (try std.num.parse_u64(x)).ok() is .Some(n) && n <= most || x.starts_with("0x") && most == std.u64.MAX }
+        if !fits { fault(mut a, at, "the number `${x}` of `:in` does not fit the type `${ty}`") }
+    }
+}
+
 /// Blood code for a random value of type `ty`. Small numbers come often, because many bugs are there.
 priv fn random_value(mut a: Adapter, at: Pos, ty: str, range: Option<(str, str)>) -> str {
     let t = "bloonk_t"
@@ -290,6 +339,7 @@ priv fn random_value(mut a: Adapter, at: Pos, ty: str, range: Option<(str, str)>
     if range is .Some(_) && (ty == "str" || ty == "bool" || ty == "f64" || ty == "f32") {
         fault(mut a, at, "`:in` does not work on the type `${ty}`")
     }
+    if is_scalar(ty) { check_range(mut a, at, ty, range) }
     match last_part(type_head(ty)) {
         "bool" => "${t}.bool()",
         "str" => "${t}.utf8(12)",
@@ -421,6 +471,7 @@ priv fn emit_model(mut w: Writer, m: Model) {
         let report = spec.try_explore(.{ name: ${quoted(m.title)}, deadlock: ${m.deadlock}, max_states: .Some(${m.max_states}) });
         match report.verdict {
             verify.Proof.Proved { stats: verify.ProofStats.Graph { states, edges, .. } } => {
+                if edges == 0 || states == 1 { std.r#test.fail_msg("${escaped(m.title)}: no step leaves the start, so this model tests nothing") };
                 let _ = dbg("${NOTE}${escaped(m.title)}: Proved for all $${states} states and $${edges} steps of the model");
             },
             verify.Proof.Violated { id, witness: verify.Witness.Trace { steps, root }, .. } => {
@@ -457,6 +508,8 @@ priv fn emit_model(mut w: Writer, m: Model) {
         let rules: Vec<str> = [${std.text.join([quoted(x) for x in m.rules], ", ")}];
         let useful: Vec<bool> = [false for _ in switches];
         let caught: Vec<bool> = [false for _ in rules];
+        let cut: Vec<bool> = [false for _ in switches];
+        let is_cut = false;
         for twin in 0..switches.len() {
             for rule in 0..${checks} {
                 let spec = ${spec}(${kind} { ${twin}, bloonk_rule: rule + 1 });
@@ -466,12 +519,15 @@ priv fn emit_model(mut w: Writer, m: Model) {
                     useful[twin] = true;
                     if !deadlock { caught[rule] = true };
                 };
+                if report.verdict is verify.Proof.Bounded { .. } { is_cut = true; cut[twin] = true };
             };
         };
         for i in 0..switches.len() {
+            if !useful[i] && cut[i] { std.r#test.fail_msg("${escaped(m.title)}: when `$${switches[i]}` is false, there are more than ${m.max_states} states, and the first ones break no rule. Make the model smaller, or set `:max-states`") };
             if !useful[i] { std.r#test.fail_msg("${escaped(m.title)}: all rules hold also when `$${switches[i]}` is false, so it does nothing in this model") };
         };
         for i in 0..rules.len() {
+            if !caught[i] && is_cut { std.r#test.fail_msg("${escaped(m.title)}: no broken twin breaks the rule `$${rules[i]}` in its first ${m.max_states} states. Make the model smaller, or set `:max-states`") };
             if !caught[i] { std.r#test.fail_msg("${escaped(m.title)}: no broken twin breaks the rule `$${rules[i]}`, so this model does not test it") };
         };
         let _ = dbg("${NOTE}${escaped(m.title)}: $${switches.len()} broken twin(s) Violated, as they must be");

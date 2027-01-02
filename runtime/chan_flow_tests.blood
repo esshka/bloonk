@@ -5,7 +5,7 @@ namespace bloonk.data
 priv fn flow_hub(room: u64, when_full: Full) -> (Hub, u64) {
     let h = new_hub(1)
     h.clock = .Some(0)
-    let me = add_frame(mut h, 1)
+    let me = add_frame(mut h, 1, false)
     let c = add_cell(mut h, me, room, when_full, .None)
     assert open_flow(mut h, c)
     h.tasks.insert(99, Task { frame: me, job: 9, out: .None, has_work: true, is_stopped: false })
@@ -58,13 +58,30 @@ test "a failure of a step goes to who put, or else to the function" {
     let (h, c) = flow_hub(3, .Waits)
     let put = add_wait(mut h, 1, [.Put(c, .Int(1))], .None, .None)
     fail_flow(mut h, c, bad("no luck"))
-    assert h.answers.shift_remove(put) is .Some(.Failed(e)) && e.message == "no luck" && !h.frames.values().any({ f => f.failure is .Some(_) })
-    assert take_failure(mut h, [.Put(c, .Int(2))], true) is .Some(_) && take_failure(mut h, [.Take(c)], false) is .Some(_)
+    assert h.answers.shift_remove(put) is .Some(.Failed(e)) && e.message == "no luck" && !h.frames.values().any({ f => !f.lost.is_empty() })
+    assert take_failure(mut h, .Put(c, .Int(2)), true) is .Some(_) && take_failure(mut h, .Take(c), false) is .Some(_)
     drop_hub(move h)
     let (h2, c2) = flow_hub(3, .Waits)
     close_cell(mut h2, c2)
     fail_flow(mut h2, c2, bad("no luck"))
-    assert h2.frames.values().any({ f => f.failure is .Some(_) }) && take_failure(mut h2, [.Take(c2)], false) is .Some(_)
-    assert !h2.frames.values().any({ f => f.failure is .Some(_) })
+    assert h2.frames.values().any({ f => !f.lost.is_empty() }) && take_failure(mut h2, .Take(c2), false) is .Some(_)
+    assert !h2.frames.values().any({ f => !f.lost.is_empty() })
     drop_hub(move h2)
+}
+
+test "nobody gets the answer for a put with no wait" {
+    let (h, c) = flow_hub(1, .Waits)
+    assert (try queue(mut h, c, .Int(1))) == .Ok(true) && h.answers.shift_remove(FIRST) is .Some(.Done(0, .Some(.Int(1))))
+    fail_flow(mut h, c, bad("no luck"))
+    assert h.answers.is_empty() && h.frames.values().any({ f => !f.lost.is_empty() })
+    drop_hub(move h)
+}
+
+test "no timer ends a wait whose value the steps have" {
+    let (h, c) = flow_hub(1, .Waits)
+    let t = add_timer(mut h, 2, 5)
+    let ops: Vec<Op> = [.Put(c, .Int(1)), .Take(t)]
+    let put = add_wait(mut h, 1, ops, first_end(h, ops), .None)
+    assert h.waits.any({ w => w.id == put && w.chosen == .Some(0) && w.ends_at is .None })
+    drop_hub(move h)
 }

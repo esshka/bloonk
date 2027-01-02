@@ -19,20 +19,20 @@ pub struct NotOurs { pub path: str }
 /// There is no `package.blood` for the file.
 priv struct NoPackage {}
 
-pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio } {
     let args = std.os.args()
     if !is_usage_ok(args) {
         std.sys.Stdio.eprintln(USAGE.trim())
         return 2
     }
     let is_repl = args[0] == "repl"
-    let file = args.get_cloned(1) ?? "."
-    let text: Option<str> = try std.sys.Fs.read_text(file)
+    let file = args.get_cloned(if args.get_cloned(1) == .Some("--serve") { 3 } else { 1 }) ?? "."
+    let text: Option<str> = if is_endless(file) { .None } else { try std.sys.Fs.read_text(file) }
     if !(is_repl && args.len() != 2) && args[0] != "nrepl" && text is .None {
         std.sys.Stdio.eprintln("bloonk: cannot read `${file}` as text")
         return 1
     }
-    try { if args[0] == "nrepl" || args[0] == "dev" { provide { std.tasks.PoolTasks } { nrepl(if args[0] == "dev" { file } else { "" })? } } else if args[0] == "eval" { provide { std.tasks.PoolTasks } { ask(args)? } } else if !is_repl { run(args)? } else if args.len() == 7 { repl_line(args)? } else if args.len() == 4 && args[1] == "--names" { tell_names(args[2], args[3])? } else if args.len() > 2 && args[1] == "--why" {
+    try { if args[0] == "nrepl" || args[0] == "dev" { provide { std.tasks.PoolTasks } { nrepl(if args[0] == "dev" { file } else { "" })? } } else if args[0] == "eval" { provide { std.tasks.PoolTasks } { ask(args)? } } else if !is_repl { provide { std.sys.ProcSys } { run(args)? } } else if args.len() == 7 { repl_line(args)? } else if args.len() == 4 && args[1] == "--names" { tell_names(args[2], args[3])? } else if args.len() > 2 && args[1] == "--why" {
         // No reason is better than a second mistake.
         let _: Option<()> = try tell_why(args[2], args.len() > 3)
         0
@@ -96,36 +96,42 @@ priv fn report_below(file: str, source: str, below: Vec<Below>, at: Pos, message
 }
 
 priv fn run(args: Vec<str>) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Stdio }
     fails { NoPackage, NotOurs, Shown, std.Malformed, std.sys.IoError }
 {
-    let program = std.path.join(own_folder(), "run-${std.sys.Process.pid()}")
-    defer remove_quiet(program)
-    let code = locked(args, program)?
-    if code != 0 || args[0] != "run" { return code }
-    let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(program))]
-    for i in 3..args.len() { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(args[i]))) }
-    let options = std.sys.SpawnOptions {
-        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
-    }
-    exit_code(std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)?)
-}
-
-/// All work on the files of the package. The user's program starts after it, because it can run for days.
-priv fn locked(args: Vec<str>, program: str) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
-    fails { NoPackage, NotOurs, Shown, std.Malformed, std.sys.IoError }
-{
+    // The user's program can run for days. Its start closes this file, and that gives the lock back.
     let lock = lock_package(args[1])?
     defer std.sys.Fs.close_quiet(move lock)
     // The wait can be long, so only now is the time to read.
     let source = std.sys.Fs.read_text(args[1])?
-    try { work(args, source, program)? } catch {
+    let program = std.path.join(own_folder(), "run-${std.sys.Process.pid()}")
+    defer remove_quiet(program)
+    let code = try { work(args, source, program)? } catch {
         Error { at, message } => {
             std.sys.Stdio.eprintln(report(args[1], source, at, message))
             1
         },
         _ => ?,
+    }
+    if code != 0 || args[0] != "run" { return code }
+    remove_ended(own_folder())
+    let words = [program.clone()].to_vec()
+    for i in 3..args.len() { words.push(args[i].clone()) }
+    let env = std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), std.sys.Env.vars_bytes())?
+    // SIGPIPE ends the program, as after a normal start.
+    let _ = std.sys.ProcSys.signal(13, 0)
+    // The program takes the place of this process, so each signal goes to it.
+    try { std.sys.exec_replace(program, words, env)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, program) }
+    1
+}
+
+/// Removes the programs of `run` that are over. The number in the name is the process, which cannot remove its own file.
+priv fn remove_ended(folder: str) needs { std.sys.Fs, std.sys.Process } {
+    for e in (try std.sys.Fs.list(folder)).ok() ?? [] {
+        if !e.name.starts_with("run-") { continue }
+        let pid = std.num.parse_u64(e.name["run-".len()..]) ?? continue
+        let runs: Option<()> = try std.sys.Process.kill(pid, 0)
+        if runs is .None { remove_quiet(std.path.join(folder, e.name)) }
     }
 }
 
@@ -137,9 +143,8 @@ priv fn lock_package(file: str) -> std.os.Fd
 {
     let root = package_root(std.path.parent(std.path.resolve(file)?) ?? "/")?
     if !std.sys.Fs.exists(std.path.join(root, "package.blood"))? { fail NoPackage {} }
-    let home = std.path.join(root, ".blood/bloonk")
-    std.sys.Fs.make_dir_all(home)?
-    let lock = std.sys.Fs.open(std.path.join(home, "lock"), std.sys.OpenHow.ReadWriteCreate)?
+    refuse_endless(root)?
+    let lock = std.sys.Fs.open(std.path.join(own_home(root)?, "lock"), std.sys.OpenHow.ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move lock)
     let is_free = try { std.sys.Fs.lock(lock, std.os.FlockMode.ExclusiveNonBlocking)?; true } catch {
         std.sys.IoError { kind: .WouldBlock, .. } => false,
@@ -178,9 +183,20 @@ priv fn work(args: Vec<str>, source: str, program: str) -> u8
         "test" => {
             // `--show-output` prints each failure twice, so a failure runs again without it.
             let words = both(["test".clone(), made_name].to_vec(), own_tests(module))
-            if has_proofs(module) && blood(origins, folder, both(words, ["--show-output".clone()]), .Proofs)? == 0 { return 0 }
+            let first: (u8, str, str) = if has_proofs(module) { blood_said(origins, folder, both(words, ["--show-output".clone()]))? } else { (1, "", "") }
+            if first.0 == 0 {
+                std.sys.Stdio.write_out(proof_notes(first.1))?
+                return 0
+            }
             let others = [sources[i].clone() for i in 0..sources.len() - 1]
             let (code, results, messages) = blood_said(origins, folder, words)?
+            let is_unsteady = code == 0 && has_proofs(module)
+            if is_unsteady {
+                code = first.0
+                results = first.1.clone()
+                messages = first.2.clone()
+                std.sys.Stdio.eprintln("bloonk: a test failed, and then it passed when it ran again: it does not do the same each time")
+            }
             std.sys.Stdio.write_out(results)?
             // Blood shows the failures here.
             if !messages.is_empty() { std.sys.Stdio.eprintln((if code == 0 { messages } else { with_reasons(messages, this, others) }).trim_end()) }
@@ -188,14 +204,29 @@ priv fn work(args: Vec<str>, source: str, program: str) -> u8
         },
         "build" => {
             let out: str = option(args, "-o") ?? if is_wasm { "${stem}.wasm" } else { stem.clone() }
-            let command: Vec<str> = ["build", entry, "-o", std.path.join(std.path.resolve(".")?, out)]
-            if is_wasm { command.append_move(["--target".clone(), WASM.clone()].to_vec()) }
+            let to = std.path.join(std.path.resolve(".")?, out)
+            refuse_text(to)?
+            let command: Vec<str> = ["build", entry, "-o", to]
+            // As much stack as a native program has.
+            if is_wasm { command.append_move(["--target".clone(), WASM.clone(), "--wasm-stack-size".clone(), "8388608".clone()].to_vec()) }
             let code = blood(origins, folder, move command, .All)?
             if code != 0 && is_wasm { std.sys.Stdio.eprintln("bloonk: in WebAssembly, a program has text in and out, but no files, network, other programs or random numbers. When a name such as `open` is missing above, this program needs one of them") }
             code
         },
         _ => blood(origins, folder, ["build", entry, "--dev", "-o", program.clone()], .Errors)?,
     }
+}
+
+/// The first bytes of a program for macOS, Linux, Windows and WebAssembly.
+priv const PROGRAM_STARTS: Vec<str> = ["cffaedfe", "cafebabe", "7f454c46", "4d5a", "0061736d"]
+
+/// A new program can take the place of an old one, but not of a file with something else, such as the source.
+priv fn refuse_text(out: str) needs { std.sys.Fs } fails { NotOurs, std.sys.IoError } {
+    let path = std.sys.Fs.resolve(out)?
+    if !std.sys.Fs.exists(path)? || !(std.sys.Fs.stat(path)?.kind is .File) { return }
+    let bytes = std.sys.Fs.read(path)?
+    let start = std.text.join([std.text.fmt_hex_u64(bytes[i].to_u64(), 2) for i in 0..std.num.min(bytes.len(), 4)], "")
+    if !bytes.is_empty() && !PROGRAM_STARTS.any({ x => start.starts_with(x) }) { fail NotOurs { path: out.clone() } }
 }
 
 /// Runs `blood check` on the files that have code. Blood refuses a file with nothing in it, but each new file starts like that.
@@ -228,7 +259,7 @@ priv fn empties_old(folder: str, output: str, own: Vec<str>) -> bool needs { std
         if own.contains(made) || !["(${shown}) at ", " in ${shown} and ", " and ${shown} ("].any({ x => output.contains(x) }) { continue }
         let lines = std.sys.Fs.read_text(made)?.lines()
         if lines.len() < 3 || !lines[0].starts_with("${HEADER} from ") || !lines[1].starts_with("namespace ") { continue }
-        std.sys.Fs.write_atomic(made, "${lines[0]}\n${lines[1]}\n")?
+        empty_made(made, lines)?
         is_new = true
     }
     is_new
@@ -251,13 +282,14 @@ priv fn make_core(file: str, source: str) -> u8
     fails { Error, NotOurs, std.Malformed, std.sys.IoError }
 {
     let s = read_source(file, std.path.resolve(file)?, source)?
+    refuse_foreign(made_path(s))?
     if s.head.name == "bloonk.data" {
         let module = analyze(expand_all(core_functions(s.forms, s.stem == "functions"), [], Map.new())?.forms)?
         write_core(s, module)?
         return 0
     }
     // `cond` in this file is the one that the compiler has already.
-    let module = macro_module(Part { forms: macro_file(s.forms, own_keys(s.forms)?)?, source: s.clone() }, [])?
+    let module = macro_module(Part { forms: macro_file(s.forms, own_keys(s.forms)?)?, source: s.clone(), names: [] }, [])?
     write_core(s, module)?
     0
 }
@@ -354,23 +386,10 @@ priv fn generate_with(folder: str, made: str, source_name: str, m: Module, mut k
     (move done, true)
 }
 
-/// The folder for each program that Bloonk builds and then runs. Only the user can write there: a package from somebody else, or
-/// another user of the temp folder, could bring a program of its own.
-priv fn own_folder() -> str needs { std.sys.Env, std.sys.Fs } {
-    let base = std.sys.Env.var("XDG_CACHE_HOME") ?? std.path.join(std.sys.home_dir() ?? "/", ".cache")
-    let folder = std.path.join(base, "bloonk")
-    // It can be there already. Without it, the first file in it is a failure with its path.
-    let _: Option<()> = try {
-        std.sys.Fs.make_dir_all(base)?
-        std.sys.Fs.create_dir_mode(folder, 0o700)?
-    }
-    folder
-}
-
 /// Asks Blood for the signatures in `asks`, and puts them into `known`. False when the package does not load.
 priv fn answer_asks(folder: str, asks: Vec<str>, mut known: Map<str, str>) -> bool
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
-    fails { std.sys.IoError }
+    fails { Error, std.sys.IoError }
 {
     let .Some(answers) = look_up(folder, asks)? else { return false }
     for name in asks {
@@ -391,6 +410,39 @@ priv fn check_parts(folder: str, at: Pos, text: str) needs { std.sys.Fs } fails 
     }
 }
 
+/// The folder for each program that Bloonk builds and then runs. Only the user can write there: a package from somebody else, or
+/// another user of the temp folder, could bring a program of its own.
+priv fn own_folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // Its standard says that only a full path counts.
+    let set = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    let base = if set.starts_with("/") { set } else { std.path.join(std.sys.home_dir() ?? "/", ".cache") }
+    let folder = std.path.join(base, "bloonk")
+    let made: Option<()> = try {
+        std.sys.Fs.make_dir_all(base)?
+        std.sys.Fs.create_dir_mode(folder, 0o700)?
+    }
+    if made is .Some(_) || is_there(folder) { return folder }
+    // A user of a container often has no home. In the temp folder, a name can belong to somebody else.
+    loop (n: u64 = 1) {
+        let other = std.path.join(std.sys.temp_dir(), "bloonk-${n}")
+        let made: Option<()> = try std.sys.Fs.create_dir_mode(other, 0o700)
+        if made is .Some(_) || is_mine(other) { return other }
+        // Without any place, the first file is a failure with its path.
+        if !is_there(other) { return folder }
+        continue(n + 1)
+    }
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)).ok() is .Some(_) }
+
+/// True for a folder of this user, and not for a link to one, which its owner can change.
+priv fn is_mine(folder: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", "[ ! -L \"$0\" ] && [ -d \"$0\" ] && [ -O \"$0\" ]", folder.clone()]
+    let end = (try std.sys.Process.run_status(c)).ok() ?? return false
+    end.status is .Code(0)
+}
+
 /// The nearest folder up from `folder` with a `package.blood`, or `folder` itself.
 priv fn package_root(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let home = folder.clone()
@@ -406,14 +458,15 @@ priv const RUNTIME_HEAD: str = "${HEADER}. This is what values with no type can 
 
 priv const GUEST_HEAD: str = "${HEADER}. This runs the code in a `sandbox`. Do not change it.\n"
 
-pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_RECORD}${RUNTIME_LAZY}${RUNTIME_FLOW}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_MATH}${RUNTIME_PPRINT}${RUNTIME_CORE}${RUNTIME_FORMAT}${RUNTIME_CHANNEL}${RUNTIME_MULT}${RUNTIME_CHAN_FLOW}${RUNTIME_HELD}${RUNTIME_HEAP}${RUNTIME_TRIE}${RUNTIME_TABLE}${RUNTIME_GROW}${RUNTIME_HELD_CORE}${RUNTIME_REFS}${RUNTIME_FUNCTIONS}" }
+pub fn runtime_text() -> str { "${RUNTIME_HEAD}${RUNTIME_DATA}${RUNTIME_DICT}${RUNTIME_RECORD}${RUNTIME_LAZY}${RUNTIME_FLOW}${RUNTIME_DERIVE}${RUNTIME_EDN}${RUNTIME_FUNCTION}${RUNTIME_ATOM}${RUNTIME_PATTERN}${RUNTIME_STRING}${RUNTIME_MATH}${RUNTIME_PPRINT}${RUNTIME_CORE}${RUNTIME_FORMAT}${RUNTIME_CHANNEL}${RUNTIME_CHAN_TASKS}${RUNTIME_MULT}${RUNTIME_CHAN_FLOW}${RUNTIME_HELD}${RUNTIME_HEAP}${RUNTIME_TRIE}${RUNTIME_TABLE}${RUNTIME_GROW}${RUNTIME_HELD_CORE}${RUNTIME_REFS}${RUNTIME_FUNCTIONS}" }
 
 /// Puts the code behind `Val` next to `package.blood`, so that the package has it once. Only a program for WebAssembly or with a
 /// `sandbox` needs the machine, which has a file of its own. The code in a sandbox needs a part of the compiler too.
 priv fn write_runtime(folder: str, needs_machine: bool = false, needs_guest: bool = false) needs { std.sys.Fs } fails { NotOurs, std.Malformed, std.sys.IoError } {
     let home = package_root(folder)?
     // Bloonk's own package has the runtime itself.
-    if std.sys.Fs.exists(std.path.join(home, "runtime/data.blood"))? { return }
+    let own = std.path.join(home, "runtime/data.blood")
+    if std.sys.Fs.exists(own)? && std.sys.Fs.read_text(own)?.lines().contains("namespace bloonk.data") { return }
     let path = std.path.join(home, "bloonk_data.blood")
     if uses_library(home)? {
         if std.sys.Fs.exists(path)? && std.sys.Fs.read_text(path)?.starts_with(HEADER) { remove_quiet(path) }
@@ -433,8 +486,33 @@ priv fn write_runtime(folder: str, needs_machine: bool = false, needs_guest: boo
 
 /// True when the package has the library `bloonk` for code in Blood files, which brings the same code. See `package.sh`.
 priv fn uses_library(home: str) -> bool needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
-    let text = std.sys.Fs.read_text(std.path.join(home, "package.blood"))?
-    text.contains("Dep { name: \"bloonk\"")
+    has_library(std.sys.Fs.read_text(std.path.join(home, "package.blood"))?)
+}
+
+/// True when `manifest` has a `Dep { .. }` with the `name` "bloonk", in each way to write it.
+priv fn has_library(manifest: str) -> bool {
+    // True for each open brace of a `Dep`.
+    let open: Vec<bool> = []
+    // The code after the last bracket or comma, with no blanks.
+    let word = ""
+    let i: u64 = 0
+    while i < manifest.len() {
+        let b = manifest.byte(i)
+        let from = i
+        i += 1
+        if b == '/' && i < manifest.len() && manifest.byte(i) == '/' {
+            while i < manifest.len() && manifest.byte(i) != '\n' { i += 1 }
+        } else if b == '"' {
+            while i < manifest.len() && manifest.byte(i) != '"' { i += if manifest.byte(i) == '\\' { 2 } else { 1 } }
+            i += 1
+            if word == "name:" && !open.is_empty() && open[open.len() - 1] && i <= manifest.len() && manifest[from..i] == "\"bloonk\"" { return true }
+        } else if b == '{' || b == '}' || b == '[' || b == ']' || b == ',' {
+            if b == '{' { open.push(word.ends_with("Dep")) }
+            if b == '}' { let _ = try open.pop() }
+            word = ""
+        } else if !is_blank(b) && b < 128 { word.push(manifest[from..i]) }
+    }
+    false
 }
 
 priv fn write_ours(path: str, text: str) needs { std.sys.Fs } fails { NotOurs, std.Malformed, std.sys.IoError } {
@@ -454,7 +532,7 @@ priv struct Found {
 
 priv fn look_up(folder: str, names: Vec<str>) -> Option<Vec<Found>>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
-    fails { std.sys.IoError }
+    fails { Error, std.sys.IoError }
 {
     // Blood prints a list only for two names or more.
     let firsts: Vec<str> = ["--json", "show", "--sig", "std.text.trim", "std.text.len"]
@@ -473,12 +551,23 @@ priv fn look_up(folder: str, names: Vec<str>) -> Option<Vec<Found>>
 
 priv fn show(folder: str, start: Vec<str>, names: Vec<str>) -> Option<Vec<Found>>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
-    fails { std.sys.IoError }
+    fails { Error, std.sys.IoError }
 {
     let c = std.sys.command(find_blood()?)
     c.args = join_names(start, names)
     c.cwd = folder.clone()
-    read_shown(std.sys.Process.run_status(c)?.stdout)
+    let json = std.sys.Process.run_status(c)?.stdout
+    if package_refusal(json) is .Some(why) { fail problem(Pos { line: 1, col: 1 }, "Blood cannot load this package: ${why}") }
+    read_shown(json)
+}
+
+/// What is wrong with the package itself, such as a missing dependency. For a mistake in its code, `blood check` tells more.
+priv fn package_refusal(json: str) -> Option<str> {
+    try {
+        let all = std.json.Cursor.new(json)
+        let _ = all.field("error")?
+        all.field("message")?.as_str()?
+    }
 }
 
 /// `.None` when Blood gives an error and no list.
@@ -494,7 +583,7 @@ priv fn read_shown(json: str) -> Option<Vec<Found>> {
 }
 
 priv fn remove_quiet(path: str) needs { std.sys.Fs } {
-    // The program is only in the temp folder, so a failure here does no harm.
+    // A file that stays does no harm.
     let _ = try std.sys.Fs.remove(path)
 }
 
@@ -514,6 +603,8 @@ priv enum Shows {
     Proofs
     /// Nothing.
     Errors
+    /// Nothing, and no errors.
+    Never
 }
 
 /// Runs `blood ARGS` in `folder`, shows its messages with `.bloonk` places, and gives its exit code.
@@ -529,7 +620,7 @@ priv fn blood(origins: Vec<Origin>, folder: str, move args: Vec<str>, shows: Sho
 priv fn show_said(code: u8, results: str, messages: str, shows: Shows) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if code == 0 && shows is .Proofs {
         std.sys.Stdio.write_out(proof_notes(results))?
-    } else if (code != 0 && !(shows is .Proofs)) || shows is .All {
+    } else if (code != 0 && !(shows is .Proofs | .Never)) || shows is .All {
         std.sys.Stdio.write_out(results)?
         if !messages.is_empty() { std.sys.Stdio.eprintln(messages.trim_end()) }
     }
@@ -548,14 +639,37 @@ priv fn blood_said(origins: Vec<Origin>, folder: str, move args: Vec<str>) -> (u
         c.args.insert(0, "BLOOD_WASM_LD=${linker}") ?? ()
         c.program = "env"
     }
-    let o = std.sys.Process.run_status(c)?
+    let o = run_watched(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
     let results = o.stdout.clone()
     let messages = o.stderr.clone()
     for x in origins {
         results = locate(x, results)
         messages = locate(x, messages)
     }
-    (exit_code(o.status), results, messages)
+    (exit_code(o.status), results, with_way_out(messages))
+}
+
+/// Runs `c` to its end. TERM for Bloonk stops this program too.
+priv fn run_watched(c: std.sys.Command, options: std.sys.SpawnOptions) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    provide { std.sys.Signals.Live } {
+        // Not HUP: a watcher hears it also under `nohup`, and a terminal that closes sends it to both programs.
+        let watcher = std.sys.Signals.open([.Term])?
+        defer { let _ = try std.sys.Signals.close(move watcher) }
+        let child = std.sys.spawn_io(c, options)?
+        let end: Result<(), std.sys.IoError> = try {
+            loop {
+                let is_over = std.sys.IoChild.wait_within(mut child, 50_000_000)? is .Some(_)
+                // A signal to the whole group ends the child too, so look also after its end.
+                if std.sys.Signals.try_recv(watcher)? is .Some(_) { fail std.sys.io_of(std.os.EINTR, c.program) }
+                if is_over { break }
+            }
+        }
+        if end is .Err(e) {
+            std.sys.IoChild.abort(move child)
+            fail e.clone()
+        }
+        std.sys.IoChild.close(move child)?
+    }
 }
 
 /// Blood finds `wasm-ld` only on `PATH`. The one that comes with Rust is not there.

@@ -121,6 +121,7 @@ priv fn read_form(text: str, mut c: Cursor, depth: u64) -> Form fails { Error } 
         '{' => {
             let items = read_items(text, mut c, '}', depth)?
             if items.len() % 2 != 0 { fail Error { at, message: "this map has a key with no value" } }
+            refuse_twice([items[i].clone() for i in 0..items.len() if i % 2 == 0], true, "this map has the same key twice")?
             .Map(move items)
         },
         ')' | ']' | '}' => fail Error { at, message: "this closing bracket has no opening bracket" },
@@ -134,7 +135,9 @@ priv fn read_form(text: str, mut c: Cursor, depth: u64) -> Form fails { Error } 
         },
         '#' if next == '{' => {
             step(text, mut c)
-            .Set(read_items(text, mut c, '}', depth)?)
+            let items = read_items(text, mut c, '}', depth)?
+            refuse_twice(items, false, "this set has the same value twice")?
+            .Set(move items)
         },
         '#' if next == '(' => {
             step(text, mut c)
@@ -146,7 +149,7 @@ priv fn read_form(text: str, mut c: Cursor, depth: u64) -> Form fails { Error } 
         },
         '`' => {
             step(text, mut c)
-            template(read_after(text, mut c, at, depth)?, at)?.kind
+            template(read_after(text, mut c, at, depth)?, at, home_word(text))?.kind
         },
         '~' => {
             step(text, mut c)
@@ -181,6 +184,49 @@ priv fn read_form(text: str, mut c: Cursor, depth: u64) -> Form fails { Error } 
     Form { at, kind: move kind }
 }
 
+/// As in Clojure. Two calls that look the same can give two values, as two patterns do.
+priv fn refuse_twice(xs: Vec<Form>, is_map: bool, message: str) fails { Error } {
+    let seen: bloonk.data.Dict<()> = bloonk.data.Dict.new()
+    let constants: bloonk.data.Dict<()> = bloonk.data.Dict.new()
+    for x in xs {
+        if has_call_in(x) { continue }
+        // `{[1] 1 '(1) 2}`: a map compares the values, and a set only what it reads.
+        let constant = ""
+        let is_new = if is_map && constant_text(x, mut constant) { constants.insert(key_data(constant), ()) } else { seen.insert(key_data(form_text(x)), ()) }
+        if !is_new { fail Error { at: x.at, message: message.clone() } }
+    }
+}
+
+/// Two ways to write the same data are equal here: `1.0` and `1.00`, or `#{1 2}` and `#{2 1}`.
+priv fn key_data(text: str) -> bloonk.data.Val { (try bloonk.data.read_edn(text)).ok() ?? .Sym(text.clone()) }
+
+/// Writes `f` without its quotes. False when it has a name that stands for a value.
+priv fn constant_text(f: Form, mut out: str) -> bool {
+    match f.kind {
+        .Sym(_) => return false,
+        .List(xs) if is_quoted(f) => out.push(form_text(xs[1])),
+        .List(xs) if !xs.is_empty() => return false,
+        .Vector(xs) | .Map(xs) | .Set(xs) => {
+            out.push(match f.kind { .Map(_) => "{", .Set(_) => "#{", _ => "[" })
+            for x in xs {
+                if !constant_text(x, mut out) { return false }
+                out.push(" ")
+            }
+            out.push(if f.kind is .Vector(_) { "]" } else { "}" })
+        },
+        _ => out.push(form_text(f)),
+    }
+    true
+}
+
+priv fn has_call_in(f: Form) -> bool {
+    match f.kind {
+        .List(xs) => !xs.is_empty() && !is_quoted(f),
+        .Vector(xs) | .Map(xs) | .Set(xs) => xs.any({ x => has_call_in(x) }),
+        _ => false,
+    }
+}
+
 /// The form after a sign such as `'`.
 priv fn read_after(text: str, mut c: Cursor, at: Pos, depth: u64) -> Form fails { Error } {
     skip_blank(text, mut c, depth)?
@@ -208,7 +254,7 @@ priv fn name_holes(f: Form, mut count: u32) -> Form fails { Error } {
             Form { at: f.at, kind: .Sym("%${n}") }
         },
         .List(xs) => {
-            if xs.len() > 1 && xs[1].kind is .Vector(ps) && !ps.is_empty() && ps[0].kind is .Sym(p) && p == "%1" {
+            if xs.len() > 1 && is_sym(xs[0], "fn") && xs[1].kind is .Vector(ps) && !ps.is_empty() && ps[0].kind is .Sym(p) && p == "%1" {
                 fail Error { at: f.at, message: "`#( )` cannot be inside another `#( )`: use `fn`" }
             }
             Form { at: f.at, kind: .List(all_holes(xs, mut count)?) }

@@ -35,6 +35,10 @@ test "a function with a name gets its own value after the ones that it holds" {
 }
 
 test "what a function value refuses" {
+    for text in ["(fn [a] {:pre [(pos? a)]} a)", "(fn g [a] :- i64 {:post [(= % 1)]} a)", "(fn ([a] {:pre [a]} a) ([a b] a))", "(map (fn [a] {:pre [a]} a) x)", "(letfn [(g [a] {:pre [a]} a)] (g 1))"] {
+        assert refused("(defn f [x] ${text})").contains("a `fn` cannot have `:p")
+    }
+    assert body_of("(fn [a] {:pre [a]})")?.contains("function(")
     assert refused("(defn f [] (fn if [x] x))").contains("`if` is a built-in form")
     assert refused("(defn f [] (fn [(mut x)] x))").contains("a function value cannot have a `(mut ..)`")
     assert refused("(defn f [a & more b] a)").contains("`&` needs one name after it")

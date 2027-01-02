@@ -29,6 +29,8 @@ priv fn perform(codes: Vec<Code>, mut t: Thread, op: str, args: Vec<Val>) -> boo
     let key = Val.Key(op.clone())
     let k = t.calls.len()
     while k > 0 && !(t.calls[k - 1].kind is .Handle && find(t.calls[k - 1].f, key) is .Some(_)) { k -= 1 }
+    // Each of these calls was a look into a map.
+    pay(mut t, t.calls.len() - k)?
     if k == 0 { return false }
     k -= 1
     let f = get(t.calls[k].f, key)
@@ -42,13 +44,14 @@ priv fn perform(codes: Vec<Code>, mut t: Thread, op: str, args: Vec<Val>) -> boo
     let values = pop_many(mut t, n)
     t.calls.truncate(k)
     let all = args.clone()
-    all.push(.Fn(Function { name: REST_CODE.clone(), takes: 1, has_rest: false, held: [.Vector(calls), .Vector(values)], code: { move _held, move _args => .Err(bad("this function cannot run here")) } }))
+    all.push(.Fn(Function { name: REST_CODE.clone(), takes: 1, has_rest: false, held: [.Vector(calls), .Vector(values), .Sym(mark_of(codes))], code: { move _held, move _args => .Err(bad(NOT_HERE)) } }))
     begin_call(codes, mut t, f, move all)?
     true
 }
 
 /// Goes on where the `perform` was, and `x` is its value.
 priv fn go_on(codes: Vec<Code>, mut t: Thread, held: Vec<Val>, x: Val) fails { Bad } {
+    if !(held[2] is .Sym(mark) && mark == mark_of(codes)) { fail bad(NOT_HERE) }
     // A handler that ends with this call does not stay on the stack, so a program can perform for ever.
     while !t.calls.is_empty() && is_over(codes, t.calls[t.calls.len() - 1]) { let _ = try t.calls.pop() }
     let base = t.stack.len()

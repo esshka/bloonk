@@ -73,7 +73,7 @@ app.main=> (apropos "sort")
 | `(find-doc "lazy")` | the `doc` of each name that has this text in its name or its description |
 | `(dir t)`, `(dir clojure.set)` | the names in a namespace |
 | `(source f)` | the code of your function. For a function of a protocol, the `defprotocol` |
-| `(callers f)` | each use of your function, in all files of the package. For a `defmulti` or a function of a protocol, its methods too |
+| `(callers f)` | each use of your function, in all files of the package. For a Blood file, each line with its full name. For a `defmulti` or a function of a protocol, its methods too |
 
 ```text
 app.main=> (callers price)
@@ -149,7 +149,7 @@ After the next failure, the program waits there. When the line comes to its end,
 - **Your program remembers what it got from outside.** When a call starts again, it gets the same answers from files and services in the same order, and nobody reads or writes anything. An atom in a layer does not count twice. An answer of your own code counts only while this code, and all code that it uses, is as it was.
 - A new question to the world outside has no answer yet, such as another file or a file to write after the failure. Then the program waits before this call. Get the value with a line of its own, `(def text (std.sys.Fs/read_text "orders.edn"))`, and write `(go-on text)`. Code after `at` and `go-on` has only plain data too.
 - When the data in a file was wrong, and not the code, repair the file and ask your line again. `(go-on)` would get the old text.
-- The program waits until the next failure, also when you ask other lines or save a file. It needs no memory: Bloonk keeps the line and its data, and does the same steps again for each question. The line and the answers from outside are in the folder `.blood` of your package until then.
+- The program waits until the next failure, also when you ask other lines or save a file. It needs no memory: Bloonk keeps the line and its data, and does the same steps again for each question. The line and the answers from outside are in the folder `.blood` of your package until then, or until the REPL ends. Only you can read them there.
 - A `go` cannot start again. It can go on with a value.
 - When your code has a function `at` or `go-on` of its own, that one wins.
 
@@ -185,7 +185,7 @@ $ bloonk nrepl
 nREPL server started on port 50123 on host localhost - nrepl://localhost:50123
 ```
 
-`bloonk nrepl` is a server for editors that know [nREPL](https://nrepl.org). Start it in the folder of your project. The port is also in the file `.nrepl-port`, where editors look for it. `Ctrl-C` ends the server.
+`bloonk nrepl` is a server for editors that know [nREPL](https://nrepl.org). Start it in the folder of your project. The port is also in the file `.nrepl-port`, where editors look for it. `bloonk dev` writes this file into the folder with the `package.blood` of your file. When a server runs there already, a second one does not start. `Ctrl-C` ends the server.
 
 In VS Code with [Calva](https://calva.io):
 
@@ -233,7 +233,7 @@ const { out, err, code } = await run(program, "text for the program")
 - There is only one thread. `pmap` and `pvalues` run their steps one after another. `race` and `with-timeout` are refused.
 - [Channels](#channels) and `go` work. The tasks take turns: when one waits, another one goes on.
 - There is no clock for them. When all tasks wait, the time jumps to the end of the next timer. So `(<! (timeout 5000))` ends at once, but all timers still end in the right order.
-- A function that waits runs as steps, and not as Blood code. This is slower, so put long calculations into functions with no channel. Such a function cannot have `(mut x)`, `:pre`, `:post`, a ref, a `provide` around a wait, or a `catch` for one type of failure. Bloonk tells you when you need a function of its own for this.
+- A function that waits runs as steps, and not as Blood code. This is slower, so put long calculations into functions with no channel. A call of a function with `{:needs [std.tasks.Tasks]}` counts as a wait too. Such a function cannot have `(mut x)`, `:pre`, `:post`, a ref, a `provide` around a wait, or a `catch` for one type of failure. Bloonk tells you when you need a function of its own for this.
 - It needs `wasm-ld`: `brew install lld`, or a new Rust, which has one too.
 
 The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like this. It has no compiler, so it runs plain data only: `defn`, `let`, `loop`, `fn`, `try`, macros, patterns, the [libraries of Clojure](#other-libraries-of-clojure) and [channels](#channels), but no types, no tests and no Blood code. For channels, write `(require '[clojure.core.async :refer [chan go >! <!]])` first. A `go` ends with its line, or with its function. A line can take 5 seconds, and calls can be 10,000 deep.
@@ -260,6 +260,7 @@ The [website](https://esshka.github.io/bloonk/#repl) has a REPL that works like 
 (defn area [{:keys [w h]}] (* w h))            ; (area {:w 2 :h 3})
 (defn dist [[x1 y1] [x2 y2]] ..)               ; (dist [0 0] [3 4])
 (defn total [start & more] ..)                 ; (total 1 2 3)
+(defn draw [shape & {:keys [color]}] ..)       ; (draw "box" :color "red")
 (defn main [& args] ..)                        ; bloonk run FILE -- a b
 
 (let [{:keys [host port] :or {port 80} :as all} options] ..)
@@ -405,7 +406,7 @@ A record is a map with a type. A protocol names functions, and the type of the f
 - With no method for a type, the call is a failure: `` `area` of `Shape` has no method for `:x` ``.
 - The protocol, the record and the methods can be in different files: `(extend-type s/Circle n/Named ..)`, see [Methods in other files](#methods-in-other-files). In a REPL, you can add and change all of them at any time.
 - When a type has methods for a protocol, but not this one, the call is a failure. The method of `Object` is not for it, as in Clojure.
-- A method says its own `:needs` and `:fails`, as with `defmulti`.
+- A method says its own `:needs` and `:fails`, as with `defmulti`. Its `:pre` and `:post` see only its parameters, and not the fields or the locals around a `reify`: check those in the body.
 - A record is plain data, so it works in atoms, refs, tasks, channels and a [sandbox](#a-sandbox-for-code-that-you-do-not-trust). When Blood must check all fields before the program runs, use a [`defstruct`](#data-and-types).
 - There is no `extend`, `definterface`, `:extend-via-metadata`, and no methods of `Object` such as `toString`. `deftype` makes a [type with a rule](#data-and-types).
 - `recur` in a method of a `defrecord` or a `reify` gives all values but the first one: `(scale [_ n] (recur (dec n)))`.
@@ -428,7 +429,7 @@ A record is a map with a type. A protocol names functions, and the type of the f
 - The value holds copies of the locals that its code uses. So they must be plain data: a struct needs `{:derive [Data]}`, and an atom, a ref, a channel or the failure from a `catch` cannot go in. Read it first: `(let [now @a] (reify ..))`.
 - A method can print, read files and use services, with its own `:needs` and `:fails`. A function value cannot do that, so a `reify` is the way to give such code to another function.
 - It can have more than one protocol. Each list of parameters stands alone: `(scale [_ n] ..) (scale [_ x y] ..)`.
-- Nobody can look into the value: `(:outer r)` is `nil`, `(map? r)` is `false`, and `count` and `assoc` are failures. Only its text shows the locals: `#app.main.ring/reify-1{:outer 3, :inner 1}`.
+- Nobody can look into the value: `(:outer r)` is `nil`, `(map? r)` is `false`, and `count` and `assoc` are failures. Only its text shows the locals: `#app.main.ring/reify-1{:outer 3, :inner 1}`. `edn/read-string` refuses this text, because a text from outside could put other locals behind your methods.
 - Two of them are equal when they come from the same place in the code and hold equal values. In Clojure, each one is equal only to itself.
 - It works in vectors, maps, sets, refs and atoms. When it holds a function, it cannot go into a ref, an atom, a task or a `def`.
 - It cannot go into a [sandbox](#a-sandbox-for-code-that-you-do-not-trust) or out of it, but the code in a sandbox can have its own.
@@ -446,7 +447,7 @@ The full example is `examples/records.bloonk`.
 ```
 
 - `:as` gives a short name, and `:refer` gives the name itself. Both work for functions, types and macros, from Bloonk and from Blood.
-- A command on one file also translates and checks all `.bloonk` files that it needs. They can be in each folder of the package.
+- A command on one file also translates and checks all `.bloonk` files that it needs: the ones in its `:require`, and the ones that a Blood file there calls. They can be in each folder of the package.
 - `bloonk test` runs only the tests of the file that you name.
 
 ### Methods in other files
@@ -575,11 +576,12 @@ The macros: `when`, `when-not`, `if-not`, `when-let`, `if-some`, `when-some`, `c
 - On a vector or a list, each function works at once: `(take 2 (map f [1 2 3]))` calls `f` three times. On a [lazy sequence](#lazy-sequences), it makes only the items that somebody needs.
 - A list function gives plain data. In a place with a type it is checked: `(let [xs :- (Vec i64) (range 5)] ..)`.
 - `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `max` and `min` on typed whole numbers keep the type. So `:pre [(pos? n)]` works.
-- `update`, `into`, `assoc` and `conj` change a value in place at its last use, so a loop with them is fast.
-- Your own function or local with the same name wins: `(defn take [n] ..)`. The names of the macros are not free for you.
+- `update`, `update-in`, `into`, `assoc`, `assoc-in` and `conj` change a value in place at its last use, so a loop with them is fast. A single `conj` on a list is the exception: it moves all items. Use `into`, or a vector.
+- `(update m k add x)` and `(reduce add {} xs)` with your own `add` are fast too when `add` is in the same file. So is `(assoc m k (conj (get m k) x))` when `k` is a name or a fixed value. A function of another file copies the old value each time, so write its first parameter as `(move old)`.
+- Your own function or local with the same name wins: `(defn take [n] ..)`. The macros and the patterns still use the functions of Clojure. The names of the macros are not free for you.
 - `(format "%5.2f %s" x name)` does what Java does, with `%s`, `%d`, `%f`, `%e`, `%x`, `%o`, `%b`, `%n`, `%%`, the flags `-`, `0`, `+`, `,` and a blank, and places such as `%2$s`.
 - `doto` is for steps that do something with a value, such as `println`. Values never change, so `(doto {} (assoc :a 1))` gives `{}`.
-- Text is not a list of characters: `(first "abc")` is a failure. Use `subs`, or `clojure.string`.
+- Text is not a list of characters: `(first "abc")` is a failure. `(get s 1)` is `nil` when `s` is plain data, and Bloonk refuses it when it knows that `s` is text. Use `subs`, or `clojure.string`.
 - Not here yet: `rand`, `printf` and `prn`.
 
 ## Lazy sequences
@@ -609,6 +611,7 @@ A list whose items are made only when somebody needs them. So it can have no end
 - A `for` that prints or needs a service works at once too, and a `:while` ends it also on a list with no end: `(for [x (range) :while (< x 3)] (show x))`.
 - In an atom, a ref, a channel, a task or a `def`, a lazy sequence becomes a list. One with no end is refused there.
 - A comparison cannot fail in Blood. So when the code of a sequence fails inside of an `=`, the program stops. `println` and `str` show `#<failed: ..>` then.
+- With lazy lists, `(reduce concat lists)` puts them inside of each other, and is slow from about 100 lists on. `(apply concat lists)` and `mapcat` are slow only from about 1,000 on.
 - There is no `realized?`.
 
 The full example is `examples/lazy.bloonk`.
@@ -630,6 +633,7 @@ Steps for the items of a list, without the list. You can use the same steps for 
 (into #{} (long-words 2) ["a" nil "bcd"])                 ; #{"bcd"}
 ```
 
+- A `partition-all` in the steps of another one, and so on, needs twice the time to compile for each level. Put the inner one in a function.
 - These make a step when you leave out the list: `map`, `filter`, `remove`, `keep`, `mapcat`, `take`, `drop`, `take-while`, `drop-while`, `take-nth`, `map-indexed`, `keep-indexed`, `partition-all`, `partition-by`, `distinct`, `dedupe`, `interpose` and `replace`. `cat` and `halt-when` are steps too. `comp` puts them in order: the first one gets each item first.
 - These use them: `(into to xf xs)`, `(transduce xf f start xs)`, `(sequence xf xs)`, `(eduction xf xs)`, and for channels [`(chan 10 xf)`](#a-channel-with-a-transducer) and [`pipeline`](#more-functions-for-channels). `sequence` and `eduction` are lazy when `xs` is.
 - **Put the steps in the call when you can.** Then the compiler makes one loop from `into` and `transduce`, with no lists between the steps. The loop keeps the types, and its functions can print, read files and use services: `(into {} (map (fn [f] [f (std.sys.Fs/read_text f)])) files)`.
@@ -718,15 +722,15 @@ A macro gets code as plain data, and gives new code. It runs while Bloonk compil
 ```
 
 - `` ` `` starts a template. `~x` puts in one form, and `~@xs` puts in all items of `xs`. `'x` is code as it stands.
-- A name that a macro makes ends with `#`: `` `(let [x# ~a] ..) ``. A plain `x` there could hide a name of the user, so Bloonk refuses it.
+- A name that a macro makes ends with `#`: `` `(let [x# ~a] ..) ``. A plain `x` there could hide a name of the user, so Bloonk refuses it, also in a pattern, a method and a `match`: write `{x# :x}`, and not `{:keys [x]}`. For a field of a `defrecord` with methods, write `~'x`.
 - With types, `if` takes only `true` and `false`. For a macro that must take each value, write `` `(let [x# :- Val ~a] (if x# ..)) ``.
 - For work with code: `list`, `first`, `second`, `rest`, `next`, `cons`, `concat`, `empty?`, `vec`, `symbol`, `name`, `seq?`, `vector?`, `map?`, `symbol?`, `keyword?`, `string?`. They work in all your code.
 - To refuse wrong code: `(throw (ex-info "what is wrong" {}))`. The user of the macro sees this text at their own line.
 - A macro can make functions, types and tests. To make more than one, give a `(do ..)`.
 - A macro can use the functions of its file. It cannot run another macro of its file, but the code that it makes can use all of them.
 - A macro cannot use the outside world, and must end in 10 seconds.
-- A macro works in other files too: `(t/unless ..)`, or `(unless ..)` after `:refer`. Its templates keep the names of their own file.
-- Bloonk builds the macros of a file as a small program in `~/.cache/bloonk/`, and builds it again only after a change.
+- A macro works in other files too: `(t/unless ..)`, or `(unless ..)` after `:refer`. Its templates keep the names of their own file. After `:refer`, a local can have the name of the macro, but a call of this local is refused.
+- Bloonk builds the macros of a file as a small program in `~/.cache/bloonk/`, and builds it again only after a change. Each program needs about 6 MB, and goes away some time after the folder of its file. You can also delete this folder when no Bloonk runs.
 
 ## Failures
 
@@ -764,7 +768,7 @@ A macro gets code as plain data, and gives new code. It runs while Bloonk compil
 - A `catch` for a failure that cannot happen is refused.
 - `(ex-message e)` of a type of your own needs `{:derive [Show]}`. Without it, the text is only the name of the type.
 - After `(catch Exception e ..)`, `(throw e)` gives an `ex-info` with the same text, and not the old type.
-- A stop of the program is not a failure: a typed number that is too big, or a broken `:pre`. Nothing can catch it.
+- A stop of the program is not a failure: a typed number that is too big, a typed number divided by zero, or a broken `:pre`. Nothing can catch it. But in the `try` itself, a `quot`, `rem` or `mod` of two `i64` gives a failure for zero.
 - `recur` cannot jump out of a `try`.
 - A place with a type checks plain data inside the `try`: with `(let [n :- i64 (try (f) (catch Exception _ 0))] ..)`, `n` is 0 when `f` gives a text.
 
@@ -795,7 +799,7 @@ The same code then works with files in the program, and with memory in a test.
 - The types and `:fails` are in the service: `(find [id :- i64] :- User {:fails [std.sys.IoError]})`. A layer has only the names.
 - A layer can have parameters: `(deflayer Folder [path :- str] :- Notes ..)`, and then `(provide [(Folder "notes")] ..)`.
 - A layer that uses other services says `{:needs [..]}`. `provide` takes more than one layer, and their order is not important.
-- `:let` has the values that live as long as the `provide`. `:defer [(close file)]` has the calls for its end.
+- `:let` has the values that live as long as the `provide`. `:defer [(close file)]` has the calls for its end. A call also runs when a later value of the `:let` fails, and the call for the last value runs first.
 - `(atom x)` is for a value that changes. It works only in the `:let` of a layer, with `@a`, `swap!` and `reset!`. It holds all plain data but functions. A change of a big value [copies only a small part](#transactions) of it. A task that reads `@a` does not wait for a `swap!`.
 - `main` gets the services of Blood by itself, such as files and the clock. For your own service, write `provide`, or `{:default SomeLayer}` at the end of the `defservice`.
 - A test gets nothing by itself. Blood has layers for tests: `std.sys.MemFs`, `std.sys.Clock.Fixed`, `std.sys.Env.Test`, `std.sys.Stdio.Null` and `std.sys.Stdio.Capture`.
@@ -823,9 +827,9 @@ Work that runs at the same time:
 - No task outlives its form, so nothing runs on in secret.
 - A function that starts tasks says `{:needs [std.tasks.Tasks]}`. `main` and tests get the threads by themselves.
 - Plain data goes into a task and comes out as a copy. So two tasks never change the same value. For a shared value, use a [ref](#transactions), or an atom in a layer.
-- A function that is a value cannot go into a task: `(pmap (fn [x] ..) xs)` is fine, but `(let [f (adder 1)] (pmap f xs))` fails. Write `(pmap (adder 1) xs)`.
+- A function that is a value cannot go into a task: `(pmap (fn [x] ..) xs)` is fine, but `(let [f (adder 1)] (pmap f xs))` fails. Write `(pmap (adder 1) xs)`. Each task makes its own function. So with `(pmap (adder (load)) xs)`, `load` can run again for each value: give it a name first, `(let [n (load)] (pmap (adder n) xs))`.
 - A layer that tasks use can have typed parameters and atoms, but no parameters of plain data.
-- Only `Thread/sleep` and waiting for files or the network can stop early. A pure calculation runs to its end.
+- Only `Thread/sleep` and waiting for files or the network can stop early. A pure calculation runs to its end. No `(catch Exception ..)` takes the failure that stops a task at `Thread/sleep` or at a channel, also when it is the layer of a service that waits, but `finally` runs. Only in a layer for a service of another file, whose function cannot fail with plain data, it does: so give a loop there an end of its own.
 - `(Thread/sleep 100)` works everywhere, not only in tasks.
 
 ## Channels
@@ -853,7 +857,7 @@ Tasks that send values to each other, as in `clojure.core.async`:
 ```
 
 - There are `chan`, `go`, `go-loop`, `thread`, `>!`, `<!`, `close!`, `timeout` and `alts!` with `:priority` and `:default`, and [more functions](#more-functions-for-channels). `>!!`, `<!!`, `alts!!` and `thread` do the same as `>!`, `<!`, `alts!` and `go`: all of them work in a `go` and outside of it.
-- **A `go` ends with its function, or with the `provide` around it.** At its end, the function waits for each task that does something for others: it prints, uses files or another service, or has a channel that comes from outside. All other tasks are stopped, because nobody can get their values. So a slow task does not hold up `(alts! [c (timeout 100)])`, and a `go` that makes numbers for ever is fine.
+- **A `go` ends with its function, or with the `provide` around it.** At its end, the function waits for each task that does something for others: it prints, uses files or another service, or has a channel or a [ref](#transactions) that comes from outside. The same is true for a task that puts values into a [channel whose steps](#a-channel-with-a-transducer) do this. All other tasks are stopped, because nobody can get their values. So a slow task does not hold up `(alts! [c (timeout 100)])`, and a `go` that makes numbers for ever is fine.
 - A function with a `go` says `{:needs [std.tasks.Tasks]}`. `main` and tests get the threads by themselves.
 - A channel goes into a function as `[c :- Chan]`. It cannot go into a map or a vector of plain data, and it cannot leave the function that made it. So make the channel first, and pass it on:
 
@@ -867,12 +871,12 @@ Tasks that send values to each other, as in `clojure.core.async`:
   (<! c))
 ```
 
-- **No program hangs in silence.** When all tasks wait for each other, each step that waits fails: `all tasks wait for each other, so the one at line 12 waits for ever`. This does not see a wait inside a `pmap`, a `pvalues` or a `race`.
+- **No program hangs in silence.** When all tasks wait for each other, each step that waits fails: `all tasks wait for each other, so the one at line 12 waits for ever`. This does not see a wait inside a `pmap`, a `pvalues` or a `race`, and it waits for a task that can still go on, such as one with a timer.
 - When a `go` fails, the step that takes its result gets the failure, or a step that waits for the task. If there is none, the function fails at its end. In Clojure, the failure is only printed.
 - A `go` that prints a tick for ever holds its function for ever. Give it a channel that ends it: `(alts! [stop (timeout 1000)])`.
-- A task stops only where it waits: at a channel, a timer or `Thread/sleep`. A pure calculation runs to its end.
+- A task stops only where it waits: at a channel, a timer or `Thread/sleep`. A pure calculation runs to its end. A `catch` in the task does not hold it, and `finally` runs.
 - The values go in as copies, and a function cannot be one of them. `nil` cannot either.
-- Each task that waits needs a thread. On most computers about 240 can wait at the same time, and a new `go` waits for a free place.
+- Each task that waits needs a thread, and so does each call of a function with a `go`. On most computers there are about 240 threads, and a new `go` waits for a free one. When none can come free, it fails: `` there are too many `go` that wait ``. Bloonk cannot see all tasks that hold a thread, so this can need 10 minutes or more.
 - Not here yet: `take!`, `mix`, `split`, `pipeline-async` and `promise-chan`.
 - In [WebAssembly](#webassembly), all tasks share one thread.
 - The rules for waiting are [proved in a model](verify/channels.bloonk), and so are the ones for [`mult` and `pub`](verify/mult.bloonk) and for [a channel with a transducer](verify/chan-flow.bloonk).
@@ -908,7 +912,7 @@ Each value goes through the steps on its way into the channel, as in `core.async
 (chan (a/dropping-buffer 10))                   ; full: the new value goes away
 (a/offer! c 1)                                  ; puts only when it need not wait: `true`, or `nil`
 (a/poll! c)                                     ; takes only when it need not wait: a value, or `nil`
-(a/put! c 1)                                    ; puts in a task of its own
+(a/put! c 1)                                    ; puts, and does not wait: `true`, or `false` for a closed channel
 
 (a/to-chan! [1 2 3])                            ; a channel with these values
 (a/onto-chan! c [1 2 3])                        ; puts them all, and closes `c`
@@ -928,13 +932,14 @@ Each value goes through the steps on its way into the channel, as in `core.async
 ```
 
 - `pipeline` takes a [transducer](#transducers). As in Clojure, each value goes through it alone, so `(take 2)` or `(distinct)` starts again for each one. `pipeline-blocking` does the same as `pipeline`.
-- A `mult` takes the next value when all taps have the last one, so a slow reader stops the others. In a `pub`, it stops only its own topic. A buffer helps: `(a/tap m (chan 10))`.
+- A `mult` takes the next value when all taps have the last one, so a slow reader stops the others. In a `pub`, it stops only its own topic. A buffer helps: `(a/tap m (chan 10))`. As in `core.async`, a value on its way to a tap still waits after `close!`. So first `untap` the channel and read what is left, and then close it.
 - With no tap for a value, it goes away. At the end of `c`, all taps close. `(a/tap m x false)` keeps `x` open.
 - A `mult` and a `pub` have the type `Chan`, so they go into a function as `[m :- Chan]`. The second value of `pub` is code that runs in its task, such as `:kind` or `(fn [x] ..)`.
+- When a call makes the function of a `pipeline` or a `pub`, as in `(map (adder (load)))`, each of its tasks makes it once.
 - `merge` needs its channels in `[ ]`.
 - `pipe`, `onto-chan!` and `pipeline` close their last channel at the end. With `false` as the last argument, they do not.
-- All of them start tasks, so they end with their function too, and it says `{:needs [std.tasks.Tasks]}`. `offer!` and `poll!` start none.
-- `put!` takes no function that runs after it.
+- All of them start tasks, so they end with their function too, and it says `{:needs [std.tasks.Tasks]}`. `offer!`, `poll!` and `put!` start none.
+- The value of a `put!` keeps its place in the channel, also when the function that put it ends. `put!` takes no function that runs after it.
 
 The full example is `examples/channels.bloonk`.
 
@@ -959,8 +964,10 @@ Values that change together, as in Clojure:
 - There are `ref`, `dosync`, `alter`, `ref-set`, `@r` and `ensure`. `commute` does the same as `alter`.
 - **All or nothing.** After a failure, each ref has its old value again. A `dosync` in another one is a part of it.
 - **A body runs once.** Clojure can run it again, so there it must not print. In Bloonk it can.
-- One transaction runs at a time, and the others wait. A task that only reads does not wait: it gets the values from before the transaction. So keep a `dosync` short. It cannot start tasks, sleep or use channels.
-- A ref ends with the function that made it. So make it first, and pass it on as `[r :- Ref]`. It cannot go into a map or into a function value. In `pmap` and `go` it works.
+- One transaction runs at a time, and the others wait. A task that only reads does not wait: it gets the values from before the transaction. So keep a `dosync` short. It cannot start tasks, sleep or use channels: Bloonk refuses this, or the `dosync` fails. But in a layer, Bloonk sees no sleep, and sees a task or a channel only when the function there has a ref. A `dosync` that waits for one can wait for ever.
+- To read two refs that must fit together, read them in one `dosync`: `(dosync (+ @a @b))`. A transaction can end between two reads outside of it.
+- A ref ends with the function that made it. So make it first, and pass it on as `[r :- Ref]`. It cannot go into a map or into a function value. In `pmap` and `go` it works. A layer with a `Ref` parameter cannot have a function that takes another ref. When its caller has other refs and cannot see this one, a `dosync` in the layer is a transaction of its own: a failure of the `dosync` around the call does not undo it.
+- Each ref of a function makes its transactions a little slower. So in a long loop, call a function that makes the ref.
 - Like an atom, a ref holds all plain data but functions.
 
 **Refs share their parts.** The old and the new value of a ref have most of their parts in common, so a change of a big map copies only a small part of it.
@@ -971,6 +978,7 @@ Values that change together, as in Clojure:
 - A function from `partial` or `comp` gets a copy of the whole value.
 - `(get @r k)`, `(:k @r)`, `(get-in @r [k l])`, `(contains? @r k)` and `(count @r)` copy nothing else. `@r` alone is a copy of the whole value.
 - An atom shares its parts in the same way, with `swap!` in the place of `alter`.
+- A loop inside of one function for `alter` or `swap!` keeps each of its steps in memory until the function ends, about 2 KB for one `assoc`. Many `alter` in one `dosync` do not.
 - A map in a ref or an atom with more than 8 entries does not keep the order of its keys.
 
 The rules are [proved in a model](verify/refs.bloonk). The full example is `examples/refs.bloonk`.
@@ -989,16 +997,18 @@ The rules are [proved in a model](verify/refs.bloonk). The full example is `exam
 (run-agent "(perform :write \"src/a.txt\" (str (perform :read \"src/a.txt\") \"!\"))")
 ```
 
-- `(perform :read "a")` is an effect: a question with a name and values. The clause with this name is the answer. It is code of your program, so it can use services, files and locals, and a value can have a type: `(:read [path :- str] ..)`.
+- `(perform :read "a")` is an effect: a question with a name and values. The clause with this name is the answer. It is code of your program, so it can use services, files and locals, and a value can have a type: `(:read [path :- str] ..)`. A lazy sequence in an answer becomes a list, and one with no end, such as `(range)`, is a failure.
 - `sandbox` gives the value of the last form of the code.
 - **An effect with no clause is refused before the first step.** So the clauses are the full list of what the code can do.
 - A failure in a clause goes to the code, at the place of its `perform`. So `(throw (ex-info "no" {}))` is how you say no, and the code can catch it.
-- A failure of the code, a mistake in its text and the end of its steps are failures of the `sandbox`. Catch them with `(catch Exception e ..)`.
-- `println` in the code is the effect `:println` with one text. Without a clause for it, the code cannot print.
+- A failure of the code, a mistake in its text and the end of its steps are failures of the `sandbox`. Catch them with `(catch Exception e ..)`. When the code gives `ex-info` data with a lazy sequence of more than 1,000 items in it, the data becomes a text.
+- `println` in the code is the effect `:println` with one text. Without a clause for it, the code cannot print. The code cannot use this name for something else.
 - For a dry run, change the layer and not the code: with `(provide [DryRun] (run-agent code))`, all writes go to an atom, and no file changes. `examples/agent.bloonk` shows it.
-- The rules are in your program, and the code cannot see or change them. When the code gives new code, run that in a `sandbox` too.
+- The rules are in your program, and the code cannot see or change them. When the code gives new code, run that in a `sandbox` too. A function that comes from another sandbox does not run: this is a failure that the code can catch.
 
-**Limits.** The code has at most `:steps` steps. Without this option it has 10,000,000, which is less than a second. Each part of a value that a step makes or copies counts as a step. All data of the code at the same time can have 500,000 parts, which is about 300 MB. The code cannot catch the end of its steps or of its memory. The text can have 100,000 characters, and many facts of `derive` next to many methods are refused: 400 facts can have about 90 functions from `defmulti`. In a `deftest`, use a small number of steps, because Blood runs tests more slowly.
+**Limits.** The code has at most `:steps` steps. Without this option it has 10,000,000, which is less than a second. Each part of a value that a step makes or copies counts as a step. All data of the code at the same time can have 500,000 parts, which is about 300 MB of numbers, and less than 1 GB when it is many small maps. The code cannot catch the end of its steps or of its memory. The text can have 100,000 characters and 2,000 definitions, and each method, each protocol of a record and each part of a `reify` is one of them. Many facts of `derive` next to many methods are refused: 400 facts can have about 90 functions from `defmulti`. So are many `prefer-method` next to many methods. Code that needs too much work before its first step is refused too, for example with very many names or with macros in macros. In a `deftest`, use a small number of steps, because Blood runs tests more slowly.
+
+**The steps do not count the work of your clauses.** When a clause runs new code in a `sandbox`, each `perform` of it can cost up to some seconds: Bloonk reads and checks the whole text before the first step, and then the text has `:steps` of its own. So say no to long texts, and count how many times the code asked, for example in the atom of a layer.
 
 **The code is plain data only,** as on the [website](https://esshka.github.io/bloonk/#repl): `defn`, `defmulti`, records, protocols and `reify`, `let`, `loop`, `fn`, `try`, the macros of Clojure, patterns, and the [libraries of Clojure](#other-libraries-of-clojure) but `clojure.core.async` and the tests of `clojure.test`. `pprint` there is the effect `:println`. It has no types, no `def`, no `defmacro`, no channels and no Blood code.
 
@@ -1036,9 +1046,9 @@ In a sandbox and on the website, the code can answer effects itself:
 ```
 
 - `(defer ..)` runs at the end of the body that it is in, also after a failure. The last `defer` runs first.
-- `(errdefer ..)` runs only after a failure. A failure of its own is dropped, because the first one counts.
+- `(errdefer ..)` runs only after a failure. A failure of its own is dropped, because the first one counts. The same is true for a `defer` after a failure. A `finally` is different: there the last failure counts, as in Clojure.
 - A stop of the program, such as a number that is too big, runs neither of them.
-- Blood 0.0.28 refuses a loop over a new list inside a `defer`, such as `(defer (println (map f (conj xs 1))))`. Put the loop in a function, and call it.
+- Blood refuses a loop over a new list with a type inside a `defer`, such as `(defer (println (map f (conj xs 1))))` with `[xs :- (Vec i64)]`. Put the loop in a function, and call it.
 
 ## Proofs
 
@@ -1064,6 +1074,9 @@ First add Blood's `verify` package to your own package: `blood pkg add verify`.
 
 - `bloonk test` says `Proved for all 3 states`, or shows each step to the bad state.
 - Bloonk also checks a **broken twin** for each switch: the model with this switch set to `false`. A twin must break a rule, and each `never` must be broken by a twin. If not, your model does not test what you think, and Bloonk refuses it.
+- A model that cannot leave its start fails, because it tests nothing.
+- The state cannot have floats or plain data: `0.0` and `-0.0` are equal, and so are `(1 2)` and `[1 2]`, but code can see the difference. Use whole numbers and a `defstruct`.
+- A `never` and a property have one test. Write `(or a b)` or `(and a b)` for more.
 - `Proved` is about the **model**, not about other code. Use the same functions in the model and in your program.
 - A property is not a proof. Bloonk says so in its output.
 - A model with more than 100,000 states is not proved. Make it smaller, or set `{:max-states 1000000}`.
@@ -1114,14 +1127,14 @@ pub fn fib(n: u64) -> u64 { fib_code(n) }
 
 - From the code on `adults`, Blood makes the function `adults_code` with the same parameters and result. Call it in the body. Blood checks it like all other code, and `blood show --expanded shop.adults_code` shows it.
 - The code starts at the first line with a `(`. The lines before it are normal text.
-- The types come from the Blood function: numbers, `str`, `bool`, `Vec`, `Map`, `Option`, your structs and enums, and `bloonk.data.Val` for plain data. A struct that becomes plain data needs `@derive(bloonk.data.Data)`.
+- The types come from the Blood function: numbers, `str`, `bool`, `Vec`, `Map`, `Option`, a slice such as `[i64]`, your structs and enums, and `bloonk.data.Val` for plain data. A struct that becomes plain data needs `@derive(bloonk.data.Data)`.
 - Work on plain data can fail. Then `adults_code` fails with `bloonk.data.Bad`, so write `?` after it, and `fails` in the row of the function.
-- All functions and macros of Clojure from this guide work, and the libraries of Clojure have the short names `str`, `set`, `walk`, `data`, `edn`, `math` and `pp`. A `first_name` of Blood is `first-name` or `first_name` in the code. `(defn half [x] ..)` before the last form is a function for this code only.
+- All functions and macros of Clojure from this guide work, and the libraries of Clojure have the short names `str`, `set`, `walk`, `data`, `edn`, `math` and `pp`. A `first_name` of Blood is `first-name` or `first_name` in the code. `(defn half [x] ..)` before the last form is a function for this code only, and it cannot have `:pre` or `:post`.
 
 **Calls of Blood code.** The code can call its own function, and each service in the `needs` of the function: `(Prices/with-tax cents)`. To call your own functions, list them once in a trait of your own, and use it in place of `bloonk.Code`:
 
 ```rust
-@deriver(bloonk.derive_code, uses: [shop.half, shop.price_of], outputs: ["fn {T}_code", "fn {T}_parts"])
+@deriver(bloonk.derive_code, uses: [shop.half, shop.price_of, shop.Unknown], outputs: ["fn {T}_code", "fn {T}_parts"])
 pub trait Code {}
 
 /// (let [cents :- i64 (? (price-of name))] (half cents))
@@ -1129,11 +1142,15 @@ pub trait Code {}
 pub fn half_price(name: str) -> i64 fails { Unknown } { half_price_code(name)? }
 ```
 
-Here only Blood knows the types of these functions. So the result of such a call is plain data, or it has the type that you write with `:-`. A call that can fail needs `(? ..)`.
+Here only Blood knows the types of these functions, so you help with three things:
+
+- The result of such a call is plain data, or it has the type that you write with `:-`. A call that can fail needs `(? ..)`.
+- A parameter of the type `bloonk.data.Val` needs plain data: `(let [v :- Val n] (f v))`. A parameter goes into the call as a copy, and so does a local that you use again: this takes time for a long `Vec`.
+- In `uses`, write the failure types of a function or a service after it, as `shop.Unknown` above. `(catch Unknown {:keys [name]} ..)` needs this, and so does `(ex-message e)` for a function with two or more kinds of failure. For `(ex-message e)`, each of these types must have `Show`.
 
 **What works only in a `.bloonk` file:** tasks, channels, atoms, refs, layers, tests, `defmulti`, the facts of `derive`, `::a`, records, protocols and `reify`, your own types and your own macros. A [hierarchy of your own](#tags-that-are-a-kind-of-other-tags) works. A function with type parameters or a `mut` parameter cannot have such code.
 
-**Limits of Blood's build:** the code of one function can have about 60 full lines, and about 15 brackets inside of each other. If there are more, give a part a name with `let`, or make two functions.
+**Limits of Blood's build:** the code of one function can have about 60 simple lines, or about 30 lines that are full of calls. After that, Blood says `step_budget_exceeded`. There can be about 15 brackets inside of each other. Some macros make brackets that you do not see: a `cond` or a `condp` with more than 10 tests, a `some->` with more than 4 steps, a `for` with a `:when` after each list, and many `when` inside of each other can be too much. Then give a part a name with `let`, or make two functions.
 
 A package can have both kinds of files. Then the `bloonk` command uses the code of the package `bloonk` too, so plain data is the same type in both. Channels and `Thread/sleep` do not work in `.bloonk` files of such a package.
 
@@ -1141,26 +1158,33 @@ The full example is [`test/inside/shop.blood`](test/inside/shop.blood).
 
 ## Different from Clojure
 
-- With types, `/` is only for floats, `quot` only for whole numbers, and `mod` only for `i64`. Blood refuses the other use.
+- With types, `/` is only for floats, and `mod` of whole numbers only for `i64`. Blood refuses the other use. `mod` and `quot` of a number with a point give plain data.
 - There are no ratios. `(/ 7 4)` on plain data is a failure, and `(/ 8 4)` is `2`.
 - With types, `and`, `or` and tests in `if` take only `true` and `false`.
 - Very big and very small floats print as `1e21`, not `1.0E21`.
-- A typed whole number that is too big stops the program. In plain data it is a failure.
+- A typed whole number that is too big stops the program, and so does its division by zero outside of a `try`. In plain data both are failures.
+- With types, `+ - * / < >` and `reduce` do not mix whole numbers and numbers with a point: Blood refuses `(* 2 1.5)` and `(reduce + 0 [1.5])`. A literal, `count` and a local with a number have a type, also when you write none. Write `(* 2.0 1.5)`, or `(double n)` for a whole number `n`.
+- When the function for `sort` gives a number with a point, `-0.3` is below zero. Clojure takes only the whole part of it.
+- A `fn` cannot have `:pre` or `:post`. In a `case`, a list inside of the `( )` cannot be a value.
 - `map` and `filter` on a vector or a list work at once, and give a vector. So `conj` puts a new item at the end. They are lazy only on a [lazy sequence](#lazy-sequences), which does not keep its items.
 - `(dissoc record :key)` always gives a plain map. In Clojure, that is so only for the fields of the `defrecord`.
 - `` ` `` gives a namespace only to the names that its file defines. Another `` ` `` inside it needs a `~` between the two.
 - Two function values, or two values of a `reify`, are equal when they come from the same place in the code and hold equal values.
 - `derive` and `underive` with two tags work only at the top level of a file, and only with keywords and symbols. See [Tags](#tags-that-are-a-kind-of-other-tags).
 - `(get xs 0)` gives an `Option`. `(get xs 0 default)` gives the value.
-- `assoc` on a vector fails with `std.NotFound` if the place is not there.
+- `assoc` on a vector with a type fails with `std.NotFound` if the place is after the end. As in Clojure, the first place after the last item is right.
 - `(list? (rest xs))` is true, also for a vector `xs`: a part of a collection is a list here, and a sequence in Clojure.
 - EDN has no characters, tags or big numbers here.
-- `a-b` and `a_b` cannot be used together: they have the same name in Blood.
+- `a-b` and `a_b` cannot be used together: they have the same name in Blood. As data, a field of your `defstruct` has the key that you wrote, so `user_id` is `:user_id`. A field `user_id` of a struct in a `.blood` file is `:user-id`.
+- `keys` and `vals` of plain data are `nil` for an empty map, as in Clojure. For a map with types, or in a place for a `Vec`, they are an empty vector.
+- `(abs -9223372036854775808)` is a failure. Clojure gives the same number back, which is below zero.
 
 ## Limits
 
 - An empty `[]` or `{}`, or `Option/None`, is plain data when nothing around it tells its type. Write `(let [xs :- (Vec i64) []] ..)` for a typed one.
 - A changed copy of a big collection is a full copy, but not in a [ref](#transactions). Clojure always shares the old parts.
+- `rest` and `next` copy the items that stay, so a `loop` with `(recur (rest xs) ..)` is slow for more than some thousand items. Use `reduce`, `doseq`, or a number for the place with `nth`.
+- Plain data can be 2,000 levels deep in an atom, a ref, a channel, `compare` and `sort`, and 500 in the text for the EDN reader. Deeper data is a failure there. `=` and a key of a map have no such limit: there, 3,000 levels can stop the program. In `clojure.walk` and `clojure.data/diff`, this can happen with more than 500 levels.
 - The text for wrong data does not say which line of your code asked for it.
 - A function of a service cannot have `& more`, contracts or type parameters.
 - A stop at run time in `bloonk run` shows the line of the `.blood` file.

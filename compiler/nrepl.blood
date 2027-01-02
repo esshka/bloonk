@@ -26,8 +26,7 @@ priv struct Turn { to: To, is_stopped: bool }
 
 /// What the tasks share.
 priv struct Desk {
-    /// The open connections.
-    clients: Map<u64, i32>
+    clients: Vec<Client>
     /// The namespace of each session.
     sessions: Map<str, str>
     turns: Vec<Turn>
@@ -68,21 +67,28 @@ priv enum Over {
 /// `live` is the file of `bloonk dev`, or empty.
 priv fn nrepl(live: str) -> u8
     needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
-    fails { std.sys.IoError }
+    fails { NoPackage, std.sys.IoError }
 {
     let watcher = std.sys.Signals.open([.Int, .Term, .Hup])?
     defer { let _ = try std.sys.Signals.close(move watcher) }
+    // Editors look for this file, and for the line below. `bloonk eval` looks in the package of its file.
+    let home: str = if live.is_empty() { "." } else { package_root(std.path.parent(std.path.resolve(live)?) ?? "/")? }
+    if !live.is_empty() && !std.sys.Fs.exists(std.path.join(home, "package.blood"))? { fail NoPackage {} }
+    let port_path = std.path.join(home, ".nrepl-port")
+    if read_port(port_path) is .Some(old) && is_server(old) {
+        std.sys.Stdio.eprintln("bloonk: a server runs here already, on port ${old}: use that one, or stop it first")
+        return 1
+    }
     // Only programs on this computer can connect.
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     let port = "${std.sys.Net.local_port(listener)?}"
-    // Editors look for this file, and for this line.
-    std.sys.Fs.write_atomic(".nrepl-port", port)?
-    defer { if (try std.sys.Fs.read_text(".nrepl-port")).ok() is .Some(p) && p == port { remove_quiet(".nrepl-port") } }
+    std.sys.Fs.write_atomic(port_path, port)?
+    defer { if (try std.sys.Fs.read_text(port_path)).ok() is .Some(p) && p == port { remove_quiet(port_path) } }
     std.sys.Stdio.write_out("nREPL server started on port ${port} on host localhost - nrepl://localhost:${port}\n")?
-    let root = package_root(if live.is_empty() { std.path.resolve(".")? } else { std.path.parent(std.path.resolve(live)?) ?? "/" })?
+    let root = if live.is_empty() { package_root(std.path.resolve(".")?)? } else { home }
     let index = std.sync.Mutex.new(new_index(root, find_blood()?))
-    let desk = std.sync.Mutex.new(Desk { clients: Map.new(), sessions: Map.new(), turns: [], count: 0, tests: Map.new(), is_testing: false })
+    let desk = std.sync.Mutex.new(Desk { clients: [], sessions: Map.new(), turns: [], count: 0, tests: Map.new(), is_testing: false })
     let bell: std.sync.Channel<()> = std.sync.Channel.unbounded()
     let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
     scope {
@@ -90,12 +96,14 @@ priv fn nrepl(live: str) -> u8
         let door = fork { accept_all(desk, index, bell, jobs, listener) }
         let learner = fork { ask_early(index, bell) }
         let eye = fork { watch(desk, jobs, live) }
+        let post = fork { send_waiting(desk) }
         let _: Option<Option<std.sys.Signal>> = try std.sys.Signals.wait(watcher, .None)
         std.tasks.scope_token().cancel()
         std.tasks.Task.join_ok(move runner)
         std.tasks.Task.join_ok(move door)
         std.tasks.Task.join_ok(move learner)
         std.tasks.Task.join_ok(move eye)
+        std.tasks.Task.join_ok(move post)
     }
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move bell)
@@ -108,7 +116,8 @@ priv fn nrepl(live: str) -> u8
 /// compiled before the next line comes. After a change, it also runs the tests that need the new code.
 priv fn watch(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, file: str) needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     if file.is_empty() { return }
-    let to = To { client: WATCHER, session: "", id: .Int(0) }
+    // A message with no session has an empty one, and must not stop this line.
+    let to = To { client: WATCHER, session: "watch", id: .Int(0) }
     let _: Option<()> = try {
         let root = package_root(std.path.parent(std.path.resolve(file)?) ?? "/")?
         // The tests of the code from before the start wait until somebody asks.
@@ -159,6 +168,8 @@ priv fn keep_tests(desk: std.sync.Mutex<Desk>, path: str, t: Tested) needs { std
 priv fn tell_tests(desk: std.sync.Mutex<Desk>, to: To) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
     let news: Vec<(str, Tested)> = []
     desk.with { mut d => {
+        // After a time limit, nobody hears this answer, so the next one has the news.
+        if !d.clients.any({ c => c.id == to.client && c.is_open }) { return }
         for path in std.Map.keys(d.tests) {
             let .Some(t) = d.tests.lookup(path) else { continue }
             if t.is_told { continue }
@@ -195,7 +206,7 @@ priv fn stamp(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: u64 = 1
     for path in both(files, blood) {
         let s = std.sys.Fs.stat(path)?
-        out = std.hash.xxh64(std.bytes.of_str("${path} ${s.len} ${s.modified.ns}"), out)
+        out = std.hash.xxh64(std.bytes.of_str("${path} ${s.len} ${s.modified.ns} ${s.changed.ns} ${s.inode}"), out)
     }
     out
 }
@@ -205,66 +216,6 @@ priv fn wait_in_line(desk: std.sync.Mutex<Desk>, jobs: std.sync.Channel<Job>, jo
     desk.with { mut d => {
         d.turns.push(Turn { to: job.to.clone(), is_stopped: false })
         let _ = jobs.send(job.clone())
-    } }
-}
-
-/// Gives each editor a task of its own.
-priv fn accept_all(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>, jobs: std.sync.Channel<Job>, listener: std.os.Fd)
-    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
-{
-    scope {
-        let editors = std.Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        loop {
-            let .Some(client) = (try std.sys.Net.accept(listener)).ok() else { break }
-            let raw = std.os.into_raw(move client)
-            editors.push_linear(fork { serve_client(desk, index, bell, jobs, raw) })
-            continue
-        }
-        editors.drain_with { move t => std.tasks.Task.join_ok(move t) }
-    }
-}
-
-/// Reads the messages of one editor until it goes away.
-priv fn serve_client(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, bell: std.sync.Channel<()>, jobs: std.sync.Channel<Job>, raw: i32) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
-    let fd = std.os.from_raw(raw)
-    let client = desk.with { mut d => {
-        d.count += 1
-        d.clients.insert(d.count, raw)
-        d.count
-    } }
-    let bytes = std.bytes.Bytes.new()
-    // What is no message ends the connection.
-    let _: Option<()> = try {
-        while std.sys.Net.recv_upto(fd, mut bytes, 65536)? > 0 {
-            while take_message(mut bytes)? is .Some(m) { receive(desk, index, bell, jobs, client, m) }
-        }
-    }
-    desk.with { mut d => {
-        let _ = d.clients.remove(client)
-        // Nobody else can stop these lines.
-        for i in 0..d.turns.len() { if d.turns[i].to.client == client { d.turns[i].is_stopped = true } }
-    } }
-    std.sys.Net.close_quiet(move fd)
-}
-
-// ponytail: one lock for all editors, so an editor that never reads stops the others. A lock for each connection solves that.
-priv fn reply(desk: std.sync.Mutex<Desk>, to: To, entries: Vec<Entry>) needs { std.os.Libc, std.sys.Net, std.sys.Stdio } {
-    if to.client == WATCHER {
-        for e in entries { if (e.key == "err" || e.key == "out") && e.value is .Text(text) { let _ = try std.sys.Stdio.write_out(text) } }
-        return
-    }
-    let all = entries.clone()
-    all.push(Entry { key: "id", value: to.id.clone() })
-    if !to.session.is_empty() { all.push(entry("session", to.session)) }
-    let out = std.bytes.Bytes.new()
-    write_ben(mut out, .Dict(move all))
-    desk.with { d => {
-        if d.clients.lookup(to.client) is .Some(raw) {
-            let fd = std.os.from_raw(raw)
-            // When the editor is gone, its own task ends the connection.
-            let _ = try std.sys.Net.send(fd, out.view_of())
-            let _ = std.os.into_raw(move fd)
-        }
     } }
 }
 
@@ -380,12 +331,24 @@ priv fn run_jobs(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, jobs:
         reply(desk, job.to, [status(if was_stopped { ["done", "interrupted"] } else { ["done"] })])
         continue
     }
-    for r in move all { std.sys.IoChild.abort(move r.child) }
+    // All of them end at the same time.
+    for i in 0..all.len() { std.sys.IoChild.close_stdin(mut all[i].child) }
+    for r in move all { end_repl(move r) }
+}
+
+/// The REPL has the time to remove the values of its session.
+priv fn end_repl(move r: Running) needs { std.sys.Process } {
+    std.sys.IoChild.close_stdin(mut r.child)
+    // Only a `defer` can wait when the server ends.
+    defer {
+        let _ = try std.sys.IoChild.wait_within(mut r.child, 1_000_000_000)
+        std.sys.IoChild.abort(move r.child)
+    }
 }
 
 /// Runs one line in the REPL of its file. True when it went well.
 priv fn run_job(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, mut all: Vec<Running>, job: Job, is_live: bool) -> bool
-    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
 {
     let ns = if job.ns.is_empty() { desk.with { d => d.sessions.lookup(job.to.session) ?? "user" } } else { job.ns.clone() }
     // Editors send these when they connect, and before a `doc`. A REPL has the words of `clojure.repl` already.
@@ -396,6 +359,10 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, mut al
     try {
         let (named, is_only_name) = named_ns(job.code)
         let is_file = job.file.ends_with(".bloonk") && !job.file.contains("\n") && std.sys.Fs.exists(job.file)?
+        if job.to.client == WATCHER && !is_file {
+            reply(desk, job.to, [entry("err", "bloonk: `${job.file}` is not there any more\n")])
+            return false
+        }
         if job.is_load && !is_file {
             reply(desk, job.to, [entry("err", "bloonk: `${job.file}` is not a `.bloonk` file on this computer\n")])
             return false
@@ -420,7 +387,7 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, mut al
             // The editor can have changes that are not saved yet.
             let disk = disk_text(path)?
             all.push(start_repl(path, shown, if job.is_load { job.code } else { disk }, disk)?)
-            if !(hear(desk, mut all[i], job, false) is .Again) {
+            if !(hear(desk, mut all[i], job, false, true) is .Again) {
                 drop_repl(mut all, i) ?? ()
                 return false
             }
@@ -471,7 +438,7 @@ priv fn run_job(desk: std.sync.Mutex<Desk>, index: std.sync.Mutex<Index>, mut al
 priv fn disk_text(path: str) -> str needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } { if path.is_empty() { "" } else { std.sys.Fs.read_text(path)? } }
 
 /// Gives the REPL a new text of its file. After a mistake, the REPL keeps the code from before.
-priv fn load(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, text: str, place: str) -> Over needs { std.os.Libc, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+priv fn load(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, text: str, place: str) -> Over needs { std.os.Libc, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let over = send(desk, mut r, job, "load", text, place, !job.is_load)
     r.is_broken = !(over is .Done(true))
     if !r.is_broken { r.ns = ns_in(text) }
@@ -480,15 +447,14 @@ priv fn load(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, text: str, pl
 
 /// Sends `code` to a REPL that waits, and its answers to the editor.
 priv fn send(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, verb: str, code: str, place: str, is_quiet: bool) -> Over
-    needs { std.os.Libc, std.sys.Net, std.sys.Process, std.sys.Stdio }
+    needs { std.os.Libc, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
 {
     let request = "${verb} ${code.len()} ${place}\n${code}"
-    match (try std.sys.IoChild.write_all(mut r.child, std.bytes.of_str(request))) { .Ok(_) => hear(desk, mut r, job, is_quiet), .Err(_) => .Gone }
+    match (try std.sys.IoChild.write_all(mut r.child, std.bytes.of_str(request))) { .Ok(_) => hear(desk, mut r, job, is_quiet, false), .Err(_) => .Gone }
 }
 
 priv fn drop_repl(mut all: Vec<Running>, i: u64) needs { std.sys.Process } fails { std.NotFound } {
-    let r = all.remove(i)?
-    std.sys.IoChild.abort(move r.child)
+    end_repl(all.remove(i)?)
 }
 
 /// The name in `(ns name ..)` or `(in-ns 'name)` at the start of `code`, or empty, and if there is only an `in-ns`.
@@ -540,9 +506,17 @@ priv fn start_repl(path: str, shown: str, text: str, disk: str) -> Running needs
 }
 
 /// Sends all that the REPL says to the editor, until the line is over. With `is_quiet`, it leaves out the values.
-priv fn hear(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, is_quiet: bool) -> Over needs { std.os.Libc, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+/// Before `has_line`, the line is still in the pipe: a program that died between two lines is ready again, and then it runs this line.
+priv fn hear(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, is_quiet: bool, has_line: bool) -> Over needs { std.os.Libc, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let errors = std.bytes.Bytes.new()
+    let has_line = has_line
     loop (round: u64 = 0) {
+        // A stopped line has to end, also when the editor does not read.
+        let has_room = count_waiting(desk, job.to.client) < MOST_WAITING || is_stopped(desk)
+        if !has_room {
+            if (try std.tasks.sleep(std.time.millis(10))) is .Err(_) { break .Gone }
+            continue(round + 1)
+        }
         let is_open = try { std.sys.IoChild.read_stdout_within(mut r.child, mut r.bytes, 10_000_000)? > 0 } catch {
             std.sys.IoError { kind: .TimedOut, .. } => true,
             _ => false,
@@ -559,17 +533,18 @@ priv fn hear(desk: std.sync.Mutex<Desk>, mut r: Running, job: Job, is_quiet: boo
             match s {
                 .Out(text) => reply(desk, job.to, [entry("out", text)]),
                 .Value(text) => { if !is_quiet { reply(desk, job.to, [entry("value", text), entry("ns", r.ns)]) } },
+                .Started => has_line = true,
                 .Done(is_ok) => over = .Some(.Done(is_ok)),
                 .Ready(pid) => {
                     r.pid = pid
-                    over = .Some(.Again)
+                    if has_line { over = .Some(.Again) }
                 },
             }
         }
         if over is .Some(o) { break o }
         if !is_open { break .Gone }
         // The program can start between two signals, so one is not enough.
-        if round % 5 == 0 && r.pid > 0 && is_stopped(desk) { let _ = try std.sys.Process.kill(r.pid, 2) }
+        if round % 5 == 0 && r.pid > 0 && has_line && is_stopped(desk) { let _ = try std.sys.Process.kill(r.pid, 2) }
         continue(round + 1)
     }
 }

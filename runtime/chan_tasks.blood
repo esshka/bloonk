@@ -1,0 +1,239 @@
+/// The functions with channels, and their `go`: how they start, how they end, and what happens when all threads are in use.
+///
+/// Each task that waits holds a thread, and so does the starter of each function with a `go`.
+namespace bloonk.data
+
+/// The start of a function with channels and no `go`.
+pub fn enter(hub: std.sync.Mutex<Hub>) -> u64 { hub.with { h => add_frame(mut h, std.tasks.job_id(), false) } }
+
+/// The start of a function with a `go`. It waits until there is a thread for the starter and one for a task. So each function
+/// that began can go on, and gives its threads back. When there are none, the first `go` fails and not this step, because the
+/// function can have a linear value now.
+pub fn enter_tasks(hub: std.sync.Mutex<Hub>) -> u64 needs { std.tasks.Tasks } {
+    let most = std.tasks.Tasks.carrier_limit()
+    loop {
+        let me: Option<u64> = hub.with { h => if most < FEWEST || threads(h) < most { .Some(add_frame(mut h, std.tasks.job_id(), true)) } else { .None } }
+        if me is .Some(id) { return id }
+        if (try wait_for_thread(hub, 0, most - 1, most)) is .Err(e) {
+            return hub.with { h =>
+                let me = add_frame(mut h, std.tasks.job_id(), true)
+                h.frames.insert(me, Frame { job: std.tasks.job_id(), is_over: false, has_go: true, lost: [], refused: .Some(e.clone()) })
+                me
+            }
+        }
+    }
+}
+
+priv fn add_frame(mut h: Hub, job: u64, has_go: bool) -> u64 {
+    let me = next(mut h)
+    h.frames.insert(me, Frame { job, is_over: false, has_go, lost: [], keeps: has_go })
+    me
+}
+
+/// The end of a function with a `go`. It waits for the tasks that have work for somebody outside. All others end when they
+/// wait the next time, because nobody can get their values. `places` tells the starter where a `go` starts.
+pub fn leave(hub: std.sync.Mutex<Hub>, me: u64, places: std.sync.Channel<u64>, all: std.tasks.CancelToken, move starter: std.tasks.Task<(), std.tasks.NoError>) needs { std.tasks.Tasks } {
+    std.sync.Channel.close(places)
+    let _ = try wait(hub, [.Join(me)], "")
+    all.cancel()
+    std.tasks.Task.join_ok(move starter)
+    forget(hub, me)
+}
+
+/// The end of the starter. A task that was stopped before it could run does not count any more.
+pub fn no_more(hub: std.sync.Mutex<Hub>, me: u64) {
+    hub.with { h =>
+        for id in h.tasks.keys() { if h.tasks.lookup(id) is .Some(t) && t.frame == me { let _ = h.tasks.shift_remove(id) } }
+        if h.frames.lookup(me) is .Some(f) { h.frames.insert(me, Frame { is_over: true, ..f }) }
+        end_join(mut h, me)
+        settle(mut h, me)
+    }
+}
+
+priv fn end_join(mut h: Hub, frame: u64) {
+    let is_done = !has_work(h, frame)
+    let is_empty = !h.tasks.values().any({ t => t.frame == frame })
+    if find_wait(h, { op => op is .Join(f) && f == frame && is_done || op is .Gone(f) && f == frame && is_empty }) is .Some((i, k)) { answer(mut h, i, .Done(k, .None)) }
+}
+
+/// The end of a function with channels and no `go`.
+pub fn forget(hub: std.sync.Mutex<Hub>, me: u64) { hub.with { h => drop_frame(mut h, me) } }
+
+priv fn drop_frame(mut h: Hub, me: u64) {
+    // Its channels have numbers after its own, so a short function need not look at all channels.
+    let ids: Vec<u64> = if h.made - me < h.cells.len() { [id for id in me..h.made + 1] } else { h.cells.keys() }
+    for id in ids {
+        if (h.cells.lookup(id) ?? continue).frame != me { continue }
+        let _ = h.cells.remove(id)
+        let _ = h.mults.remove(id)
+        // A `mult` from outside can still have a value for this channel.
+        loop {
+            let .Some((i, k)) = find_wait(h, { op => op is .Put(x, _) && x == id }) else { break }
+            answer(mut h, i, .Done(k, .Some(.Bool(false))))
+        }
+        if chosen_wait(h, id) is .Some((i, k)) { answer(mut h, i, .Done(k, .Some(.Bool(false)))) }
+        wake_after(mut h, id)
+    }
+    // `check` still needs the failures.
+    if h.frames.shift_remove(me) is .Some(f) && !f.lost.is_empty() { h.frames.insert(me, Frame { has_go: false, ..f }) }
+    give_threads(mut h)
+}
+
+/// The first failure of a `go` that nobody got is a failure of its function.
+pub fn check(hub: std.sync.Mutex<Hub>, me: u64) fails { Bad } {
+    let found = hub.with { h => h.frames.shift_remove(me) }
+    if found is .Some(f) && !f.lost.is_empty() { fail f.lost[0].why.clone() }
+}
+
+priv fn note_lost(mut h: Hub, frame: u64, from: Option<u64>, why: Bad) {
+    let f = h.frames.lookup(frame) ?? return
+    f.lost.push(Lost { from, why: why.clone() })
+    h.frames.insert(frame, move f)
+}
+
+/// True for a task with work, and for one that did not run yet: it can still fail. A transducer that waits for a value has none.
+/// Nor has a task that feeds others while it waits for a value from steps with work: who puts one there has work.
+priv fn has_work(h: Hub, frame: u64) -> bool {
+    h.tasks.values().any({ t => t.frame == frame && (t.job == 0 || (t.has_work || t.feeds) && !h.waits.any({ w => w.job == t.job && (w.ops[0] is .Work(_) || !t.has_work && takes_from_steps(h, w)) })) })
+}
+
+priv fn takes_from_steps(h: Hub, w: Wait) -> bool { w.ops.any({ op => op is .Take(c) && steps_work(h, c) }) }
+
+/// The fewest threads that are enough for a `go`.
+priv const FEWEST: u64 = 12
+
+/// The number for a new `go`. It counts from now on, also when it does not run yet. `needs_more` is true for a task that
+/// uses services or a ref from outside, and `chans` are the channels that it uses.
+pub fn start(hub: std.sync.Mutex<Hub>, me: u64, wants: bool, needs_more: bool, chans: Vec<u64>) -> u64 needs { std.tasks.Tasks } fails { Bad } {
+    let most = std.tasks.Tasks.carrier_limit()
+    if most < FEWEST { fail bad("`go` needs threads, and this program has only one") }
+    loop {
+        let id: Option<Result<u64, Bad>> = hub.with { h =>
+            let f = h.frames.lookup(me) ?? return .Some(.Err(task_stop()))
+            if f.refused is .Some(e) { return .Some(.Err(e.clone())) }
+            if f.is_over { return .Some(.Err(task_stop())) }
+            if has_thread(h, me, most) { .Some(.Ok(add_task(mut h, me, wants, needs_more, chans))) } else { .None }
+        }
+        if id is .Some(r) { return r.clone()? }
+        wait_for_thread(hub, me, most, most)?
+    }
+}
+
+priv fn add_task(mut h: Hub, me: u64, wants: bool, needs_more: bool, chans: Vec<u64>) -> u64 {
+    let out: Option<u64> = if wants { .Some(add_cell(mut h, me, 1, .Waits, .None)) } else { .None }
+    let id = next(mut h)
+    // A channel from outside was made before this function began.
+    let has_work = needs_more || chans.any({ c => c < me })
+    h.tasks.insert(id, Task { frame: me, job: 0, out, has_work, is_stopped: false, feeds: chans.any({ c => steps_work(h, c) }) })
+    // The first task of a channel with a transducer is the one for its steps.
+    for c in chans { if h.cells.lookup(c) is .Some(cell) && cell.flow == Flow.Open && cell.steps is .None { h.cells.insert(c, Cell { steps: .Some(id), ..cell }) } }
+    // The same for a `mult`. It can get a tap with work before its first turn.
+    for c in chans { if h.mults.lookup(c) is .Some(m) && m.task == 0 { h.mults.insert(c, Mult { task: id, ..m }) } }
+    id
+}
+
+/// True when somebody outside can see what the steps of this channel do. Then who puts a value into it has work too.
+priv fn steps_work(h: Hub, id: u64) -> bool { h.cells.lookup(id) is .Some(c) && c.steps is .Some(task) && h.tasks.lookup(task) is .Some(t) && (t.has_work || t.feeds) }
+
+/// How many threads are in use, and some more for the rest of the program.
+priv fn threads(h: Hub) -> u64 {
+    let n = h.tasks.len() + 8
+    let busy = [t.frame for t in h.tasks.values()]
+    for id in h.frames.keys() { if h.frames.get_view(id) is .Some(f) && f.has_go { n += if f.keeps && !busy.contains(id) { 2 } else { 1 } } }
+    n
+}
+
+/// True when a new `go` of `frame` has a thread: the first one has it since the start of the function.
+priv fn has_thread(h: Hub, frame: u64, most: u64) -> bool { is_kept(h, frame) || threads(h) <= most }
+
+/// True when `frame` keeps a thread, and no task of it runs.
+priv fn is_kept(h: Hub, frame: u64) -> bool { h.frames.get_view(frame) is .Some(f) && f.keeps && !h.tasks.values().any({ t => t.frame == frame }) }
+
+/// When all wait, a `go` gets the thread that another function keeps. False when this helps nobody.
+priv fn lend_thread(mut h: Hub) -> bool {
+    let n = h.waits.len()
+    if !h.waits.any({ w => w.ops[0] is .Room(_, _) }) { return false }
+    for id in h.frames.keys() {
+        if !is_kept(h, id) { continue }
+        if h.frames.lookup(id) is .Some(f) { h.frames.insert(id, Frame { keeps: false, ..f }) }
+        give_threads(mut h)
+        if h.waits.len() < n { return true }
+    }
+    false
+}
+
+priv fn wait_for_thread(hub: std.sync.Mutex<Hub>, frame: u64, limit: u64, most: u64) fails { Bad } {
+    if (try wait(hub, [.Room(frame, limit)], "")) is .Err(e) {
+        fail if e.is_stop { e.clone() } else { bad("there are too many `go` that wait: this computer can run about ${most - 10} at the same time, and each call of a function with a `go` counts as one more") }
+    }
+}
+
+priv fn give_threads(mut h: Hub) {
+    // An answer does not change this number.
+    let used = threads(h)
+    loop {
+        let .Some((i, k)) = find_wait(h, { op => op is .Room(frame, most) && (used <= most || is_kept(h, frame)) }) else { break }
+        answer(mut h, i, .Done(k, .None))
+    }
+}
+
+/// After so many nanoseconds with nothing new, 10 minutes, no task will give its thread back. The ones of other hubs can only be slow.
+priv const PATIENCE: u64 = 600_000_000_000
+
+/// The hub cannot count the threads of functions with a hub of their own. So a `go` can wait for a thread for ever, and all
+/// others for that `go`. Then it fails.
+priv fn give_up(mut h: Hub) {
+    if h.tasks.values().any({ t => t.job != 0 && can_go_on(h, t.job) }) { return }
+    for id in h.tasks.keys() { if h.tasks.lookup(id) is .Some(t) && t.job == 0 { end_task(mut h, id, .Err(bad("there are too many `go` that wait, and no thread is free for this one"))) } }
+}
+
+/// The channel with the result of a `go`.
+pub fn result_of(hub: std.sync.Mutex<Hub>, id: u64) -> Chan {
+    // A task that has ended is not in the list any more, and its channel is the one that was made before it.
+    chan_at(hub, id - 1)
+}
+
+/// False when the task must not run any more.
+pub fn begin(hub: std.sync.Mutex<Hub>, id: u64) -> bool { hub.with { h => begin_task(mut h, id, std.tasks.job_id()) } }
+
+priv fn begin_task(mut h: Hub, id: u64, job: u64) -> bool {
+    let t = h.tasks.lookup(id) ?? return false
+    h.tasks.insert(id, Task { job, ..t })
+    end_join(mut h, t.frame)
+    true
+}
+
+/// The task that calls this only passes values on.
+pub fn help(c: Chan) { c.hub.with { h => note_helper(mut h, std.tasks.job_id()) } }
+
+priv fn note_helper(mut h: Hub, job: u64) {
+    for id in h.tasks.keys() { if h.tasks.lookup(id) is .Some(t) && t.job == job { h.tasks.insert(id, Task { is_helper: true, ..t }) } }
+}
+
+/// The end of a `go`.
+pub fn finish(hub: std.sync.Mutex<Hub>, id: u64, result: Result<Kept, Bad>) { hub.with { h => end_task(mut h, id, result) } }
+
+priv fn end_task(mut h: Hub, id: u64, result: Result<Kept, Bad>) {
+    let t = h.tasks.shift_remove(id) ?? Task { frame: 0, job: 0, out: .None, has_work: false, is_stopped: true }
+    if t.out is .Some(c) && result is .Ok(x) && !(x is .Nil) { let _ = try_op(mut h, .Put(c, x.clone())) }
+    if result is .Err(e) && !t.is_stopped && !e.is_stop {
+        // Who takes the result gets the failure, now or later.
+        if t.out is .Some(id) {
+            if find_wait(h, { op => op is .Take(x) && x == id }) is .Some((i, _)) {
+                answer(mut h, i, .Failed(e.clone()))
+                close_cell(mut h, id)
+                return end_of_task(mut h, t.frame)
+            }
+            if h.cells.lookup(id) is .Some(c) { h.cells.insert(id, Cell { failure: .Some(e.clone()), ..c }) }
+        }
+        note_lost(mut h, t.frame, t.out, e)
+    }
+    if t.out is .Some(c) { close_cell(mut h, c) }
+    end_of_task(mut h, t.frame)
+}
+
+priv fn end_of_task(mut h: Hub, frame: u64) {
+    end_join(mut h, frame)
+    give_threads(mut h)
+    settle(mut h, frame)
+}

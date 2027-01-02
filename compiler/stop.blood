@@ -42,17 +42,17 @@ priv fn go_on(before: Told, mut m: bloonk.data.Machine, first: Asking, a: Asking
         t
     } else { told_code(before, a, 0, [], [])? }
     let changed = changed_names(first, a)?
-    let known = [name.clone() for name in std.Map.keys(texts_by_name(first)?)]
-    bloonk.data.forget_answers(mut m, { name => is_old_answer(name, changed, first.blood == a.blood, known) })
+    let spaces = changed_spaces(first, a)
+    bloonk.data.forget_answers(mut m, { name => is_old_answer(name, changed, spaces) })
     bloonk.data.take_codes(t.g.ready, mut m, t.moved, t.old, most)?
     t
 }
 
 /// The step that makes the call which has to run the changed code, and a note about it. The machine goes back to this step, so all is
 /// as it was before the call: the refs, the channels, and which answers from outside are still to come.
-priv fn restart(ran: Ran, a: Asking, at: Pos) -> (u64, str) fails { Error, bloonk.data.Bad } {
+priv fn restart(ran: Ran, last: Asking, a: Asking, at: Pos) -> (u64, str) fails { Error, bloonk.data.Bad } {
     let t = told_code(ran.told, a, 0, [], [])?
-    let .Some(l) = changed_level(ran.told, t, ran.stopped)? else {
+    let .Some(l) = changed_level(ran.told, t, ran.stopped, old_askers(ran.told, last, a)?)? else {
         fail problem(at, "nothing that the program needs has changed, so it fails again: change the code, or write `(go-on VALUE)` with a value for the call that fails")
     }
     let gone = [n for n in t.old if t.g.ready[n].newer is .None && !t.g.codes[n].is_inner]
@@ -67,14 +67,31 @@ priv fn asked_form(a: Asking) -> Form fails { Error } { line_parts(read(a.input)
 
 priv const GO_ON_SHAPE: str = "write this as `(go-on)` or `(go-on VALUE)`"
 
+/// The codes that ask the world outside for something that has another answer after the change from `last` to `a`.
+priv fn old_askers(t: Told, last: Asking, a: Asking) -> Vec<u64> fails { Error } {
+    let changed = changed_names(last, a)?
+    let spaces = changed_spaces(last, a)
+    [n for n in 0..t.g.ready.len() if t.g.ready[n].steps.any({ s => s is .Perform(name, _) && is_old_answer(bloonk.data.clojure_name(name.replace("/", ".").replace(":", ".")), changed, spaces) })]
+}
+
 /// The call that must start again. No old code can stay, so it is the outermost one that changed. When none of them did, it is
 /// the innermost one that needs something new.
-priv fn changed_level(before: Told, t: Told, s: bloonk.data.Stopped) -> Option<bloonk.data.Level> fails { bloonk.data.Bad } {
+priv fn changed_level(before: Told, t: Told, s: bloonk.data.Stopped, askers: Vec<u64>) -> Option<bloonk.data.Level> fails { bloonk.data.Bad } {
     let names: Vec<str> = []
     for (name, v) in t.g.values.entries() { if !(before.g.values.lookup(name) is .Some(old) && old == v) { names.push(name.clone()) } }
     let needs_new = bloonk.data.users_of(t.g.ready, both(t.old, t.fresh), names)
     let from: Option<u64> = .None
-    for i in 0..s.levels.len() { if s.levels[i].code is .Some(n) && t.old.contains(n) { from = .Some(i) } }
+    for i in 0..s.levels.len() { if s.levels[i].code is .Some(n) && (t.old.contains(n) || askers.contains(n) && head_name(t.g.codes[n].body) != PERFORM) { from = .Some(i) } }
+    // A changed function that was over left an old value in the call that needs it.
+    for o in both(t.old, askers) {
+        if !s.ran[o] || t.old.contains(o) && t.g.codes[o].is_inner || s.levels.any({ l => l.code == .Some(o) }) { continue }
+        let needs = bloonk.data.users_of(t.g.ready, [t.g.ready[o].newer ?? o], [])
+        for i in 0..s.levels.len() {
+            if !(s.levels[i].code is .Some(n) && needs[n]) { continue }
+            from = .Some(std.num.max(from ?? 0, i))
+            break
+        }
+    }
     for i in 0..s.levels.len() { if from is .None && s.levels[i].code is .Some(n) && needs_new[n] { from = .Some(i) } }
     // A `fn` needs what is around it, so the function that made it starts again.
     for i in (from ?? return .None)..s.levels.len() { if s.levels[i].code is .Some(n) && t.owners.contains(n) && !t.g.codes[n].is_inner { return .Some(s.levels[i].clone()) } }
@@ -99,7 +116,7 @@ priv fn value_inside(before: Told, l: bloonk.data.Level, a: Asking, code: Vec<Fo
     let result = bloonk.data.steps_to(t.g.ready, t.g.values, mut m, std.u64.MAX)
     let v = match result {
         .Some(.Ok(v)) => v.clone(),
-        .Some(.Err(e)) => if e.message == bloonk.data.OUTSIDE { fail bloonk.data.bad("this needs more than plain data, and code in a call that waits cannot do that") } else { fail e.clone() },
+        .Some(.Err(e)) => if e.is_outside { fail bloonk.data.bad("this needs more than plain data, and code in a call that waits cannot do that") } else { fail e.clone() },
         .None => bloonk.data.Val.Nil,
     }
     (move t, m.out.clone(), v)
@@ -174,20 +191,13 @@ priv fn asking_of(work: str, s: Session, text: str, input: str, part: u64) -> As
     let seen: Vec<str> = []
     let others: Vec<Source> = []
     let forms = with_new(read(text)?, [], "")?
-    add_source(Source { shown: "repl", folder: work.clone(), stem: s.stem.clone(), text: text.clone(), head: read_head(forms)?, forms: move forms }, s.root, mut files, mut seen, mut others)?
+    add_source(Source { shown: "repl", folder: work.clone(), stem: s.stem.clone(), text: text.clone(), head: read_head(forms)?, forms: move forms, below: below(s, "") }, s.root, mut files, mut seen, mut others)?
     others.truncate(others.len() - 1)
     Asking {
         input: input.clone(), session: text.clone(), part, values: if std.sys.Fs.exists(saved)? { std.sys.Fs.read_text(saved)? } else { "{}" },
         others: [Paper { shown: o.shown.clone(), text: o.text.clone() } for o in others], place: s.place.clone(), below: below(s, input), stop: .None,
-        blood: blood_key(s.root)?,
+        blood: blood_lines(s.root, both([text.clone()], [o.text.clone() for o in others]))?,
     }
-}
-
-/// Changes with the code in Blood that people wrote.
-priv fn blood_key(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    let key: u64 = 0
-    for path in own_files(root)?.1 { key = std.hash.xxh64(std.sys.Fs.read(path)?, key) }
-    "${key}"
 }
 
 /// What a program that waits says.
@@ -206,6 +216,10 @@ priv struct Reply {
 priv fn reply_waiting(mut all: Vec<Asking>, a: Asking, form: Form, most: u64) -> Reply fails { Error } {
     if all.is_empty() { fail problem(form.at, "no program waits here: the last failure is solved, or its code needs more than plain data from the start") }
     let first = line_code(all[0])?
+    // Only the line itself had these, and its values are still here.
+    let types = line_types(all[0])?
+    if !all[0].session.ends_with(types) { all[0].session = with_line_types(all[0].session, types) }
+    let a = Asking { session: with_line_types(a.session, types), ..a.clone() }
     if head_name(form) == "at" {
         let (out, v) = ask_inside(replay(first, all, most)?, a, form, most)?
         return Reply { note: "", out, value: bloonk.data.edn(v), failed: "", next: "" }
@@ -215,7 +229,7 @@ priv fn reply_waiting(mut all: Vec<Asking>, a: Asking, form: Form, most: u64) ->
     let more = all.clone()
     let note = ""
     if xs.len() == 1 {
-        let (born, said) = try { restart(replay(first, all, most)?, a, form.at)? } catch { bloonk.data.Bad { message, .. } => fail problem(form.at, "${message}: ask your line again"), _ => ? }
+        let (born, said) = try { restart(replay(first, all, most)?, all[all.len() - 1], a, form.at)? } catch { bloonk.data.Bad { message, .. } => fail problem(form.at, "${message}: ask your line again"), _ => ? }
         note = move said
         // What came after that step did not happen.
         let last: u64 = 0
@@ -245,15 +259,19 @@ priv fn reply_waiting(mut all: Vec<Asking>, a: Asking, form: Form, most: u64) ->
     Reply { note, out: ran.out.clone(), value, failed, next }
 }
 
-/// The types of the `reify` forms in the `def` of `a`: its value needs them.
+/// The types of the `reify` forms in the line of `a`: its values need them.
 priv fn line_types(a: Asking) -> str fails { Error } {
+    // A macro of another file can make one too.
+    if !a.input.contains("reify") && !a.session.contains("reify") && !a.others.any({ x => x.text.contains("reify") }) { return "" }
     let mine = read(a.input)?
     let all = read("${a.input}${a.session}")?
     let old = [all[i].clone() for i in mine.len()..all.len()]
     let group = line_parts(mine)[a.part].clone()
-    let (top, _, steps, _) = split_steps(expand_here(with_new(old, group, read_head(old)?.name)?)?)
-    kept_types(group, top, steps)?
+    let (top, _, steps, _) = split_steps(expand_here(source_of(with_new(old, group, read_head(old)?.name)?)?, [read_source(x.shown, x.shown, x.text)? for x in a.others])?)
+    step_types(top, steps)?
 }
+
+priv fn with_line_types(session: str, types: str) -> str { "${session.trim_end()}\n${types}" }
 
 /// What still has to run when the line of `a` has the value `v`: its `def`, and the forms after it. True for a `def`.
 priv fn after_line(a: Asking, v: bloonk.data.Val, at: Pos) -> (str, bool) fails { Error } {
@@ -262,10 +280,10 @@ priv fn after_line(a: Asking, v: bloonk.data.Val, at: Pos) -> (str, bool) fails 
     let out = ""
     let is_def = false
     if head_name(f) == "def" && f.kind is .List(xs) && xs[1].kind is .Sym(name) {
-        if (try bloonk.data.keep(v)) is .Err(_) { fail problem(at, bloonk.data.not_kept(name, v).message) }
+        let .Some(k) = (try bloonk.data.keep(v)).ok() else { fail problem(at, bloonk.data.not_kept(name, v).message) }
         is_def = true
         // As code, some values are not readable, such as a record.
-        out = "${line_types(a)?}(def ${std.text.join([form_text(xs[i]) for i in 1..xs.len() - 1], " ")} (clojure.edn/read-string ${form_text(text_form(at, bloonk.data.edn(v)))}))\n"
+        out = "${line_types(a)?}(def ${std.text.join([form_text(xs[i]) for i in 1..xs.len() - 1], " ")} (bloonk.data/read_saved ${form_text(text_form(at, bloonk.data.saved_text(k)))}))\n"
     }
     if a.part + 1 < parts.len() { out.push(cut(a.input, parts[a.part + 1][0].at, .None)) }
     (out, is_def)

@@ -58,10 +58,34 @@ test "finally, and a value that both parts use" {
     assert out.contains("use(s.clone())?")
 }
 
+test "the failure of a finally counts more than the first one" {
+    let out = tried("(try (f x) (finally (f 2)))")?
+    assert out == "let bloonk_v_1: i64 = try { f(x)? } catch { bloonk_e_0 => { f(2)?; fail bloonk_e_0 }, }; f(2)?; bloonk_v_1"
+    // Nothing comes after a body that always fails.
+    assert tried("(try (throw Load/Gone) (finally (f 2)))")? == "try { fail Load.Gone } catch { bloonk_e_0 => { f(2)?; fail bloonk_e_0 }, }"
+}
+
+test "a failure in an `is` cannot go to a try of the test" {
+    assert dynamic("(defn f [x] (+ x 1))\n(deftest a (try (is (= (f 1) 2)) (catch Exception _ nil)))")?.contains("fail_msg(\"this `is` got no value: ")
+    assert !dynamic("(deftest a (try (is (= 1 2)) (catch Exception _ nil)))")?.contains("got no value")
+    // The `catch` has nothing to do then, and it is no mistake. But it is one in the next `try`.
+    let code = "(defstruct N [a :- i64])\n(defn f [] :- i64 {:fails [N]} (throw (N {:a 1})))\n(deftest a (try (is (= (f) 2)) (catch N _ nil)))"
+    assert dynamic(code)?.contains("fail_msg(\"this `is` got no value: ")
+    assert dynamic(code.replace("(f) 2)", "(f) 2)) (is (= 1 (f))"))?.contains("fail_msg(")
+    assert dynamic("${code.replace("(catch", "(f) nil (catch")}")?.contains("N { .. } =>")
+    assert refused("${code}\n(deftest b (try (is (= 1 2)) (catch N _ nil)))").contains("nothing in this `try` can fail with `N`")
+    assert refused(code.replace("(try (is", "(try (try 1 (catch N _ 2)) (is")).contains("nothing in this `try` can fail with `N`")
+}
+
 test "a failure that nobody catches must be in :fails" {
     let start = "(defstruct N [a :- i64])\n(defn f [] :- i64 {:fails [N]} (throw (N {:a 1})))\n"
     assert refused("${start}(defn g [] :- i64 (f))").contains("add `{:fails [N]}`")
     assert dynamic("${start}(defn g [] :- i64 (try (f) (catch N _ 1)))")?.contains("pub fn g() -> i64 {")
+}
+
+test "a type as blood shows it, with marks on its fields" {
+    let marked = read_definition("s.Bad", "pub enum Bad {\n    @bloonk.data.Data(key: \"No_t\") No_t { @x.Y(key: \"a_b\") a_b: i64 },\n    @x.Z Late,\n}")
+    assert marked is .Some(def) && def.shape is .Enum(vs) && vs.len() == 2 && vs[0].name == "No_t" && vs[0].fields[0].name == "a_b" && vs[0].fields[0].ty == "i64" && vs[1].name == "Late"
 }
 
 test "a type as blood shows it" {
@@ -88,6 +112,8 @@ test "what is refused in try" {
     assert not_tried("(try (f x) (catch Low))").contains("write this as `(catch Exception e ..)`")
     assert not_tried("(catch Low e 1)").contains("can only be at the end of a `try`")
     assert not_tried("(loop [i 0] (try (recur 1) (catch Low e 1)))").contains("`recur` must be the last step")
+    assert refused("(deftype P :- u64 (<= % 9))\n(defn f [] :- i64 {:fails [P]} 1)").contains("`P` cannot be a failure")
+    assert refused("(deftype P :- u64 (<= % 9))\n(defn f [] (throw (P 1)))").contains("`P` cannot be a failure")
     assert not_tried("(ex-message x)") == "`ex-message` needs a failure from a `catch`"
     assert refused("(defn f [x] (try (+ x 1) (catch Exception e [e])))").contains("a failure is not plain data")
 }

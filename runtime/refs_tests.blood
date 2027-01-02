@@ -52,6 +52,68 @@ test "a dosync in a dosync is a part of it" {
     assert read_ref(r) == .Int(1)
 }
 
+test "a function that ends gives the places of its refs back" {
+    let db = refs()
+    defer free_refs(move db)
+    let r = ref(db, .Int(1))?
+    for i in 0..100i64 {
+        let mark = refs_mark(db)
+        let is_new = sync_begin(db)
+        let t = ref(db, .Vector([.Int(i)]))?
+        alter_only(t, core("conj"), [.Int(i)])?
+        assert ref_count(t)? == 2
+        if i % 2 == 0 { drop_refs(db, mark) }
+        if i % 3 == 0 { sync_undo(db, is_new) }
+        sync_end(db, is_new)
+        if i % 2 == 1 { drop_refs(db, mark) }
+        assert read_ref(r) == .Int(1)
+    }
+    assert db.with({ s => s.refs.len() == 2 && s.refs[1] is .Nil && s.made.len() == 1 })
+}
+
+test "a transaction that fails gives the places of its refs back" {
+    let db = refs()
+    defer free_refs(move db)
+    let r = ref(db, .Int(1))?
+    for i in 0..100i64 {
+        let is_new = sync_begin(db)
+        let t = ref(db, .Int(i))?
+        let _ = ref_set(r, read_ref(t))?
+        sync_undo(db, is_new)
+        sync_end(db, is_new)
+        assert read_ref(r) == .Int(1)
+    }
+    assert db.with({ s => s.refs.len() == 2 && s.made.len() == 1 && s.free.len() == 1 })
+}
+
+test "a long transaction needs little memory, and its failure puts all back" {
+    let db = refs()
+    defer free_refs(move db)
+    let r = ref(db, .Vector([]))?
+    let m = ref(db, table([.Int(1), .Vector([.Int(7)])]))?
+    let is_new = sync_begin(db)
+    let part = part_ref(m)?
+    for i in 0..20000i64 { alter_only(r, core("assoc"), [.Int(i % 50), .Int(i)])? }
+    // The part of an `alter` that still works stays good.
+    assert part_val(db, part) == read_ref(m)
+    set_part(m, part_assoc(db, part, .Int(2), Held.Nil)?)
+    for i in 0..20000i64 { alter_only(r, core("assoc"), [.Int(i % 50), .Int(i)])? }
+    assert db.with({ s => heap_size(s.heap) }) < 5000
+    assert ref_count(r)? == 50 && ref_count(m)? == 2
+    sync_undo(db, is_new)
+    sync_end(db, is_new)
+    assert ref_count(r)? == 0 && read_ref(m) == table([.Int(1), .Vector([.Int(7)])])
+}
+
+test "no task starts in a transaction" {
+    let db = refs()
+    defer free_refs(move db)
+    no_sync(db)?
+    let is_new = sync_begin(db)
+    assert (try no_sync(db)).is_err()
+    sync_end(db, is_new)
+}
+
 test "a ref changes only inside of dosync" {
     let db = refs()
     defer free_refs(move db)

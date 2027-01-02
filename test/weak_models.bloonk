@@ -1,0 +1,29 @@
+(ns test.weak-models)
+
+; Each of these models has a rule that nobody can break, but not because the rule is good.
+
+(defenum Act Up {:derive [Copy Show]})
+
+; The guard stops each step.
+(defmodel blocked [guard]
+  (start 0)
+  (actions Act/Up)
+  (step [n :- i64, a :- Act] (if guard Option/None (if (> n 5) Option/None (Option/Some (inc n)))))
+  (never "high" [n] (> n 3)))
+
+; The guard keeps each step in the same state.
+(defmodel same [guard]
+  (start 0)
+  (actions Act/Up)
+  (step [n :- i64, a :- Act] (if (> n 5) Option/None (Option/Some (if guard n (inc n)))))
+  (never "high" [n] (> n 3)))
+
+; The broken twin has more states than `:max-states`, and only a later one breaks the rule.
+(defmodel cut [guard]
+  (start 0)
+  (actions Act/Up)
+  (step [n :- i64, a :- Act] (if (> n (if guard 2 5)) Option/None (Option/Some (inc n))))
+  (never "high" [n] (> n 3))
+  {:max-states 4})
+
+(defproperty all-numbers [x :- i8 :in [-128 127], y :- u64 :in [0 18446744073709551615]] (and (= x x) (= y y)))

@@ -33,11 +33,21 @@ said() {
     cat log
 }
 
+# The port of somebody else does not count: from a folder above, a link, a pipe with no end.
+echo 1 >../.nrepl-port
 expect '(f 1)' 2 'no server runs here'
+ln -s /dev/zero .nrepl-port
+expect '(f 1)' 2 'no server runs here'
+rm .nrepl-port
+mkfifo .nrepl-port
+expect '(f 1)' 2 'no server runs here'
+rm .nrepl-port ../.nrepl-port
 "$bloonk" dev main.bloonk >log 2>&1 &
 server=$!
 said 1 'main.bloonk is loaded'
 expect '(f 1)' 0 3
+# A second server would take the port file of the first one.
+if got=$("$bloonk" nrepl 2>&1) || [ "${got#bloonk: a server runs here already, on port "$(cat .nrepl-port)"}" = "$got" ]; then wrong=1; echo "WRONG: a second server: $got"; fi
 expect '(def kept (f 10))' 0 "#'dev.main/kept"
 [ "$(echo '(println "out") (f 2)' | "$bloonk" eval main.bloonk)" = 'out
 nil
@@ -49,6 +59,25 @@ expect '(nope 1)' 1 'unbound_name: nope'
 echo '(ns dev.main (:require [dev.lib.tools :as t])) (defn f [x] (t/g (* x 3)))' >main.bloonk
 expect '(f 1)' 0 4
 expect 'kept' 0 21
+
+# The program dies between two lines. The next line gets its own answer, and so do the ones after it.
+repl=$(pgrep -P "$server" -f -- --serve)
+kill -9 "$(pgrep -P "$repl")"
+expect '(f 1)' 0 'The program stopped, so it starts again. Your functions and values are still here.
+4'
+expect '(f 2)' 0 7
+kill -9 "$(pgrep -P "$repl")"
+sleep 2
+expect '(f 3)' 0 10
+expect 'kept' 0 21
+
+# A file with a new name has new code.
+mv lib/tools.bloonk lib/new.bloonk
+echo '(ns dev.lib.tools) (defn g2 [x] (+ x 1))' >lib/new.bloonk
+expect '(f 1)' 1 'unbound_name: dev.lib.tools.g'
+rm lib/new.bloonk
+echo '(ns dev.lib.tools) (defn g [x] (+ x 1))' >lib/tools.bloonk
+expect '(f 1)' 0 4
 
 # A new file has only its first line.
 echo '(ns dev.empty)' >empty.bloonk
@@ -66,6 +95,16 @@ expect 'kept' 0 21
 
 expect '(loop [i 0] (if (= i 2) i (recur (if (= i 1) 0 1))))' 3 'stopped after 1 seconds' --timeout 1
 expect '[(f 1) kept]' 0 '[6 21]'
+# A pager that waits stops nobody else, and the time limit counts for it too.
+mkfifo pager
+sleep 60 <pager &
+pager=$!
+"$bloonk" eval main.bloonk '(dotimes [i 100000] (println "a line that is a bit longer than the other ones" i))' --timeout 8 >pager 2>/dev/null &
+slow=$!
+expect '[(f 1) kept]' 0 '[6 21]' --timeout 30
+wait "$slow"
+[ $? = 3 ] || { wrong=1; echo "WRONG: a pager stops the time limit"; }
+kill "$pager"
 
 # A failure tells its place and its values, and the code tells about itself.
 echo '(ns dev.main (:require [dev.lib.tools :as t]))
@@ -162,19 +201,22 @@ expect '(+ 1 2)' 0 3 # The other file has a REPL of its own now.
 "$bloonk" eval lib/tools.bloonk '(g 1)' >out 2>&1
 echo '(ns dev.lib.tools) (defn g [x] (+ x 3))' >lib/tools.bloonk
 said 1 'main.bloonk: 0 tests pass, 1 fail'
+# Nobody hears this answer, so the next one has the news.
+expect '(loop [i 0] (if (= i 2) i (recur (if (= i 1) 0 1))))' 3 'stopped after 1 seconds' --timeout 1
 expect '(t/g 1)' 0 '4
 bloonk: after the last change, a test fails in `main.bloonk`: halves.'
 [ "$("$bloonk" eval main.bloonk '(t/g 1)' 2>&1)" = 4 ] || { wrong=1; echo "WRONG: old news"; }
 expect '(run-tests)' 1 'FAILED halves, main.bloonk:6
 4 != 3
 {:pass 0, :fail 1}'
+passes=$(grep -cF 'main.bloonk: 1 tests pass, 0 fail' log)
 echo '(ns dev.lib.tools) (defn g [x] (+ x 2))' >lib/tools.bloonk
-said 1 'main.bloonk: 1 tests pass, 0 fail'
+said $((passes + 1)) 'main.bloonk: 1 tests pass, 0 fail'
 expect '(t/g 1)' 0 'bloonk: the tests of `main.bloonk` pass again'
 # A question does not wait for tests that need a long time.
-echo '(ns dev.slow) (deftest slow (std.tasks.sleep (std.time.millis 8000)) (is (= 1 1)))' >slow.bloonk
-sleep 1
-[ "$("$bloonk" eval main.bloonk '(t/g 1)' --timeout 4 2>&1)" = 3 ] || { wrong=1; echo "WRONG: a question waits for tests"; }
+echo '(ns dev.slow) (deftest slow (std.tasks.sleep (std.time.millis 20000)) (is (= 1 1)))' >slow.bloonk
+for _ in $(seq 200); do [ -e slow.blood ] && break; sleep 0.1; done
+[ "$("$bloonk" eval main.bloonk '(t/g 1)' --timeout 12 2>&1)" = 3 ] || { wrong=1; echo "WRONG: a question waits for tests"; }
 rm slow.bloonk
 
 # A method in another file. The tests of the file with the `defmulti` run without it, and the REPL keeps it.
@@ -182,7 +224,8 @@ echo '(ns dev.lib.shapes) (defmulti area :shape) (defn total [xs] (reduce + (map
 echo '(ns dev.squares (:require [dev.lib.shapes :as s])) (defmethod s/area :square [x] (* (:w x) (:w x)))' >squares.bloonk
 echo '(ns dev.draw (:require [dev.lib.shapes :as s] [dev.squares :as q])) (defn draw [w] (s/total [{:shape :square :w w}]))' >draw.bloonk
 file=draw.bloonk
-expect '(draw 3)' 0 9
+# The first question to a file compiles all of it, next to the other checks.
+expect '(draw 3)' 0 9 --timeout 600
 expect "(defmethod s/area :dot [_] 0)" 0 "#'dev.lib.shapes/area"
 said 1 'lib/shapes.bloonk: 1 tests pass, 0 fail'
 "$bloonk" test lib/shapes.bloonk >out 2>&1 || { wrong=1; echo "WRONG: the tests of one program"; cat out; }
@@ -205,6 +248,7 @@ expect '(draw "a")' 1 'at dev.squares/dev-lib-shapes-area-for-square, squares.bl
 cp squares.bloonk squares.good
 echo '(defn f [] (nope))' >>squares.bloonk
 expect '(draw 3)' 1 'unbound_name: nope'
+if grep -q nope squares.blood; then wrong=1; echo "WRONG: a mistake stays in the Blood file"; fi
 rm squares.bloonk && mv squares.good new.bloonk
 expect '(draw 3)' 0 300
 file=main.bloonk
@@ -214,9 +258,138 @@ echo '(ns dev.lib.tools) (defn h [x] (+ x 2))' >lib/tools.bloonk
 said 1 'main.bloonk: the tests cannot run'
 [ "$("$bloonk" eval lib/tools.bloonk '(h 1)' 2>&1 | head -1)" = 3 ] || { wrong=1; echo "WRONG: a broken file stops another one"; }
 
+# What you send hides the code of the file, until you save the file again. That counts for methods too.
+cat >types.bloonk <<'END'
+(ns dev.types (:require [dev.lib.shapes :as s]))
+(defprotocol P (area [x]) (size [x]))
+(defprotocol Q (name-of [x]))
+(defrecord R [a] P (area [_] 1) (size [_] 1))
+(defmethod s/area ::x [_] 1)
+END
+file=types.bloonk
+expect '(extend-type R Q (name-of [_] "R") dev.types/P (area [_] 1) (size [_] 1))' 0 nil
+expect '(defmethod s/area :dev.types/x [_] 1)' 0 "#'dev.lib.shapes/area"
+expect '(extend-type String P (area [_] 7) (size [_] 7))' 0 nil
+expect '(def w (reify P (area [_] 5) (size [_] 6)))' 0 "#'dev.types/w"
+sed 's/\[_\] 1)/[_] 2)/g' $file >new && mv new $file
+expect '[(size (->R 1)) (name-of (->R 1)) (s/area {:shape ::x}) (area "a")]' 0 '[2 "R" 2 7]'
+# A method, a record and a protocol can go away, and the values stay.
+sed 's/(size /(big /g' $file >new && mv new $file
+expect '[(area w) (big (->R 1)) (area "a")]' 0 '[5 2 7]'
+expect '(extend-type String P (size [_] 7))' 1 'has no method `size`'
+sed '/defrecord/d; /defprotocol Q/d' $file >new && mv new $file
+expect '(area w)' 0 5
+# The place is in the file, and not in the line.
+echo '(ns dev.lib.gone) (defn g [x] x)' >lib/gone.bloonk
+echo '(ns dev.types (:require [dev.lib.gone :as g]))' >$file
+expect '(g/g 1)' 0 1
+rm lib/gone.bloonk
+expect '(g/g 1)' 1 '--> types.bloonk:1:26'
+echo '(ns dev.types)' >$file
+expect "(require '[dev.lib.shapes :as s])" 0 nil
+printf '(ns dev.types (:require [dev.lib.tools :as s]))\n(defn k [x] x)\n' >$file
+expect '(k 1)' 1 '--> an earlier line:'
+: >$file
+expect '(k 1)' 1 '--> types.bloonk:1:1'
+mv main.bloonk main.old
+said 1 'bloonk: `main.bloonk` is not there any more'
+mv main.old main.bloonk
+file=main.bloonk
+
 kill "$server"
 wait "$server" || { wrong=1; echo "WRONG: the server did not end well"; }
 [ ! -e .nrepl-port ] || { wrong=1; echo "WRONG: the file with the port is still there"; }
+
+# A package with Blood files.
+mkdir -p mixed/lib && cd mixed || exit 1
+echo 'Package { name: "mix" }' >package.blood
+echo '(ns mix.lib.tools (:require [mix.util :as u])) (defn g [x] (+ x 1)) (defn size [n :- i64] (count (u/names n)))' >lib/tools.bloonk
+echo '(ns mix.books) (defn paid [n :- i64] :- i64 (* n 2))' >books.bloonk
+echo 'namespace mix.util
+pub fn names(n: i64) -> Vec<str> { ["a", "b", "c"] }' >util.blood
+echo 'namespace mix.rate
+pub fn rate(n: i64) -> i64 { mix.books.paid(n) }' >rate.blood
+cat >main.bloonk <<'END'
+(ns mix.main (:require [mix.lib.tools :as t] [mix.rate :as r]))
+(defn f [x] (t/g (* x 2)))
+(defn size [n :- i64] (t/size n))
+(defn rate [n :- i64] (r/rate n))
+(defn price [n :- i64] {:needs [std.tasks.Tasks]} (reduce + 0 (pmap (fn [x :- i64] (r/rate x)) [n n])))
+(defn pay [n :- i64] {:needs [std.tasks.Tasks]} (let [p (price n)] (nth [1] p)))
+(defn start [n :- i64] :- i64 n)
+(defn owe [n :- i64] (let [p (r/rate n)] (nth [2] p)))
+END
+# A Blood file can start the program.
+echo 'namespace mix.start
+pub fn start(n: i64) -> i64 { mix.main.start(n) }' >start.blood
+"$bloonk" check books.bloonk >/dev/null 2>&1
+"$bloonk" dev main.bloonk >log 2>&1 &
+server=$!
+said 1 'main.bloonk is loaded'
+expect '[(f 1) (size 1) (rate 1)]' 0 '[3 3 2]'
+
+# A second save while the server compiles the first one.
+for gap in 0.3 0.7 1.1; do
+    sed 's/(+ x [0-9]*)/(+ x 1000)/' lib/tools.bloonk >new && cat new >lib/tools.bloonk
+    sleep $gap
+    sed 's/(+ x [0-9]*)/(+ x 2000)/' lib/tools.bloonk >new && cat new >lib/tools.bloonk
+    sleep 4
+    expect '(f 1)' 0 2002
+    expect '(let [a 1] (f a))' 0 2002
+    expect '(f 1)' 0 2002
+done
+# A tool can set the time of a file back.
+cp -p lib/tools.bloonk old
+sed 's/(+ x 2000)/(+ x 3000)/' lib/tools.bloonk >new && cat new >lib/tools.bloonk
+touch -r old lib/tools.bloonk
+expect '(f 1)' 0 3002
+
+# A Bloonk file that only a Blood file calls. An answer from before the change does not count.
+expect '(pay 5)' 1 'there is no place 20'
+sed 's/(\* n 2)/(* n 20)/' books.bloonk >new && cat new >books.bloonk
+sed 's/(nth \[1\] p)/[:pay p]/' main.bloonk >new && cat new >main.bloonk
+expect '(go-on)' 1 '(price 5) needs more than plain data, and the program waits there'
+expect '(rate 1)' 0 20
+expect '(go-on (price 5))' 1 'code in a call that waits cannot do that'
+expect '(go-on 200)' 0 '[:pay 200]'
+# `start.blood` calls the file that changes, but `rate.blood` does not, so its answer still counts.
+expect '(owe 5)' 1 'there is no place 100'
+sed 's/(nth \[2\] p)/[:owe p]/' main.bloonk >new && cat new >main.bloonk
+expect '(go-on)' 0 '[:owe 100]'
+
+# The code of `size` depends on the type that the Blood function gives.
+echo 'namespace mix.util
+pub fn names(n: i64) -> str { "éé" }' >util.blood
+expect '(size 1)' 0 2
+
+# A Bloonk file with another name.
+mv lib/tools.bloonk lib/things.bloonk
+mv lib/tools.blood lib/things.blood
+expect '(f 1)' 0 3002
+expect '(let [a 1] (f a))' 0 3002
+
+# A Blood file with another name, and one that is gone.
+mv rate.blood cost.blood
+expect '(rate 1)' 0 20
+expect '(+ 1 1)' 0 2
+mv cost.blood cost.txt
+expect '(rate 1)' 1 'unbound_name: mix.rate.rate'
+mv cost.txt rate.blood
+expect '(rate 2)' 0 40
+
+# A message with no session does not stop the load of the server itself.
+sleep 3
+loads=$(grep -cF 'main.bloonk is loaded' log)
+echo '; more' >>main.bloonk
+for _ in 1 2 3 4 5 6 7 8; do
+    printf 'd2:op9:interrupted2:op5:closee' | nc -w 1 127.0.0.1 "$(cat .nrepl-port)" >/dev/null
+    sleep 0.1
+done
+said $((loads + 1)) 'main.bloonk is loaded'
+
+kill "$server"
+wait "$server" || { wrong=1; echo "WRONG: the server did not end well"; }
+cd .. || exit 1
 echo 1 >.nrepl-port
 expect '(f 1)' 2 'the server is gone'
 if [ $wrong = 0 ]; then rm -r "$folder"; echo "all good"; else echo "see $folder"; fi

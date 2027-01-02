@@ -7,24 +7,33 @@ pub struct User { pub name: str, pub age: i64 }
 @derive(Show, Eq)
 pub enum Shape { Dot, Circle { r: f64 }, Box(f64, f64) }
 
+@derive(Show, Eq)
 pub struct Unknown { pub name: str }
+
+@derive(Show, Eq)
+pub struct Full { pub seats: i64 }
 
 pub service Prices {
     fn with_tax(cents: i64) -> i64
     fn find(name: str) -> i64 fails { Unknown }
+    fn label(move name: str) -> str
 }
 
 pub layer Fixed: Prices {
     fn with_tax(cents: i64) -> i64 { cents + 20 }
     fn find(name: str) -> i64 fails { Unknown } { if name == "tea" { 300 } else { fail Unknown { name: name.clone() } } }
+    fn label(move name: str) -> str { "[${name}]" }
 }
 
-/// The functions of this package that the code below can call.
-@deriver(bloonk.derive_code, uses: [inside.shop.half, inside.shop.checked], outputs: ["fn {T}_code", "fn {T}_parts"])
+/// The functions of this package that the code below can call. `booked` fails with the types after it.
+@deriver(bloonk.derive_code, uses: [inside.shop.half, inside.shop.checked, inside.shop.loud, inside.shop.go, inside.shop.booked, inside.shop.Full, inside.shop.Unknown], outputs: ["fn {T}_code", "fn {T}_parts"])
 pub trait Code {}
 
 pub fn half(n: i64) -> i64 { n / 2 }
 pub fn checked(n: i64) -> i64 fails { Unknown } { if n < 0 { fail Unknown { name: "below zero" } } else { n } }
+pub fn loud(move s: str) -> str { "${s}!" }
+pub fn go(n: i64) -> i64 { n + 1 }
+pub fn booked(n: i64) -> i64 fails { Full, Unknown } { if n > 9 { fail Full { seats: 9 } } else { checked(n)? } }
 
 /// (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))
 @derive(bloonk.Code)
@@ -38,6 +47,10 @@ pub fn older(user: User) -> User { older_code(user) }
 /// (User {:name (str first-name " " last_name) :age 0})
 @derive(bloonk.Code)
 pub fn born(first_name: str, last_name: str) -> User { born_code(first_name, last_name) }
+
+/// (let [{:keys [first-name]} {:first-name "Bo"}] (str first-name (:first-name {:first-name "!"}) 'last-name))
+@derive(bloonk.Code)
+pub fn renamed(first_name: str, last_name: str) -> str { renamed_code(first_name, last_name) }
 
 /// (->> users (filter (fn [u] (>= (:age u) 18))) (map :name) (sort))
 @derive(bloonk.Code)
@@ -116,25 +129,94 @@ pub fn mixed(n: i64) -> i64 needs { std.sys.Stdio } fails { std.sys.IoError, blo
 @derive(bloonk.Code)
 pub fn show_orders(orders: bloonk.data.Val) needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad } { show_orders_code(orders)? }
 
+/// The deep part of a `defer` runs at the end too, and the steps of a transducer can print.
+/// (defer (println (str "end " (str (str (do (println "early") (count xs)))))))
+/// (into [] (map (fn [x] (println x) (* 2 x))) xs)
+@derive(Code)
+pub fn doubled(xs: Vec<i64>) -> Vec<i64> needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad } { doubled_code(xs)? }
+
+/// (str (case s "$" "one" ("$x{y}" "$$") "more" "none") (match s "$" "!" _ "?"))
+@derive(bloonk.Code)
+pub fn dollars(s: str) -> str { dollars_code(s) }
+
+@derive(Show, Eq)
+pub enum Line { Empty, Item(i64, str, f64) }
+
+/// (match line (Line/Item n name price) (if (> price 1.0) name (let [other name k n] (str other (count other) k))) _ "")
+@derive(bloonk.Code)
+pub fn line_text(line: Line) -> str { line_text_code(line) }
+
+/// (let [a (reduce (fn [acc x] (conj acc x)) [] xs)
+///       b (into [] (filter odd?) xs)
+///       c (loop [i 0 acc []] (if (< i 3) (recur (inc i) (conj acc i)) acc))]
+///   (+ (count a) (* 10 (count b)) (* 100 (count c)) (* 1000 (count (reduce (fn [acc x] (conj acc x)) [] xs)))))
+@derive(bloonk.Code)
+pub fn lengths(xs: Vec<i64>) -> i64 { lengths_code(xs) }
+
+/// (str (count xs) (first xs) (conj (vec xs) 9) (mapv (fn [i] (nth xs i)) [1 0]))
+@derive(bloonk.Code)
+pub fn listed(xs: [i64]) -> str fails { bloonk.data.Bad } { listed_code(xs)? }
+
+/// (defn is-even "Calls a later one." [x] (if (= x 0) true (is-odd (dec x))))
+/// (defn is-odd [x] (if (= x 0) false (is-even (dec x))))
+/// (is-even n)
+@derive(bloonk.Code)
+pub fn is_even(n: i64) -> bool fails { bloonk.data.Bad } { is_even_code(n)? }
+
+/// (try (do (? (checked n)) (throw (ex-info "mine" {}))) (catch Exception e (ex-message e)))
+@derive(Code)
+pub fn two_kinds(n: i64) -> str { two_kinds_code(n) }
+
+/// (map (fn [n] (try (str (? (checked n))) (catch Exception e (ex-message e)))) xs)
+@derive(Code)
+pub fn each_told(xs: Vec<i64>) -> Vec<str> { each_told_code(xs) }
+
+/// (let [f (fn [n] (try (? (booked n)) (catch Full {:keys [seats]} (* 100 seats)) (catch Exception e (ex-message e))))] (str (f n)))
+@derive(Code)
+pub fn seat(n: i64) -> str fails { bloonk.data.Bad } { seat_code(n)? }
+
+/// (let [ref (fn [x] (* x 2)) t (str s "b")] (str (loud s) (loud t) t (go 1) (ref 4) (Prices/label s)))
+@derive(Code)
+pub fn kept(s: str) -> str needs { Prices } fails { bloonk.data.Bad } { kept_code(s)? }
+
+/// (into (vec (for [x [1 2] :let [parents (fn [y] (inc y))]] (parents x)))
+///       [(letfn [(f [ancestors] (ancestors 1))] (f inc)) (match inc derive (derive 5 6 7))])
+@derive(bloonk.Code)
+pub fn hidden(n: i64) -> bloonk.data.Val fails { bloonk.data.Bad } { hidden_code(n)? }
+
 test "types" {
     let ann = User { name: "Ann", age: 41 }
-    assert fib(20) == 6765 && older(ann) == User { name: "Ann", age: 42 } && born("Al", "Bo").name == "Al Bo"
+    assert fib(20) == 6765 && older(ann) == User { name: "Ann", age: 42 } && born("Al", "Bo").name == "Al Bo" && renamed("wrong", "wrong") == "Bo!last-name"
     assert adults([User { name: "Zed", age: 20 }, User { name: "Kid", age: 9 }, ann.clone()])? == ["Ann", "Zed"]
     assert area(.Circle { r: 2.0 }) == 12.0 && area(.Box(2.0, 3.0)) == 6.0 && area(.Dot) == 0.0
     assert day_name(1) == "Mon" && day_name(7) == "weekend" && day_name(2) == "\"work\" for $$5"
     let counts: Map<str, i64> = Map.new()
     counts.insert("a", 2)
     assert count_of(counts, "a") == 2 && count_of(counts, "b") == 0
+    assert dollars("$$") == "one!" && dollars("$$x{y}") == "more?" && dollars("$$$$") == "more?" && dollars("x") == "none?"
+    assert line_text(.Item(1, "tea", 2.0)) == "tea" && line_text(.Item(1, "tea", 0.5)) == "tea31" && line_text(.Empty) == ""
+    assert listed([4, 5])? == "24[4 5 9][5 4]"
 }
 
 test "loops and functions" {
     assert counted(4) == "0,1,2,3," && quarters([100, 8])? == [25, 2] && plus_twenty(.Int(1))? == bloonk.data.Val.Int(21)
     assert report("the cat, the dog. The end!", 2)? == "the 3!!\ncat 1" && report(" ", 3)? == "no words"
+    assert lengths([1, 2, 3, 4]) == 4324 && is_even(7)? == false && is_even(4)?
+}
+
+/// (if (pos? (:age inside)) (half (:age inside)) (:name inside))
+@derive(Code)
+pub fn half_age(inside: User) -> bloonk.data.Val { half_age_code(inside) }
+
+test "a parameter with the name of the first part of its namespace" {
+    assert half_age(User { name: "a", age: 8 }) == bloonk.data.Val.Int(4) && half_age(User { name: "a", age: 0 }) == bloonk.data.Val.Text("a")
 }
 
 test "calls of Blood functions" {
-    assert halves([12, 40])? == [3, 10] && told(4) == "4" && told(-4).starts_with("no: ")
-    provide { Fixed } { assert price_line("tea")? == "tea costs 320" && (try price_line("gold")) is .Err(_) }
+    assert halves([12, 40])? == [3, 10] && told(4) == "4" && told(-4) == "no: Unknown { name: below zero }"
+    assert two_kinds(1) == "mine" && two_kinds(-1) == "Unknown { name: below zero }" && each_told([5, -1]) == ["5", two_kinds(-1)]
+    assert seat(4)? == "4" && seat(10)? == "900" && seat(-1)? == two_kinds(-1)
+    provide { Fixed } { assert kept("a")? == "a!ab!ab28[a]" && price_line("tea")? == "tea costs 320" && (try price_line("gold")) is .Err(_) }
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad } {
@@ -142,4 +224,5 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, bloonk.data.Bad }
     let _ = mixed(4)?
     std.sys.Stdio.write_out("${mixed(-4)?}\n")?
     show_orders(bloonk.data.read_edn("[{:item 1 :count 2}]")?)?
+    std.sys.Stdio.write_out("${doubled([5, 6])?}\n")?
 }

@@ -222,3 +222,197 @@
 
 (deftest many-tasks-in-one-function
   (is (= (many-tasks) 276)))
+; `put!` puts at once, or its value waits for its turn. Nobody waits with it.
+(defn put-and-go [out :- Chan] (a/put! out 1) (a/put! out 2) :gone)
+(deftest a-put-with-no-wait
+  (is (= (let [c (chan 1)] (a/put! c 1) (close! c) [(<! c) (<! c)]) [1 nil]))
+  (is (= (let [c (chan)] (a/put! c 1) (close! c) [(<! c) (<! c)]) [1 nil]))
+  (is (= (let [c (chan 1)] (doseq [i (range 50)] (a/put! c i)) (map (fn [_] (<! c)) (range 50))) (range 50)))
+  (is (= (let [c (chan 1)] (close! c) (a/put! c 1)) false))
+  (is (= (let [c (chan)] [(put-and-go c) (<! c) (<! c)]) [:gone 1 2]))
+  (is (thrown? Exception (let [c (chan)] (a/put! c nil)))))
+
+; Each function that waits forgets the channels that are closed and empty, and still knows what they say.
+(deftest a-channel-that-is-gone
+  (is (= (let [c (chan 1)] (close! c) [(<! c) (>! c 1) (a/poll! c) (a/offer! c 1) (a/put! c 1) (close! c) (first (alts! [c]))]) [nil false nil false false nil nil]))
+  (is (= (let [c (chan) t (chan 1)] (close! c) (go (loop [] (<! c) (Thread/sleep 5) (recur))) :end) :end)))
+
+; A loop with a timer or a `go` in each turn takes the same time for each of them.
+(defn turns [n] {:needs [std.tasks.Tasks]}
+  (let [c (chan 1)]
+    (loop [i 0 sum 0]
+      (if (= i n)
+        sum
+        (do (>! c 1) (let [[x _] (alts! [c (timeout 60000)])] (recur (inc i) (+ sum x (<! (go 1))))))))))
+(deftest many-turns
+  (provide [std.sys.Clock.Live]
+    (let [before (std.sys.Clock/now)]
+      (is (= (turns 20000) 40000))
+      (is (< (quot (- (std.sys.Clock/now) before) 1000000) 60000)))))
+; Nor do the open timers of one function make another one slow, or the functions that wait for their tasks make each step slow.
+(defn through-own [c :- Chan] {:needs [std.tasks.Tasks]} (let [d (chan 1)] (>! d (<! c)) (<! d)))
+(defn calls [n] {:needs [std.tasks.Tasks]}
+  (let [c (chan 1)]
+    (loop [i 0 sum 0] (if (= i n) sum (do (timeout 600000) (timeout 300000) (>! c 1) (recur (inc i) (+ sum (through-own c))))))))
+(defn at-its-end [stop :- Chan] {:needs [std.tasks.Tasks]} (go (<! stop)) nil)
+(defn turns-beside [n] {:needs [std.tasks.Tasks]}
+  (let [c (chan) stop (chan)]
+    (dotimes [_ 70] (go (at-its-end stop)))
+    (<! (timeout 50))
+    (go (dotimes [_ n] (>! c 1)) (close! stop) (close! c))
+    (<! (go (loop [sum 0] (if-some [x (<! c)] (recur (+ sum x)) sum))))))
+(deftest others-do-not-make-it-slow
+  (provide [std.sys.Clock.Live]
+    (let [before (std.sys.Clock/now)]
+      (is (= (calls 30000) 30000))
+      (is (= (turns-beside 20000) 20000))
+      (is (< (quot (- (std.sys.Clock/now) before) 1000000) 60000)))))
+
+(defn all-turns [n] {:needs [std.tasks.Tasks]}
+  (let [a (chan 1000) b (chan 1000) c (chan 1000)]
+    (dotimes [i 1000] (>! a :a) (>! b :b) (>! c :c))
+    (frequencies (map (fn [_] (first (alts! [a b c (timeout 60000)]))) (range n)))))
+(deftest no-channel-keeps-the-others-from-their-turn
+  (let [found (all-turns 900)]
+    (is (every? (fn [k] (> (get found k 0) 100)) [:a :b :c]))))
+
+(deftest the-first-one-that-is-ready-wins
+  (is (= (let [c (chan 1) r (go (throw (ex-info "bad" {})))]
+           (<! (timeout 20))
+           (>! c 1)
+           [(first (alts! [c r] :priority true)) (try (<! r) (catch Exception e (ex-message e)))])
+         [1 "bad"])))
+
+; The end of a timer helps nobody who puts into it, or whose value the steps of a channel have already.
+(defn timer-why [f :- str] {:needs [std.tasks.Tasks]}
+  (try
+    (case f
+      "put" (let [t (timeout 5)] (>! t 1))
+      "alts" (let [t (timeout 5) c (chan)] (first (alts! [c [t 1]])))
+      "steps" (let [d (chan) c (chan 1 (map (fn [x] (<! d))))] (first (alts! [[c 1] (timeout 5)]))))
+    (catch Exception e (subs (ex-message e) 0 30))))
+(deftest a-timer-that-cannot-help
+  (doseq [f ["put" "alts" "steps"]] (is (= (timer-why f) "all tasks wait for each other,"))))
+
+(deftest a-very-long-time
+  (let [most 9223372036854775807]
+    (is (= (let [c (chan 1) t (timeout most)] (>! c 1) (first (alts! [c t]))) 1))
+    (is (nil? (first (alts! [(go (Thread/sleep most) 1) (timeout 20)]))))
+    (is (= (try (with-timeout most 5) (catch std.tasks.Timeout _ :late)) 5))
+    (is (= (do (Thread/sleep (- 0 most)) (<! (timeout (- 0 most)))) nil))
+    (is (= (try (with-timeout (- 0 most) (Thread/sleep 1000) 5) (catch std.tasks.Timeout _ :late)) :late))))
+
+; Each failure of a `go` counts, also when somebody takes another one with the same text.
+(defn one-of-two [] {:needs [std.tasks.Tasks]}
+  (let [a (go (throw (ex-info "A" {:n 1}))) b (go (throw (ex-info "A" {:n 2})))]
+    (Thread/sleep 20)
+    (try (<! b) (catch Exception e (ex-data e)))))
+(defn both-of-them [] {:needs [std.tasks.Tasks]}
+  (let [a (go (throw (ex-info "A" {}))) b (go (throw (ex-info "B" {})))]
+    (Thread/sleep 20)
+    (map (fn [_] :caught) [(try (<! a) (catch Exception e (ex-message e))) (try (<! b) (catch Exception e (ex-message e)))])))
+(defn same-words [] {:needs [std.tasks.Tasks]} (go (throw (ex-info "this task was stopped" {}))) (Thread/sleep 5) :fine)
+(deftest no-failure-is-lost
+  (is (= (try (one-of-two) (catch Exception e (ex-data e))) {:n 1}))
+  (is (= (both-of-them) [:caught :caught]))
+  (is (= (try (same-words) (catch Exception e (ex-message e))) "this task was stopped")))
+
+; Nobody can catch the end of a task, but `finally` still runs.
+(defn worker-that-catches [out :- Chan] {:needs [std.tasks.Tasks]}
+  (let [c (chan)]
+    (go-loop [] (let [x (try (<! c) (catch Exception e :failed) (finally (a/put! out :left)))] (if (= x 5) nil (recur))))
+    (>! c 1)
+    :end))
+(defn wait-inside [] {:needs [std.tasks.Tasks]} (Thread/sleep 5) 1)
+(deftest a-catch-does-not-hold-a-task
+  (is (= (let [out (chan 9)] [(worker-that-catches out) (<! out) (<! out)]) [:end :left :left]))
+  (is (= (let [c (chan)] (go-loop [] (when (try (let [x (<! c)] (quot 1 x) true) (catch Exception e true)) (recur))) (>! c 0) (>! c 0) :end) :end))
+  (is (= (try (with-timeout 30 (loop [n 0] (if (= n -1) n (do (try (wait-inside) (catch Exception e nil)) (recur (inc n)))))) (catch std.tasks.Timeout _ :late)) :late))
+  (is (= (let [c (chan)] (go-loop [] (try (>! c 1) (catch Exception e nil)) (recur)) (<! c)) 1)))
+
+; The same when only the layer of a service waits, also in a function that knows nothing of tasks.
+(defservice Slow (get-it [x]))
+(deflayer Sleepy :- Slow {:needs [std.tasks.Tasks]} (get-it [x] (Thread/sleep 10) x))
+(deflayer Fails :- Slow (get-it [x] (throw (ex-info "no" {:x x}))))
+(defn or-nil [x] {:needs [Slow]} (try (Slow/get-it x) (catch Exception e nil)))
+(defn retry [] {:needs [Slow std.tasks.Tasks]}
+  (try (with-timeout 50 (loop [n 0] (if (= n -1) n (do (try (Slow/get-it 1) (catch Exception e nil)) (recur (inc n))))))
+    (catch std.tasks.Timeout _ :late)))
+(defn retry-below [] {:needs [Slow std.tasks.Tasks]}
+  (try (with-timeout 50 (loop [n 0] (if (= n -1) n (do (or-nil n) (recur (inc n)))))) (catch std.tasks.Timeout _ :late)))
+(deftest a-catch-around-a-service
+  (provide [Sleepy] (is (= [(or-nil 3) (retry) (retry-below)] [3 :late :late])))
+  (provide [Fails] (is (= (or-nil 3) nil))))
+
+; A task of another function that ticks does not hold this one.
+(defservice Lines (line [x]) (lines []))
+(deflayer Kept :- Lines
+  {:let [all (atom [])]}
+  (line [x] (swap! all conj x) nil)
+  (lines [] @all))
+(defn logger [out :- Chan] {:needs [Lines std.tasks.Tasks]}
+  (let [log (chan)] (go-loop [] (Lines/line (<! log)) (recur)) (>! log 1) (>! out :sent) nil))
+(defn one-line [m :- Chan] {:needs [Lines std.tasks.Tasks]} (let [t (a/tap m (chan))] (go (Lines/line (<! t))) nil))
+(deftest the-end-of-a-function-does-not-look-at-others
+  (provide [Kept]
+    (is (= (let [out (chan 1)] (go-loop [] (<! (timeout 20)) (recur)) (logger out) (<! out)) :sent)))
+  (provide [Kept]
+    ; But a `mult` of somebody else can still have a value for it.
+    (is (= (let [c (chan) m (a/mult c)] (go (<! (timeout 30)) (>! c 5)) (one-line m) (Lines/lines)) [5]))))
+
+; Who made a ref outside can see what a `go` does with it.
+(defn add-later [r :- Ref] {:needs [std.tasks.Tasks]}
+  (let [c (chan)]
+    (go-loop [] (when-let [x (<! c)] (dosync (alter r + x)) (recur)))
+    (go (doseq [x (range 10)] (>! c x)) (close! c))
+    nil))
+(defn add-by-another-name [r :- Ref] {:needs [std.tasks.Tasks]} (let [q r] (go (Thread/sleep 10) (dosync (alter q inc))) nil))
+(deftest a-ref-from-outside
+  (is (= (let [r (ref 0)] (add-by-another-name r) @r) 1))
+  (is (= (map (fn [_] (let [r (ref 0)] (add-later r) @r)) (range 30)) (repeat 30 45)))
+  (is (= (let [r (ref 0)] (provide [Kept] (go (Thread/sleep 10) (dosync (alter r inc))) nil) @r) 1))
+  (is (= (let [r (ref 0)] (go-loop [] (Thread/sleep 1) (dosync (alter r inc)) (recur)) (Thread/sleep 30) (> @r 0)) true)))
+
+; After a failure that somebody caught, the tasks of `mult`, `pipe` and `pipeline` still work.
+(defn after-a-failure [f :- str] {:needs [std.tasks.Tasks]}
+  (let [c (chan) none (chan) to (chan 1)]
+    (case f
+      "mult" (do (a/tap (a/mult c) to) nil)
+      "pipe" (do (a/pipe c to) nil)
+      "pub" (do (a/sub (a/pub c :k) 1 to) nil)
+      "merge" (do (a/pipe (a/merge [c (chan)]) to) nil)
+      "pipeline" (do (a/pipeline 2 to (map identity) c) nil))
+    (go (throw (ex-info "once" {})))
+    [(try (<! none) (catch Exception e (ex-message e))) (>! c {:k 1}) (<! to)]))
+(deftest helpers-go-on-after-a-failure
+  (doseq [f ["mult" "pipe" "pub" "merge" "pipeline"]] (is (= [f (after-a-failure f)] [f ["once" true {:k 1}]]))))
+(defn copies-later [c :- Chan out :- Chan] {:needs [std.tasks.Tasks]} (a/tap (a/mult c) out) nil)
+(deftest a-helper-does-not-hold-its-function (is (thrown? Exception (let [c (chan) out (chan)] (copies-later c out)))))
+
+; A function with a `go` takes two threads, and one with only a channel takes none.
+(defn slow-in [x out :- Chan] {:needs [std.tasks.Tasks]} (let [c (chan)] (go (Thread/sleep 20) (>! c x)) (>! out (<! c)) nil))
+(defn deep-to [out :- Chan n] {:needs [std.tasks.Tasks]} (let [c (chan 1)] (>! c n) (if (= n 0) (do (go (>! out :leaf)) nil) (do (<! c) (deep-with out n)))))
+(defn send-later [out :- Chan] {:needs [std.tasks.Tasks]} (go (>! out :leaf)) nil)
+(defn deep-with [out :- Chan n] {:needs [std.tasks.Tasks]} (let [c (chan 1)] (>! c n) (if (= n 0) (send-later out) (do (<! c) (deep-with out (- n 1))))))
+(deftest many-functions-with-a-go
+  ; Here a function that waits must lend its thread, or the last `go` never starts.
+  (is (= (let [out (chan)] (dotimes [i 140] (go (slow-in i out))) (reduce + (map (fn [_] (<! out)) (range 140)))) 9730))
+  (is (= (let [out (chan 120)] (dotimes [i 120] (go (slow-in i out))) (reduce + (map (fn [_] (<! out)) (range 120)))) 7140))
+  (is (= (let [out (chan 1)] (deep-to out 400) (<! out)) :leaf)))
+
+; Slow tasks hold all threads for longer than 10 seconds, and then give them back.
+(defn got-late [] {:needs [std.tasks.Tasks]} (let [c (chan)] (Thread/sleep 300) (go (>! c :got)) (<! c)))
+(deftest a-go-waits-for-slow-tasks-of-others
+  (is (= (let [t (timeout 12000)] (count (pmap (fn [x] (if (= x 0) (got-late) (do (<! t) x))) (range 300)))) 300)))
+
+; What makes a function runs once, and the code of the `fn` in a `pub` can use a service.
+(defn adder [n] (fn [x] (+ x n)))
+(defn seen [x] {:needs [Lines]} (Lines/line x) x)
+(defn count-seen [xs] :- i64 {:needs [Lines]} (Lines/line :count) (count xs))
+(deftest functions-are-made-once
+  (is (= (provide [Kept] [(pmap (adder (count-seen [1])) [1 2 3]) (Lines/lines)]) [[2 3 4] [:count]]))
+  (is (= (pmap (comp (adder 1) (adder 2)) [1 2 3]) [4 5 6]))
+  (is (= (provide [Kept] (let [out (chan 9)] (a/pipeline 1 out (comp (filter (set (seen [1 2]))) (map (adder (seen 1)))) (a/to-chan! [1 2 3])) [(<! (a/into [] out)) (Lines/lines)])) [[2 3] [[1 2] 1]]))
+  (is (= (provide [Kept] (let [c (chan 5) p (a/pub c (comp (constantly 1) (constantly (seen 7)))) x (chan 5)] (a/sub p 1 x) (>! c 1) (>! c 2) [(<! x) (<! x) (Lines/lines)])) [1 2 [7]]))
+  (is (= (provide [Kept] (let [c (chan 5) p (a/pub c (fn [{:keys [t]}] (seen t))) x (chan 5)] (a/sub p 1 x) (>! c {:t 1}) [(<! x) (Lines/lines)])) [{:t 1} [1]]))
+  (is (= (let [c (chan 5) p (a/pub c (fn [x] (if (> x 3) (recur (- x 3)) x))) x (chan 5)] (a/sub p 1 x) (>! c 7) (<! x)) 7)))

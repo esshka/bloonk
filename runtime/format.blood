@@ -22,7 +22,7 @@ priv fn format(args: [view Val]) -> Val fails { Bad } {
             i = end + 1
         }
         let from = i
-        while i < s.len() && "-+ 0,".contains(s[i..i + 1]) { i += 1 }
+        while i < s.len() && (s.byte(i) == '-' || s.byte(i) == '+' || s.byte(i) == ' ' || s.byte(i) == '0' || s.byte(i) == ',') { i += 1 }
         let hole = Hole { flags: s[from..i].clone(), width: 0, digits: .None, kind: "", text: "" }
         let width_end = digits_end(s, i)
         if width_end > i { hole.width = number_at(s, i, width_end)? }
@@ -46,7 +46,7 @@ priv fn format(args: [view Val]) -> Val fails { Bad } {
         if place is .None { next += 1 }
         if at == 0 || at >= args.len() { fail bad("`format` has no value for `${hole.text}`") }
         let made = filled_hole(hole, args[at])?
-        out.push(if hole.kind == "S" || hole.kind == "X" || hole.kind == "E" || hole.kind == "B" { std.text.upper(made) } else { made })
+        out.push(if hole.kind == "S" || hole.kind == "X" || hole.kind == "E" || hole.kind == "B" { string_upper_case(made) } else { made })
     }
     .Text(out)
 }

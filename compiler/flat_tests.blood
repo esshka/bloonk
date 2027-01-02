@@ -30,3 +30,19 @@ test "lets in each other are one let, and a long thread has parts" {
 test "too many brackets are refused, and not more" {
     assert (try check_brackets(read("(a (b (c)))")?, 3)) is .Ok(_) && (try check_brackets(read("(a (b (c)))")?, 2)) is .Err(_)
 }
+
+test "a thread that is a step gets its value first" {
+    assert flat_text("(-> m (get :a) (->> (b) (c)))")? == "(c (b (get m :a)))"
+    let long = flat_text("(-> m (get :a) (->> (b) (c) (d) (e) (f) (g)) (h))")?
+    assert long.contains("(get m :a)") && !long.contains("(let (")
+    assert flat_text("(println '(-> x a b c d e f))")? == "(println (quote (-> x a b c d e f)))"
+}
+
+test "a deep part of a defer runs at the end" {
+    assert flat_text("(do (defer (f (g (h (i x))))) (b))")? == "(do (defer (let [p1 (g (h (i x)))] (f p1))) (b))"
+}
+
+test "the steps of a transducer stay in the call" {
+    assert flat_text("(into [] (map (fn [x] (f x) x)) xs)")? == "(into [] (map (fn [x] (f x) x)) xs)"
+    assert flat_text("(into [] (comp (map (fn [x] (f (g x)))) (take 2)) (a (b (c (d x)))))")? == "(let [p1 (b (c (d x)))] (into [] (comp (map (fn [x] (f (g x)))) (take 2)) (a p1)))"
+}

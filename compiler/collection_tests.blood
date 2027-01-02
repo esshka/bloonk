@@ -25,7 +25,29 @@ test "a value that uses the collection too is made before the change, so nothing
     assert adapted("(defn f [(move m) :- (Map str u64)] :- (Map str u64) (assoc m \"a\" (if (contains? m \"b\") 1 2)))")?.contains("m.clone()")
     let updated = adapted("(defn f [xs] (reduce (fn [m x] (update m x (fnil inc 0))) {} xs))")?
     assert !updated.contains("m.clone()") && !updated.contains("core_update")
+    // The old value comes out of the map, so the function gets it with no copy.
+    assert adapted("(defn f [(move m)] (update m :q conj 1))")?.contains("bloonk.data.taken(mut bloonk_part1, bloonk_part2)")
+    assert adapted("(defn f [(move m)] (assoc-in m [:a :b] 1))")?.contains("bloonk.data.assoc_in(mut bloonk_v0")
+    assert adapted("(defn f [(move m)] (update-in m [:a :b] + 1 2))")?.contains("bloonk.data.update_in(mut bloonk_v0")
     assert !adapted("(defn f [xs] (reduce into [] xs))")?.contains("\"into\"")
+}
+
+test "an update takes the old value out of the map" {
+    assert body_of("(update x :k conj n)")?.contains("taken(mut bloonk_part")
+    for text in ["(assoc x :k (conj (get x :k) n))", "(assoc x :k (conj (:k x) n))", "(assoc x :k (conj (or (get x :k) []) n))", "(assoc x n (conj (get x n []) 1))"] { assert body_of(text)?.contains("= taken(mut bloonk_v") }
+    // Here the value is not the old one, or `x` has more to do.
+    for text in ["(assoc x :k (conj (get x :j) n))", "(assoc x :k (conj (get x :k) (count x)))", "(assoc x :k (conj (get x :k (f n)) n))", "(assoc x n (inc (get x n 0)))"] { assert !body_of(text)?.contains("taken(") }
+}
+
+test "a function of the file takes the old value of an update for good" {
+    let add = "(defn add [old x] (conj old x))\n"
+    let updated = adapted("${add}(defn f [m x] (update m :k add x))")?
+    assert updated.contains("add_bloonk_takes(move bloonk_old") && updated.contains("pub fn add_bloonk_takes(move old:") && updated.contains("pub fn add(old:")
+    assert adapted("${add}(defn f [xs] (reduce add [] xs))")?.contains("add_bloonk_takes(move bloonk_item0, ")
+    // A contract can look at the first value after the body, and a plain call has no need for the other version.
+    assert !adapted("(defn add [old x] {:post [(= x old)]} (conj old x))\n(defn f [m x] (update m :k add x))")?.contains("_takes")
+    assert !adapted("${add}(defn f [m x] (add m x))")?.contains("_takes")
+    assert !adapted("(defn age [x] (+ (:age x) 1))\n(defn f [m] (update m :k age))")?.contains("_takes")
 }
 
 test "the start value of reduce gets its type from the body" {
@@ -40,6 +62,7 @@ test "a map literal takes the type of its place" {
 }
 
 test "a place in a vector is a u64 in Blood" {
+    assert body_of("(get [1 2] x 0)")?.contains("place(x)") && body_of("(contains? [1 2] -1)")?.contains("to_u64(-1)")
     let out = adapted("(defn f [xs :- (Vec i64), i :- i64, u :- u64] :- i64 (+ (get xs i 0) (get xs u 0) (get xs 1 0)))")?
     assert out.contains("(xs, std.i64.to_u64(i))") && out.contains("(xs, u)") && out.contains("(xs, 1)")
 }
@@ -64,4 +87,24 @@ test "what the collection functions refuse" {
     assert refusal_of("(defn f [] :- (Vec i64) (map #(inc 1) [1]))").contains("`map` needs a function that takes 1 value")
     assert refusal_of("(defn f [] :- (Vec i64) (map #(map #(inc %) %) [1]))").contains("cannot be inside another")
     assert refusal_of("(defn f [] :- (Vec i64) (map 1 [1]))") == "2:30 this has the type `i64`, so it is not a function"
+}
+
+test "keys and vals of plain data can be nil, but not in a place for a vector" {
+    assert adapted("(defn f [m] (if (keys m) 1 2))")?.contains("bloonk.data.is_true(bloonk.data.keys(m)?)")
+    assert adapted("(defn f [m] (let [ks :- (Vec str) (keys m)] (count ks)))")?.contains("bloonk.data.to<Vec<str>>(bloonk.data.run(\"vec\", [bloonk.data.keys(m)?])?)?")
+}
+
+test "a new map with a key of plain data is plain data" {
+    assert adapted("(defn f [k] (assoc {} k 1))")?.contains("bloonk.data.assoc(")
+    assert adapted("(defn f [k] :- (Map str i64) (assoc {} k 1))")?.contains("bloonk.data.to<Map<str, i64>>(")
+    assert adapted("(defn f [(k str)] (assoc {} k 1))".replace("(k str)", "k :- str"))?.contains("std.Map.insert(")
+}
+
+test "update-in as a value gives the other values on as one list" {
+    assert adapted("(defn f [m] (let [g update-in] (g m [:a] + 1 2)))")?.contains("bloonk.data.update_in(mut bloonk_v0, bloonk_a1, bloonk_a2, bloonk_more)")
+}
+
+test "a loop over a set with a type" {
+    assert adapted("(defn f [s :- (Set i64)] (reduce + 0 s))")?.contains("in bloonk.data.items(bloonk.data.val(s))")
+    assert adapted("(defn f [s :- (Set i64)] (map inc s))")?.contains("in bloonk.data.items(bloonk.data.val(s))")
 }

@@ -46,6 +46,9 @@ test "a typed value becomes a Val where one is wanted" {
 test "operators on a Val are calls that can fail" {
     assert body_of("(+ x 1)")? == "add(x, Val.Int(1))?"
     assert body_of("(quot x n)")? == "quot(x, val(n))?"
+    // Blood has these two only for whole numbers.
+    assert body_of("(mod 7.5 n)")? == "mod(Val.Float(7.5), val(n))?" && body_of("(quot n 2.0)")? == "quot(val(n), Val.Float(2.0))?"
+    assert dynamic("(defn f [a :- f64] :- f64 (+ a (mod a 2.0)))")?.contains("mod(val(a), Val.Float(2.0))?")
     assert body_of("(/ x 2)")? == "div(x, Val.Int(2))?"
     assert body_of("(mod x 2)")? == "mod(x, Val.Int(2))?"
     assert body_of("(not (or x nil))")? == "val((!(is_true(x) || is_true(Val.Nil))))"
@@ -64,6 +67,31 @@ test "tests of a typed number are operators, so a contract can use them" {
     assert out.contains("requires (n > 0)") && out.contains("((n % 2) != 0)")
     assert dynamic("(defn f [a :- i64, b :- i64] :- i64 (max a b 3))")?.contains("std.num.max(std.num.max(a, b), 3)")
     assert body_of("(zero? x)")? == "run(\"zero?\", [x])?"
+}
+
+test "nested max and min take little time" {
+    // Each level asked for the type two times before, so 60 of them never came to an end.
+    let nested = "a"
+    for _ in 0..30 { nested = "(max (min ${nested} b) 1)" }
+    assert dynamic("(defn f [a :- i64, b :- i64] :- i64 ${nested})")?.contains("std.num.min(a, b)")
+}
+
+test "a division by zero is a failure where a catch waits for it" {
+    let typed = "(defn f [a :- i64 b :- i64] (try [(quot a b) (rem a b) (mod a b) (quot a 2)] (catch Exception _ 0)))"
+    let out = dynamic(typed)?
+    assert out.contains("whole_quot(a, b)?") && out.contains("whole_rem(a, b)?") && out.contains("whole_mod(a, b)?") && out.contains("(a / 2)")
+    assert !dynamic("(defn f [a :- i64 b :- i64] :- i64 (quot a b))")?.contains("whole_quot")
+}
+
+test "the text of a form that gives nothing" {
+    assert body_of("(str x (do) nil)")?.contains("val(") && body_of("(or (do) x)")?.contains("Val.Nil")
+}
+
+test "a contract of main, and a comment with a line break" {
+    let out = dynamic("(defn main \"Doc\rpub fn evil() {}\" [] {:pre [(= 1 2)]} (f 1))\n(defn f [x] (+ x 1))")?
+    assert out.contains("requires (1 == 2)") || out.contains("requires (1i64 == 2i64)")
+    assert refused("(defn main [] {:post [(= % 2)]} (f 1))\n(defn f [x] (+ x 1))").contains("`main` cannot have a `:post`")
+    assert !emit(analyze(read("(ns a)\n(defn f \"a\rb\r\nc\" [] 1)")?)?, "a").text.contains("\r")
 }
 
 test "a Val enters a typed place only through a check" {
@@ -100,4 +128,10 @@ test "the runtime has a signature for each call" {
     }
     assert runtime_signature("bloonk.data.add") == "pub fn add(a: Val, b: Val) -> Val fails { Bad }"
     assert runtime_signature("bloonk.data.nope") == ""
+}
+
+test "println shows an infinite number as data, and str as Java does" {
+    let printed = adapted("(defn main [] (println (/ 1.0 0.0)))")?
+    assert printed.contains("bloonk.data.print(") && !printed.contains("number_text")
+    assert adapted("(defn f [] (str (/ 1.0 0.0)))")?.contains("bloonk.data.number_text(")
 }

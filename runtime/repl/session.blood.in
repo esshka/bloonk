@@ -21,11 +21,11 @@ pub fn bloonk_start(state: u64) -> u64 {
     let values: Map<str, bloonk.data.Kept> = Map.new()
     provide { std.sys.Host } {
         let text = (try std.sys.Fs.read_text(SAVED)).ok() ?? "{}"
-        if (try bloonk.data.read_edn(text)).ok() is .Some(.Map(saved)) {
-            for name in std.Map.keys(saved) {
-                if name is .Text(n) && saved.lookup(name) is .Some(v) && (try bloonk.data.keep(v)).ok() is .Some(k) { values.insert(n.clone(), k.clone()) }
+        if (try bloonk.data.read_saved(text)).ok() is .Some(.Map(saved)) {
+            for (name, v) in saved.entries() {
+                if name is .Text(n) && (try bloonk.data.keep(v)).ok() is .Some(k) { values.insert(n.clone(), k.clone()) }
             }
-        }
+        } else { std.sys.Stdio.eprintln("bloonk: the values of this session are gone, because their file cannot be read: ${SAVED}") }
     }
     std.hot.box_new_shared(State { values: move values, questions: 0, lines: 0, heard: "" })
 }
@@ -47,16 +47,17 @@ pub fn put(name: str, v: bloonk.data.Val, shown: str)
     let new = try { bloonk.data.keep(v)? } catch {
         bloonk.data.Bad { .. } => fail bloonk.data.not_kept(name, v),
     }
-    let all: Vec<bloonk.data.Val> = []
+    if !bloonk.data.can_save(new) { fail bloonk.data.bad(bloonk.data.CANNOT_SAVE) }
+    let all: Vec<bloonk.data.Kept> = []
     std.hot.with_box_mut<State, ()>(RAW) { mut s => {
         s.values.insert(name.clone(), new.clone())
         for k in std.Map.keys(s.values) {
             all.push(.Text(k.clone()))
-            if s.values.lookup(k) is .Some(x) { all.push(bloonk.data.kept(x)) }
+            if s.values.lookup(k) is .Some(x) { all.push(x.clone()) }
         }
         ()
     } }
-    std.sys.Fs.write_atomic(SAVED, bloonk.data.edn(bloonk.data.table(all)))?
+    std.sys.Fs.write_atomic(SAVED, bloonk.data.saved_text(.Map(all)))?
     tell(shown)?
 }
 
@@ -86,15 +87,15 @@ pub fn hears() -> bool { change_state<bool>({ mut s => s.questions < MOST_QUESTI
 pub fn asked(name: str, args: Vec<bloonk.data.Val>) -> u64 {
     if !hears() { return 0 }
     change_state<()> { mut s => s.questions += 1 }
-    write_down(":ask ${std.tasks.job_id()} ${bloonk.data.edn(.Text(name.clone()))} ${bloonk.data.edn(.Vector([known(x) for x in args]))}")
+    write_down(":ask ${std.tasks.job_id()} ${bloonk.data.edn(.Text(name.clone()))} ${bloonk.data.saved_text(.Vector([known(x) for x in args]))}")
 }
 
-pub fn answered(id: u64, v: bloonk.data.Val) { let _ = write_down(":got ${id} ${bloonk.data.edn(known(v))}") }
+pub fn answered(id: u64, v: bloonk.data.Val) { let _ = write_down(":got ${id} ${bloonk.data.saved_text(known(v))}") }
 
-pub fn missed(id: u64, e: bloonk.data.Bad) { let _ = write_down(":missed ${id} ${bloonk.data.edn(.Text(e.message.clone()))} ${bloonk.data.edn(bloonk.data.kept(e.data))}") }
+pub fn missed(id: u64, e: bloonk.data.Bad) { let _ = write_down(":missed ${id} ${bloonk.data.edn(.Text(e.message.clone()))} ${bloonk.data.saved_text(e.data)}") }
 
 /// A function cannot be in a file.
-priv fn known(v: bloonk.data.Val) -> bloonk.data.Val { if (try bloonk.data.keep(v)).ok() is .Some(k) { bloonk.data.kept(k) } else { .Sym(bloonk.data.ANY) } }
+priv fn known(v: bloonk.data.Val) -> bloonk.data.Kept { if (try bloonk.data.keep(v)).ok() is .Some(k) { k.clone() } else { .Sym(bloonk.data.ANY) } }
 
 /// Gives the number of the new line.
 priv fn write_down(text: str) -> u64 {
@@ -154,9 +155,9 @@ priv fn is_kept(name: str) -> bool {
 /// True when all of `v` can run directly: values, functions of the table and of Clojure, `if` and `do`.
 priv fn is_direct(names: bloonk.data.Val, v: bloonk.data.Val) -> bool {
     match v {
-        .Set(xs) => xs.items().all { x => is_direct(names, x) },
+        .Set(xs) => xs.keys_view().all { x => is_direct(names, x) },
         .Vector(xs) => xs.all { x => is_direct(names, x) },
-        .Map(m) => std.Map.keys(m).all { k => is_direct(names, k) && is_direct(names, m.lookup(k) ?? .Nil) },
+        .Map(m) => m.entries().all { e => is_direct(names, e.0) && is_direct(names, e.1) },
         .Sym(name) => find(names, name) is .Some(_),
         .List(xs) => {
             if xs.is_empty() { return false }
@@ -184,12 +185,12 @@ priv fn eval(names: bloonk.data.Val, v: bloonk.data.Val) -> bloonk.data.Val fail
     match v {
         .Sym(name) => find(names, name) ?? .Nil,
         .Vector(xs) => .Vector([eval(names, x)? for x in xs]),
-        .Set(xs) => bloonk.data.set_from([eval(names, x)? for x in xs.items()]),
+        .Set(xs) => bloonk.data.set_from([eval(names, x)? for x in xs.keys_view()]),
         .Map(m) => {
             let out: Vec<bloonk.data.Val> = []
-            for k in std.Map.keys(m) {
+            for (k, x) in m.entries() {
                 out.push(eval(names, k)?)
-                out.push(eval(names, m.lookup(k) ?? .Nil)?)
+                out.push(eval(names, x)?)
             }
             bloonk.data.table(out)
         },

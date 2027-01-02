@@ -13,10 +13,16 @@ priv struct Maker {
     start: u64
     targets: Vec<u64>
     is_core: bool
+    home: Home
     /// The place of the form that the next step belongs to.
     at: Pos
     notes: Notes
 }
+
+/// Where code comes from. The code of a file that is not the one of the session is `Far`: it has full names for all that is not from
+/// Clojure, see `plain_code`. A line of the session that runs in such a file is `Line`.
+@derive(std.Copy)
+priv enum Home { Session, Line, Far }
 
 /// Where the steps of a function come from, for `why.blood`.
 priv struct Notes {
@@ -28,13 +34,13 @@ priv struct Notes {
 /// The name number `depth` of the ones that the code sees, from the step `from` on, and the place of its value.
 priv struct Spotted { name: str, place: u64, depth: u64, from: u64 }
 
-priv fn new_maker(is_core: bool) -> Maker {
-    Maker { names: [], next: 0, most: 0, steps: [], start: 0, targets: [], is_core, at: Pos { line: 1, col: 1 }, notes: Notes { spots: [], locals: [] } }
+priv fn new_maker(is_core: bool, home: Home = .Session) -> Maker {
+    Maker { names: [], next: 0, most: 0, steps: [], start: 0, targets: [], is_core, home, at: Pos { line: 1, col: 1 }, notes: Notes { spots: [], locals: [] } }
 }
 
 /// Makes the steps of all functions in `g` that have none.
 priv fn make_ready(mut g: Program) fails { Error } {
-    for i in g.ready.len()..g.codes.len() { g.ready.push(header(g.codes[i])) }
+    for i in g.ready.len()..g.codes.len() { g.ready.push(header(g.codes[i], g.mark)) }
     let i: u64 = 0
     while i < g.codes.len() {
         // The code of a `fn` gets its steps with the function around it, which knows the names.
@@ -43,16 +49,17 @@ priv fn make_ready(mut g: Program) fails { Error } {
     }
 }
 
-priv fn header(c: PageCode) -> bloonk.data.Code {
+priv fn header(c: PageCode, mark: str) -> bloonk.data.Code {
     bloonk.data.Code {
-        name: if c.is_core { library_of(c.name) ?? c.name.clone() } else { c.name.clone() }, is_core: c.is_core, takes: c.params.len() - if c.has_rest { 1 } else { 0 }, has_rest: c.has_rest, knows_itself: !c.own.is_empty(), places: 0, is_part: false, steps: [],
+        name: if c.is_core { library_of(c.name) ?? c.name.clone() } else { c.name.clone() }, takes: c.params.len() - if c.has_rest { 1 } else { 0 }, has_rest: c.has_rest, knows_itself: !c.own.is_empty(), places: 0, is_part: false, steps: [],
+        is_core: c.is_core, mark: mark.clone(),
     }
 }
 
 /// `around` has the names that the function holds.
-priv fn make_code(mut g: Program, n: u64, around: Vec<str>, is_part: bool) fails { Error } {
+priv fn make_code(mut g: Program, n: u64, around: Vec<str>, is_part: bool, home: Home = .Session) fails { Error } {
     let c = g.codes[n].clone()
-    let m = new_maker(c.is_core)
+    let m = new_maker(c.is_core, if c.name.contains(":") { .Far } else { home })
     for x in around { let _ = new_place(mut m, x) }
     if !c.own.is_empty() { let _ = new_place(mut m, c.own) }
     m.targets = [new_place(mut m, x) for x in c.params]
@@ -101,9 +108,14 @@ priv fn data_of(f: Form) -> bloonk.data.Val fails { Error } {
     match v { .Ok(x) => x.clone(), .Err(e) => fail problem(f.at, e.message) }
 }
 
+/// No text that a person writes needs so much.
+priv const MOST_MADE: u64 = 4_000_000
+
 /// The steps that put the value of `f` on the stack. Without `wants`, nobody uses it.
 priv fn make(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { Error } {
     let outer = m.at
+    g.made += 1 + m.names.len() / 4
+    if g.made > MOST_MADE { fail problem(f.at, "this code needs too many steps") }
     m.at = f.at
     make_steps(mut g, mut m, f, wants)?
     m.at = outer
@@ -117,13 +129,14 @@ priv fn make_steps(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { E
         .Set(items) => make_group(mut g, mut m, .Set, items)?,
         .List(items) => {
             if items.is_empty() { return push_value(mut m, .List([])) }
-            let head = head_name(f)
+            let is_own = is_bound(g, m, head_name(f))
+            let head = without_home(head_name(f))
             if head == FOR { return make_for(mut g, mut m, items)? }
             if head == DOSEQ { return make_walk(mut g, mut m, items)? }
-            if !head.is_empty() && !is_bound(g, m, head) && make_form(mut g, mut m, f, head, items, wants)? { return }
+            if !head.is_empty() && !is_own && make_form(mut g, mut m, f, head, items, wants)? { return }
             // A `fn` in one of these belongs to the function around it.
             let word: str = match head { "mapv" if items.len() == 3 => "map", "filterv" if items.len() == 3 => "filter", _ => head.clone() }
-            let is_loop = !is_bound(g, m, head) && (items.len() == 3 && (word == "map" || word == "filter") || items.len() == 4 && word == "reduce")
+            let is_loop = !is_own && (items.len() == 3 && (word == "map" || word == "filter") || items.len() == 4 && word == "reduce")
             // These two give a vector in each case.
             let is_vector = is_loop && word != head && g.core.contains(WHOLE)
             if is_vector { push_value(mut m, bloonk.data.core("vec")) }
@@ -142,7 +155,7 @@ priv fn make_steps(mut g: Program, mut m: Maker, f: Form, wants: bool) fails { E
 /// channels belong to the function around the loop, so code with them is a part of it.
 priv fn make_for(mut g: Program, mut m: Maker, items: Vec<Form>) fails { Error } {
     let is_first = items[2].kind is .Vector(_)
-    if is_first && (!g.core.contains(LATE_FOR) || !has_late_list(g, items) || has_traffic(g, items[1])) {
+    if is_first && (!g.core.contains(LATE_FOR) || !has_late_list(g, m, items) || has_traffic(g, items[1])) {
         if inner_code(items[1]) is .Some(n) { use_whole_loops(mut g, n) }
         return make_walk(mut g, mut m, items)?
     }
@@ -166,15 +179,15 @@ priv fn make_walk(mut g: Program, mut m: Maker, items: Vec<Form>) fails { Error 
 priv const LATE_FOR: str = "for'"
 
 /// True when the collection of a loop, or of a loop in it, can be lazy.
-priv fn has_late_list(g: Program, items: Vec<Form>) -> bool {
+priv fn has_late_list(g: Program, m: Maker, items: Vec<Form>) -> bool {
     let xs = items[3]
-    let is_whole = match xs.kind { .List(parts) if !parts.is_empty() => !g.functions.contains(head_name(xs)) && gives_all(head_name(xs), parts.len() - 1), .Sym(_) => false, _ => true }
-    !is_whole || inner_code(items[1]) is .Some(n) && has_late_part(g, g.codes[n].body)
+    let is_whole = match xs.kind { .List(parts) if !parts.is_empty() => !(sees(m, head_name(xs)) && g.functions.contains(head_name(xs))) && gives_all(head_name(xs), parts.len() - 1), .Sym(_) => false, _ => true }
+    !is_whole || inner_code(items[1]) is .Some(n) && has_late_part(g, m, g.codes[n].body)
 }
 
-priv fn has_late_part(g: Program, f: Form) -> bool {
+priv fn has_late_part(g: Program, m: Maker, f: Form) -> bool {
     let .List(xs) = f.kind else { return false }
-    if head_name(f) == FOR && xs[2].kind is .Sym(_) { has_late_list(g, xs) } else { xs.any({ x => has_late_part(g, x) }) }
+    if head_name(f) == FOR && xs[2].kind is .Sym(_) { has_late_list(g, m, xs) } else { xs.any({ x => has_late_part(g, m, x) }) }
 }
 
 priv fn use_whole_loops(mut g: Program, n: u64) {
@@ -217,9 +230,17 @@ priv fn make_group(mut g: Program, mut m: Maker, group: bloonk.data.Group, items
     put_step(mut m, .Make(group.clone(), items.len()))
 }
 
+/// True when this code can mean the function or the value of the user with the key `name`. A bare one is from the session.
+priv fn sees(m: Maker, name: str) -> bool { !m.is_core && (name.contains(":") || sees_session(m, name)) }
+
+/// In another file, a name of Clojure is the one of Clojure.
+priv fn sees_session(m: Maker, name: str) -> bool {
+    match m.home { .Session => true, .Line => !is_core(name) && core_path(name) is .None, .Far => false }
+}
+
 /// True for a name that the user made. It wins over a function of Clojure.
 priv fn is_bound(g: Program, m: Maker, name: str) -> bool {
-    m.names.any({ n => n.0 == name }) || !m.is_core && (g.functions.contains(name) || g.values.contains(name))
+    m.names.any({ n => n.0 == name }) || sees(m, name) && (g.functions.contains(name) || g.values.contains(name))
 }
 
 priv fn place_of_name(m: Maker, name: str) -> Option<u64> {
@@ -230,15 +251,16 @@ priv fn place_of_name(m: Maker, name: str) -> Option<u64> {
 
 priv fn make_name(g: Program, mut m: Maker, at: Pos, name: str) fails { Error } {
     if place_of_name(m, name) is .Some(i) { return put_step(mut m, .Get(i)) }
-    if !m.is_core && g.functions.lookup(name) is .Some(n) { return push_value(mut m, bloonk.data.code_value(g.ready, n, [])) }
-    if !m.is_core && g.values.contains(name) { return put_step(mut m, .Value(name.clone())) }
+    if sees(m, name) && g.functions.lookup(name) is .Some(n) { return push_value(mut m, bloonk.data.code_value(g.ready, n, [])) }
+    if sees(m, name) && g.values.contains(name) { return put_step(mut m, .Value(name.clone())) }
+    let name = without_home(name)
     if g.core.lookup(name) is .Some(n) && (m.is_core || !is_hidden(name)) { return push_value(mut m, bloonk.data.code_value(g.ready, n, [])) }
     if library_word(g.aliases, name) is .Some(word) && g.core.lookup(library_code(word)) is .Some(n) {
         push_value(mut m, bloonk.data.code_value(g.ready, n, []))
         if is_number_name(g.aliases, name) { put_step(mut m, .Call(0)) }
         return
     }
-    if unalias(g.aliases, name).starts_with(STRING_HOME) { return push_value(mut m, bloonk.data.string_function(if (try name.find("/")) is .Ok(i) { name[i + 1..].clone() } else { name.clone() })) }
+    if (name.contains("/") || sees_session(m, name)) && unalias(g.aliases, name).starts_with(STRING_HOME) { return push_value(mut m, bloonk.data.string_function(if (try name.find("/")) is .Ok(i) { name[i + 1..].clone() } else { name.clone() })) }
     if !is_core(name) { fail problem(at, "`${name}` is not defined") }
     push_value(mut m, bloonk.data.core(name))
 }
@@ -251,7 +273,7 @@ priv fn inner_code(f: Form) -> Option<u64> {
 /// The function value for the code number `n`, which holds the names that it uses.
 priv fn make_close(mut g: Program, mut m: Maker, n: u64, is_part: bool) fails { Error } {
     let (names, places) = held_names(g, m, g.codes[n].body)
-    make_code(mut g, n, names, is_part)?
+    make_code(mut g, n, names, is_part, m.home)?
     put_step(mut m, .Close(n, places))
 }
 
@@ -269,6 +291,7 @@ priv fn note_all_names(g: Program, f: Form, mut out: Vec<str>) {
     match f.kind {
         .Sym(name) => if !out.contains(name) { out.push(name.clone()) },
         .List(items) | .Vector(items) | .Map(items) | .Set(items) => {
+            if is_quoted(f) { return }
             if inner_code(f) is .Some(n) { return note_all_names(g, g.codes[n].body, mut out) }
             for x in items { note_all_names(g, x, mut out) }
         },
@@ -327,10 +350,11 @@ priv fn make_form(mut g: Program, mut m: Maker, f: Form, head: str, items: Vec<F
         // Code of `core/functions.bloonk` is right with a copy too.
         "mut" if m.is_core => make(mut g, mut m, items[1], true)?,
         "Thread/sleep" => {
+            if items.len() != 2 { fail problem(f.at, "`Thread/sleep` takes one number") }
             make(mut g, mut m, items[1], true)?
             put_step(mut m, .Traffic(.Sleep, "line ${f.at.line}"))
         },
-        _ if head == PERFORM && items[1].kind is .Key(_) => {
+        _ if head == PERFORM && items.len() > 1 && items[1].kind is .Key(_) => {
             for i in 2..items.len() { make_whole(mut g, mut m, items[i])? }
             put_step(mut m, .Perform(effect_name(items[1]), items.len() - 2))
         },
@@ -464,6 +488,7 @@ priv fn make_try(mut g: Program, mut m: Maker, items: Vec<Form>, wants: bool) fa
         put_step(mut m, .EndGuard)
         let over = leap(mut m, .Jump(0))
         land(mut m, guard)
+        put_step(mut m, .PassStop)
         put_step(mut m, .Put(new_place(mut m, if parts[2].kind is .Sym(n) { n.clone() } else { "_" })))
         make_body(mut g, mut m, parts, 3, wants)?
         m.names.truncate(kept)
@@ -471,14 +496,15 @@ priv fn make_try(mut g: Program, mut m: Maker, items: Vec<Form>, wants: bool) fa
     }
     if has_end {
         put_step(mut m, .EndGuard)
-        make_body(mut g, mut m, ends, 0, false)?
-        put_step(mut m, .Drop)
-        let over = leap(mut m, .Jump(0))
+        // Both ways use the same steps: with two copies, a `finally` in a `finally` doubles them again. No failure is a `nil`.
+        push_value(mut m, .Nil)
         land(mut m, outer)
         let failure = new_place(mut m, "")
         put_step(mut m, .Put(failure))
         make_body(mut g, mut m, ends, 0, false)?
         put_step(mut m, .Drop)
+        put_step(mut m, .Get(failure))
+        let over = leap(mut m, .JumpUnless(0))
         put_step(mut m, .Get(failure))
         put_step(mut m, .Fail)
         land(mut m, over)
@@ -493,7 +519,7 @@ priv fn starts_tasks(g: Program, f: Form) -> bool {
         .List(items) | .Vector(items) | .Map(items) | .Set(items) => {
             if is_quoted(f) || inner_code(f) is .Some(_) { return false }
             let word = async_name(g.aliases, head_name(f)) ?? ""
-            if !["", "<!", "<!!", ">!", ">!!", "close!", "poll!", "offer!", "alts!", "alts!!", "tap", "untap", "sub", "unsub"].any({ w => w == word }) { return true }
+            if !["", "<!", "<!!", ">!", ">!!", "close!", "poll!", "offer!", "put!", "alts!", "alts!!", "tap", "untap", "sub", "unsub"].any({ w => w == word }) { return true }
             items.any({ x => starts_tasks(g, x) })
         },
         _ => false,
@@ -519,9 +545,24 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
             let (names, places) = held_names(g, m, code)
             g.codes.push(PageCode { name: "go", own: "", params: [], has_rest: false, body: move code, is_core: m.is_core, is_inner: true })
             let n = g.codes.len() - 1
-            while g.ready.len() < g.codes.len() { g.ready.push(header(g.codes[g.ready.len()])) }
-            make_code(mut g, n, names, false)?
-            put_step(mut m, .Traffic(.Go(n, places, wants), place))
+            while g.ready.len() < g.codes.len() { g.ready.push(header(g.codes[g.ready.len()], g.mark)) }
+            make_code(mut g, n, names, false, m.home)?
+            let held = places.clone()
+            let kept = m.names.len()
+            let next = m.next
+            // A lazy sequence goes into the task as a list, and stays lazy here.
+            if g.core.lookup(WHOLE) is .Some(whole) {
+                for i in 0..held.len() {
+                    push_value(mut m, bloonk.data.code_value(g.ready, whole, []))
+                    put_step(mut m, .Get(places[i]))
+                    put_step(mut m, .Call(1))
+                    held[i] = new_place(mut m, "")
+                    put_step(mut m, .Put(held[i]))
+                }
+            }
+            put_step(mut m, .Traffic(.Go(n, held, wants), place))
+            m.names.truncate(kept)
+            m.next = next
         },
         "alts!" | "alts!!" => {
             let .Vector(steps) = items[1].kind else { return false }
@@ -530,7 +571,7 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
                 puts.push(s.kind is .Vector(_))
                 if s.kind is .Vector(pair) {
                     make(mut g, mut m, pair[0], true)?
-                    make(mut g, mut m, pair[1], true)?
+                    make_whole(mut g, mut m, pair[1])?
                 } else {
                     make(mut g, mut m, s, true)?
                     push_value(mut m, .Nil)
@@ -543,15 +584,15 @@ priv fn make_traffic(mut g: Program, mut m: Maker, at: Pos, head: str, items: Ve
             if other is .Some(x) { make(mut g, mut m, x, true)? }
             put_step(mut m, .Traffic(.Alts(puts, other is .Some(_)), place))
         },
-        "timeout" | "<!" | "<!!" | ">!" | ">!!" | "close!" | "offer!" | "poll!" | "take" | "put" | "close" | "chans" | "beside" | "any" | "new_mult" | "add_tap" | "drop_tap" | "turn" | "hold" | "add_flow" | "work" | "break_flow" => {
+        "timeout" | "<!" | "<!!" | ">!" | ">!!" | "close!" | "offer!" | "put!" | "poll!" | "take" | "put" | "close" | "chans" | "beside" | "any" | "new_mult" | "add_tap" | "drop_tap" | "turn" | "hold" | "help" | "add_flow" | "work" | "break_flow" => {
             // The last part of `take` and `put` is the place, and `chans` starts with the hub and the frame.
             let from: u64 = if name == "chans" || name == "new_mult" { 3 } else { 1 }
             let to = if name == "take" || name == "put" || name == "turn" || name == "work" { items.len() - 1 } else { items.len() }
-            let sends = name == ">!" || name == ">!!" || name == "put" || name == "offer!"
+            let sends = name == ">!" || name == ">!!" || name == "put" || name == "offer!" || name == "put!"
             for i in from..to { if sends && i == 2 { make_whole(mut g, mut m, items[i])? } else { make(mut g, mut m, items[i], true)? } }
             put_step(mut m, .Traffic(match name {
                 "timeout" => .Timer, "<!" | "<!!" | "take" => .Take, ">!" | ">!!" | "put" => .Put, "close!" | "close" => .Close,
-                "offer!" => .Offer, "poll!" => .Poll, "chans" => .Chans, "beside" => .Beside, "new_mult" => .NewMult, "add_tap" => .AddTap, "drop_tap" => .DropTap, "turn" => .Turn, "hold" => .Hold,
+                "offer!" => .Offer, "put!" => .PutSoon, "help" => .Help, "poll!" => .Poll, "chans" => .Chans, "beside" => .Beside, "new_mult" => .NewMult, "add_tap" => .AddTap, "drop_tap" => .DropTap, "turn" => .Turn, "hold" => .Hold,
                 "add_flow" => .AddFlow, "work" => .Work, "break_flow" => .BreakFlow, _ => .Any,
             }, place))
         },

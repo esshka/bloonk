@@ -100,6 +100,18 @@ test "with no namespace, the names of all files" {
     assert offered("no.such.file", "tot") == "" && offered("no.such.file", "mapv") == "function clojure.core/mapv"
 }
 
+@budget(max_heap_allocs: 10000)
+priv fn count_offers(x: Names) -> u64 { offers(x, "", "", false).len() }
+
+test "with no namespace, a name from `:refer` does not cost the names of all files" {
+    let x = new_names()
+    for i in 0..60 {
+        let path = "/a${i}.bloonk"
+        x.files.insert(path.clone(), names_in(path, "(ns a${i} (:require [a${i + 1} :as n${i + 1} :refer [f${i + 1} g${i + 1}]]))\n(defn f${i} [x] x)\n(defn g${i} [x] x)", .None))
+    }
+    assert count_offers(x) > 180
+}
+
 test "what a name means" {
     for name in ["t/half", "half", "'half", "app.lib.tools/half", "app.lib.tools.half"] { assert found_at("app.main", name) == "function app.lib.tools/half /lib/tools.bloonk:2" }
     for name in ["Notes/save-all", "t/Notes.save-all", "app.lib.tools.Notes.save_all"] { assert found_at("app.main", name) == "function app.lib.tools/Notes/save-all /lib/tools.bloonk:4" }
@@ -128,8 +140,9 @@ test "the lines of a REPL" {
     kept = with_line(kept, "(require '[app.lib.tools :as tools])")
     assert kept.len() == 3
     x.lines.insert("/main.bloonk", kept.clone())
-    // The file has a place for `total`.
-    assert find_named(x, "app.main", "total") is .Some(n) && n.lists == ["[items]"] && n.line == 2
+    // The line is the one that runs, and the file has a place for it. Code in another file runs the one of the file.
+    for name in ["total", "app.main/total"] { assert find_named(x, "app.main", name) is .Some(n) && n.lists == ["[x y]"] && n.file == "/main.bloonk" && n.line == 2 }
+    assert find_named(x, "app.lib.tools", "app.main/total") is .Some(n) && n.lists == ["[items]"] && find_named(x, "", "total") is .Some(m) && m.lists == ["[items]"]
     assert find_named(x, "app.main", "mine") is .Some(n) && n.lists == ["[a]"] && n.file == ""
     assert find_named(x, "app.main", "tools/half") is .Some(_) && find_named(x, "app.lib.tools", "mine") is .None
     assert without_names(kept, "(ns app.main)\n(def mine 5)\n(defn broken [").len() == 2

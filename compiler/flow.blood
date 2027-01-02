@@ -37,7 +37,7 @@ priv fn one_loop(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Option<E
     let adds = Adds { f: .None, end: .None, is_flow: head == ONE_FLOW }
     if !is_into {
         adds = adds_of(mut s, mut bindings, items[2])?
-        let first = if items.len() == 5 { items[3].clone() } else { start_of(s, items[2], adds) }
+        let first = if items.len() == 5 { items[3].clone() } else { start_of(items[2], adds)? }
         to = node(mut s, first, false)?
         if !is_still(to) { to = name_node(at, kept_node(mut s, mut bindings, to, .None)) }
     }
@@ -165,6 +165,9 @@ priv fn steps_in(s: Scope, f: Form) -> Option<Vec<Form>> {
 /// True for a name of Clojure that the user did not give to something else.
 priv fn is_free_name(s: Scope, name: str) -> bool { find_local(s, name) is .None && !is_known(s, name) }
 
+/// The name of the built-in function that `name` can mean here.
+priv fn built_in(s: Scope, name: str) -> Option<str> { if is_free_name(s, name) { .Some(without_home(name)) } else { .None } }
+
 priv fn new_part(mut s: Scope) -> str {
     s.parts += 1
     "bloonk_part${s.parts}"
@@ -232,8 +235,7 @@ priv fn adds_of(mut s: Scope, mut bindings: Vec<Binding>, f: Form) -> Adds fails
         return Adds { f: .Some(each), end: if xs.len() == 3 { .Some(ready_code(mut s, mut bindings, xs[2])?) } else { .None } }
     }
     if f.kind is .List(xs) && head_name(f) == "fn" && !(xs.len() > 1 && xs[1].kind is .Sym(_)) {
-        let lists = lists_of(xs, 1)
-        if lists.is_empty() { lists = [list(f.at, [xs[i].clone() for i in 1..xs.len()])] }
+        let lists = param_lists(f.at, xs)
         let ways = [list_with(lists, n)? for n in 1..3u64]
         if ways[0] is .None && lists.all({ l => (try count_params(l)).ok() is .Some((_, false)) }) { fail problem(f.at, why) }
         if ways[0] is .Some(end) && ways[1] is .Some(each) && is_inline(end) && is_inline(each) { return Adds { f: .Some(each.clone()), end: .Some(end.clone()) } }
@@ -241,6 +243,12 @@ priv fn adds_of(mut s: Scope, mut bindings: Vec<Binding>, f: Form) -> Adds fails
     let one = ready_code(mut s, mut bindings, f)?
     // `(conj all)` gives the same value.
     Adds { f: .Some(one.clone()), end: if is_sym(one, "conj") && is_free_name(s, "conj") { .None } else { .Some(one) } }
+}
+
+/// Each `([a] ..)` of a `fn` with no name.
+priv fn param_lists(at: Pos, xs: Vec<Form>) -> Vec<Form> {
+    let lists = lists_of(xs, 1)
+    if lists.is_empty() { [list(at, [xs[i].clone() for i in 1..xs.len()])] } else { lists }
 }
 
 /// `(fn [a b] ..)` for the list with `n` parameters.
@@ -255,7 +263,9 @@ priv fn list_with(lists: Vec<Form>, n: u64) -> Option<Form> fails { Error } {
 }
 
 /// `(f)`, the first value of a `transduce` with none.
-priv fn start_of(s: Scope, f: Form, adds: Adds) -> Form {
+priv fn start_of(f: Form, adds: Adds) -> Form fails { Error } {
+    // The other lists are in the loop already. With them here too, each level of calls inside of calls would need twice the time.
+    if f.kind is .List(xs) && head_name(f) == "fn" && !(xs.len() > 1 && xs[1].kind is .Sym(_)) && list_with(param_lists(f.at, xs), 0)? is .Some(none) { return list(f.at, [none.clone()]) }
     if f.kind is .List(_) && head_name(f) == "fn" { return list(f.at, [f.clone()]) }
     if adds.f is .Some(one) { list(f.at, [one.clone()]) } else { f.clone() }
 }
@@ -302,6 +312,17 @@ priv fn unless_nil(at: Pos, x: str, acc: str, next: Node) -> Node {
 
 /// What the steps from number `i` on do with the item `x` and the value so far. The names are the ones of locals.
 priv fn stage(mut s: Scope, all: Vec<Stage>, i: u64, x: str, acc: str, adds: Adds) -> Node fails { Error } {
+    s.deep += STEP_DEEP
+    if i < all.len() { pay(mut s, all[i].at, 100)? }
+    let out = after_step(mut s, all, i, x, acc, adds)?
+    s.deep -= STEP_DEEP
+    out
+}
+
+/// A step needs as much of the stack as so many usual forms inside of each other.
+priv const STEP_DEEP: u64 = 2
+
+priv fn after_step(mut s: Scope, all: Vec<Stage>, i: u64, x: str, acc: str, adds: Adds) -> Node fails { Error } {
     if i == all.len() {
         if adds.f is .Some(f) { return applied(mut s, f, [acc.clone(), x.clone()], "transduce")? }
         let at = if all.is_empty() { Pos { line: 1, col: 1 } } else { all[i - 1].at }
@@ -402,14 +423,16 @@ priv fn opened_end(n: Node, ends: Ends) -> Node { if ends != Ends.LoopsAround { 
 /// True when the value of `n` can be a `reduced`. The names in `plain` never are one.
 priv fn can_end(mut a: Adapter, n: Node, plain: Vec<str>) -> bool {
     match n.expr {
-        .Name(x) => !plain.contains(x) && find_local_type(a, x) is .None,
+        .Name(x) => !plain.contains(x) && can_be_val(mut a, n),
         .If { yes, no, .. } | .IfSome { yes, no, .. } => can_end(mut a, yes, plain) || can_end(mut a, no, plain),
         .Do(xs) => can_end(mut a, xs[xs.len() - 1], plain),
         .Infix { op, args } if op == "&&" || op == "||" => any_can_end(mut a, args, plain),
         .Pass(x) | .Spread(x) | .Provide { body: x, .. } | .Frame { body: x, .. } | .Sync(x) | .Store(x) => can_end(mut a, x, plain),
         .Let { bindings, body } | .Loop { bindings, body } => {
             let names = plain.clone()
-            for b in bindings { if can_end(mut a, b.init, names) { names = without_all(names, bound_names(b)) } else { names = join_names(names, bound_names(b)) } }
+            // A name in `:keys` can have what is in the map, and a `recur` gives another value to the ones of a `loop`.
+            let is_loop = n.expr is .Loop { .. }
+            for b in bindings { if is_loop || !b.keys.is_empty() || can_end(mut a, b.init, names) { names = without_all(names, bound_names(b)) } else { names = join_names(names, bound_names(b)) } }
             can_end(mut a, body, names)
         },
         .Match { arms, .. } => {
@@ -418,15 +441,29 @@ priv fn can_end(mut a: Adapter, n: Node, plain: Vec<str>) -> bool {
         },
         .Try { body, catches } => can_end(mut a, body, plain) || any_can_end(mut a, [c.body.clone() for c in catches], plain),
         .Fold { body, ends, .. } => ends == Ends.LoopsAround && can_end(mut a, body, plain),
-        .Core { name, .. } => name == "call" || name == "apply",
+        .Core { name, .. } if name == "call" || name == "apply" => true,
+        .Core { name, .. } => name == "get" && can_be_val(mut a, n),
+        .Field { key, .. } => !key.is_empty() && can_be_val(mut a, n),
         .Call { target, args } => {
-            if target.starts_with("bloonk.data.") { return ENDING.any({ x => target == "bloonk.data.${x}" }) }
-            if is_type_path(target) { return false }
-            is_val(type_of(mut a, n))
+            if target == "bloonk.data.run" { return args[0].expr is .Text(name) && GIVES_ITEM.any({ x => x == name }) }
+            if target.starts_with("bloonk.data.") { return ENDING.any({ x => target == "bloonk.data.${x}" }) || GIVES_PART.any({ x => target == "bloonk.data.${x}" }) }
+            !is_type_path(target) && can_be_val(mut a, n)
         },
         _ => false,
     }
 }
+
+/// The names of the item and of the value so far have no type yet.
+priv fn can_be_val(mut a: Adapter, n: Node) -> bool {
+    let ty = type_of(mut a, n)
+    ty is .None || is_val(ty)
+}
+
+/// The functions of Clojure and of the runtime that give a value which was there before, and so also a `reduced`.
+priv const GIVES_ITEM: [str; 16] = [
+    "get", "get-in", "nth", "first", "second", "last", "ffirst", "peek", "key", "val", "identity", "into", "apply", "reduced", "unreduced", "ensure-reduced",
+]
+priv const GIVES_PART: [str; 11] = ["get", "get_or", "found_or", "at", "item", "next_of", "next_item", "core_some", "core_max_key", "core_min_key", "core_reduce_kv"]
 
 /// Like `can_end`, but it also looks into the functions of this file, and never into the ones in `seen`. Of a function from
 /// another file nobody knows it here.

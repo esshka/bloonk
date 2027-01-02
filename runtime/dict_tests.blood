@@ -1,0 +1,239 @@
+namespace bloonk.data
+
+/// The way back of `mix64`: with it, everybody can make keys with one hash.
+priv fn unmix(x: u64) -> u64 {
+    let a = std.u64.wrapping_mul(x ^ (x >> 33), inverse(14181476777654086739))
+    let b = std.u64.wrapping_mul(a ^ (a >> 33), inverse(18397679294719823053))
+    b ^ (b >> 33)
+}
+
+priv fn inverse(a: u64) -> u64 {
+    let out = a
+    for _ in 0..6 { out = std.u64.wrapping_mul(out, std.u64.wrapping_sub(2, std.u64.wrapping_mul(a, out))) }
+    out
+}
+
+/// `[n x]`, where `x` gives each of these vectors the same hash.
+priv fn twin(n: i64) -> Val {
+    let first = mix(8, std.Hash.hash(Val.Int(n)))
+    let second = unmix(unmix(12345) ^ first)
+    .Vector([.Int(n), .Int(std.u64.cast_signed(unmix(unmix(second) ^ 3)))])
+}
+
+/// Different kinds of keys that all have few hashes.
+priv fn twin_key(mut random: std.Tape) -> Val {
+    let n = random.int_span(0, 40)
+    match random.pick(9) {
+        0 => set_from([twin(n)]),
+        1 => table([twin(n), twin(random.int_span(0, 2))]),
+        2 => .List([twin(n)]),
+        3 => partial([core("+"), twin(n)]),
+        4 => .Int(n),
+        5 => record_of_table("t.A", table([.Key("x"), twin(n)])),
+        6 => reified("t.a/r", table([.Key("x"), twin(n)])),
+        _ => twin(n),
+    }
+}
+
+test "law: a table does what a list of pairs does, also with equal hashes" {
+    assert std.Hash.hash(twin(1)) == std.Hash.hash(twin(2)) && twin(1) != twin(2)
+    let is_sorted = false
+    for round in 0..300 {
+        let random = std.tape.fresh(round)
+        let d: Dict<Val> = Dict.new()
+        let pairs: Vec<(Val, Val)> = []
+        for n in 0..random.pick(400) {
+            let k = twin_key(mut random)
+            let old = pairs.find({ p => p.0 == k })
+            if random.pick(4) == 0 {
+                assert d.shift_remove(k) == (old is .Some(_))
+                pairs = [(p.0.clone(), p.1.clone()) for p in pairs if p.0 != k]
+            } else {
+                assert d.insert(k.clone(), .Int(n.to_i64())) == (old is .None)
+                if old is .None { pairs.push((k.clone(), .Int(n.to_i64()))) } else {
+                    pairs = [(p.0.clone(), if p.0 == k { Val.Int(n.to_i64()) } else { p.1.clone() }) for p in pairs]
+                }
+            }
+        }
+        is_sorted = is_sorted || !d.sorted.is_empty()
+        assert d.len() == pairs.len()
+        // The order in which the keys came stays.
+        for i in 0..pairs.len() { assert d.keys[i] == pairs[i].0 && d.values[i] == pairs[i].1 && d.get_cloned(pairs[i].0) == Option.Some(pairs[i].1.clone()) }
+        let k = twin_key(mut random)
+        assert d.contains(k) == pairs.any({ p => p.0 == k })
+        let back: Dict<Val> = Dict.new()
+        for i in 0..pairs.len() { let _ = back.insert(pairs[pairs.len() - 1 - i].0.clone(), pairs[pairs.len() - 1 - i].1.clone()) }
+        assert Val.Map(back.clone()) == Val.Map(d.clone()) && order(.Map(back.clone()), .Map(d.clone())) == 0
+        assert std.Hash.hash(Val.Map(move back)) == std.Hash.hash(Val.Map(move d))
+    }
+    assert is_sorted
+}
+
+priv fn any_value(mut random: std.Tape) -> Val { if random.pick(3) == 0 { twin_key(mut random) } else { random.draw<Val>() } }
+
+test "law: the order of values is total, and 0 only for equal ones" {
+    for round in 0..20000 {
+        let random = std.tape.fresh(round)
+        let a = any_value(mut random)
+        let b = any_value(mut random)
+        let c = any_value(mut random)
+        assert (order(a, b) == 0) == (a == b) && order(a, b) == -order(b, a) && order(a, a.clone()) == 0
+        if order(a, b) <= 0 && order(b, c) <= 0 { assert order(a, c) <= 0 }
+    }
+}
+
+test "many keys with one hash cost not much more than usual ones" {
+    let d: Dict<()> = Dict.new()
+    for n in 0..20000 { let _ = d.insert(twin(n.to_i64()), ()) }
+    for n in 0..20000 { assert d.contains(twin(n.to_i64())) && !d.insert(twin(n.to_i64()), ()) }
+    assert d.len() == 20000 && d.keys[777] == twin(777) && !d.sorted.is_empty()
+    // No NaN is equal to another one, so each of them is a new key.
+    let nans: Dict<()> = Dict.new()
+    for _ in 0..20000 { assert nans.insert(.Float(std.f64.NAN), ()) }
+    assert !nans.sorted.is_empty() && nans.len() == 20000 && !nans.contains(.Float(std.f64.NAN))
+}
+
+test "two keys with one hash are enough to sort a table" {
+    let d: Dict<()> = Dict.new()
+    let _ = d.insert(twin(1), ())
+    assert d.insert(.Int(1), ()) && d.sorted.is_empty()
+    // If not, a comparison of nested sets with some such keys in each would be slow.
+    assert d.insert(twin(2), ()) && !d.sorted.is_empty() && !d.insert(twin(1), ())
+}
+
+test "usual texts do not sort a table" {
+    for end in ["", ".5", "km", "@x.com"] { assert set_from([Val.Text("${n}${end}") for n in 0..100000]) is .Set(d) && d.len() == 100000 && d.sorted.is_empty() }
+}
+
+test "law: each key has its slot after keys before and after it are gone" {
+    for round in 0..200 {
+        let random = std.tape.fresh(round)
+        let d: Dict<Val> = Dict.new()
+        let keys: Vec<i64> = []
+        for step in 0..600 {
+            let n = random.int_span(0, if round % 2 == 0 { 60 } else { 2000 })
+            if random.pick(10) < (if step < 300 { 2u64 } else { 8 }) && !keys.is_empty() {
+                let gone = keys[if random.pick(3) == 0 { keys.len() - 1 } else { random.pick(keys.len()) }]
+                assert d.shift_remove(.Int(gone)) && !d.shift_remove(.Int(gone))
+                keys.retain({ k => k != gone })
+            } else {
+                assert d.insert(.Int(n), .Int(n)) == !keys.contains(n)
+                if !keys.contains(n) { keys.push(n) }
+            }
+            if step % 20 != 0 { continue }
+            assert d.sorted.is_empty() && d.len() == keys.len() && d.slots.len() <= 32 + d.len() * 16
+            for i in 0..keys.len() { assert d.keys[i] == Val.Int(keys[i]) && place_of(d, d.keys[i]) == .Some(i) }
+            if !d.slots.is_empty() { assert d.slots.count({ s => s != 0 }) == keys.len() }
+        }
+    }
+}
+
+test "a key that comes last and goes again does not cost more in a big table" {
+    let d: Dict<()> = Dict.new()
+    for n in 0..200000 { let _ = d.insert(.Int(n.to_i64()), ()) }
+    for _ in 0..1000000 { assert d.insert(.Nil, ()) && d.shift_remove(.Nil) }
+    for n in 0..200000 { assert d.shift_remove(.Int(199999 - n.to_i64())) }
+    assert d.len() == 0
+}
+
+test "the order of maps in the keys of maps costs one look at each of them" {
+    let (a, b) = (Val.Int(1), Val.Int(1))
+    for n in 0..60 {
+        for side in 0..2u64 {
+            let old = if side == 0 { a.clone() } else { b.clone() }
+            let new = table([move old, .Int(n.to_i64()), twin(1), .Nil, twin(2), .Nil])
+            if side == 0 { a = move new } else { b = move new }
+        }
+    }
+    assert order(a, b) == 0
+}
+
+test "an atom stays fast with many keys of one hash" {
+    let h = new_heap()
+    let all = set_from([twin(n.to_i64()) for n in 0..5000])
+    let s = put_in(mut h, all)?
+    let more = put_in(mut h, twin(5000))?
+    s = held_conj(mut h, s, more)?
+    assert held_count(h, s)? == 5001 && held_find(h, s, more) is .Some(_)
+    s = held_disj(mut h, s, more)?
+    assert take_out(h, s) == all
+}
+
+/// All values in the heap, and all of its places for nodes.
+priv fn heap_items(h: Heap) -> u64 {
+    let n: u64 = 0
+    for x in h.inner { n += x.len() }
+    for x in h.leaves { n += x.len() }
+    n
+}
+
+test "a new key with the hash of many others copies only a small part" {
+    for width in [1u64, 2] {
+        let h = new_heap()
+        let all = [twin(n.to_i64()) for n in 0..20000]
+        let empty: Held = if width == 1 { .Set(no_entries()) } else { .Map(no_entries()) }
+        let s = empty.clone()
+        for i in 0..all.len() {
+            // Each second one comes from the other end.
+            let k = put_in(mut h, all[if i % 2 == 0 { i } else { all.len() - i }])?
+            let before = heap_items(h)
+            s = if width == 1 { held_conj(mut h, s, k)? } else { held_assoc(mut h, s, k, .Int(1))? }
+            // The ninth key makes the tree.
+            assert i < 10 || heap_items(h) - before < 400
+            let roots = [s.clone()].to_vec()
+            heap_turn(mut h, mut roots)
+            s = roots[0].clone()
+        }
+        assert held_count(h, s)? == 20000 && heap_items(h) < 2_000_000
+        let k = put_in(mut h, all[777])?
+        let before = heap_items(h)
+        s = if width == 1 { held_disj(mut h, s, k)? } else { held_dissoc(mut h, held_assoc(mut h, s, k, .Int(2))?, k)? }
+        assert heap_items(h) - before < 1000 && held_find(h, s, k) is .None && held_count(h, s)? == 19999
+    }
+}
+
+test "law: a tree of keys with one hash does what a plain table does" {
+    for round in 0..40 {
+        let random = std.tape.fresh(round)
+        let h = new_heap()
+        let plain = table([])
+        let held: Held = .Map(no_entries())
+        // First it grows, and then it gets empty.
+        for step in 0..1200 {
+            let k = twin(random.int_span(0, 300))
+            let old = held.clone()
+            let was = held_count(h, old)?
+            let x = put_in(mut h, k)?
+            if random.pick(10) < (if step < 600 { 2u64 } else { 9 }) {
+                dissoc(mut plain, k)?
+                held = held_dissoc(mut h, held, x)?
+            } else {
+                assoc(mut plain, k.clone(), .Int(step.to_i64()))?
+                held = held_assoc(mut h, held, x, .Int(step.to_i64()))?
+            }
+            assert held_count(h, old)? == was && held_count(h, held)? == count(plain)?
+            assert (held_find(h, held, x) is .Some(_)) == contains(plain, k)?
+            if step % 100 == 99 {
+                let roots = [held.clone(), old.clone()].to_vec()
+                collect_heap(mut h, mut roots)
+                held = roots[0].clone()
+                assert take_out(h, held) == plain
+                let again = put_in(mut h, plain)?
+                assert is_same(h, held, again) && is_same(h, again, held)
+                let .Map(a) = held else { fail bad("no map") }
+                let .Map(b) = again else { fail bad("no map") }
+                // The order is the same too.
+                if a.is_tree && b.is_tree { assert [take_out(h, x) for x in entries(h, a, 2)] == [take_out(h, x) for x in entries(h, b, 2)] }
+            }
+        }
+    }
+}
+
+test "functions and sequences with no end have the hash of what they hold" {
+    let hashes: Set<u64> = Set.new()
+    for n in 0..100 {
+        let _ = hashes.insert(std.Hash.hash(partial([core("+"), Val.Int(n.to_i64())])))
+        let _ = hashes.insert(std.Hash.hash(Val.Lazy(Lazy { ready: [Val.Int(n.to_i64())], code: Function { name: "f", takes: 0, has_rest: false, code: { move _, move _ => .Ok(Val.Nil) }, held: [] }, is_endless: true })))
+    }
+    assert hashes.len() == 200
+}

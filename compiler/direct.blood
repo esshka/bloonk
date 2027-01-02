@@ -2,7 +2,7 @@
 namespace bloonk
 
 /// `(defn bloonk-names [] {"" "my.ns" "f" f "g" nil "x" true})`: `f` can run directly, and `g` needs the compiler.
-/// `x` is a value with a type, so only the compiler can change it. A value with no type is not in the table.
+/// `x` is a value with a type, so only the compiler can change it. The type of a file can change, so the compiler also reads its values. A value with no type is not in the table.
 priv fn names_function(at: Pos, ns: str, forms: Vec<Form>) -> Form fails { Error } {
     let entries: Vec<Form> = [text_form(at, ""), text_form(at, ns)]
     // A name from `:refer` can hide a function of Clojure.
@@ -19,7 +19,7 @@ priv fn names_function(at: Pos, ns: str, forms: Vec<Form>) -> Form fails { Error
         let .Sym(name) = xs[1].kind else { continue }
         if head_name(f) == VALUE && xs.len() == 2 { continue }
         entries.push(text_form(at, name))
-        entries.push(if head_name(f) == VALUE { Form { at, kind: .Bool(true) } } else if is_callable(f, forms) { sym(at, name) } else { Form { at, kind: .Nil } })
+        entries.push(if head_name(f) == VALUE && is_plain_type(xs[3], []) { Form { at, kind: .Bool(true) } } else if is_callable(f, forms) { sym(at, name) } else { Form { at, kind: .Nil } })
     }
     list(at, [sym(at, "defn"), sym(at, NAMES), Form { at, kind: .Vector([]) }, Form { at, kind: .Map(move entries) }])
 }

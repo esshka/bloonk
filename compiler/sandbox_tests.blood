@@ -25,6 +25,21 @@ test "a refusal is a failure at the place of the `perform`" {
     assert in_sandbox("(try (perform :rm) (catch Exception e [:no (ex-message e)]))") == "[:no \"the program says no\"]"
 }
 
+test "the code cannot make a failure that no `catch` takes" {
+    for code in ["(assoc (ex-info \"x\" {}) (keyword \"stops the task\") true)", "{:message \"x\" (keyword \"stops the task\") true}"] {
+        assert in_sandbox("(throw ${code})") == "failed: x" && in_sandbox("(try (throw ${code}) (catch Exception e (ex-message e)))") == "\"x\""
+    }
+    let text = bloonk.data.outside().message
+    assert in_sandbox("(try (throw (ex-info \"${text}\" {})) (catch Exception _ :caught))") == ":caught"
+    // The program around it can have a task that somebody stops, and then the code stops too.
+    let stopped = try run_guest("(try (perform :ask) (catch Exception _ 1))", 100, [("ask", 0)]) { _, _, _ => .Err(bloonk.data.task_stop()) }
+    assert stopped is .Err(e) && e.is_stop
+}
+
+test "text cannot make the value of a reify in a sandbox" {
+    assert in_sandbox("(defprotocol P (f [x])) (defn mk [r] (reify P (f [_] r))) (f (clojure.edn/read-string (pr-str (mk 1))))").contains("text cannot make the value of a `reify`")
+}
+
 test "the code can handle effects itself" {
     assert in_sandbox("(handle [(perform :read \"a\") (perform :mine)] (:mine [k] (k 1)))") == "[\"<a>\" 1]"
     assert in_sandbox("(handle (perform :read \"a\") (:read [path k] (k (str \"no \" (perform :read path)))))") == "\"no <a>\""
@@ -50,6 +65,73 @@ test "code with too many facts does not start" {
     assert in_sandbox(chain(400, 100)) == "failed: line 1, column 1: this code has too many `derive` for a sandbox, or too many methods next to them"
 }
 
+test "the method for the value itself wins, whatever `prefer-method` says" {
+    let facts = "(derive :a/circle :a/shape) (derive :a/square :a/shape) (derive :a/square :a/rect) (derive :a/tiny :a/square) (defmulti m identity)"
+    for (shape, rect, square, asked) in [(":a/shape", ":a/rect", ":a/square", "[(m :a/square) (m :a/tiny)]"), ("[:a/shape 1]", "[:a/rect 1]", "[:a/square 1]", "[(m [:a/square 1]) (m [:a/tiny 1])]")] {
+        assert in_sandbox("${facts} (defmethod m ${shape} [_] 1) (defmethod m ${rect} [_] 2) (defmethod m ${square} [_] 3) (prefer-method m :a/rect :a/shape) (prefer-method m ${rect} ${shape}) ${asked}") == "[3 3]"
+    }
+}
+
+test "`prefer-method` for two vectors counts in each order of the methods" {
+    for (one, two) in [("rect", "shape"), ("shape", "rect")] {
+        assert in_sandbox("(derive :a/square :a/shape) (derive :a/square :a/rect) (defmulti m identity) (defmethod m [:a/${one} 1] [_] :${one}) (defmethod m [:a/${two} 1] [_] :${two}) (prefer-method m [:a/rect 1] [:a/shape 1]) (m [:a/square 1])") == ":rect"
+    }
+}
+
+test "the value of a method from a call or a quote has its place in the hierarchy" {
+    let facts = "(derive :a/circle :a/shape) (derive :a/ball :a/circle) (derive :a/ball :a/red) (defn circle [] :a/circle) (defmulti m identity)"
+    for value in ["(circle)", "':a/circle"] {
+        assert in_sandbox("${facts} (defmethod m ${value} [_] :circle) (defmethod m :a/shape [_] :shape) [(m :a/circle) (m :a/ball) (m :a/shape)]") == "[:circle :circle :shape]"
+        assert in_sandbox("${facts} (defmethod m ${value} [_] :circle) [(m :a/circle) (m :a/ball)]") == "[:circle :circle]"
+        assert in_sandbox("${facts} (defmethod m [${value} 1] [_] :circle) (defmethod m [:a/shape 1] [_] :shape) [(m [:a/ball 1]) (m [:a/shape 1])]") == "[:circle :shape]"
+        let two = "${facts} (defmethod m ${value} [_] :circle) (defmethod m :a/red [_] :red)"
+        assert in_sandbox("${two} (m :a/ball)").contains("`m` has two methods for `:a/ball`")
+        assert in_sandbox("${two} (prefer-method m :a/red :a/shape) (m :a/ball)") == ":red"
+    }
+    assert in_sandbox("${facts} (defmethod m '[x :a/circle] [_] 1) (defmethod m '[x :a/shape] [_] 2) (m ['x :a/ball])") == "1"
+}
+
+test "the values of a `prefer-method` are code of the same file" {
+    let facts = "(derive :a/circle :a/shape) (derive :a/ball :a/circle) (derive :a/ball :a/red) (defn circle [] :a/circle) (defrecord R [a]) (defprotocol P (p [x])) (defmulti m identity)"
+    let two = "${facts} (defmethod m (circle) [_] :circle) (defmethod m :a/red [_] :red)"
+    assert in_sandbox("${two} (prefer-method m (circle) :a/red) [(m :a/circle) (m :a/red) (m :a/ball)]") == "[:circle :red :circle]"
+    for value in ["#\"a\"", "`(a b)", "(for [x [1 2]] x)", "(lazy-seq [1])", "(->R 1)", "(R. 1)", "(clojure.core/inc 1)", "(handle (perform :nope) (:nope [k] 1))", "(reify P (p [_] 1))"] {
+        assert in_sandbox("${two} (prefer-method m ${value} 2) (m :a/circle)") == ":circle"
+        assert in_sandbox("${two} (prefer-method m 2 ${value}) (m :a/circle)") == ":circle"
+    }
+    for value in ["(perform :nope)", "[(perform :nope)]", "(println 1)"] { assert in_sandbox("${two} (prefer-method m ${value} 2) (m :a/circle)").contains("this sandbox does not allow `:") }
+    assert in_sandbox("${facts} (defmethod m [(R. 1) :a/shape] [_] 1) (m [(->R 1) :a/ball])") == "1"
+}
+
+test "two method values can be equal and have different texts" {
+    for (one, two) in [("{:a 1 :b 2}", "{:b 2 :a 1}"), ("#{1 2}", "#{2 1}"), ("1.50", "1.5")] {
+        assert in_sandbox("(derive :a/circle :a/shape) (defmulti m identity) (defmethod m [${one} :a/circle] [_] 1) (defmethod m [${two} :a/shape] [_] 2) (m [${one} :a/circle])") == "1"
+        assert in_sandbox("(defmulti m identity :default ${one}) (defmethod m ${two} [_] :default) (m 5)") == ":default"
+    }
+}
+
+test "the code of a `defmulti` does not take names of the user" {
+    assert in_sandbox("(defn apply [f & xs] :mine) (defmulti m (fn [x & xs] x)) (defmethod m 1 [x] [:one x]) (defmethod m :default [x y] [:other x y]) [(m 1) (m 7 8)]") == "[[:one 1] [:other 7 8]]"
+    assert in_sandbox("(defmulti m (fn [{:keys [x] :or {x y}} y] x)) (defmethod m 3 [_ _] :three) (defmulti n (fn [{:keys [y]} y] y)) (defmethod n 3 [_ _] :three) [(m {} 3) (n {:y 3} 4)]") == "[:three :three]"
+}
+
+test "`derive` and `prefer-method` in turns are not much work" {
+    let code = "(defmulti m identity) (defmethod m :a [_] 1)"
+    for i in 0..200 { code.push("(derive :a/${i} :b/${i})(prefer-method m 1 2)") }
+    // With a tree for each pair, this test needs more steps than it can have.
+    assert in_sandbox("${code} (m :a)") == "1"
+}
+
+test "many `prefer-method` next to many methods do not start" {
+    for (methods, facts, is_refused) in [(20u64, 40u64, false), (400, 420, true)] {
+        let code = "(derive :a/x :a/y) (defmulti m identity)"
+        for i in 0..methods { code.push("(defmethod m [(inc ${i})][_]${i})") }
+        for i in 0..facts { code.push("(prefer-method m :a/x ${i})") }
+        let said = in_sandbox("${code} (m [7])")
+        assert said == if is_refused { "failed: line 1, column 1: this code has too many `derive` for a sandbox, or too many methods next to them" } else { "6" }
+    }
+}
+
 test "the value of a reify stays in its program" {
     let start = "(defprotocol P (f [x])) (defn mk [r] (reify P (f [_] (* r 2))))"
     assert in_sandbox("${start} [(f (mk 4)) (map f [(mk 1) (mk 2)]) (:r (mk 1))]") == "[8 [2 4] nil]"
@@ -67,8 +149,18 @@ test "what is not plain data is refused" {
                  "(require '[clojure.core.async :refer [chan]]) (chan)", "(clojure.core.async/go 1)", "(Thread/sleep 5)", "(bloonk.data.take 1 2)", "(", ")"] {
         assert in_sandbox(code).starts_with("failed: line 1")
     }
-    assert in_sandbox("(bloonk.data/item 1)").starts_with("failed: ")
-    assert in_sandbox("(bloonk.data/take 1 2)").starts_with("failed: ")
+    for code in ["(bloonk.data/item 1)", "(bloonk.data/item (range))", "(bloonk.data/take 1 2)", "(bloonk.data/pull)", "(bloonk.data/pull-rest)", "(bloonk.data/perform)", "(bloonk.data/later + false)", "(Thread/sleep)", "(clojure.core.async/alts!)", "(clojure.core.async/chan)"] {
+        let said = in_sandbox(code)
+        assert said.contains("are kept for the compiler") || said.contains("a sandbox has no channels")
+    }
+    // The prefix must not hide such a name.
+    for name in ["bloonk.data/method_number", "bloonk.data/holding", "bloonk-fn", "str/join", "clojure.core/inc"] { assert in_sandbox("(clojure.core/${name} 0)") == "failed: line 1, column 2: `clojure.core/${name}` cannot be used in a sandbox" }
+    assert in_sandbox("(map clojure.core/bloonk.data/holding [1])").ends_with("cannot be used in a sandbox")
+    for name in ["let", "defn", "def", "when", "map-many'"] { assert in_sandbox("(clojure.core/${name} [a 1] a)") == "failed: line 1, column 2: only a function can have its full name here: write `${name}`" }
+    assert in_sandbox("(clojure.core/println 1)").contains("does not allow `:println`") && in_sandbox("(map clojure.core/inc (clojure.core/take-while pos? [1 0]))") == "[2]"
+    // The reader writes some of these names, and data can have the others.
+    assert in_sandbox("(re-find #\"a\" \"ba\")").starts_with("failed: line 1, column 2: `re-find`")
+    assert in_sandbox("[(clojure.string/split \"a-b\" #\"-\") `(a ~(+ 1 2) ~@[4]) '(Thread/sleep)]") == "[[\"a\" \"b\"] (a 3 4) (Thread/sleep)]"
     assert in_sandbox("((partial (symbol \"bloonk-code\") 99))").starts_with("failed: ")
     assert in_sandbox("((partial (symbol \"bloonk-code\") -1))").starts_with("failed: ")
 }
@@ -89,6 +181,123 @@ test "a limit for the steps" {
     }
 }
 
+test "a step pays for what it copies and compares" {
+    let too_long = "failed: the code needs more steps than it can have"
+    let too_big = "failed: the code needs more memory than it can have"
+    let big = "(defn mk [big] (fn [x] (if x 1 big)))"
+    assert in_sandbox("${big} (let [f (mk (vec (range 1000)))] (count (map f (range 100))))") == too_long
+    assert in_sandbox("${big} (let [f (comp (mk (vec (range 1000))) inc)] (count (map f (range 100))))") == too_long
+    // A map that is a function is not copied for each item.
+    assert in_sandbox("(let [m (zipmap (range 1000) (range 1000))] (count (map m (range 1000))))") == "1000"
+    assert in_sandbox("(clojure.string/replace (apply str (repeat 500 \"a\")) #\"[${std.text.repeat("b", 500)}]\" \"\")") == too_long
+    let name = std.text.repeat("a", 40_000)
+    assert in_sandbox("(defn ${name} [] 1) (count (repeat 1000 ${name}))", 10_000_000) == too_big
+    let down = "(defn go-down [n] (if (= n 0) (loop [i 0] (if (= i 200) i (do (perform :read 1) (recur (inc i))))) (+ 0 (handle (go-down (dec n)) (:x [k] 1)))))"
+    assert in_sandbox("${down} (go-down 1)") == "200" && in_sandbox("${down} (go-down 500)") == too_long
+    for code in ["(count ((comp :a (partial range)) 3000000))", "(count ((comp {1 2} range) 3000000))"] { assert in_sandbox(code) == too_big }
+}
+
+test "many new items for a list" {
+    for code in ["(into nil (range 5000))", "(apply conj nil (range 5000))", "(apply merge '() (range 5000))", "(into '() (range 5000))"] { assert in_sandbox("(first ${code})") == "4999" }
+    assert in_sandbox("(count (conj '() (vec (range 5000))))") == "1"
+}
+
+/// The code gives code for a sandbox of its own, and another function for `:keep`.
+priv fn in_two(text: str) -> str {
+    let out = try run_guest(text, 100_000, [("run", 1), ("pass", 2)]) { name, _, args => match name {
+        "run" => try run_guest("${args[0]}", 100_000, []) { _, _, _ => .Ok(.Nil) },
+        _ => try run_guest("${args[0]}", 100_000, [("other", 0)]) { _, _, _ => .Ok(args[1].clone()) },
+    } }
+    match out { .Ok(v) => bloonk.data.edn(v), .Err(e) => "failed: ${e.message}" }
+}
+
+test "a function runs only in the sandbox that made it" {
+    let no = "failed: this function cannot run here"
+    assert in_two("(defn f [x] [:outer x]) ((perform :run \"(defn g [x] [:inner x]) g\") 1)") == no
+    assert in_two("(defn f [x] [:outer x]) (map (perform :run \"(defn map [x] [:inner x]) map\") [1])") == no
+    assert in_two("((perform :run \"(defn a [] 1) (defn b [] 1) (defn c [] 1) (defn d [] 1) (handle (+ 1 (perform :ask)) (:ask [k] k))\") 1)") == no
+    assert in_two("(perform :pass \"((perform :other) 1)\" (fn [x] x))") == no
+    assert in_two("(first (rest (perform :run \"(map inc (range))\")))") == "2" && in_two("(first (drop 50 (perform :run \"(map inc (range))\")))") == no
+    assert in_two("(try ((perform :run \"inc\") 1) (catch Exception _ 0))") == "2"
+    assert in_two("(count {(perform :run \"(map (fn [x] x) (range))\") 1})") == "1"
+}
+
+test "lazy parts of keys and items are compared" {
+    assert in_sandbox("(frequencies (map (fn [n] (take-while (fn [x] (< x n)) (range))) [2 2 3]))") == "{(0 1) 2, (0 1 2) 1}"
+    assert in_sandbox("[(count (set [(lazy-seq [1]) (lazy-seq [1])])) (contains? #{[[1 2]]} [(lazy-seq [1 2])]) ({[1] 5} (lazy-seq [1]))]") == "[1 true 5]"
+    assert in_sandbox("[(count (into #{[:a [1]]} {:a (lazy-seq [1])})) (merge nil {[1] 1} [(lazy-seq [1]) 2]) (count (merge nil #{[1]} (lazy-seq [1])))]") == "[1 {[1] 2} 1]"
+    assert in_sandbox("[(merge {[1] 1} {(lazy-seq [1]) 2}) (into #{[1]} [(lazy-seq [1])]) (into {[[1]] 1} [[[(lazy-seq [1])] 2]]) (get {(lazy-seq [1]) 2} [1])]") == "[{[1] 2} #{[1]} {[[1]] 2} 2]"
+    assert in_sandbox("[(count #{(range) [(range)]}) (count (hash-map (range) 1)) (#{1} (range))]") == "[2 1 nil]"
+    // What nobody compares stays lazy.
+    assert in_sandbox("(let [xs (take-while pos? (iterate inc 1))] [(count (conj [] xs)) (count (conj {} [:a xs])) (count (into {} [[:a xs]])) (count {:a xs}) (first (get {:a xs} :a))])") == "[1 1 1 1 1]"
+}
+
+/// What `text` gives when the program has lazy sequences in its answers.
+priv fn lazy_answers(text: str) -> str {
+    let out = try run_guest(text, 10_000, [("rows", 0), ("deep", 0), ("all", 0), ("in-all", 0), ("rows-of", 0), ("all-of", 0), ("run", 1)]) { name, _, args => try lazy_answer(name, args) }
+    match out { .Ok(v) => bloonk.data.edn(v), .Err(e) => "failed: ${e.message}" }
+}
+
+/// A function of the program that gives `v`.
+priv fn giving(v: bloonk.data.Val) -> bloonk.data.Val { bloonk.data.function("f", 0, false, { move held, move _args => .Ok(held[0].clone()) }, [v.clone()]) }
+
+priv fn lazy_answer(name: str, args: Vec<bloonk.data.Val>) -> bloonk.data.Val fails { bloonk.data.Bad } {
+    let all = bloonk.data.run("range", [])?
+    let is_small = bloonk.data.function("is-small", 1, false, { move _held, move xs => .Ok(.Bool(xs[0] is .Int(n) && n < 3)) }, [])
+    let rows = bloonk.data.core_take_while(is_small, .List([all.clone()]))?
+    match name {
+        "rows" => rows,
+        "deep" => bloonk.data.table([.Key("a"), .Vector([bloonk.data.set_from([rows.clone()])]), rows.clone(), .Int(5)]),
+        "in-all" => .Vector([all]),
+        "rows-of" => giving(rows),
+        "all-of" => giving(all),
+        "run" => run_guest("${args[0]}", 10_000, [("rows", 0)]) { _, _, _ => .Ok(rows.clone()) }?,
+        _ => all,
+    }
+}
+
+test "a lazy sequence in an answer becomes a list" {
+    assert lazy_answers("[(map (fn [x] (+ x 1)) (perform :rows)) (reduce (fn [a x] (+ a x)) 0 (perform :rows)) (= (take-while (fn [x] (< x 2)) (perform :rows)) [0 1])]") == "[[1 2 3] 3 true]"
+    assert lazy_answers("(let [m (perform :deep)] [(map inc (first (first (:a m)))) (get m [0 1 2])])") == "[[1 2 3] 5]"
+    // A function of the program can give one too, and so can another sandbox.
+    assert lazy_answers("(map (fn [x] (* 2 x)) ((perform :rows-of)))") == "[0 2 4]"
+    assert lazy_answers("(map (fn [x] (* 2 x)) (perform :run \"(map (fn [x] (+ x 1)) (perform :rows))\"))") == "[2 4 6]"
+    let no_end = "this sequence has no end: use `take` to get a part of it"
+    for code in ["(first (filter neg? (perform :all)))", "(first (perform :in-all))", "(first ((perform :all-of)))"] { assert lazy_answers(code) == "failed: ${no_end}" }
+    assert lazy_answers("(try (perform :all) (catch Exception e (ex-message e)))") == "\"${no_end}\""
+}
+
+test "work for the data of a failure does not make another failure" {
+    let codes = ["(defn nums [n] (lazy-seq (cons n (nums (+ n 1))))) (try (throw (ex-info \"bad\" {:a (nums 1)}))", "(try (throw (ex-info \"bad\" {:a (filter neg? (range))}))", "(try (throw (ex-info \"bad\" {:a (lazy-seq (throw (ex-info \"inner\" {})))}))"]
+    for code in codes { assert in_sandbox("${code} (catch Exception e (ex-message e)))") == "\"bad\"" }
+}
+
+test "a method for a lazy or a quoted value" {
+    assert in_sandbox("(derive :m/a :m/b) (defmulti f identity) (defmethod f (lazy-seq [1 2]) [_] :x) (f [1 2])") == ":x"
+    assert in_sandbox("(derive :m/a :m/b) (defmulti f identity :default '(a)) (defmethod f [1 '[:m/b]] [_] :in) (defmethod f '[a] [_] :other) [(f [1 [:m/a]]) (f 5)]") == "[:in :other]"
+}
+
+test "a lazy part of other data is whole where the runtime shows or compares it" {
+    let small = "(defn small [n] (take-while (fn [x] (< x n)) (range)))"
+    assert in_sandbox("${small} (:a (ex-data (try (throw (ex-info \"x\" {:a (small 3)})) (catch Exception e e))))") == "(0 1 2)"
+    assert in_sandbox("${small} [(clojure.string/join \",\" [{:a (small 3)} 1]) (format \"%s\" [(small 3)])]") == "[\"{:a (0 1 2)},1\" \"[(0 1 2)]\"]"
+    assert in_sandbox("${small} [(ffirst [(small 3)]) (ffirst (split-with (fn [x] (< x 3)) (range))) (map ffirst [[(small 1)] [[7]] nil]) (ffirst {:a 1})]") == "[0 0 [0 7 nil] :a]"
+    assert in_sandbox("${small} (defprotocol P (g [_])) (defn mk [xs] (reify P (g [_] xs))) (let [a (mk (small 3)) b (mk [0 1 2])] [(= a b) (count (set [a b])) (get {a 1} b) (g a) (= a (mk [1])) (str a)])") == "[true 1 1 (0 1 2) false \"#user.mk/reify-1{:xs (0 1 2)}\"]"
+}
+
+test "a function of the user does not replace a helper with the same name" {
+    assert in_sandbox("(defn sort-with' [f xs] :mine) (defn whole' [x] :mine) [(sort > [1 3 2]) (vec (map inc [1 2])) (whole' 1)]") == "[[3 2 1] [2 3] :mine]"
+}
+
+test "a function from `comp` or `partial` can start with a keyword or a map" {
+    assert in_sandbox("[((comp :a (fn [x] {:a x})) 1) (map (comp {1 2} inc) [0 1]) ((partial {1 2} 1)) ((comp) 5)]") == "[1 [2 nil] 2 5]"
+}
+
+test "a `range` of big numbers with a point" {
+    assert in_sandbox("(range 9007199254740992.0 9007199254740996.0 2)") == "[9007199254740992.0 9007199254740994.0]"
+    assert in_sandbox("(range 9007199254740992 9007199254740994.0 1)") == "[9007199254740992 9007199254740993]"
+}
+
 test "wrong forms around a sandbox" {
     assert refusal("(defn f [c] (sandbox))").contains("write this as `(sandbox code {:steps 10000} (:name [value] ..) ..)`")
     assert refusal("(defn f [c] (sandbox c (:a 1)))").contains("write this as `(sandbox code")
@@ -97,4 +306,50 @@ test "wrong forms around a sandbox" {
     assert refusal("(defn f [c] (sandbox c (:a [] 1) (:a [] 2)))").contains("`:a` is here twice")
     assert refusal("(defn f [] (perform :a))").contains("`perform` works only in code that a `sandbox` runs")
     assert refusal("(defn f [] (handle (f) (:a [k] 1)))").contains("`handle` works only in code that a `sandbox` runs")
+}
+
+test "an effect gets the right number of values, also with a `handle` somewhere" {
+    assert in_sandbox("(handle 1 (:read [p k] 1)) (perform :read)") == "failed: `:read` needs 1 values, and not 0"
+    assert in_sandbox("(handle 1 (:read [p k] 1)) (try (perform :read 1 2) (catch Exception _ :no))") == ":no"
+    assert in_sandbox("(handle (perform :read 1 2) (:read [a b k] (k [a b])))") == "[1 2]"
+}
+
+test "`println` is always an effect" {
+    assert in_sandbox("(let [println 1] nil) (println 1)").contains("in a sandbox, `println` can only be the first word of a call")
+    assert in_sandbox("(defn println [x] x) (println 1)").starts_with("failed: line 1")
+}
+
+test "the value of the last form" {
+    assert in_sandbox("(doseq [x [1]] x)") == "nil"
+    assert in_sandbox("(ns a) (doseq [x [1]] x)") == "nil"
+    assert in_sandbox("[-0x8000000000000000 0x00000000000000000ff]") == "[-9223372036854775808 255]"
+}
+
+priv fn times(n: u64, s: str) -> str { std.text.join([s.clone() for _ in 0..n], "") }
+priv fn nested(n: u64, before: str, after: str) -> str { "${times(n, before)}1${times(n, after)}" }
+
+// `test/attacks.bloonk` has the ones that need all of the limit.
+test "work before the first step grows with the code" {
+    // Each of these was twice the work for each level.
+    assert in_sandbox(nested(30, "(try 1 (finally ", "))")) == "1"
+    assert in_sandbox(nested(30, "(loop [a 1 c a b ", "] b)")) == "1"
+    assert in_sandbox(nested(4, "(into [] (comp (partition-all 1) (map (fn [x] ", "))) [1])")) == "[[[[1]]]]"
+}
+
+test "flat code that would be deep is refused" {
+    // The reader sees no depth here.
+    assert in_sandbox("(into [] (comp ${times(600, "(map inc) ")}) [1])").contains("nested too deep")
+    // The steps of each level count for the levels inside of it.
+    let level = "(into [] (comp ${times(330, "(map inc) ")}(map (fn [x] "
+    assert in_sandbox(nested(3, level, "))) [1])")).contains("nested too deep")
+    assert in_sandbox(nested(3, level.replace(times(330, "(map inc) "), times(5, "(map inc) ")), "))) [1])")) == "[[[1]]]"
+}
+
+test "macros that would copy long code" {
+    assert in_sandbox("(as-> 1 [${times(900, "a ")}] ${times(900, "1 ")})").contains("too many macros for a sandbox")
+    assert in_sandbox("(condp (do ${times(500, "1 ")} =) 0 ${times(60, "1 2 ")} 9)") == "9"
+}
+
+test "each method of a `defmulti` is there once" {
+    assert in_sandbox("(defmulti f identity) ${std.text.join(["(defmethod f ${i} [_] ${i})" for i in 0..50u64], " ")} [(f 0) (f 49)]") == "[0 49]"
 }

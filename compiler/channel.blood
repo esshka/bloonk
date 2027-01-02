@@ -76,7 +76,7 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
     if head == ONE_FLOW { return one_flow(mut s, at, items)? }
     let name = async_name(s.aliases, head) ?? return .None
     check_async(at, name)?
-    if s.in_sync { fail problem(at, "a `dosync` cannot use channels, because all other transactions wait for it: do this before or after it") }
+    if s.in_sync { fail problem(at, SYNC_CHANNELS) }
     let n = items.len() - 1
     let shape = async_shape(name, n, items)
     if !shape.is_empty() { fail problem(at, "write this as ${shape}") }
@@ -110,16 +110,17 @@ priv fn channel_form(mut s: Scope, at: Pos, head: str, items: Vec<Form>) -> Opti
         let body = sequence(mut s, at, steps, 0, false)?
         let code = framed(s, body)
         let parts = s.parts
+        outer.left = s.left
         s = move outer
         s.parts = parts
         return .Some(.Go(code))
     }
     if name.starts_with("alts!") { return .Some(alts_form(mut s, at, items, place)?) }
-    if !["<!", "<!!", ">!", ">!!", "close!", "poll!", "offer!"].any({ x => x == name }) { return .Some(node(mut s, traffic_form(mut s, at, name, items)?, false)?.expr) }
+    if !["<!", "<!!", ">!", ">!!", "close!", "poll!", "offer!", "put!"].any({ x => x == name }) { return .Some(node(mut s, traffic_form(mut s, at, name, items)?, false)?.expr) }
     let args = still_arguments(mut s, items)?
     if name.starts_with("<!") || name.starts_with(">!") { args.push(place) }
     .Some(.Call {
-        target: match name { "<!" | "<!!" => "bloonk.data.take", "close!" => "bloonk.data.close", "poll!" => "bloonk.data.poll", "offer!" => "bloonk.data.offer", _ => "bloonk.data.put" },
+        target: match name { "<!" | "<!!" => "bloonk.data.take", "close!" => "bloonk.data.close", "poll!" => "bloonk.data.poll", "offer!" => "bloonk.data.offer", "put!" => "bloonk.data.put_soon", _ => "bloonk.data.put" },
         args: move args,
     })
 }
@@ -133,19 +134,18 @@ priv fn traffic_form(mut s: Scope, at: Pos, name: str, items: Vec<Form>) -> Form
     let ends: str = if name == "pipeline" || name == "pipeline-blocking" { if n == 5 { "<5>" } else { "true" } } else if name == "sub" { if n == 4 { "<4>" } else { "true" } } else if n == 3 { "<3>" } else { "true" }
     let code: str = match name {
         "chan" => "(let [<c> (clojure.core.async/chan <1>)] (bloonk.data.add_flow <c>) (GO (${RUN_FLOW} <c> <2> <line>)) <c>)",
-        "put!" => "(let [<c> <1> <x> <2>] (GO (bloonk.data.put <c> <x> <line>)) true)",
-        "pipe" => "(let [<a> <1> <b> <2> <ends> ${ends}] (GO (bloonk.data.pass_on [<a>] <b> <ends> <line>)) <b>)",
-        "onto-chan!" => "(let [<c> <1> <xs> <2> <ends> ${ends}] (GO (bloonk.data.put_all <c> <xs> <ends> <line>)))",
-        "to-chan!" => "(let [<xs> <1> <c> (clojure.core.async/chan 100)] (GO (bloonk.data.put_all <c> <xs> true <line>)) <c>)",
-        "into" => "(let [<to> <1> <c> <2>] (GO (bloonk.data.take_all <to> <c> <line>)))",
+        "pipe" => "(let [<a> <1> <b> <2> <ends> ${ends}] (GO (bloonk.data.help <a>) (bloonk.data.pass_on [<a>] <b> <ends> <line>)) <b>)",
+        "onto-chan!" => "(let [<c> <1> <xs> <2> <ends> ${ends}] (GO (bloonk.data.help <c>) (bloonk.data.put_all <c> <xs> <ends> <line>)))",
+        "to-chan!" => "(let [<xs> <1> <c> (clojure.core.async/chan 100)] (GO (bloonk.data.help <c>) (bloonk.data.put_all <c> <xs> true <line>)) <c>)",
+        "into" => "(let [<to> <1> <c> <2>] (GO (bloonk.data.help <c>) (bloonk.data.take_all <to> <c> <line>)))",
         "mult" | "pub" => """
             (let [<c> <1> <m> (bloonk.data.new_mult bloonk_hub bloonk_frame)]
-              (GO (loop []
+              (GO (bloonk.data.help <m>) (let <once> (loop []
                     (let [<t> (bloonk.data.turn <c> <m> ${name == "pub"} <line>)]
                       (if (= <t> nil)
                         nil
-                        (do (if (= <t> []) nil (let [<x> (bloonk.data/item <t> 0)] (bloonk.data.hold <m> ${if name == "pub" { "(<2> <x>)" } else { "nil" }} <x>)))
-                            (recur))))))
+                        (do (if (= <t> []) nil (let [<x> (bloonk.data/item <t> 0)] (bloonk.data.hold <m> ${if name == "pub" { "<topic>" } else { "nil" }} <x>)))
+                            (recur)))))))
               <m>)
             """,
         "tap" => "(let [<m> <1> <c> <2>] (bloonk.data.add_tap <m> nil <c> ${ends}) <c>)",
@@ -156,25 +156,31 @@ priv fn traffic_form(mut s: Scope, at: Pos, name: str, items: Vec<Form>) -> Form
             let count = if items[1].kind is .Vector(xs) { xs.len() } else { 0 }
             let names = std.text.join(["<c${i}>" for i in 1..count + 1], " ")
             let bindings = std.text.join(["<c${i}> <v${i}>" for i in 1..count + 1], " ")
-            "(let [${bindings} <out> (clojure.core.async/chan ${if n == 2 { "<2>" } else { "" }})] (GO (bloonk.data.pass_on [${names}] <out> true <line>)) <out>)"
+            "(let [${bindings} <out> (clojure.core.async/chan ${if n == 2 { "<2>" } else { "" }})] (GO (bloonk.data.help <out>) (bloonk.data.pass_on [${names}] <out> true <line>)) <out>)"
         },
         _ => """
             (let [<n> :- i64 <1> <to> <2> <from> <4> <ends> ${ends}
                   <in> (bloonk.data.chans bloonk_hub bloonk_frame <n>) <out> (bloonk.data.chans bloonk_hub bloonk_frame <n>)]
-              (GO (bloonk.data.deal <from> <in> <n> <line>))
+              (GO (bloonk.data.help <in>) (bloonk.data.deal <from> <in> <n> <line>))
               (loop [<k> :- i64 0]
                 (if (< <k> <n>)
                   (do (let [<a> (bloonk.data.beside <in> <k>) <b> (bloonk.data.beside <out> <k>)]
-                        (GO (loop []
+                        (GO (bloonk.data.help <a>) (let <once> (loop []
                               (let [<x> (bloonk.data.take <a> <line>)]
-                                (if (= <x> nil) (bloonk.data.close <b>) (do (bloonk.data.put <b> (${ONE_FLOW} [] <3> [<x>] <line>) <line>) (recur)))))))
+                                (if (= <x> nil) (bloonk.data.close <b>) (do (bloonk.data.put <b> (${ONE_FLOW} [] <3> [<x>] <line>) <line>) (recur))))))))
                       (recur (+ <k> 1)))
                   nil))
-              (GO (bloonk.data.collect <out> <n> <to> <ends> <line>)))
+              (GO (bloonk.data.help <out>) (bloonk.data.collect <out> <n> <to> <ends> <line>)))
             """,
     }
     let made: Vec<Bound> = []
-    let form = filled(mut s, mut made, at, items, read(code.replace("GO", "${ASYNC}/go"))?[0])?
+    // The task makes a function once, as in Clojure, and not again for each value. `<once>` has their names.
+    let once: Vec<Form> = []
+    let given = items.clone()
+    if name.starts_with("pipeline") { given[3] = steps_once(mut s, items[3], mut once) }
+    if name == "pub" && !(items[2].kind is .Sym(_) | .Key(_)) && one_param(items[2]) is .None { given[2] = named_once(mut s, items[2], mut once) }
+    given.push(Form { at, kind: .Vector(move once) })
+    let form = filled(mut s, mut made, at, given, read(code.replace("GO", "${ASYNC}/go"))?[0])?
     form
 }
 
@@ -185,6 +191,13 @@ priv fn filled(mut s: Scope, mut made: Vec<Bound>, at: Pos, items: Vec<Form>, f:
             if (try std.num.parse_u64(word)).ok() is .Some(i) { return items[i].clone() }
             if word.starts_with("v") && (try std.num.parse_u64(word[1..])).ok() is .Some(i) && items[1].kind is .Vector(xs) { return xs[i - 1].clone() }
             if word == "line" { return Form { at, kind: .Text("line ${at.line}") } }
+            if word == "once" { return items[items.len() - 1].clone() }
+            if word == "topic" {
+                let x = filled(mut s, mut made, at, items, sym(at, "<x>"))?
+                // The code of a `fn` is code of this task, so it can use a service.
+                if one_param(items[2]) is .Some(param) && items[2].kind is .List(parts) { return joined_list(at, [sym(at, "let"), Form { at, kind: .Vector([param, x]) }], [parts[i].clone() for i in 2..parts.len()]) }
+                return list(at, [items[2].clone(), x])
+            }
             for b in made { if b.name == word { return sym(at, b.out) } }
             s.parts += 1
             made.push(Bound { name: word.clone(), out: "bloonk-part${s.parts}" })
@@ -205,6 +218,39 @@ priv fn one_flow(mut s: Scope, at: Pos, items: Vec<Form>) -> Option<Expr> fails 
     let out = items[3].clone()
     for i in 1..steps.len() { out = list(steps[i].at, [items[0].clone(), items[1].clone(), steps[i].clone(), out, items[4].clone()]) }
     .Some(node(mut s, out, false)?.expr)
+}
+
+/// The parameter of `(fn [x] ..)`, when the code of the `fn` can stand in a `let`.
+priv fn one_param(f: Form) -> Option<Form> {
+    if is_inline(f) && f.kind is .List(parts) && parts.len() > 2 && parts[1].kind is .Vector(params) && params.len() == 1 && !has_jump(f) { .Some(params[0].clone()) } else { .None }
+}
+
+/// True for code with a `recur` to the start of its function.
+priv fn has_jump(f: Form) -> bool {
+    match f.kind {
+        .List(xs) => head_name(f) == "recur" || head_name(f) != "loop" && !is_quoted(f) && xs.any({ x => head_name(x) != "fn" && has_jump(x) }),
+        .Vector(xs) | .Map(xs) | .Set(xs) => xs.any({ x => has_jump(x) }),
+        _ => false,
+    }
+}
+
+/// A new name for the value of `f`.
+priv fn named_once(mut s: Scope, f: Form, mut once: Vec<Form>) -> Form {
+    s.parts += 1
+    let name = sym(f.at, "bloonk-part${s.parts}")
+    once.push(name.clone())
+    if f.kind is .Map(_) | .Vector(_) { for x in [Form { at: f.at, kind: .Key("-") }, sym(f.at, VAL)] { once.push(x.clone()) } }
+    once.push(f.clone())
+    name
+}
+
+/// The steps `f` of a `pipeline`, with names for the functions that a call makes.
+priv fn steps_once(mut s: Scope, f: Form, mut once: Vec<Form>) -> Form {
+    let .List(xs) = f.kind else { return f.clone() }
+    if head_name(f) == "comp" && is_free_name(s, "comp") { return list(f.at, [if i == 0 { xs[0].clone() } else { steps_once(mut s, xs[i], mut once) } for i in 0..xs.len()]) }
+    if steps_in(s, f) is .None { return named_once(mut s, f, mut once) }
+    if xs.len() < 2 || is_inline(xs[1]) || !(xs[1].kind is .List(_) | .Vector(_) | .Map(_) | .Set(_)) { return f.clone() }
+    list(f.at, [xs[0].clone(), named_once(mut s, xs[1], mut once)])
 }
 
 /// `(alts! [c [d value]] :priority true :default x)`
@@ -247,7 +293,7 @@ priv fn framed(s: Scope, body: Node) -> Node {
 priv fn framed_line(s: Scope, body: Node) -> Node {
     let expr: Expr = match body.expr {
         .Do(xs) => .Do([framed_line(s, x) for x in xs]),
-        .Try { body: inner, catches } => .Try { body: framed(s, inner), catches: catches.clone() },
+        .Try { body: inner, catches } => .Try { body: framed(s, inner), catches: [Catch { is_last: true, ..c.clone() } for c in catches] },
         _ => return body.clone(),
     }
     Node { at: body.at, expr: move expr }
@@ -316,6 +362,41 @@ priv fn with_local(at: Pos, name: str, ty: Option<str>, init: Node, steps: Vec<N
     Node { at, expr: .Let { bindings: [binding(at, name, ty, init)], body: Node { at, expr: .Do(steps.clone()) } } }
 }
 
+/// True for a function that can wait. In a program with one thread, it runs in the machine, see `steps.blood`.
+priv fn is_for_machine(f: Signature) -> bool { f.needs.any({ n => n == TASKS || n.ends_with(".Tasks") }) || f.types.any({ t => last_part(bare(t)) == "Chan" }) }
+
+/// True for code that waits, so that the end of its task can stop it. It looks into the functions of this file too.
+priv fn can_stop(mut a: Adapter, n: Node, mut seen: Vec<str>) -> bool {
+    match n.expr {
+        .Lambda { .. } => return false,
+        .Go(_) => return true,
+        .Call { target, .. } => {
+            if target.starts_with("bloonk.data.") {
+                if STOPS.any({ x => target == "bloonk.data.${x}" }) { return true }
+            } else if !seen.contains(target) && find_local_type(a, target) is .None {
+                seen.push(target.clone())
+                let own = [d.body.clone() for d in a.fns if d.name == target || "${a.ns}.${d.name}" == target]
+                if own.is_empty() && find_function(mut a, target, a.ns) is .Some(f) && (is_for_machine(f) || asks_a_service(mut a, f)) { return true }
+                for x in own { if can_stop(mut a, x, mut seen) { return true } }
+            }
+        },
+        _ => (),
+    }
+    for x in inner_nodes(n) { if can_stop(mut a, x, mut seen) { return true } }
+    false
+}
+
+/// True for a function of a service of the user, or one that needs such a service. Its layer is not known here, and it can wait.
+priv fn asks_a_service(mut a: Adapter, f: Signature) -> bool {
+    let needs = std.mem.replace(mut a.needs, [])
+    let fails = a.fails.clone()
+    note_effects(mut a, f)
+    a.fails = move fails
+    std.mem.replace(mut a.needs, needs).any({ n => !n.starts_with("std.") })
+}
+
+priv const STOPS: [str; 14] = ["take", "put", "poll", "offer", "alts", "sleep", "turn", "work", "pass_on", "put_all", "take_all", "deal", "collect", "run_flow"]
+
 /// The hub and the number of the function around `body`, which is complete already.
 priv fn own_frame(mut a: Adapter, at: Pos, has_go: bool, body: Node, ty: Option<str>, end: Want, live: Vec<str>) -> Node {
     let outer = a.hub.clone()
@@ -338,7 +419,7 @@ priv fn own_frame(mut a: Adapter, at: Pos, has_go: bool, body: Node, ty: Option<
         let code = own_slot(mut a, body, ty, end, live)
         steps = [at_end(at, "bloonk.data.forget", [hub.clone(), me.clone()]), code].to_vec()
     }
-    let out = with_local(at, FRAME, .None, call(at, "bloonk.data.enter", [hub.clone()]), steps)
+    let out = with_local(at, FRAME, .None, call(at, if has_go { "bloonk.data.enter_tasks" } else { "bloonk.data.enter" }, [hub.clone()]), steps)
     if has_go {
         for p in from_outside(at, a.starts) {
             let make = call(at, "std.sync.Channel.new", [Node { at, expr: .Int("0") }])
@@ -380,7 +461,7 @@ priv fn scoped(mut a: Adapter, at: Pos, body: Node, ty: Option<str>, end: Want, 
         params.push(Param { at, name: x.clone(), ty: move full, mode })
     }
     let returns: str = if end is .Drop { UNIT } else { bare(complete(ty) ?? complete(type_of(mut a, body)) ?? VAL) }
-    let store = a.store.clone()
+    let store = store_here(a)
     let around = go_inside(mut a, move locals)
     a.hub = .Some(HUB)
     if store is .Some(_) { a.store = .Some(STORE) }
@@ -397,7 +478,7 @@ priv fn scoped(mut a: Adapter, at: Pos, body: Node, ty: Option<str>, end: Want, 
     for i in 0..a.starts.len() {
         let g = a.starts[i]
         starter_needs = join_names(starter_needs, g.needs)
-        arms.push("            if bloonk_place == ${i} { if (try ${g.from}.recv()) is .Ok(it) { bloonk.data.begin(${HUB}, it.ticket); bloonk.data.finish(${HUB}, it.ticket, ${g.run}) } }")
+        arms.push("            if bloonk_place == ${i} { if (try ${g.from}.recv()) is .Ok(it) && bloonk.data.begin(${HUB}, it.ticket) { bloonk.data.finish(${HUB}, it.ticket, ${g.run}) } }")
     }
     // One `fork` for all places: Blood 0.0.28 refuses a loop with more than 21 of them.
     let lines = """
@@ -451,7 +532,8 @@ priv fn own_go(mut a: Adapter, at: Pos, body: Node, wants: bool, live: Vec<str>)
     let fields = [Field { at, name: "ticket", ty: "u64" }].to_vec()
     let gives = ["ticket: ${t}"].to_vec()
     let args: Vec<str> = []
-    let needs_more = task.needs.any({ n => n != TASKS })
+    // Who made a ref outside of this function can see what the task does with it.
+    let needs_more = task.needs.any({ n => n != TASKS }) || task.params.any({ p => p.ty == REF && find_local_type(a, p.name) is .Some(l) && l.is_borrowed })
     let chans = [name_node(at, "${p.name}.id") for p in task.params if p.ty == CHAN]
     for p in task.params {
         let name = "part${args.len()}"

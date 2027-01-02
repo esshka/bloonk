@@ -5,7 +5,18 @@ test "the words of `bloonk eval`" {
     for (words, want) in [
         ("eval a.bloonk", true), ("eval a.bloonk 1", true), ("eval a.bloonk --timeout 5", true), ("eval a.bloonk 1 --timeout 5", true),
         ("eval a.bloonk 1 2", false), ("eval a.bloonk --timeout", false), ("eval a.bloonk --timeout 0", false), ("eval a.bloonk --timeout x", false),
-        ("eval a.bloonk 1 --timeout", false), ("eval a.bloonk --timeout 5 1", false), ("eval a.clj 1", false), ("eval", false),
+        ("eval a.bloonk --timeout 9000000000", true), ("eval a.bloonk --timeout 9223372037", false), ("eval a.bloonk 1 --timeout", false), ("eval a.bloonk --timeout 5 1", false), ("eval a.clj 1", false), ("eval", false),
         ("dev a.bloonk", true), ("dev", false), ("dev a.bloonk b.bloonk", false),
     ] { assert is_usage_ok(words.split(" ")) == want }
+}
+
+test "the port is in a small file" {
+    provide { std.sys.MemFs } {
+        let texts: Vec<(str, u64)> = [("50123", 50123), ("50123\n", 50123), ("0", 0), ("65536", 0), ("no port", 0), ("", 0), ("50123            1", 0)]
+        for (text, want) in texts {
+            std.sys.Fs.write_atomic("/port", text)?
+            assert (read_port("/port") ?? 0).to_u64() == want
+        }
+        assert read_port("/no-file") is .None && read_port("/") is .None
+    }
 }

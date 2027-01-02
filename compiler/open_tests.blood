@@ -33,7 +33,15 @@ test "a method is a function of its own file, and the `defmulti` calls it there"
 test "the head of a method has full names in the other file" {
     let out = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s] [std.sys.Fs :as fs] [a.b :refer [Box]])) (defenum Kind Round) (defmethod s/area Kind/Round [x :- Box k :- (Vec Kind)] :- fs/Entry {:needs [Kind Box std.sys.Fs]} 1) (defmethod s/area '[Kind] [x :- Box k :- (Vec Kind)] :- fs/Entry 1)"])?
     assert out[0].starts_with("(defn area [bloonk-arg1 :- a.b.Box bloonk-arg2 :- (Vec my_app.sq.Kind)] :- std.sys.Fs.Entry {:needs [my_app.sq.Kind a.b.Box std.sys.Fs]} ")
-    assert out[0].contains("(bloonk.data/same bloonk-arg my_app.sq.Kind/Round)") && out[0].contains("(bloonk.data/same bloonk-arg (quote [Kind]))")
+    assert out[0].contains("(bloonk.data/same bloonk-arg my_app.sq.Kind/Round)") && out[0].contains("(bloonk.data/same bloonk-arg [(quote Kind)])")
+}
+
+test "the values of a `prefer-method` have full names only in the other file" {
+    let code = "(derive ::x ::y) (defn f [] ::y) (defmethod s/area (f) [_] 1) (prefer-method s/area (f) ::z)"
+    let far = opened([SHAPES, "(ns my-app.sq (:require [my-app.shapes :as s])) ${code}"].map({ t => t.replace("::", ":my-app.sq/") }))?
+    assert far[0].contains("[[(my_app.sq.f) :my-app.sq/z]])")
+    let own = opened(["(ns my-app.sq) (defmulti area :k) ${code.replace("s/area", "area").replace("::", ":my-app.sq/")}"])?
+    assert own[0].contains("[[(f) :my-app.sq/z]])")
 }
 
 test "a name of a library is the same in the other file" {

@@ -140,3 +140,31 @@
   (let [out (many 21)]
     (is (= (count out) 1050))
     (is (= (map first out) (range 1050)))))
+
+; Who puts values for steps with a service has work, so no value is lost at the end of the function.
+(defn all-noted [n] {:needs [Log std.tasks.Tasks]}
+  (let [c (chan 10 (map (fn [x] (Log/note x))))]
+    (go (dotimes [i n] (Thread/sleep 1) (>! c i)))
+    nil))
+(defn all-tapped [] {:needs [Log std.tasks.Tasks]}
+  (let [c (chan) m (a/mult c) t (a/tap m (chan 10 (map (fn [x] (Log/note x)))))]
+    (go (>! c 1) (Thread/sleep 5) (>! c 2) (close! c))
+    nil))
+; A task that only reads what these steps make has no work, so a task that ticks does not hold the function.
+(defn read-and-tick [] {:needs [Log std.tasks.Tasks]}
+  (let [c (chan 10 (map (fn [x] (Log/note x) x)))]
+    (go (loop [] (when-some [x (<! c)] (recur))))
+    (go (loop [] (<! (timeout 20)) (recur)))
+    (>! c 1)
+    :end))
+(deftest steps-see-each-value
+  (is (= (provide [Kept] [(read-and-tick) (Log/notes)]) [:end [1]]))
+  (is (= (provide [Kept] (do (all-noted 5) (Log/notes))) [0 1 2 3 4]))
+  (is (= (provide [Kept] (do (all-tapped) (Log/notes))) [1 2])))
+
+; Nobody waits for a `put!`, so the failure of the steps goes to the function.
+(defn put-a-bad-one [] {:needs [std.tasks.Tasks]} (let [c (chan 1 (plus-one))] (a/put! c :k) (Thread/sleep 20) :end))
+(defn put-some [] {:needs [std.tasks.Tasks]} (let [c (chan 1 (plus-one))] (a/put! c 1) (a/put! c 2) (close! c) [(<! c) (<! c) (<! c)]))
+(deftest a-put-with-no-wait
+  (is (= (put-some) [2 3 nil]))
+  (is (= (try (put-a-bad-one) (catch Exception e (ex-message e))) "wanted a number, found `:k`")))

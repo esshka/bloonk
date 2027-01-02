@@ -1,0 +1,9 @@
+/// Tests for the time that the compiler needs for deep code.
+namespace bloonk
+
+test "deep arithmetic and long pipelines need one look at each part" {
+    assert dynamic("(defn f [] ${nested(40, "(+ ", " 1)")})")?.contains("1 + 1")
+    assert dynamic("(defn f [x :- i64] :- i64 ${nested(30, "(quot ", " x)")})")?.contains("/ x")
+    assert dynamic("(defn f [] ${nested(24, "(reduce + 0 [", " 1])")})")?.contains("fn f")
+    assert dynamic("(defn f [] (->> [1 2] ${times(30, "(map inc)")}))")?.contains("fn f")
+}

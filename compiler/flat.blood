@@ -30,10 +30,14 @@ priv fn form_depth(f: Form) -> u64 {
 
 /// `(-> x a b c d e f)` is `(let [t (-> x a b c d)] (-> t e f))`. Without it, the macro makes one deep call.
 priv fn short_threads(mut w: Flat, f: Form) -> Form {
+    if is_quoted(f) { return f.clone() }
     match f.kind {
         .List(xs) => {
-            let all = [short_threads(mut w, x) for x in xs]
             let head = head_name(f)
+            if opened_thread(xs) is .Some(new) { return short_threads(mut w, new) }
+            // A step of `->>`, `cond->` or `some->` gets its last value later, so a thread there is not whole yet.
+            let is_later = head.ends_with("->") || head.ends_with("->>")
+            let all = [if is_later && i > 1 && is_thread(xs[i]) && xs[i].kind is .List(parts) { list(xs[i].at, [short_threads(mut w, x) for x in parts]) } else { short_threads(mut w, xs[i]) } for i in 0..xs.len()]
             if head != "->" && head != "->>" || all.len() <= 6 { return Form { at: f.at, kind: .List(move all) } }
             let name = flat_name(mut w, f.at)
             let first = list(f.at, [copied(all[i]) for i in 0..6])
@@ -45,6 +49,21 @@ priv fn short_threads(mut w: Flat, f: Form) -> Form {
         .Set(xs) => Form { at: f.at, kind: .Set([short_threads(mut w, x) for x in xs]) },
         _ => f.clone(),
     }
+}
+
+priv fn is_thread(f: Form) -> bool { head_name(f) == "->" || head_name(f) == "->>" }
+
+/// `(->> (-> x a) b c)` for `(-> x a (->> b c))`. `.None` when no step is a thread.
+priv fn opened_thread(xs: Vec<Form>) -> Option<Form> {
+    if xs.len() < 3 || !is_sym(xs[0], "->") { return .None }
+    for i in 2..xs.len() {
+        if !is_thread(xs[i]) { continue }
+        let .List(parts) = xs[i].kind else { continue }
+        let value = list(xs[0].at, [xs[k].clone() for k in 0..i])
+        let inner = joined_list(xs[i].at, [parts[0].clone(), value], [parts[k].clone() for k in 1..parts.len()])
+        return .Some(joined_list(xs[0].at, [xs[0].clone(), inner], [xs[k].clone() for k in i + 1..xs.len()]))
+    }
+    .None
 }
 
 /// `(first .. rest ..)`
@@ -102,7 +121,7 @@ priv fn flat_part(mut w: Flat, f: Form) -> Form fails { Error } {
             for i in 0..xs.len() { out.push(if i < from || is_type_word(xs, i) { copied(xs[i]) } else { flat(mut w, xs[i])? }) }
         },
         "catch" => for i in 0..xs.len() { out.push(if i < 3 { copied(xs[i]) } else { flat(mut w, xs[i])? }) },
-        "do" | "and" | "or" | "try" | "finally" | "?" => for x in xs { out.push(flat(mut w, x)?) },
+        "do" | "and" | "or" | "try" | "finally" | "?" | "defer" | "errdefer" => for x in xs { out.push(flat(mut w, x)?) },
         _ => out = flat_all(mut w, xs, 1)?,
     }
     // A `let` that is all of another one goes into it.
@@ -142,7 +161,7 @@ priv fn flat_all(mut w: Flat, xs: Vec<Form>, from: u64) -> Vec<Form> fails { Err
     for i in 0..xs.len() {
         let before = w.names.len()
         let new = flat_part(mut w, xs[i])?
-        let is_deep = form_depth(new) >= DEEP && !is_function(new)
+        let is_deep = form_depth(new) >= DEEP && !is_function(new) && !is_steps(xs[i])
         if is_deep || w.names.len() > before {
             // What ran before this part must still run before it.
             let own = [copied(w.names[k]) for k in before..w.names.len()]
@@ -168,10 +187,30 @@ priv fn named_form(mut w: Flat, f: Form) -> Form {
 /// `(map (fn ..) xs)` is a loop, but only when the function stands in it.
 priv fn is_function(f: Form) -> bool { head_name(f) == "fn" }
 
+/// `(map f)` with no list is a transducer. When it uses the outside world, it must stand in the call.
+priv fn is_steps(f: Form) -> bool { is_step(f) && reaches_out(f) }
+
+priv fn is_step(f: Form) -> bool {
+    let .List(xs) = f.kind else { return false }
+    head_name(f) == "comp" && xs.len() > 1 && [xs[i].clone() for i in 1..xs.len()].any({ x => is_step(x) }) || xs.len() == 2 && WITH_ONE.any({ x => x == head_name(f) })
+}
+
+/// True for code that prints or calls something that is not in Clojure.
+priv fn reaches_out(f: Form) -> bool {
+    match f.kind {
+        .List(xs) => {
+            let head = head_name(f)
+            head == "println" || !head.is_empty() && !is_core(head) && !is_form(head) && core_path(head) is .None || !is_quoted(f) && xs.any({ x => reaches_out(x) })
+        },
+        .Vector(xs) | .Map(xs) | .Set(xs) => xs.any({ x => reaches_out(x) }),
+        _ => false,
+    }
+}
+
 /// True for a form that gives the same before and after other code.
 priv fn is_fixed(f: Form) -> bool {
     match f.kind {
-        .List(xs) => xs.is_empty() || is_function(f) || head_name(f) == "quote" || head_name(f) == "mut",
+        .List(xs) => xs.is_empty() || is_function(f) || head_name(f) == "quote" || head_name(f) == "mut" || is_step(f) && xs.all({ x => is_fixed(x) }),
         .Vector(xs) | .Map(xs) | .Set(xs) => xs.all({ x => is_fixed(x) }),
         _ => true,
     }

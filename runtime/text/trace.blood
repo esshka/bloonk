@@ -26,6 +26,8 @@ pub struct Stopped {
     /// The call that fails: a function and its values, or an empty name when the step is no call.
     pub name: str
     pub args: Vec<Val>
+    /// For each code, if a call of it began.
+    pub ran: Vec<bool>
 }
 
 /// What the program got from outside when it ran. The steps ask the same questions, and nobody does the work again.
@@ -33,12 +35,12 @@ pub struct Known {
     /// The full name of what the program called, as Clojure spells it.
     pub name: str
     pub args: Vec<Val>
-    /// It fails with `OUTSIDE` when nobody knows the answer.
+    /// It fails with `outside` when nobody knows the answer.
     pub value: Result<Val, Bad>
 }
 
 /// `leaf` fails with this for work that a machine cannot do. No `catch` of the code gets it.
-pub const OUTSIDE: str = "bloonk: outside of the machine"
+pub fn outside() -> Bad { Bad { message: "bloonk: outside of the machine", data: .Nil, is_outside: true } }
 
 /// Keeps the step of a failure. True for a failure that ends all. With `comes_on`, it can be the one of another task.
 priv fn note_failure(codes: Vec<Code>, mut m: Machine, t: Thread, e: Bad, comes_on: bool) -> bool {
@@ -46,7 +48,7 @@ priv fn note_failure(codes: Vec<Code>, mut m: Machine, t: Thread, e: Bad, comes_
     let is_same = m.failure is .Some(old) && old.message == e.message && old.data == e.data
     if !(is_same && (comes_on || !t.calls.is_empty() && step_now(codes, t.calls[t.calls.len() - 1], 1) is .Some(.Fail))) { m.failed_at = m.steps }
     m.failure = .Some(e.clone())
-    e.message == OUTSIDE
+    e.is_outside
 }
 
 /// The step of a call that is `back` before the next one.
@@ -108,7 +110,7 @@ pub fn failed_step(m: Machine) -> u64 { m.failed_at }
 /// True when the steps cost too much, so this is no failure of the code.
 pub fn is_too_long(e: Bad) -> bool { e.message == NO_STEPS || e.message == NO_ROOM }
 
-priv fn no_outside(name: str, count: u64, args: Vec<Val>) -> Result<Val, Bad> { .Err(bad(OUTSIDE)) }
+priv fn no_outside(name: str, count: u64, args: Vec<Val>) -> Result<Val, Bad> { .Err(outside()) }
 
 /// The step that fails gives `v` in place of its failure.
 pub fn give_value(codes: Vec<Code>, values: Map<str, Val>, mut m: Machine, v: Val) {
@@ -132,9 +134,21 @@ pub fn take_codes(codes: Vec<Code>, mut m: Machine, moved: Map<u64, u64>, old: V
         }
         m.threads[i].left = .Some(most)
     }
+    while m.ran.len() < codes.len() { m.ran.push(false) }
+    for (was, now) in moved.entries() { if m.ran[was] { m.ran[now] = true } }
     m.prints = who_prints(codes)
     m.is_loud = []
     m.out = ""
+}
+
+/// Code that is the same as before keeps its number in all values, so a function stays equal to itself.
+pub fn keep_numbers(mut codes: Vec<Code>, moved: Map<u64, u64>) {
+    for (was, now) in moved.entries() { codes[now].was = .Some(codes[was].was ?? was) }
+    for i in 0..codes.len() {
+        for k in 0..codes[i].steps.len() {
+            if codes[i].steps[k] is .Push(.Fn(f)) && code_of(codes, f) is .Some(n) && codes[n].was is .Some(_) { codes[i].steps[k] = .Push(code_value(codes, n, [f.held[h].clone() for h in 2..f.held.len()])) }
+        }
+    }
 }
 
 /// For each code, if it needs one of `some`, or a value from `names`.
@@ -145,7 +159,7 @@ pub fn users_of(codes: Vec<Code>, some: Vec<u64>, names: Vec<str>) -> Vec<bool> 
 /// What the program is now. `m` stopped before a step that fails.
 pub fn stopped(codes: Vec<Code>, m: Machine) -> Stopped {
     let levels: Vec<Level> = []
-    if m.threads.is_empty() { return Stopped { levels, name: "", args: [] } }
+    if m.threads.is_empty() { return Stopped { levels, name: "", args: [], ran: m.ran.clone() } }
     let t = m.threads[m.threads.len() - 1]
     for i in 0..t.calls.len() {
         let c = t.calls[t.calls.len() - 1 - i]
@@ -158,7 +172,7 @@ pub fn stopped(codes: Vec<Code>, m: Machine) -> Stopped {
         })
     }
     let (name, args) = next_call(codes, t)
-    Stopped { levels: move levels, name, args }
+    Stopped { levels: move levels, name, args, ran: m.ran.clone() }
 }
 
 /// The function and the values of the next step.
